@@ -1,0 +1,97 @@
+# M2 core completion implementation plan
+
+> **For agentic workers:** use `superpowers:executing-plans` for bounded assignments. DeepSeek through Claude Code implements with explicit `--effort xhigh`; Codex reviews and verifies independently. The user's delegated continuous execution remains in force: milestone transitions do not require routine confirmation.
+
+**Goal:** remove the core's experimental capability refusals through independently verified increments, without losing bounded ownership or changing SDKs.
+
+**Architecture:** extend the accepted M1 ownership model. Logical invocation completion, physical transport drain, retry eligibility, caller waiting, outcome retention and idempotency bindings have distinct lifetimes. Keep one coherent terminal transition; do not copy the Java class hierarchy or add a general plugin framework.
+
+**Tech Stack:** existing Rust/Cargo/Tokio/Axum/Serde workspace; local Python harness; JSON catalog with atomic filesystem replacement. New dependencies need a concrete implementation need and a core footprint comparison.
+
+**Spec:** [approved port design](../specs/2026-12-01-rust-port-design.md).
+
+**Entry gate:** M1 lifecycle, composition and measured artifact accepted. This plan prepares the next work; it does not mark M1 complete or authorize agents to overlap writes to its lifecycle implementation. Concrete internal interfaces below the HTTP boundary are assigned from the accepted M1 code when each task begins.
+
+## Global constraints
+
+- Java reference `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`; SDKs and Java checkout remain read-only. Add hashes for newly used Java oracles to the contract manifest.
+- D10 is permanent: response JSON header keys lowercase, values unchanged. Keep Java fixture expectations intact and select their original expectations as each capability becomes implemented.
+- All execution tests local; no VM or remote application testing. Unavailable provider runtimes are limitations, never successful tests.
+- No default optional modules. Queues and providers remain separate milestones; internal retry scheduling does not enable public enqueue.
+- Retain real HTTPS support and certificate verification. Memory budgets remain evidence-based, not arbitrary MiB release gates.
+- Elapsed deadlines and retention use monotonic clocks; public timestamps use wall time. Neither a metrics scrape nor a test assertion may secretly perform the maintenance it claims to observe.
+
+## Review focus
+
+1. Callback/HTTP/timeout races may select one logical result but must not release a still-running physical transport twice or early: Task 2.
+2. A completed outcome evicted for byte pressure must leave its idempotency binding; replay returns 410 rather than invoking again: Task 3.
+3. A short caller budget or disconnected caller must not cancel a shared invocation or an eligible retry: Tasks 2–3.
+4. Crash or I/O failure during catalog mutation must not acknowledge an unpersisted mutation or erase the previous valid catalog: Task 4.
+5. Function deletion/recreation, shutdown and expiry must not attach old attempts, callbacks or resource releases to a new generation: Tasks 2–4.
+
+## Task 1 — Freeze the additional core contracts
+
+**Files:** `tests/contracts/manifest.json`, `tests/contracts/core-external.json`, `docs/testing/contract-decisions.md`, new `tests/contracts/m2-scenarios.json` if multistep inventory needs a separate file. Keep executable multistep scenarios in named integration tests, not a fictional single-request fixture.
+
+**Sources:** `AttemptCoordinatorTest`, `RetryBackoffTest`, `RetryBackoffIntegrationTest`, `ExecutionCompletionHandlerTest`, `IdempotencyStoreTest`, `IdempotencyKeyBudgetTest`, `IdempotencyKeyLifetimeTest`, `IdempotencyOutlivesExecutionTest`, `FunctionCatalogMutationContractTest`, `FunctionCatalogRestorerTest`, and unchanged `sdks/runtime-contract/`.
+
+- [ ] Pin source hashes and read assertions before adding Rust expectations. Record contradictions with OpenAPI explicitly.
+- [ ] Freeze callback dispatch-attempt parsing: absent, blank, non-positive or unparsable header becomes unspecified in Java; a valid positive attempt fences the completion. Unknown/late/duplicate valid callbacks still return 204. Do not silently tighten this public contract.
+- [ ] Freeze retry semantics: default 3 additional attempts; marked function-selected HTTP failures are successful invocation envelopes and are not retried. Preserve original execution ID and input across attempts.
+- [ ] Freeze 409 pending-key, 410 evicted-outcome, key saturation/replay and admission-failure reclamation behavior from the actual controller/admission tests.
+- [ ] Inventory recognized core configuration keys, environment spellings and precedence before enabling them; retain explicit diagnostics for unsupported Spring/JVM settings.
+- [ ] Run the inventory checker and its Python tests; Codex accepts the new oracles before implementations consume them.
+
+## Task 2 — Attempts, callbacks and bounded retry scheduling
+
+**Files:** `crates/control-plane/src/invocation.rs`, `src/api.rs`, `src/config.rs`, `src/resolve.rs`, `src/state.rs`; introduce `src/retry.rs` for retry timing if separating it keeps invocation logic readable. Tests: new `tests/retry_callback.rs`; preserve M1 lifecycle regressions.
+
+**Interfaces:** existing invoke and execution-status endpoints; `POST /internal/executions/{executionId}:complete`; existing `Config` validation and effective dump. Public enqueue remains unavailable without its module. One invocation owns one immutable canonical input shared by attempts and waiters.
+
+- [ ] Add failing tests for default retries, four persistent failures with `maxRetries: 3`, recovery on attempt 2, unchanged execution ID/raw input, and one attempt for marked 429/500.
+- [ ] Add deterministic timing tests against `RetryBackoff`: defaults initial 100 ms and maximum 2 s; exponential capped base, equal jitter in the upper half of the base, and the later of local eligibility and upstream `Retry-After`. Support delta-seconds and HTTP dates. Test overflow, past hints, and due time equal to maximum lifetime: no new attempt at equality.
+- [ ] Add race tests: callback versus HTTP, duplicate callback, stale positive attempt header, timeout versus completion, administrative expiry while waiting for retry, shutdown while transport drains. Assert one outcome and exactly-once owner release.
+- [ ] Implement a single guarded completion transition with attempt/generation checks. Notify waiters outside locks. Capacity follows physical drain, even when a callback has already selected the logical outcome.
+- [ ] Implement bounded retry waiting owned by already admitted executions. Reacquire physical concurrency for each attempt; preserve retained-input/execution ownership across waits. Never allocate an unbounded retry queue or spawn a second admission per retry.
+- [ ] Remove only the `retry` and `callback` M1 refusals once tests pass; switch their fixture runner expectations to the preserved Java expectations. Update OpenAPI and capability documentation together.
+- [ ] Run `cargo test -p nanofaas-control-plane --locked`, focused CLI integration, fmt and clippy. Codex reviews cancellation, physical ownership and callback ambiguity before committing.
+
+## Task 3 — Idempotency and shared waiter ownership
+
+**Files:** new `crates/control-plane/src/idempotency.rs` if needed; `src/invocation.rs`, `src/api.rs`, `src/config.rs`, `src/state.rs`, `src/management.rs`; tests `tests/idempotency.rs`.
+
+**Interfaces:** existing `Idempotency-Key` invocation header, common completion state from Task 2, bounded waiter admissions, and execution outcomes. Key identity is scoped by function according to the pinned Java composition rule; do not concatenate ambiguously or infer it from Rust convenience.
+
+- [ ] Add failing concurrent tests: same key produces one upstream invocation; distinct keys stop at the exact budget; replay of an existing key works at saturation; per-caller timeout/disconnect releases only that waiter.
+- [ ] Add expiry/eviction tests: live binding lasts the maximum execution lifetime, terminal TTL starts at completion, terminal transition is idempotent, and byte-evicted outcome replay returns 410 with execution ID and no dispatch.
+- [ ] Add failure-path tests: an abandoned claim is reclaimable, a merely absent live/outcome record is not proof of abandonment, stale releases cannot debit a newer binding, expiry returns capacity without incoming requests or metrics scrapes.
+- [ ] Implement explicit pending/published/abandoned/terminal binding states with bounded slots and single-owner release. Keep key/tombstone retention independent from result bytes. Bound key length and waiter count using pinned policies.
+- [ ] Share immutable terminal results among waiters; do not clone large payloads for each replay. Keep a waiter timeout separate from shared execution completion.
+- [ ] Expose real aggregate key occupancy/rejection metrics with Java-compatible names; no key/execution-ID metric labels. Remove the idempotency refusal and update fixture selection/OpenAPI only after tests pass.
+- [ ] Run server suite, HTTP races on a multithread test runtime where useful, and repeated load/drain with repeated and unique keys. Codex reviews all ownership transitions before committing.
+
+## Task 4 — Durable catalog and registry mutations
+
+**Files:** new `crates/control-plane/src/catalog.rs`; `src/registry.rs`, `src/state.rs`, `src/api.rs`, `src/config.rs`, `src/main.rs`; tests `tests/catalog_recovery.rs` and registry mutation contracts. CLI update behavior is completed against these endpoints separately, not simulated by delete/create.
+
+**Interfaces:** pinned `FunctionCatalogSnapshot` representation and function mutation endpoints from `FunctionController`; existing EXTERNAL registrations plus explicit unsupported-provider handling. Java default catalog path is `build/nanofaas/functions.json`; migration/configuration mapping is documented before changing startup defaults.
+
+- [ ] Read and pin `FunctionCatalog`, `FunctionCatalogRestorer`, `FunctionService` and mutation tests. Inventory snapshot schema, pending removal and recovery metadata; do not persist just the public function response if recovery needs more.
+- [ ] Add failing restart, malformed/unknown-schema, duplicate-entry and interrupted-write tests; forced save failure must leave the previous durable and visible state intact.
+- [ ] Implement bounded load/validation and write-temp, flush, atomic replacement and parent-directory durability. Run blocking filesystem operations outside the async reactor. Serialise catalog mutations without holding an async request lock across unrelated I/O.
+- [ ] Implement applicable PATCH/delete reconciliation semantics with generation isolation. Persist pending operations before acknowledging the corresponding transition; provider-specific reconciliation stays in M4 and must be explicitly unavailable here.
+- [ ] Verify restart recovery, deletion during held invocation, shutdown during save, and repeated mutation bounded memory. Remove mandatory experimental startup only after durable startup and failures are verified; retain an explicit volatile test mode.
+- [ ] Run real child-process restart tests and the whole server suite. Codex accepts crash/failure evidence, not merely a successful JSON round trip.
+
+## Task 5 — LOCAL, configuration and core acceptance
+
+**Files:** dispatch path in `src/invocation.rs` or a small dedicated `src/dispatch.rs`, `src/config.rs`, `src/main.rs`, `src/api.rs`, OpenAPI files introduced by M1; tests `tests/local_dispatch.rs`, process/config tests, untouched SDK compatibility harness outside SDK directories.
+
+**Sources:** pinned `LocalDispatcher` returns the request input directly; it does not load arbitrary Java handlers. Core configuration mapping comes from Task 1.
+
+- [ ] Test and implement LOCAL identity dispatch, preserving raw numeric/input semantics, timeout/ownership rules, metadata and terminal status. Remove only its execution-mode refusal; DEPLOYMENT remains tied to a real provider.
+- [ ] Implement documented recognized configuration inputs and precedence with fail-fast validation before binding. Actual configuration dump must reflect them. Keep unsupported runtime/JVM settings explicit.
+- [ ] Close remaining core HTTP gaps recorded during M1 review, including Retry-After date handling and declared text charset behavior; derive expectations from Java before changes.
+- [ ] Run unchanged SDK runtime contracts where their runtimes are available; record unavailable runtimes separately. Verify all tracked SDK hashes remain identical.
+- [ ] Rebuild core and core+metadata independently, validate composed OpenAPI, run CLI/server/upstream integration and repeat artifact-based footprint plus keyed/retry drain workloads. Do not compare unlike module selections or Java runs that were never executed.
+- [ ] Codex updates the compatibility ledger and roadmap from actual evidence. Remaining queue/provider/module/CLI features retain their own milestone gates; M2 completion is not full-port completion.

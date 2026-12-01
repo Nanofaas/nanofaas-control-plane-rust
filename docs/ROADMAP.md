@@ -16,6 +16,8 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
 
+Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; la sua esecuzione resta subordinata all’accettazione di M1.
+
 M1 dipende da M0. M2 completa la base prima delle integrazioni M3–M5; i provider possono essere affrontati separatamente una volta stabile il lifecycle. M6 consolida tooling e misura avviati da M1, non li introduce alla fine. Ogni provider e modulo ha un'accettazione autonoma dentro la sua milestone.
 
 ## Matrice iniziale di copertura
