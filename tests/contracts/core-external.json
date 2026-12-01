@@ -1,0 +1,2596 @@
+[
+  {
+    "id": "register-external-valid",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ExecutionLifetimeBudgetHttpTest.java",
+      "name": "registrationAcceptsAttemptsThatFitTheExecutionLifetime"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "echo",
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 201,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "echo",
+        "image": "img:latest",
+        "requestedExecutionMode": "EXTERNAL",
+        "effectiveExecutionMode": "EXTERNAL",
+        "maxRetries": 0,
+        "timeoutMs": 30000,
+        "concurrency": 4,
+        "queueSize": 100,
+        "endpointUrl": "${UPSTREAM_URL}"
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/scalingConfig",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/degradationReason",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "register-duplicate",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "register_conflict_returns409"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "echo",
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 409,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "FUNCTION_ALREADY_EXISTS",
+        "message": "Function already exists"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "register-unknown-field",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": null,
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "echo",
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 0,
+        "bogus": true
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "BAD_REQUEST"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": {
+      "reason": "No Java HTTP test exercises an unknown FunctionSpec property. application.yml enables spring.jackson.deserialization.fail-on-unknown-properties; WebFlux reports the unreadable body as ServerWebInputException, which GlobalExceptionHandler maps to 400 BAD_REQUEST.",
+      "chosenBehavior": "Assert only the stable BAD_REQUEST code. The message comes from Spring's route-dependent ServerWebInputException reason and is not frozen here.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/resources/application.yml",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/GlobalExceptionHandler.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java"
+      ]
+    }
+  },
+  {
+    "id": "register-blank-name",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ValidationTest.java",
+      "name": "register_withBlankName_returns400"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "",
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "VALIDATION_ERROR",
+        "message": "Request validation failed",
+        "details": [
+          "name: must not be blank"
+        ]
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "get-function-missing",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "get_missingFunction_returns404"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "GET",
+      "path": "/v1/functions/missing",
+      "headers": [],
+      "json": null,
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 404,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "FUNCTION_NOT_FOUND",
+        "message": "Function not found"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "delete-function-existing",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "delete_existingFunction_returns204"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "DELETE",
+      "path": "/v1/functions/echo",
+      "headers": [],
+      "json": null,
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 204,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": null,
+      "absentJsonPointers": [],
+      "bodyBase64": "",
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "delete-function-missing",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "delete_missingFunction_returns404"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "DELETE",
+      "path": "/v1/functions/missing",
+      "headers": [],
+      "json": null,
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 404,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "FUNCTION_NOT_FOUND",
+        "message": "Function not found"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "list-functions",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "list_returnsRegisteredFunctions"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "GET",
+      "path": "/v1/functions",
+      "headers": [],
+      "json": null,
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": [
+        {
+          "name": "echo",
+          "requestedExecutionMode": "EXTERNAL",
+          "effectiveExecutionMode": "EXTERNAL",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/scalingConfig",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/degradationReason",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "get-function-existing",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "get_existingFunction_returnsFunctionResponse"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "GET",
+      "path": "/v1/functions/echo",
+      "headers": [],
+      "json": null,
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "echo",
+        "image": "img:latest",
+        "requestedExecutionMode": "EXTERNAL",
+        "effectiveExecutionMode": "EXTERNAL",
+        "maxRetries": 0,
+        "timeoutMs": 30000,
+        "concurrency": 4,
+        "queueSize": 100,
+        "endpointUrl": "${UPSTREAM_URL}"
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/scalingConfig",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/degradationReason",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-function-missing",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ValidationTest.java",
+      "name": "invoke_withValidRequest_callsService"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/missing:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 404,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [
+        "X-Execution-Id"
+      ],
+      "jsonSubset": null,
+      "absentJsonPointers": [],
+      "bodyBase64": "",
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-null-input",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ValidationTest.java",
+      "name": "invoke_withNullInput_returns400"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": null
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "VALIDATION_ERROR",
+        "message": "Request validation failed",
+        "details": [
+          "input: Input payload is required"
+        ]
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-missing-input-field",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationPayloadPassthroughTest.java",
+      "name": "whatWasRefusedBeforeIsRefusedTheSameWay"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "metadata": {}
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "VALIDATION_ERROR",
+        "message": "Request validation failed",
+        "details": [
+          "input: Input payload is required"
+        ]
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-unknown-field",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": null,
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload",
+        "bogus": true
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "BAD_REQUEST"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": {
+      "reason": "No Java HTTP test exercises an unknown invocation-body property. IngressInvocationRequest has exactly input, metadata and headers; application.yml enables fail-on-unknown-properties, so the body is refused as ServerWebInputException and mapped to 400 BAD_REQUEST.",
+      "chosenBehavior": "Assert only the stable BAD_REQUEST code; the Spring message is not frozen.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/resources/application.yml",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/IngressInvocationRequest.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/GlobalExceptionHandler.java"
+      ]
+    }
+  },
+  {
+    "id": "invoke-malformed-json",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationPayloadPassthroughTest.java",
+      "name": "whatWasRefusedBeforeIsRefusedTheSameWay"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": null,
+      "bodyBase64": "eyJpbnB1dCI6IFsxLCwyXX0="
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "BAD_REQUEST"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-unsupported-media-type",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationPayloadPassthroughTest.java",
+      "name": "whatWasRefusedBeforeIsRefusedTheSameWay"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "text/plain"
+        ]
+      ],
+      "json": null,
+      "bodyBase64": "eyJpbnB1dCI6IDF9"
+    },
+    "expected": {
+      "status": 415,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "UNSUPPORTED_MEDIA_TYPE"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-empty-body",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationPayloadPassthroughTest.java",
+      "name": "whatWasRefusedBeforeIsRefusedTheSameWay"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": null,
+      "bodyBase64": ""
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "BAD_REQUEST"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-timeout-override-invalid",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ValidationTest.java",
+      "name": "invoke_withTimeoutOverrideOutsideTheDocumentedRange_returns400"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "X-Timeout-Ms",
+          "0"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 400,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "VALIDATION_ERROR",
+        "message": "Request validation failed"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-json",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/RawPayloadDispatchTest.java",
+      "name": "aStructuredResultIsKeptAsTheBytesTheFunctionSent"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "bodyBase64": "eyJtZXNzYWdlIjoib2sifQ==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status",
+        "X-NanoFaaS-Encoding"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": {
+          "message": "ok"
+        },
+        "error": null,
+        "statusCode": null,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-text",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "poolDispatchHandlesTextPlain"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "text/plain"
+          ]
+        ],
+        "bodyBase64": "cGxhaW4tb3V0cHV0",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status",
+        "X-NanoFaaS-Encoding"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": "plain-output",
+        "error": null,
+        "statusCode": null,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-binary",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "dispatch_noFunctionStatusMarker_unrecognizedContentTypePassesTheBytesThroughAsBase64"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "image/png"
+          ]
+        ],
+        "bodyBase64": "iVBORw0KGgoA/w==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": "iVBORw0KGgoA/w==",
+        "error": null,
+        "statusCode": null,
+        "headers": {
+          "Content-Type": "image/png"
+        },
+        "encoding": "base64"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-marked-status",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "dispatch_functionStatusMarkerPresent_treatsNon2xxAsSuccess"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 404,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ],
+          [
+            "X-NanoFaaS-Function-Status",
+            "true"
+          ]
+        ],
+        "bodyBase64": "eyJlcnJvciI6Im5vdCBmb3VuZCJ9",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 404,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        },
+        "X-NanoFaaS-Function-Status": "true"
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Encoding"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": {
+          "error": "not found"
+        },
+        "error": null,
+        "statusCode": 404,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-marked-text",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "markedTextPlainUsesJsonOutputTypes"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 202,
+        "headers": [
+          [
+            "Content-Type",
+            "text/plain"
+          ],
+          [
+            "X-NanoFaaS-Function-Status",
+            "true"
+          ]
+        ],
+        "bodyBase64": "ImhlbGxvIg==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 202,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        },
+        "X-NanoFaaS-Function-Status": "true"
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Encoding"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": "hello",
+        "error": null,
+        "statusCode": 202,
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-marked-out-of-range",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "dispatch_functionStatusMarkerWithOutOfRangeStatus_isPlatformErrorNotPassthrough"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 999,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ],
+          [
+            "X-NanoFaaS-Function-Status",
+            "true"
+          ]
+        ],
+        "bodyBase64": "eyJpZ25vcmVkIjp0cnVlfQ==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 502,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "error",
+        "output": null,
+        "error": {
+          "code": "EXTERNAL_ERROR",
+          "message": "{\"ignored\":true}"
+        },
+        "statusCode": 502,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-500",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTimeoutTest.java",
+      "name": "dispatch_serverError_returnsPoolError"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 500,
+        "headers": [],
+        "bodyBase64": "SW50ZXJuYWwgU2VydmVyIEVycm9y",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 502,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "error",
+        "output": null,
+        "error": {
+          "code": "EXTERNAL_ERROR",
+          "message": "Internal Server Error"
+        },
+        "statusCode": 502,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-429-runtime",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "runtimeFailuresRetainStatusCodeAndRetryHint"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 429,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ],
+          [
+            "Retry-After",
+            "1"
+          ]
+        ],
+        "bodyBase64": "eyJlcnJvciI6eyJjb2RlIjoiUlVOVElNRV9IQU5ETEVSX1NBVFVSQVRFRCIsIm1lc3NhZ2UiOiJidXN5In19",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 429,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        },
+        "Retry-After": "1"
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "error",
+        "output": null,
+        "error": {
+          "code": "RUNTIME_HANDLER_SATURATED",
+          "message": "busy"
+        },
+        "statusCode": 429,
+        "headers": {
+          "Retry-After": "1"
+        },
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-503-runtime",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+      "name": "runtimeFailuresRetainStatusCodeAndRetryHint"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 503,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ],
+          [
+            "Retry-After",
+            "1"
+          ]
+        ],
+        "bodyBase64": "eyJlcnJvciI6eyJjb2RlIjoiUlVOVElNRV9TVE9QUElORyIsIm1lc3NhZ2UiOiJidXN5In19",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 503,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        },
+        "Retry-After": "1"
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "error",
+        "output": null,
+        "error": {
+          "code": "RUNTIME_STOPPING",
+          "message": "busy"
+        },
+        "statusCode": 503,
+        "headers": {
+          "Retry-After": "1"
+        },
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "invoke-external-timeout",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTimeoutTest.java",
+      "name": "dispatch_slowServer_returnsPoolTimeout"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 200,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "bodyBase64": "eyJtZXNzYWdlIjoib2sifQ==",
+        "delayMs": 2000
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "X-Timeout-Ms",
+          "5000"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 504,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "error",
+        "output": null,
+        "error": {
+          "code": "EXTERNAL_TIMEOUT",
+          "message": "External request timed out after 200ms"
+        },
+        "statusCode": 504,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": {
+      "reason": "ReactiveInvocationCoordinator.invokeAttached takes the per-waiter budget from X-Timeout-Ms when present and otherwise from the function timeout (lines 125 and 147). The function timeoutMs=200 also bounds the ExternalDispatcher call, so without an override caller and upstream deadlines coincide and a 408/504 race decides the status. The explicit caller budget of 5000ms is separated from the 200ms upstream timeout; ExternalDispatcherTimeoutTest.dispatch_slowServer_returnsPoolTimeout proves the upstream timeout produces EXTERNAL_TIMEOUT after 200ms.",
+      "chosenBehavior": "Keep the function timeout at 200ms so the dispatcher produces the 504 EXTERNAL_TIMEOUT deterministically, and set X-Timeout-Ms=5000 so the caller waiter cannot expire first. The 408 waiter path is a separate fixture, invoke-waiter-timeout.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/ReactiveInvocationCoordinator.java",
+        "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTimeoutTest.java"
+      ]
+    }
+  },
+  {
+    "id": "invoke-waiter-timeout",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": null,
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "slow",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 5000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "bodyBase64": "eyJtZXNzYWdlIjoibGF0ZSJ9",
+        "delayMs": 2000
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/slow:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "X-Timeout-Ms",
+          "10"
+        ]
+      ],
+      "json": {
+        "input": "p"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 408,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "timeout",
+        "output": null,
+        "error": null,
+        "statusCode": null,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [
+        "/waiterTimedOut"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": {
+      "reason": "No keyless Java HTTP test drives the per-waiter timeout. WaiterTimeoutHttpContractTest.waiterTimeoutReturns408WithoutFunctionStatusMarker proves the 408 shape on the keyed path, and InvocationResponseMapper.timeoutResponse builds the same timeout record independently of the key; M1 uses the keyless path because any Idempotency-Key is refused with 501. The caller budget (10ms) is separated from the 5000ms function timeout and the 2000ms upstream delay so the 408 cannot race a 504.",
+      "chosenBehavior": "Freeze only the waiter timeout response: 408, X-Execution-Id, no function-status marker, status timeout, null envelope fields and no waiterTimedOut field. Continuation of the shared execution is the named scenario S1, not a single-request fixture.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/ReactiveInvocationCoordinator.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+        "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/WaiterTimeoutHttpContractTest.java"
+      ]
+    }
+  },
+  {
+    "id": "invoke-external-missing-endpoint",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTimeoutTest.java",
+      "name": "dispatch_missingEndpoint_returnsPoolEndpointMissing"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": null,
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "error",
+        "output": null,
+        "error": {
+          "code": "EXTERNAL_ENDPOINT_MISSING",
+          "message": "endpointUrl is required for EXTERNAL mode"
+        },
+        "statusCode": null,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "enqueue-without-async-queue",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/CoreOnlyApiTest.java",
+      "name": "asyncEnqueueReturns501WhenAsyncQueueModuleIsNotLoaded"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "bodyBase64": "eyJtZXNzYWdlIjoib2sifQ==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:enqueue",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 501,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [
+        "X-Execution-Id"
+      ],
+      "jsonSubset": null,
+      "absentJsonPointers": [],
+      "bodyBase64": "",
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "get-execution-missing",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+      "name": "getExecution_notFound_returns404"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "GET",
+      "path": "/v1/executions/exec-missing",
+      "headers": [],
+      "json": null,
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 404,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": null,
+      "absentJsonPointers": [],
+      "bodyBase64": "",
+      "dynamicFields": {}
+    },
+    "deviation": null,
+    "decision": null
+  },
+  {
+    "id": "register-omitted-execution-mode",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentProviderResolver.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentFallbackTest.java",
+      "name": "noProvider_withEndpoint_degradesToPool"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "fn",
+        "image": "img:latest",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 201,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "fn",
+        "requestedExecutionMode": "DEPLOYMENT",
+        "effectiveExecutionMode": "EXTERNAL",
+        "degradationReason": "No managed deployment provider available for function 'fn'",
+        "maxRetries": 0,
+        "endpointUrl": "${UPSTREAM_URL}"
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the execution-mode capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "execution-mode"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": {
+      "reason": "The design says an omitted executionMode resolves to DEPLOYMENT and is refused in M1. In a core-only Java build with endpointUrl present, DEPLOYMENT degrades to EXTERNAL and registration returns 201; ManagedDeploymentFallbackTest noProvider_withEndpoint_degradesToPool covers that degradation.",
+      "chosenBehavior": "Keep the Java oracle (201, requested DEPLOYMENT, effective EXTERNAL, degradationReason) and record the M1 temporary 501 execution-mode refusal in deviation.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentProviderResolver.java",
+        "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentFallbackTest.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionService.java"
+      ]
+    }
+  },
+  {
+    "id": "register-deployment-no-endpoint",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/FunctionControllerTest.java",
+      "name": "register_providerSelectionFailure_returns503WithMessage"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "fn",
+        "image": "img:latest",
+        "executionMode": "DEPLOYMENT",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 503,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "error": "SERVICE_UNAVAILABLE",
+        "message": "No managed deployment provider available for function 'fn'"
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the execution-mode capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "execution-mode"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": null
+  },
+  {
+    "id": "register-explicit-deployment-with-endpoint",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentProviderResolver.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentFallbackTest.java",
+      "name": "noProvider_withEndpoint_degradesToPool"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "fn",
+        "image": "img:latest",
+        "executionMode": "DEPLOYMENT",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 201,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "fn",
+        "requestedExecutionMode": "DEPLOYMENT",
+        "effectiveExecutionMode": "EXTERNAL",
+        "degradationReason": "No managed deployment provider available for function 'fn'",
+        "maxRetries": 0,
+        "endpointUrl": "${UPSTREAM_URL}"
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the execution-mode capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "execution-mode"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": {
+      "reason": "Explicit DEPLOYMENT with endpointUrl follows the same Java path as an omitted mode: FunctionSpecResolver resolves the mode to DEPLOYMENT, DeploymentProviderResolver.resolveAndProvision finds no provider and degrades to EXTERNAL because endpointUrl is present, and registration returns 201 with requested DEPLOYMENT, effective EXTERNAL and degradationReason. ManagedDeploymentFallbackTest.noProvider_withEndpoint_degradesToPool covers it; the without-endpoint variant is register-deployment-no-endpoint (Java 503).",
+      "chosenBehavior": "Keep the Java degradation oracle and record the M1 501 execution-mode refusal in deviation, matching register-omitted-execution-mode and register-explicit-local.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentProviderResolver.java",
+        "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentFallbackTest.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionService.java"
+      ]
+    }
+  },
+  {
+    "id": "register-explicit-local",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionService.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionServiceTest.java",
+      "name": "register_localMode_noProvisioning"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "fn",
+        "image": "img:latest",
+        "executionMode": "LOCAL",
+        "maxRetries": 0
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 201,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "fn",
+        "requestedExecutionMode": "LOCAL",
+        "effectiveExecutionMode": "LOCAL",
+        "maxRetries": 0
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/scalingConfig",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/degradationReason",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the execution-mode capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "execution-mode"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": null
+  },
+  {
+    "id": "register-external-maxretries-omitted",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolverTest.java",
+      "name": "resolve_fillsDefaultsForNullFields"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "fn",
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": "${UPSTREAM_URL}"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 201,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "fn",
+        "requestedExecutionMode": "EXTERNAL",
+        "effectiveExecutionMode": "EXTERNAL",
+        "maxRetries": 3
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/scalingConfig",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/degradationReason",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the retry capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "retry"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": null
+  },
+  {
+    "id": "register-external-maxretries-positive",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ExecutionLifetimeBudgetHttpTest.java",
+      "name": "registrationAcceptsAttemptsThatFitTheExecutionLifetime"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": {
+        "status": 200,
+        "headers": [],
+        "bodyBase64": "",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "name": "fn",
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": "${UPSTREAM_URL}",
+        "maxRetries": 2
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 201,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": {
+        "name": "fn",
+        "requestedExecutionMode": "EXTERNAL",
+        "effectiveExecutionMode": "EXTERNAL",
+        "maxRetries": 2
+      },
+      "absentJsonPointers": [
+        "/resources",
+        "/runtimeMode",
+        "/runtimeCommand",
+        "/scalingConfig",
+        "/imagePullSecrets",
+        "/offload",
+        "/deploymentBackend",
+        "/degradationReason",
+        "/deploymentObjects"
+      ],
+      "bodyBase64": null,
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the retry capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "retry"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": null
+  },
+  {
+    "id": "invoke-with-idempotency-key",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/ControlPlaneApiTest.java",
+      "name": "issue007_idempotencyReturnsSameExecutionId"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "bodyBase64": "eyJtZXNzYWdlIjoib2sifQ==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Idempotency-Key",
+          "k-1"
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": {
+          "message": "ok"
+        },
+        "error": null,
+        "statusCode": null,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the idempotency capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "idempotency"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": null
+  },
+  {
+    "id": "invoke-with-empty-idempotency-key",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": null,
+    "stage": "M1",
+    "setup": {
+      "functions": [
+        {
+          "name": "echo",
+          "image": "img:latest",
+          "executionMode": "EXTERNAL",
+          "endpointUrl": "${UPSTREAM_URL}",
+          "maxRetries": 0,
+          "timeoutMs": 30000,
+          "concurrency": 4,
+          "queueSize": 100
+        }
+      ],
+      "upstream": {
+        "status": 200,
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "bodyBase64": "eyJtZXNzYWdlIjoib2sifQ==",
+        "delayMs": 0
+      }
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/functions/echo:invoke",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Idempotency-Key",
+          ""
+        ]
+      ],
+      "json": {
+        "input": "payload"
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 200,
+      "requiredHeaders": {
+        "X-Execution-Id": {
+          "validator": "uuid"
+        }
+      },
+      "forbiddenHeaders": [
+        "X-NanoFaaS-Function-Status"
+      ],
+      "jsonSubset": {
+        "status": "success",
+        "output": {
+          "message": "ok"
+        },
+        "error": null,
+        "statusCode": null,
+        "headers": null,
+        "encoding": null
+      },
+      "absentJsonPointers": [],
+      "bodyBase64": null,
+      "dynamicFields": {
+        "/executionId": "uuid"
+      }
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the idempotency capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "idempotency"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": {
+      "reason": "No Java HTTP test sends an empty Idempotency-Key. InvocationController binds the header as a String and InvocationService treats null or blank keys as unkeyed, so the Java path dispatches normally.",
+      "chosenBehavior": "Java oracle is a normal 200 success. M1 refuses any present Idempotency-Key header, including an empty one, with 501 capability idempotency.",
+      "sourceReferences": [
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+        "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationService.java"
+      ]
+    }
+  },
+  {
+    "id": "callback-internal-complete",
+    "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+    "sourceTest": {
+      "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+      "name": "completeExecution_returns204AndCallsService"
+    },
+    "stage": "M1",
+    "setup": {
+      "functions": [],
+      "upstream": null
+    },
+    "request": {
+      "method": "POST",
+      "path": "/v1/internal/executions/exec-1:complete",
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ]
+      ],
+      "json": {
+        "success": true,
+        "output": "ok",
+        "error": null
+      },
+      "bodyBase64": null
+    },
+    "expected": {
+      "status": 204,
+      "requiredHeaders": {},
+      "forbiddenHeaders": [],
+      "jsonSubset": null,
+      "absentJsonPointers": [],
+      "bodyBase64": "",
+      "dynamicFields": {}
+    },
+    "deviation": {
+      "reason": "M1 deliberately does not implement the callback capability; a valid request requiring it is refused before admission or dispatch.",
+      "expectedForM1": {
+        "status": 501,
+        "requiredHeaders": {},
+        "forbiddenHeaders": [
+          "X-Execution-Id"
+        ],
+        "jsonSubset": {
+          "error": "PORTING_CAPABILITY_UNAVAILABLE",
+          "message": "Capability unavailable in experimental M1",
+          "capability": "callback"
+        },
+        "absentJsonPointers": [],
+        "bodyBase64": null,
+        "dynamicFields": {}
+      },
+      "untilMilestone": "M2"
+    },
+    "decision": null
+  }
+]

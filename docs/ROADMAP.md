@@ -4,12 +4,12 @@ Stato aggiornato al 2026-12-01. Questa roadmap descrive il lavoro futuro; non ce
 
 ## Stato e responsabilità
 
-Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario dei contratti implementato, con correzioni richieste dalla verifica indipendente; toolchain locale installata e verificata. Il server Rust è il prossimo incremento.
+Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Il primo server Rust è assegnato e in lavorazione.
 
 | Milestone | Stato | Consegna | Evidenza necessaria per chiuderla |
 |---|---|---|---|
-| M0 — Contratti e design | in corso | Design revisionato, baseline, matrice contratti e ambiente locale | Revisione del design, inventario verificato e comandi di verifica definiti |
-| M1 — Fattibilità e prima slice | pianificata | Core EXTERNAL, CLI minima, prime misure | HTTP reale, errori, limiti, test CLI e rapporto footprint; numeri iniziali indicativi |
+| M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
+| M1 — Fattibilità e prima slice | in corso | Core EXTERNAL, CLI minima, prime misure | Server assegnato; HTTP reale, errori, limiti, test CLI e rapporto footprint ancora da completare |
 | M2 — Core completo | pianificata | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
 | M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
@@ -64,5 +64,6 @@ L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono
 | D07 | Tutte le prove locali, nessuna VM | Vincolo utente; inferenza DeepSeek remota non è testing applicativo |
 | D08 | Profili `compat` ed `edge` dichiarati | Ridurre limiti senza cambiare silenziosamente la semantica |
 | D09 | DeepSeek xhigh, review e accettazione Codex | Collaborazione richiesta, verifica indipendente |
+| D10 | Nomi degli header nel JSON di risposta in minuscolo | Approvato dall'utente il 2026-12-01: client HTTP standard, valori invariati; differenza esplicita rispetto al casing originale Java, SDK invariati |
 
 Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.

@@ -86,6 +86,8 @@ Per funzioni Java la ricetta può invocare un checkout Java esplicito e fissato;
 
 ## Compatibilità del core e memoria
 
+Scostamento approvato dall'utente il 2026-12-01: le chiavi della mappa `headers` nel JSON di risposta sono normalizzate in minuscolo; Java conserva la grafia ricevuta. I valori rimangono invariati e i nomi degli header HTTP mantengono il normale confronto senza distinzione di maiuscole. Gli SDK non vengono modificati. Le fixture Java conservano l'oracolo originale; le aspettative Rust per questa differenza sono esplicite e verificate, non ottenute rendendo tutto il confronto JSON case-insensitive. Questa decisione non è un limite temporaneo M1.
+
 - L'invocazione trasporta `input`, `metadata` e header filtrati; gli header inviati nel body dal chiamante non prevalgono sul trasporto. Si preservano envelope, stato HTTP, marker di stato deciso dalla funzione, JSON/testo/binario e base64.
 - Un timeout del waiter (`X-Timeout-Ms`) produce 408 per quel chiamante e non conclude automaticamente l'esecuzione condivisa. Timeout dell'upstream e degli attempt restano distinti; callback tardive o duplicate non rilasciano due volte risorse e non completano l'epoch errata.
 - Esecuzioni vive, outcome archiviati e chiavi di idempotenza hanno proprietari e budget distinti. Evizione del risultato non deve consentire un nuovo dispatch della stessa chiave: la tombstone può richiedere 410. Nessun clone del payload per ogni waiter o retry.

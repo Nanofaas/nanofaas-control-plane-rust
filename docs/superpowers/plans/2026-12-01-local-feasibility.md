@@ -47,13 +47,13 @@ Formato v1 dei casi, da serializzare senza campi impliciti:
 
 Questo formato serve ai casi HTTP singoli. Scenari con più chiamate o riavvii vengono aggiunti come test di integrazione nominati e referenziati, senza fingere che una singola richiesta descriva un lifecycle completo. Il checker verifica struttura, riferimenti, hash, campi obbligatori e mutua esclusione dei body.
 
-- [ ] Inventariare gli strumenti disponibili con versioni e OS; verificare anche daemon container, non solo il comando. Se Rust manca, documentare toolchain/linker necessari e preparare l'installazione locale nel perimetro consentito; non provare a creare una VM.
-- [ ] Estrarre fixture per: registrazione EXTERNAL valida e duplicata; campo sconosciuto; input mancante/null; funzione inesistente; risposta JSON, testo, binaria; marker di status; timeout waiter e upstream; enqueue senza modulo; stato esecuzione; body oltre limite; header falsificati e Connection nominations.
-- [ ] Aggiungere i rifiuti temporanei fissati nel design: idempotency header, retry esplicito/default, LOCAL/DEPLOYMENT, callback. Per catalogo volatile e configurazione persistente rifiutata definire test di processo separati. Conservare aspettative Java e scostamenti M1 distinti.
-- [ ] Leggere i test Java per fissare esattamente status, body, omissioni e default. Non usare il JSON prodotto dalla nuova implementazione come proprio oracolo.
-- [ ] Scrivere `check_contract_inventory.py` con `main() -> int`: fallisce per ID duplicato, fonte inesistente, SHA divergente o caso senza aspettative. Verificare che un manifest con duplicati fallisca e quello valido passi.
-- [ ] Eseguire `python3 scripts/check_contract_inventory.py --source "$NANOFAAS_JAVA_ROOT"`; verificare hash dei file SDK tracciati prima/dopo. Consegnare evidenza e distinguere aspettative lette dal codice da risposte ottenute eseguendo Java.
-- [ ] Codex rivede fixture, ambiente e scostamenti prima di approvare il task successivo.
+- [x] Inventariare gli strumenti disponibili con versioni e OS; verificare anche daemon container, non solo il comando. Se Rust manca, documentare toolchain/linker necessari e preparare l'installazione locale nel perimetro consentito; non provare a creare una VM.
+- [x] Estrarre fixture per: registrazione EXTERNAL valida e duplicata; campo sconosciuto; input mancante/null; funzione inesistente; risposta JSON, testo, binaria; marker di status; timeout waiter e upstream; enqueue senza modulo; stato esecuzione; body oltre limite; header falsificati e Connection nominations.
+- [x] Aggiungere i rifiuti temporanei fissati nel design: idempotency header, retry esplicito/default, LOCAL/DEPLOYMENT, callback. Per catalogo volatile e configurazione persistente rifiutata definire test di processo separati. Conservare aspettative Java e scostamenti M1 distinti.
+- [x] Leggere i test Java per fissare esattamente status, body, omissioni e default. Non usare il JSON prodotto dalla nuova implementazione come proprio oracolo.
+- [x] Scrivere `check_contract_inventory.py` con `main() -> int`: fallisce per ID duplicato, fonte inesistente, SHA divergente o caso senza aspettative. Verificare che un manifest con duplicati fallisca e quello valido passi.
+- [x] Eseguire `python3 scripts/check_contract_inventory.py --source "$NANOFAAS_JAVA_ROOT"`; verificare hash dei file SDK tracciati prima/dopo. Consegnare evidenza e distinguere aspettative lette dal codice da risposte ottenute eseguendo Java.
+- [x] Codex rivede fixture, ambiente e scostamenti prima di approvare il task successivo.
 
 ## Task 2 — Server EXTERNAL con percorso reale
 
