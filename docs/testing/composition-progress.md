@@ -1,0 +1,232 @@
+# Rust composition, build identity and OpenAPI — Task 4
+
+Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+Status: **partial M1**. The exact module selector, build driver, artifact
+manifest, static OpenAPI subset and the optional `build-metadata` module are
+implemented and tested. Only `build-metadata` has a Rust implementation; the
+other twelve pinned modules are architecturally selectable but not buildable.
+Task 4 is not a claim that the module matrix or M6 packaging is complete.
+
+## Files
+
+- `xtask/{Cargo.toml,src/lib.rs,src/main.rs,src/modules.rs}` — std-only exact
+  selector plus the build driver. `modules.rs` remains the accepted validator;
+  a `known_ids()` helper exposes the descriptor ids for feature mapping.
+- `xtask/tests/{cli.rs,build_fixture.rs,provenance_review.rs}` — selector/error
+  tests, end-to-end temporary Git fixtures and provenance regressions.
+- `crates/control-plane/build.rs` — direct-Cargo feature guard, actual Cargo
+  profile constants and static OpenAPI composition.
+- `crates/control-plane/src/openapi/{core.json,build-metadata.json}` — JSON
+  documents, valid YAML, embedded as bytes.
+- `crates/control-plane/src/{openapi.rs,build_metadata.rs}` — static document
+  serving and the optional metadata endpoint.
+- `crates/control-plane/src/api.rs`, `src/lib.rs` — route composition hooks only.
+- `crates/control-plane/tests/{openapi_routes.rs,build_metadata.rs}`.
+
+No invocation, lifecycle, configuration, management, `main`, CLI or Java
+fixture was changed.
+
+## Commands
+
+```text
+cargo run -p xtask -- modules validate --preset core|java-default
+cargo run -p xtask -- modules validate --modules <comma,list>
+cargo run -p xtask -- build --preset core|java-default --profile release|dev --output <directory>
+cargo run -p xtask -- build --modules <comma,list> --profile release|dev --output <directory>
+```
+
+`--preset` and `--modules` are mutually exclusive. Unknown options, unknown
+modules, duplicate modules and invalid combinations exit non-zero. `validate`
+distinguishes architectural validity from current buildability:
+
+- `core` is valid and buildable (empty selection).
+- `java-default` is architecturally valid (eight modules) but not buildable;
+  `build` refuses it before invoking Cargo.
+- Strong and `oneOf` requirements never auto-enable dependencies. Weak
+  requirements stay optional. At most one deployment provider is accepted.
+- Only `build-metadata` is in `IMPLEMENTED_MODULES`. No empty Cargo feature or
+  fake implementation exists for the other modules.
+
+## Build and artifact manifest
+
+The build command invokes only:
+
+```text
+cargo build -p nanofaas-control-plane --locked --no-default-features \
+  [--features <exact,comma,list>] --target <rustc host> \
+  --profile <release|dev> --message-format=json-render-diagnostics
+```
+
+`--all-features` is never used. `default = []` in the server crate. The
+manifest is `schemaVersion: 1`:
+
+```json
+{
+  "schemaVersion": 1,
+  "requestedModules": [],
+  "effectiveModules": [],
+  "dependencyFeatures": [],
+  "sourceCommit": "<40 hex>",
+  "lockfileSha256": "<64 hex>",
+  "target": "<host triple>",
+  "rustcVersion": "<release>",
+  "profile": "release",
+  "tls": "rustls",
+  "binarySha256": "<64 hex>"
+}
+```
+
+- `requestedModules` and `effectiveModules` must match exactly. Duplicates are
+  rejected. `effectiveModules` comes from the `compiler-artifact` record of the
+  server binary, mapped onto the thirteen pinned module ids; it is not inferred
+  from Cargo's additive feature model.
+- `dependencyFeatures` is derived from the actual compiler-artifact messages of
+  the server-only build, formatted as `package/feature`. It includes build-script
+  and proc-macro units when they are compiled. **It is not proof of runtime
+  linkage.** Because the build is server-only, CLI-only features (for example
+  `serde_yaml`) cannot enter the list. The driver also refuses a server build
+  that contains `nanofaas-cli`, YAML crates, or known provider runtime crates.
+- `tls` is derived from the actual units: `rustls` when the Rustls package or
+  `reqwest/rustls` is present, otherwise `none`.
+- `binarySha256` is the SHA-256 of the binary copied into the output directory.
+  Hashing uses `ring`, an existing workspace crate, in the build tool only.
+  The server does not hash itself.
+- The binary is located from the Cargo `executable` field of the server
+  `compiler-artifact` record. A failed Cargo run produces no manifest and no
+  copied binary.
+
+### Provenance gate
+
+Distribution builds require a clean tracked tree **and no nonignored untracked
+files**, so a source file absent from HEAD cannot be certified as the commit.
+`git status --porcelain --untracked-files=all` is used. Ignored build output
+(`target/`, local artifacts) does not invalidate identity. The commit and
+`Cargo.lock` SHA-256 are checked before and after Cargo; any change fails the
+build. The output directory must be new or empty; existing files are refused,
+never deleted or silently replaced. Normal `cargo build`/`cargo test` remain
+possible in a dirty tree.
+
+## OpenAPI
+
+`GET /openapi.yaml` is served on the API listener as `application/yaml`. The
+document is a versioned subset (`info.version` `0.24.0`) of the pinned
+`openapi/core.yaml` and is JSON (therefore valid YAML); the server embeds bytes
+and has no runtime YAML parser. Only these public operations are documented:
+
+```text
+get  /v1/functions
+post /v1/functions
+get  /v1/functions/{name}
+delete /v1/functions/{name}
+post /v1/functions/{name}:invoke
+post /v1/functions/{name}:enqueue
+get  /v1/executions/{executionId}
+```
+
+`PATCH`, replica routes, unimplemented module routes and the management
+listener are absent. Explicit M1 refusals are documented: registration capability
+501, idempotency-key 501 on `:invoke`, and the async-queue 501 on `:enqueue`.
+`x-nanofaas-m1` records the volatile catalog, provisional limits, supported and
+unavailable capabilities, and the approved D10 permanent delta: envelope
+`headers` map keys are lowercase in Rust while values are unchanged.
+
+`GET /openapi.yaml` itself is served but intentionally not listed under `paths`,
+matching the Java static-resource contract. Routes under `/v1/internal/` are
+function-pod callbacks and are intentionally excluded from the public document,
+as in the Java `OpenApiRouteCoverageTest`. The `build-metadata` path and schema
+are merged only when the `build-metadata` feature is compiled.
+
+The route test compares the documented method/path set with the real public API
+inventory and separately probes route presence/absence over real TCP. Core and
+core+build-metadata are tested as separate builds; `--all-features` is not used.
+
+## Build metadata endpoint
+
+`GET /modules/build-metadata` exists only with `--features build-metadata`.
+The core build returns 404. The wire shape matches the Java `BuildMetadata`
+record: `version`, `revision`, `dirty`, `modules`,
+`build{type,variant,optimization,baseImages{builder,runtime}}` and
+`runtime{architecture,kernelVersion,javaVersion,vm,garbageCollectors}`. Null
+values are present as JSON `null`, never omitted.
+
+- `build.type` is `rust`; `build.variant` is the actual Cargo profile and
+  `build.optimization` the actual Cargo optimization level.
+- `build.baseImages.builder`/`runtime` are null: no Docker or Kubernetes API is
+  queried and no image value is invented.
+- `runtime.architecture` is normalized to `x86_64` or `arm64` (unknown is
+  null); `kernelVersion` comes from `/proc/sys/kernel/osrelease` on Linux.
+  `javaVersion`, `vm` and `garbageCollectors` are null for Rust.
+- Identity comes from explicit compile-time environment values supplied by
+  `xtask`: `NANOFAAS_BUILD_REVISION` (the manifest `sourceCommit`),
+  `NANOFAAS_BUILD_DIRTY=false`, and `NANOFAAS_BUILD_MODULES` (the manifest
+  `effectiveModules`). The build script declares `rerun-if-env-changed` for
+  these names and the server reads them with `option_env!`. A direct Cargo build
+  without them reports `revision`, `dirty` and `modules` as null rather than a
+  guessed revision or a false clean state.
+- The embedded identity is a subset of the external artifact manifest and must
+  agree with `sourceCommit`/`effectiveModules`. The binary SHA-256 exists only
+  in the external manifest.
+
+## Checks run locally
+
+```text
+cargo test --workspace --locked
+cargo test -p nanofaas-control-plane --no-default-features
+cargo test -p nanofaas-control-plane --no-default-features --features build-metadata
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p nanofaas-control-plane --all-targets --no-default-features --features build-metadata --locked -- -D warnings
+cargo build -p nanofaas-control-plane --locked --no-default-features --profile release
+cargo build -p nanofaas-control-plane --locked --no-default-features --features build-metadata --profile release
+```
+
+Results:
+
+- Workspace: **126 passed, 2 ignored, 0 failed** (CLI 54 + 2 ignored;
+  control-plane 33; xtask 39). The existing 29 server and 54 CLI tests are
+  preserved; the two ignored CLI integrations are the same explicit cases.
+- Core server: **33 passed** (3 invocation unit, 11 new composition/OpenAPI
+  integration tests across `openapi_routes` and `build_metadata`, and the
+  existing 19 integration tests).
+- Core+build-metadata server: **41 passed** (11 unit including 8 metadata tests,
+  30 integration including the metadata shape test).
+- Format and Clippy are clean in both feature configurations.
+- Both release builds succeed. The pre-existing linker warning
+  (`ignoring deprecated linker optimization setting "1"`) is unchanged and not
+  a build failure.
+- A core server-only artifact list contains no `nanofaas-cli`, YAML or provider
+  runtime crate.
+- The temporary Git-fixture build tests exercise the complete Cargo invocation,
+  compiler-artifact parsing, effective-feature equality, manifest hashing,
+  provenance re-check, and no-artifact-on-failure paths.
+
+Raw command output is in `.local/task4-tests.txt` (not committed).
+
+## Explicit gaps
+
+- **Clean-artifact xtask build is pending Codex's commit.** This worktree is
+  dirty (modified tracked files and new untracked source), so the provenance
+  gate correctly refuses a distribution build:
+  `cargo run -p xtask -- build --preset core --profile release --output ...`
+  exits 1 with `source tree is dirty`. The agent did not commit the repository
+  to bypass the gate. After Codex reviews and commits, run the same command for
+  the core and `--modules build-metadata` selections.
+- The release binaries were built locally. The release core server was started
+  with the experimental in-memory flag, but direct `curl` probes required
+  per-command approval in this sandbox and were not run. Route presence and
+  absence were verified by integration tests that bind real TCP listeners and
+  issue real HTTP requests, including `/openapi.yaml`, the core 404 for
+  `/modules/build-metadata`, and the feature-enabled 200.
+- Only `build-metadata` is implemented. The other twelve modules are validated
+  but intentionally have no Cargo feature and no stub. `java-default` remains
+  architecturally valid and unbuildable.
+- The OpenAPI document is a route-level subset. Response schemas are included
+  for the documented operations, but every possible status/schema combination is
+  not exhaustively tested. The route method/path inventory and key M1 deltas are
+  tested.
+- `dependencyFeatures` includes build-time units and must not be read as proof
+  of linked runtime dependencies. The core dependency guard covers CLI, YAML and
+  known provider runtime crates, not every possible future dependency.
+- No Java runtime comparison was executed; field oracles were read from the
+  pinned Java sources/tests. Base images are intentionally null; container and
+  provider metadata are M4/M5 work.

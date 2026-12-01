@@ -1,0 +1,177 @@
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use xtask::{Profile, describe_selection, resolve_selection, run_build};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let Some(command) = args.first() else {
+        print_usage();
+        return Err("missing command".into());
+    };
+    match command.as_str() {
+        "--help" | "-h" => {
+            print_usage();
+            Ok(())
+        }
+        "modules" => modules_command(&args[1..]),
+        "build" => build_command(&args[1..]),
+        other => Err(format!("unknown command {other}")),
+    }
+}
+
+fn modules_command(args: &[String]) -> Result<(), String> {
+    let Some(subcommand) = args.first() else {
+        return Err("missing modules subcommand".into());
+    };
+    if subcommand != "validate" {
+        return Err(format!("unknown modules subcommand {subcommand}"));
+    }
+    let options = parse_selector_options(&args[1..])?;
+    let requested = resolve_selection(options.preset.as_deref(), options.modules.as_deref())?;
+    println!("{}", describe_selection(&requested));
+    Ok(())
+}
+
+fn build_command(args: &[String]) -> Result<(), String> {
+    let mut selector = SelectorOptions::default();
+    let mut profile = Profile::Release;
+    let mut output: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index].clone();
+        if let Some(value) = take_option_value(args, &mut index, "--preset")? {
+            set_selector(&mut selector, SelectorKind::Preset, value)?;
+        } else if let Some(value) = take_option_value(args, &mut index, "--modules")? {
+            set_selector(&mut selector, SelectorKind::Modules, value)?;
+        } else if let Some(value) = take_option_value(args, &mut index, "--profile")? {
+            profile = Profile::parse(&value)?;
+        } else if let Some(value) = take_option_value(args, &mut index, "--output")? {
+            if output.replace(PathBuf::from(value)).is_some() {
+                return Err("--output specified more than once".into());
+            }
+        } else if argument.starts_with('-') {
+            return Err(format!("unknown option {argument}"));
+        } else {
+            return Err(format!("unexpected argument {argument}"));
+        }
+        index += 1;
+    }
+    let requested = resolve_selection(selector.preset.as_deref(), selector.modules.as_deref())?;
+    let output = output.ok_or_else(|| "--output <directory> is required".to_string())?;
+    let repo = repository_root()?;
+    let outcome = run_build(&requested, profile, &output, &repo)?;
+    println!(
+        "artifact manifest: {}\nmodules: {}\nbinary sha256: {}",
+        outcome.manifest_path.display(),
+        if outcome.manifest.effective_modules.is_empty() {
+            "(none)".to_string()
+        } else {
+            outcome.manifest.effective_modules.join(",")
+        },
+        outcome.manifest.binary_sha256
+    );
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectorKind {
+    Preset,
+    Modules,
+}
+
+#[derive(Debug, Default)]
+struct SelectorOptions {
+    preset: Option<String>,
+    modules: Option<String>,
+}
+
+fn parse_selector_options(args: &[String]) -> Result<SelectorOptions, String> {
+    let mut selector = SelectorOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index].clone();
+        if let Some(value) = take_option_value(args, &mut index, "--preset")? {
+            set_selector(&mut selector, SelectorKind::Preset, value)?;
+        } else if let Some(value) = take_option_value(args, &mut index, "--modules")? {
+            set_selector(&mut selector, SelectorKind::Modules, value)?;
+        } else if argument.starts_with('-') {
+            return Err(format!("unknown option {argument}"));
+        } else {
+            return Err(format!("unexpected argument {argument}"));
+        }
+        index += 1;
+    }
+    Ok(selector)
+}
+
+fn set_selector(
+    selector: &mut SelectorOptions,
+    kind: SelectorKind,
+    value: String,
+) -> Result<(), String> {
+    match kind {
+        SelectorKind::Preset => {
+            if selector.preset.replace(value).is_some() {
+                return Err("--preset specified more than once".into());
+            }
+        }
+        SelectorKind::Modules => {
+            if selector.modules.replace(value).is_some() {
+                return Err("--modules specified more than once".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Accept both `--option value` and `--option=value`. Returns `Ok(None)` when
+/// the current argument is not this option.
+fn take_option_value(
+    args: &[String],
+    index: &mut usize,
+    option: &str,
+) -> Result<Option<String>, String> {
+    let argument = &args[*index];
+    if argument == option {
+        *index += 1;
+        let value = args
+            .get(*index)
+            .ok_or_else(|| format!("{option} requires a value"))?;
+        if value.starts_with('-') {
+            return Err(format!("{option} requires a value"));
+        }
+        return Ok(Some(value.clone()));
+    }
+    if let Some(value) = argument.strip_prefix(&format!("{option}=")) {
+        return Ok(Some(value.to_string()));
+    }
+    Ok(None)
+}
+
+fn repository_root() -> Result<PathBuf, String> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "cannot locate the workspace root".to_string())
+}
+
+fn print_usage() {
+    println!("Usage:");
+    println!("  xtask modules validate --preset core|java-default");
+    println!("  xtask modules validate --modules <comma,list>");
+    println!("  xtask build --preset core|java-default --profile release|dev --output <directory>");
+    println!("  xtask build --modules <comma,list> --profile release|dev --output <directory>");
+    println!();
+    println!("--preset and --modules are mutually exclusive. --profile defaults to release.");
+    println!("Builds are server-only, locked, with no default features and the exact module set.");
+}

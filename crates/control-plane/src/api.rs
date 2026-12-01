@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 
 pub fn router(state: AppState) -> Router {
     let body_limit = state.config().max_registration_body_bytes;
-    Router::new()
+    let router = Router::new()
         .route(
             "/v1/functions",
             get(list_functions)
@@ -45,7 +45,13 @@ pub fn router(state: AppState) -> Router {
             "/v1/internal/executions/{execution_id}",
             post(complete_execution),
         )
-        .with_state(state)
+        .route("/openapi.yaml", get(crate::openapi::serve));
+    #[cfg(feature = "build-metadata")]
+    let router = router.route(
+        "/modules/build-metadata",
+        get(crate::build_metadata::describe),
+    );
+    router.with_state(state)
 }
 
 async fn register(
