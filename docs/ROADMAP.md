@@ -1,0 +1,68 @@
+# Milestone del porting Rust
+
+Stato aggiornato al 2026-12-01. Questa roadmap descrive il lavoro futuro; non certifica funzionalità già implementate. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
+
+## Stato e responsabilità
+
+Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design, con correzioni valutate da Codex. Nessuna implementazione è stata ancora assegnata.
+
+| Milestone | Stato | Consegna | Evidenza necessaria per chiuderla |
+|---|---|---|---|
+| M0 — Contratti e design | in corso | Design revisionato, baseline, matrice contratti e ambiente locale | Revisione del design, inventario verificato e comandi di verifica definiti |
+| M1 — Fattibilità e prima slice | pianificata | Core EXTERNAL, CLI minima, prime misure | HTTP reale, errori, limiti, test CLI e rapporto footprint; numeri iniziali indicativi |
+| M2 — Core completo | pianificata | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
+| M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
+| M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
+| M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
+
+M1 dipende da M0. M2 completa la base prima delle integrazioni M3–M5; i provider possono essere affrontati separatamente una volta stabile il lifecycle. M6 consolida tooling e misura avviati da M1, non li introduce alla fine. Ogni provider e modulo ha un'accettazione autonoma dentro la sua milestone.
+
+## Matrice iniziale di copertura
+
+Tutte le righe sono **da implementare/verificare**. Le fonti sono percorsi nel repository Java al commit fissato nel design.
+
+| Area | Riferimenti | Verifica prevista | Milestone |
+|---|---|---|---|
+| API e default registrazione | `openapi/core.yaml`, `FunctionResponseContractTest.java`, `FunctionSpecResolver.java` | Fixture richieste/risposte, enum, null/omissioni, unknown fields, default | M1–M2 |
+| Dispatch EXTERNAL | `ExternalDispatcherTest.java`, `ExternalDispatcherTimeoutTest.java` | Upstream loopback reale: JSON, testo, binario, marker, errori, deadline | M1–M2 |
+| Attesa e cancellazione | `WaiterTimeoutHttpContractTest.java`, `DispatchLifecycleAndCancellationTest.java` | 408 del waiter senza cancellare la condivisione, drain e callback tardive | M1–M2 |
+| Idempotenza e archiviazione | `IdempotentRetentionContractTest.java`, `IdempotencyKeyLifetimeTest.java`, `IdempotencyKeyBudgetTest.java` | Singolo dispatch, 409 busy, 410 dopo evizione, budget separati | M2 |
+| Catalogo | `FunctionRegistryPersistenceTest.java`, `FunctionCatalogMutationContractTest.java` | Restart, write failure, recupero, rollback e pending removal | M2, M4 |
+| Capacità e memoria | `InvocationQuotaLifecycleIntegrationTest.java`, `GenerationLifecycleTest.java` | Contatori a zero dopo drain, byte limitati, abuso dei body, race | M1 minimo, M2 completo |
+| LOCAL e callback | `LocalDispatcher.java`, route internal complete in `InvocationController.java` | Handler integrati, epoch attempt, duplicati e callback fuori ordine | M2 |
+| SDK invariati | `sdks/runtime-contract/`, `functions/contract-tests/` | Corpus e processi runtime disponibili; hash sorgenti SDK invariati | M2, M6 |
+| Moduli e OpenAPI | `platform/modules/*/module.properties`, frammenti OpenAPI | Selezione esatta, conflitti, requisiti, endpoint presenti/assenti | M1 tooling, M3–M6 |
+| Scheduler | `SchedulerSwitchContractGateTest.java`, `CapacitySignalWakesTheEngineTest.java` | Switching manuale, deadline, strategie, fairness e drain | M3 |
+| Backend | `platform/modules/*deployment-provider/` | Fake API + runtime locale se disponibile, creazione/rimozione parziale | M4 |
+| CLI | `clients/cli/`, `docs/nanofaas-cli.md` | Comandi, output, exit code, precedenze e errori contro processo reale | M1 minimo, M5 completo |
+| Ricette e report | `docs/recipes.md`, `tools/build-tests/`, plugin separato | Validazione, conversione esplicita, path safety, assembly senza push | M6 |
+| Configurazione e osservabilità | `application.yml`, `docs/observability.md`, `sdks/runtime-contract/logging-schema.json` | Mapping chiavi/metriche, porte/probe, cardinalità, correlazione | M1 minimo, M5 completo |
+
+L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono i casi in fixture e comandi concreti. Non è ancora una matrice esaustiva di ogni endpoint o proprietà.
+
+## Regole di avanzamento
+
+- Ogni incarico ha un solo obiettivo verificabile. Nessun TODO o stub viene contato come funzionalità completata.
+- I test mancanti per toolchain o runtime indisponibili sono marcati `non eseguito`, mai `pass`.
+- Le stime si rivedono dopo M1; niente calendario fittizio per un porting ancora non misurato.
+- I budget numerici vengono definiti dopo la prima baseline Rust. Una misura fuori attesa richiede analisi e decisione, non ottimizzazione illimitata.
+- Il protocollo di memoria è presente dalla prima slice; perdita e accumulo illimitato sono difetti anche se una prova breve resta sotto 64 MiB.
+- Prima di M4, esaminare la modifica upstream Fabric8 segnalata dall'utente. Il backend Kubernetes non trascina il client Kubernetes nella build core.
+- Prima di M6, verificare gli input effettivamente richiesti da NanoLab e dal plugin esterno, senza modificarli incidentalmente.
+
+## Registro decisioni
+
+| ID | Decisione di Codex | Motivazione / quando rivederla |
+|---|---|---|
+| D01 | Porting incrementale per contratti | Misura e verifica prima di estendere il sistema |
+| D02 | SDK e repository Java in sola lettura | Compatibilità verificabile, indipendenza dal lavoro upstream |
+| D03 | Cargo, core predefinito senza moduli, selezione esatta validata | Evitare dipendenze inutili e moduli impliciti |
+| D04 | Poche crate iniziali; nessun generatore di router | Ridurre complessità senza impedire l'isolamento futuro |
+| D05 | Gradle conservato per componenti Java; ricette Rust esplicite | Non fingere equivalenze JVM/GraalVM/Rust |
+| D06 | Numeri footprint esplorativi; budget dopo M1 | Recepita la richiesta di non irrigidirsi su obiettivi irrealistici |
+| D07 | Tutte le prove locali, nessuna VM | Vincolo utente; inferenza DeepSeek remota non è testing applicativo |
+| D08 | Profili `compat` ed `edge` dichiarati | Ridurre limiti senza cambiare silenziosamente la semantica |
+| D09 | DeepSeek xhigh, review e accettazione Codex | Collaborazione richiesta, verifica indipendente |
+
+Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.

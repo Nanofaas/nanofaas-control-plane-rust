@@ -1,0 +1,10 @@
+/target/
+**/target/
+/build/
+/artifacts/
+/.local/
+/.claude/
+/.env
+/.env.*
+/HANDOFF.md
+*.log
