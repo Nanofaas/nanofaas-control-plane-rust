@@ -1,0 +1,20 @@
+{
+  "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "jdkArchiveSha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0",
+  "nettyArtifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/netty/netty-common/4.2.20.Final/netty-common-4.2.20.Final.jar",
+      "sha256": "5807fef7eb619bc0a5d1c0e6c83199ea9bca8503203a3eb73cfdccec2d215743",
+      "bytes": 906489
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/netty/netty-buffer/4.2.20.Final/netty-buffer-4.2.20.Final.jar",
+      "sha256": "794136fc6be78e44a286c2b1420a182e135c6d06eb8c397030c1551ee50acccd",
+      "bytes": 380463
+    }
+  ],
+  "generatorSha256": "a73b6891255c3c8d1a60aa42f10ffb48294184b15976f9edfa542db9d4121373",
+  "corpusSha256": "1691919a58bdfdbafa9022878a1a157e90ed4798cd8e0f01d181324579e8b3a1",
+  "cases": 4503
+}

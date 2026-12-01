@@ -903,3 +903,13 @@ runtime; catalogo e PATCH conservano il modo al riavvio. Verificati replay
 idempotente, status compatto/full, validazione, quote e drain. DEPLOYMENT resta
 rifiutato senza provider. Evidenza: [LOCAL](local-progress.md). D10 e D11
 restano invariati; nessuna nuova misura di footprint M2 è dichiarata.
+
+## D12 — Charset testuali espliciti
+
+Approvato dall’utente il 2026-12-01: il core supporterà UTF-8 (default), US-ASCII,
+ISO-8859-1, UTF-16, UTF-16LE, UTF-16BE e windows-1252 con gli alias Java
+pertinenti. Gli altri charset dichiarati per `text/plain` produrranno
+`EXTERNAL_ERROR` HTTP 502, senza fallback silenzioso. È una differenza permanente
+rispetto ai charset estesi Java; gli SDK restano invariati.
+[Decisione e prove](../reviews/2026-12-01-text-charset-scope.md).
+Implementazione e accettazione Task 5b2 ancora da completare.

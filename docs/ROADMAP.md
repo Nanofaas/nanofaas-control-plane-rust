@@ -68,5 +68,6 @@ L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono
 | D09 | DeepSeek xhigh, review e accettazione Codex | Collaborazione richiesta, verifica indipendente |
 | D10 | Nomi degli header nel JSON di risposta in minuscolo | Approvato dall'utente il 2026-12-01: client HTTP standard, valori invariati; differenza esplicita rispetto al casing originale Java, SDK invariati |
 | D11 | Identità della chiave come coppia funzione/chiave | Corregge le collisioni della concatenazione Java con `:`; scostamento documentato nel contratto e verificato con funzioni distinte |
+| D12 | Sette charset per i corpi `text/plain` EXTERNAL | Approvato dall’utente il 2026-12-01: UTF-8, US-ASCII, ISO-8859-1, UTF-16/LE/BE e windows-1252; gli altri producono errore esplicito. [Decisione e prove](reviews/2026-12-01-text-charset-scope.md); implementazione Task 5b2 |
 
 Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.
