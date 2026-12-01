@@ -31,6 +31,11 @@
 
 ## Task 1 — Freeze the additional core contracts
 
+This read-only source analysis and fixture preparation may overlap the M1
+nominal benchmark once its harness and smoke are accepted. Runtime changes in
+Tasks 2–5 remain gated on M1 acceptance; no compilation or load tests should
+compete with the footprint run.
+
 **Files:** `tests/contracts/manifest.json`, `tests/contracts/core-external.json`, `docs/testing/contract-decisions.md`, new `tests/contracts/m2-scenarios.json` if multistep inventory needs a separate file. Keep executable multistep scenarios in named integration tests, not a fictional single-request fixture.
 
 **Sources:** `AttemptCoordinatorTest`, `RetryBackoffTest`, `RetryBackoffIntegrationTest`, `ExecutionCompletionHandlerTest`, `IdempotencyStoreTest`, `IdempotencyKeyBudgetTest`, `IdempotencyKeyLifetimeTest`, `IdempotencyOutlivesExecutionTest`, `FunctionCatalogMutationContractTest`, `FunctionCatalogRestorerTest`, and unchanged `sdks/runtime-contract/`.
