@@ -46,7 +46,7 @@
 
 **Files:** `crates/control-plane/src/invocation.rs`, `src/api.rs`, `src/config.rs`, `src/resolve.rs`, `src/state.rs`; introduce `src/retry.rs` for retry timing if separating it keeps invocation logic readable. Tests: new `tests/retry_callback.rs`; preserve M1 lifecycle regressions.
 
-**Interfaces:** existing invoke and execution-status endpoints; `POST /internal/executions/{executionId}:complete`; existing `Config` validation and effective dump. Public enqueue remains unavailable without its module. One invocation owns one immutable canonical input shared by attempts and waiters.
+**Interfaces:** existing invoke and execution-status endpoints; `POST /v1/internal/executions/{executionId}:complete`; existing `Config` validation and effective dump. Public enqueue remains unavailable without its module. One invocation owns one immutable canonical input shared by attempts and waiters.
 
 - [ ] Add failing tests for default retries, four persistent failures with `maxRetries: 3`, recovery on attempt 2, unchanged execution ID/raw input, and one attempt for marked 429/500.
 - [ ] Add deterministic timing tests against `RetryBackoff`: defaults initial 100 ms and maximum 2 s; exponential capped base, equal jitter in the upper half of the base, and the later of local eligibility and upstream `Retry-After`. Support delta-seconds and HTTP dates. Test overflow, past hints, and due time equal to maximum lifetime: no new attempt at equality.
