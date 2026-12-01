@@ -634,6 +634,7 @@ pub struct InvocationSnapshot {
 /// and a later transport or callback answer cannot replace it. The task handle
 /// and the waiter sender remain attached for shutdown cancellation and exactly
 /// one caller notification.
+#[derive(Debug)]
 struct LiveExecution {
     status: &'static str,
     /// The function the execution was admitted under, for releasing its logical
@@ -641,10 +642,6 @@ struct LiveExecution {
     name: String,
     started_at: SystemTime,
     admitted_at: Instant,
-    /// Registration generation the attempt was admitted under. Stable for the
-    /// whole execution; a delete/re-register cannot receive this attempt's
-    /// capacity release or callback.
-    generation: u64,
     /// The current dispatch attempt. One physical attempt is number 1.
     attempt: i32,
     /// Whether the logical outcome has been selected and archived.
@@ -657,23 +654,6 @@ struct LiveExecution {
     /// that selects the outcome.
     waiter: Option<oneshot::Sender<TerminalAnswer>>,
     task: Option<JoinHandle<()>>,
-}
-
-impl std::fmt::Debug for LiveExecution {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("LiveExecution")
-            .field("status", &self.status)
-            .field("name", &self.name)
-            .field("started_at", &self.started_at)
-            .field("admitted_at", &self.admitted_at)
-            .field("generation", &self.generation)
-            .field("attempt", &self.attempt)
-            .field("completed", &self.completed)
-            .field("has_waiter", &self.waiter.is_some())
-            .field("has_task", &self.task.is_some())
-            .finish()
-    }
 }
 
 #[derive(Debug)]
@@ -721,20 +701,6 @@ impl std::fmt::Debug for InvocationShared {
             .debug_struct("InvocationShared")
             .finish_non_exhaustive()
     }
-}
-
-/// What one completion selected under the live-record lock.
-#[derive(Debug)]
-enum Selection {
-    /// This call selected the outcome and archived it. The waiter, if any,
-    /// must be notified after the lock is released.
-    Selected(Option<oneshot::Sender<TerminalAnswer>>),
-    /// Another completion already selected the outcome.
-    AlreadySelected,
-    /// A positive attempt did not match the current attempt.
-    Stale,
-    /// Shutdown or drain removed the record.
-    Missing,
 }
 
 /// The HTTP client used for EXTERNAL dispatch could not be built.
@@ -878,7 +844,6 @@ impl InvocationShared {
         execution_id: &str,
         name: &str,
         started_at: SystemTime,
-        generation: u64,
         logical_released: Arc<AtomicBool>,
         waiter: oneshot::Sender<TerminalAnswer>,
     ) -> bool {
@@ -893,7 +858,6 @@ impl InvocationShared {
                 name: name.to_string(),
                 started_at,
                 admitted_at: Instant::now(),
-                generation,
                 attempt: 1,
                 completed: false,
                 logical_released,
@@ -958,15 +922,13 @@ impl InvocationShared {
         expected_attempt: Option<i32>,
         answer: &TerminalAnswer,
         retain_live: bool,
-    ) -> Selection {
+    ) -> Option<oneshot::Sender<TerminalAnswer>> {
         let mut inner = self.lock_inner();
-        let Some(record) = inner.live.get_mut(execution_id) else {
-            return Selection::Missing;
-        };
+        let record = inner.live.get_mut(execution_id)?;
         if let Some(expected) = expected_attempt
             && record.attempt != expected
         {
-            return Selection::Stale;
+            return None;
         }
         if record.completed {
             // A late/duplicate callback or the transport's own answer after a
@@ -975,7 +937,7 @@ impl InvocationShared {
             if !retain_live {
                 inner.live.remove(execution_id);
             }
-            return Selection::AlreadySelected;
+            return None;
         }
         record.completed = true;
         let name = record.name.clone();
@@ -1010,7 +972,7 @@ impl InvocationShared {
         if !retain_live {
             inner.live.remove(execution_id);
         }
-        Selection::Selected(waiter)
+        waiter
     }
 
     /// Completes the logical outcome from a runtime callback. The caller of
@@ -1022,10 +984,7 @@ impl InvocationShared {
         expected_attempt: Option<i32>,
         answer: &TerminalAnswer,
     ) -> Option<oneshot::Sender<TerminalAnswer>> {
-        match self.select_outcome(execution_id, expected_attempt, answer, true) {
-            Selection::Selected(waiter) => waiter,
-            Selection::AlreadySelected | Selection::Stale | Selection::Missing => None,
-        }
+        self.select_outcome(execution_id, expected_attempt, answer, true)
     }
 
     /// Completes the logical outcome from the transport's own answer. The
@@ -1036,10 +995,7 @@ impl InvocationShared {
         execution_id: &str,
         answer: &TerminalAnswer,
     ) -> Option<oneshot::Sender<TerminalAnswer>> {
-        match self.select_outcome(execution_id, None, answer, false) {
-            Selection::Selected(waiter) => waiter,
-            Selection::AlreadySelected | Selection::Stale | Selection::Missing => None,
-        }
+        self.select_outcome(execution_id, None, answer, false)
     }
 
     /// Removes expired outcomes and administratively expires stuck live records.
@@ -1249,7 +1205,6 @@ impl InvocationShared {
             &execution_id,
             &ownership.name,
             started_at,
-            generation,
             ownership.logical_released(),
             waiter,
         ) {
@@ -1979,7 +1934,6 @@ mod tests {
             "race",
             "fn",
             started,
-            1,
             Arc::new(AtomicBool::new(false)),
             waiter,
         ));
@@ -2011,7 +1965,6 @@ mod tests {
             "closed",
             "fn",
             SystemTime::now(),
-            1,
             Arc::new(AtomicBool::new(false)),
             waiter,
         ));
@@ -2082,7 +2035,6 @@ mod tests {
                     name: "fn".to_string(),
                     started_at: now - Duration::from_secs(1),
                     admitted_at: Instant::now() - Duration::from_secs(1),
-                    generation: 1,
                     attempt: 1,
                     completed: false,
                     logical_released: Arc::new(AtomicBool::new(false)),
@@ -2148,7 +2100,6 @@ mod tests {
             "cb",
             "fn",
             SystemTime::now(),
-            1,
             Arc::new(AtomicBool::new(false)),
             waiter,
         ));
@@ -2226,7 +2177,6 @@ mod tests {
             "prestart",
             "fn",
             SystemTime::now(),
-            1,
             ownership.logical_released(),
             waiter,
         ));
@@ -2277,7 +2227,6 @@ mod tests {
             "expired",
             "fn",
             SystemTime::now(),
-            1,
             ownership.logical_released(),
             waiter,
         ));

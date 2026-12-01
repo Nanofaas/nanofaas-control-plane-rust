@@ -15,7 +15,6 @@ fn publish(shared: &Arc<InvocationShared>, execution_id: &str, started_at: Syste
         execution_id,
         "fn",
         started_at,
-        1,
         Arc::new(AtomicBool::new(false)),
         waiter,
     )
