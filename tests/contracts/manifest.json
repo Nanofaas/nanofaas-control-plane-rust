@@ -129,6 +129,7 @@
     "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java": "c391a8cad30141c79efac462bbec97085c6e97f6d49cc6d8189cf977f6b90edc",
     "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java": "bbebb644c898efc0c254141cc74acd9b3def008b4ac76261663b98268acd6dfe",
     "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java": "2b87d2712ce5e9474f7e4af7d7a06f63077b1faad6357f003835129022f74aa9",
+    "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/Outcome.java": "3ed0d01bda51bc14ce9d35780e34332b04af219f66f757484a8f23abb24a7366",
     "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/TerminalAnswer.java": "c700f3479beb3847c0dd4cbeaeb0b942cf5d9fb36f4b8a4c6d60bc92792fd89f",
     "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
     "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCoordinator.java": "3919cb817a32c35098c45d138be1fb09a26351c2f2b29f7e75bf1d3c13dd94da",

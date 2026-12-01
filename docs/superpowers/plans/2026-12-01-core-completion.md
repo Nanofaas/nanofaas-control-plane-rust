@@ -168,3 +168,9 @@ fail-closed regression, real CLI/TLS/unchanged SDK integration and core+metadata
 composition. See [LOCAL evidence](../../testing/local-progress.md). Task 5b is
 split into header/binding/metadata compatibility (5b1), declared text charset
 behavior (5b2), and recognized configuration inputs (5b3). Task 5c remains open.
+
+Task 5b1 independently accepted: 353 workspace tests, 11 focused HTTP/metadata
+regressions, real SDK/TLS/CLI and core+metadata verification. Codex corrected
+and verified hex-sign, encoding-blank and conversion-error-body regressions.
+See [HTTP compatibility evidence](../../testing/http-compatibility-progress.md).
+Task 5b2 implements user-approved D12 against the executed 4,503-case Netty oracle.

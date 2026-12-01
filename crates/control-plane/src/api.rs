@@ -1,8 +1,9 @@
 use crate::catalog_coordinator::MutationError;
 use crate::invocation::{
     AdmissionError, DispatchInput, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
-    archived_status_code, caller_timeout_ms, filtered_caller_headers, header_name, header_value,
-    parse_dispatch_attempt, trace_id, upstream_body, validate_input, waiter_timeout_response,
+    TimeoutHeaderError, archived_status_code, caller_timeout_ms, filtered_caller_headers,
+    header_name, header_value, java_is_whitespace, parse_dispatch_attempt, spring_string_header,
+    trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
@@ -222,7 +223,17 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     };
     let timeout_override = match caller_timeout_ms(&headers) {
         Ok(value) => value,
-        Err(message) => {
+        // A failed Spring conversion is a `ServerWebInputException`, not a
+        // Bean Validation range failure.
+        Err(TimeoutHeaderError::Conversion) => {
+            return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Type mismatch.");
+        }
+        Err(error) => {
+            let message = match error {
+                TimeoutHeaderError::BelowMinimum => "X-Timeout-Ms must be at least 1",
+                TimeoutHeaderError::AboveMaximum => "X-Timeout-Ms must be at most 300000",
+                TimeoutHeaderError::Conversion => unreachable!("handled above"),
+            };
             return validation_error(vec![format!("timeoutMs: {message}")]);
         }
     };
@@ -718,11 +729,10 @@ async fn complete_execution(
         // Java `@NotBlank` on the path variable maps to a 400 validation body.
         return validation_error(vec!["executionId: Execution ID is required".to_string()]);
     }
-    let attempt = parse_dispatch_attempt(
-        headers
-            .get("x-dispatch-attempt")
-            .and_then(|value| value.to_str().ok()),
-    );
+    // Spring binds `@RequestHeader String` by joining repeated values with a
+    // comma before `Integer.parseInt` runs.
+    let attempt =
+        parse_dispatch_attempt(spring_string_header(&headers, "x-dispatch-attempt").as_deref());
     let answer = Arc::new(answer);
     let waiters = state
         .invocation()
@@ -786,7 +796,7 @@ fn invoke_response(execution_id: &str, answer: &TerminalAnswer, archived: bool) 
                 .insert(name, HeaderValue::from_static("true"));
         }
         if let Some(encoding) = &answer.encoding
-            && !encoding.trim().is_empty()
+            && !encoding.chars().all(java_is_whitespace)
             && let (Some(name), Some(value)) =
                 (header_name("x-nanofaas-encoding"), header_value(encoding))
         {
@@ -836,36 +846,14 @@ fn service_unavailable() -> Response {
 /// are excluded explicitly. A blank header is unkeyed; every nonblank key is
 /// preserved byte-for-byte (Latin-1 header decoding, as Spring binds a String).
 fn idempotency_key(headers: &HeaderMap) -> Option<String> {
-    let values: Vec<String> = headers
-        .get_all("idempotency-key")
-        .iter()
-        .map(|value| {
-            value
-                .as_bytes()
-                .iter()
-                .map(|byte| char::from(*byte))
-                .collect()
-        })
-        .collect();
-    if values.is_empty() {
-        return None;
-    }
     // Spring's String converter joins repeated @RequestHeader values with a
-    // comma and no spaces.
-    let key = values.join(",");
+    // comma and no spaces; each occurrence is Latin-1 decoded.
+    let key = spring_string_header(headers, "idempotency-key")?;
     if key.chars().all(java_is_whitespace) {
         None
     } else {
         Some(key)
     }
-}
-
-fn java_is_whitespace(character: char) -> bool {
-    matches!(
-        character,
-        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{001C}'..='\u{001F}'
-    ) || (character.is_whitespace()
-        && !matches!(character, '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}'))
 }
 
 fn waiter_timeout(execution_id: &str) -> Response {

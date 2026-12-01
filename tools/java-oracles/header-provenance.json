@@ -1,0 +1,36 @@
+{
+  "springArtifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.1.0/spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a",
+      "bytes": 2076285
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/commons-logging/commons-logging/1.3.5/commons-logging-1.3.5.jar",
+      "sha256": "6d7a744e4027649fbb50895df9497d109f98c766a637062fe8d2eabbb3140ba4",
+      "bytes": 73737
+    }
+  ],
+  "webFluxSource": {
+    "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-webflux/7.1.0/spring-webflux-7.1.0-sources.jar",
+    "sha256": "48d6a3f71d487760b97d0cb08c6a63060f124eb311bf21a342a9bbb6ebfd387c",
+    "bytes": 569635
+  },
+  "nettySources": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-http/4.2.20.Final/netty-codec-http-4.2.20.Final-sources.jar",
+      "sha256": "940bb861827decaf8d194740b14611b788142171ea5b0c89fdc05b07dd2f9914",
+      "bytes": 536794
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/netty/netty-common/4.2.20.Final/netty-common-4.2.20.Final-sources.jar",
+      "sha256": "e43ff1befac9e534dfd1ce99db6dc74d1317fde27b3e786371e471c69e4d9f88",
+      "bytes": 864275
+    }
+  ],
+  "jdkAndNettyBinaries": "charset-provenance.json",
+  "probes": {
+    "HeaderConversionProbe.java": "585e71fdd3780f88343c0ee862605506885ad33239ec0dfbbbe6e1fe431c6ba2",
+    "HeaderEncodingProbe.java": "9a834fba969c6bbcb4ae873c0be4b6c1ebabc1da8acb829861b629f88fc4b7d0"
+  }
+}

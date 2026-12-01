@@ -21,3 +21,20 @@ cmp tests/contracts/text-charsets.json /tmp/nanofaas-charset-oracle/text-charset
 
 This is decoder-level evidence, not execution of the full Java control plane.
 No claim of exhaustive Unicode equivalence follows from a finite corpus.
+
+## Header conversion and encoding
+
+`HeaderConversionProbe.java` executes Spring 7.1.0 `DefaultConversionService`
+for repeated String/Integer values, empty values, hexadecimal prefixes,
+whitespace and conversion failures. `HeaderEncodingProbe.java` executes the
+Netty buffer operation used by `HttpHeadersEncoder` for outbound values. It
+checks Latin-1 bytes and replacement of larger UTF-16 code units; it is not a
+full Java HTTP-server integration test.
+
+Use the binary artifacts recorded in `header-provenance.json` and the JDK/Netty
+versions in `charset-provenance.json`. Compile each probe into the temporary
+directory with `javac -sourcepath '' -d /tmp/nanofaas-charset-oracle -cp ...`, then
+run the class with `java -cp ... HeaderConversionProbe` or `HeaderEncodingProbe`.
+Include only binary JARs in the classpath. Source JARs are provenance/reference
+material: putting them on javac's classpath can trigger unwanted implicit
+compilation of their sources.

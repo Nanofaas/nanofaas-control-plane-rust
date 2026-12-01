@@ -904,6 +904,28 @@ idempotente, status compatto/full, validazione, quote e drain. DEPLOYMENT resta
 rifiutato senza provider. Evidenza: [LOCAL](local-progress.md). D10 e D11
 restano invariati; nessuna nuova misura di footprint M2 è dichiarata.
 
+## M2 Task 5b1 — header, binding e cold start
+
+Implementati e verificati localmente; accettazione indipendente Codex ancora
+pendente. I valori degli header sono decodificati come Latin-1 (un carattere per
+ottetto, come Netty) nel JSON delle caller header, nelle risposte upstream
+ammesse, nei control header e nelle nomine `Connection`; l'uscita HTTP segue
+`HttpHeadersEncoder` (`c2b`: unità UTF-16 <= U+00FF come byte Latin-1, le
+maggiori diventano `?`). I binding Spring `String` uniscono i valori ripetuti con
+virgola; `X-Timeout-Ms` usa la conversione `Integer` di Spring (primo valore,
+vuoto -> null, rimozione di tutti gli whitespace Java, hex `0x`/`#`, overflow
+errore) prima della validazione 1..=300000; l'errore di conversione produce il
+body WebFlux `{"error":"BAD_REQUEST","message":"Type mismatch."}`, distinto dal
+body di validazione del range. `X-Dispatch-Attempt` resta `Integer.parseInt`
+dopo il binding String, quindi `"1,2"` è unspecified.
+I metadati cold start sono registrati solo con `coldStart=true`; durata assente o
+non parsabile -> 0; `Outcome.NO_INIT=-1` -> null archiviato, mentre 0 e altri
+negativi restano; i retry esauriti o ritirati non copiano i metadati cold
+dell'attempt fallito. D10 e D11 restano invariati; le fixture congelate non sono
+state modificate. Restano 5b2 (charset), 5b3 (configurazione) e 5c (ownership
+aggregata/misure); nessuna dichiarazione di M2 completa o di footprint.
+Evidenza: [HTTP compatibility](http-compatibility-progress.md).
+
 ## D12 — Charset testuali espliciti
 
 Approvato dall’utente il 2026-12-01: il core supporterà UTF-8 (default), US-ASCII,

@@ -533,6 +533,106 @@ pub fn upstream_body(
     })
 }
 
+/// Java's header-to-String binding. The HTTP transport hands over raw octets
+/// and Netty's decoder maps each one to the same ISO-8859-1 code point, so a
+/// byte sequence is decoded losslessly here rather than rejected by
+/// `HeaderValue::to_str` (which only accepts visible ASCII).
+fn latin1_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| char::from(*byte)).collect()
+}
+
+fn latin1_header_value(value: &HeaderValue) -> String {
+    latin1_bytes(value.as_bytes())
+}
+
+/// Spring's `@RequestHeader String` binding: every occurrence is bound as a
+/// Latin-1 String and repeated values are joined with a comma by
+/// `CollectionToStringConverter`. Absent means null.
+pub fn spring_string_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let mut values = headers.get_all(name).iter();
+    let mut joined = latin1_header_value(values.next()?);
+    for value in values {
+        joined.push(',');
+        joined.extend(value.as_bytes().iter().map(|byte| char::from(*byte)));
+    }
+    Some(joined)
+}
+
+/// Java `Character.isWhitespace` for a single character. Rust's Unicode
+/// `is_whitespace` additionally includes the non-breaking spaces and U+0085,
+/// which Java excludes; the C0 separators are added explicitly.
+pub(crate) fn java_is_whitespace(character: char) -> bool {
+    matches!(
+        character,
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{001C}'..='\u{001F}'
+    ) || (character.is_whitespace()
+        && !matches!(character, '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}'))
+}
+
+/// `StringUtils.trimAllWhitespace`: leading, trailing and in-between Java
+/// whitespace is removed before Spring parses a number.
+fn trim_all_java_whitespace(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !java_is_whitespace(*character))
+        .collect()
+}
+
+/// Java `String.strip`: leading and trailing `Character.isWhitespace` removed.
+fn java_strip(value: &str) -> &str {
+    value.trim_matches(java_is_whitespace)
+}
+
+/// `NumberUtils.isHexNumber`: an optional sign followed by `0x`, `0X` or `#`.
+fn is_hex_number(value: &str) -> bool {
+    let index = usize::from(value.starts_with('-') || value.starts_with('+'));
+    let rest = &value[index..];
+    rest.starts_with("0x") || rest.starts_with("0X") || rest.starts_with('#')
+}
+
+/// The hexadecimal branch of `Integer.decode`. `decode` rejects a sign that
+/// appears after the radix prefix (`Sign character in wrong position`); for a
+/// negative value it parses the magnitude and retries with the sign so that
+/// `-0x80000000` reaches `Integer.MIN_VALUE`.
+fn decode_hex_i32(value: &str) -> Option<i32> {
+    let (negative, rest) = match value.as_bytes().first() {
+        Some(b'-') => (true, &value[1..]),
+        Some(b'+') => (false, &value[1..]),
+        _ => (false, value),
+    };
+    let digits = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))
+        .or_else(|| rest.strip_prefix('#'))?;
+    if digits.starts_with('-') || digits.starts_with('+') {
+        return None;
+    }
+    if negative {
+        let signed = format!("-{digits}");
+        i32::from_str_radix(&signed, 16).ok()
+    } else {
+        i32::from_str_radix(digits, 16).ok()
+    }
+}
+
+/// Spring `StringToNumberConverterFactory` for an `Integer` target. An empty
+/// source converts to null; otherwise all Java whitespace is removed and
+/// `NumberUtils.parseNumber` chooses `Integer.decode` for hexadecimal forms or
+/// decimal `Integer.parseInt` semantics. Overflow and malformed values fail the
+/// conversion.
+fn spring_integer(value: &str) -> Result<Option<i32>, ()> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let trimmed = trim_all_java_whitespace(value);
+    let parsed = if is_hex_number(&trimmed) {
+        decode_hex_i32(&trimmed)
+    } else {
+        trimmed.parse::<i32>().ok()
+    };
+    parsed.map(Some).ok_or(())
+}
+
 /// Lowercases every header name, keeps the first value, and strips hop-by-hop
 /// headers, connection nominations and every header the control plane binds.
 pub fn filtered_caller_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
@@ -546,8 +646,10 @@ pub fn filtered_caller_headers(headers: &HeaderMap) -> BTreeMap<String, String> 
         if EXCLUDED_REQUEST_HEADERS.contains(&key.as_str()) || nominated.contains(&key) {
             continue;
         }
-        if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
-            filtered.entry(key).or_insert_with(|| value.to_string());
+        if let Some(value) = headers.get(name) {
+            filtered
+                .entry(key)
+                .or_insert_with(|| latin1_header_value(value));
         }
     }
     filtered
@@ -558,11 +660,9 @@ pub fn filtered_caller_headers(headers: &HeaderMap) -> BTreeMap<String, String> 
 fn connection_nominated_headers(headers: &HeaderMap) -> BTreeSet<String> {
     let mut nominated = BTreeSet::new();
     for value in headers.get_all("connection").iter() {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
+        let value = latin1_header_value(value);
         for token in value.split(',') {
-            let token = token.trim().to_ascii_lowercase();
+            let token = java_strip(token).to_ascii_lowercase();
             if !token.is_empty() {
                 nominated.insert(token);
             }
@@ -571,12 +671,10 @@ fn connection_nominated_headers(headers: &HeaderMap) -> BTreeSet<String> {
     nominated
 }
 
-/// The caller's `X-Trace-Id`, if supplied.
+/// The caller's `X-Trace-Id`, if supplied. Spring binds a repeated String
+/// header by joining the values with a comma.
 pub fn trace_id(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-trace-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
+    spring_string_header(headers, "x-trace-id")
 }
 
 /// Whether an `Idempotency-Key` header is present, even if empty. M1 refuses any
@@ -585,22 +683,34 @@ pub fn has_idempotency_key(headers: &HeaderMap) -> bool {
     headers.contains_key("idempotency-key")
 }
 
-/// Parses `X-Timeout-Ms`, enforcing the documented 1..=300000 range.
-pub fn caller_timeout_ms(headers: &HeaderMap) -> Result<Option<u64>, &'static str> {
-    let Some(value) = headers.get("x-timeout-ms") else {
+/// Why `X-Timeout-Ms` was refused. Spring reports a failed conversion as a
+/// `ServerWebInputException` (`Type mismatch.`), while a successfully converted
+/// value outside the controller's `@Min`/`@Max` range is a Bean Validation
+/// error with a different body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeoutHeaderError {
+    Conversion,
+    BelowMinimum,
+    AboveMaximum,
+}
+
+/// Parses `X-Timeout-Ms` through Spring's `Integer` conversion and then applies
+/// the controller's documented 1..=300000 range. Spring converts only the first
+/// repeated value (`CollectionToObjectConverter`); an empty first value becomes
+/// null, which leaves the function's own timeout in force.
+pub fn caller_timeout_ms(headers: &HeaderMap) -> Result<Option<u64>, TimeoutHeaderError> {
+    let Some(first) = headers.get_all("x-timeout-ms").iter().next() else {
         return Ok(None);
     };
-    let Ok(value) = value.to_str() else {
-        return Err("X-Timeout-Ms must be an integer");
-    };
-    let Ok(parsed) = value.trim().parse::<i64>() else {
-        return Err("X-Timeout-Ms must be an integer");
+    let value = latin1_header_value(first);
+    let Some(parsed) = spring_integer(&value).map_err(|_| TimeoutHeaderError::Conversion)? else {
+        return Ok(None);
     };
     if parsed < 1 {
-        return Err("X-Timeout-Ms must be at least 1");
+        return Err(TimeoutHeaderError::BelowMinimum);
     }
     if parsed > 300_000 {
-        return Err("X-Timeout-Ms must be at most 300000");
+        return Err(TimeoutHeaderError::AboveMaximum);
     }
     Ok(Some(parsed as u64))
 }
@@ -614,10 +724,11 @@ pub fn caller_timeout_ms(headers: &HeaderMap) -> Result<Option<u64>, &'static st
 /// maximum signed 32-bit value is accepted, and surrounding whitespace or
 /// `2147483648` fail. An HTTP transport strips optional whitespace around the
 /// field value before the controller sees it, so a wire value ` 1 ` arrives
-/// here as `1`; the parser itself must not add a second trim.
+/// here as `1`; the parser itself must not add a second trim. `String.isBlank`
+/// uses Java whitespace, not Rust's Unicode whitespace.
 pub fn parse_dispatch_attempt(value: Option<&str>) -> Option<i32> {
     let value = value?;
-    if value.chars().all(char::is_whitespace) {
+    if value.chars().all(java_is_whitespace) {
         return None;
     }
     let parsed = value.parse::<i32>().ok()?;
@@ -1347,6 +1458,7 @@ impl InvocationShared {
 
             let retryable =
                 answer.state != TerminalState::Success && record.attempt <= record.max_retries;
+            let mut retry_exhausted = false;
             let prepare_retry = if retryable {
                 let now = Instant::now();
                 let due = self
@@ -1357,26 +1469,36 @@ impl InvocationShared {
                     record.admitted_at,
                     Duration::from_millis(self.config.max_lifetime_ms),
                 );
-                // The generation gate and outstanding bound are checked while
-                // the record monitor is held, exactly where Java's enqueue
-                // refuses.
-                let generation_current = self.gate.is_current(&record.name, record.generation);
-                // A callback can conclude the queued next attempt and prepare
-                // yet another one. That replaces this execution's pending retry
-                // in place, so it does not consume a second outstanding slot.
-                let replaces_pending = record.retry_due.is_some();
-                let has_retry_slot =
-                    replaces_pending || inner.retry_jobs < self.config.retry_max_outstanding;
-                if fits_lifetime && generation_current && has_retry_slot {
-                    record.attempt = record.attempt.saturating_add(1);
-                    record.retry_due = due;
-                    record.retry_answer = Some(answer.as_ref().clone());
-                    record.status = "queued";
-                    if !replaces_pending {
-                        inner.retry_jobs += 1;
+                if fits_lifetime {
+                    // The generation gate and outstanding bound are checked
+                    // while the record monitor is held, exactly where Java's
+                    // enqueue refuses. A refusal is the retry-exhaustion path,
+                    // which records the failed answer without cold metadata.
+                    let generation_current = self.gate.is_current(&record.name, record.generation);
+                    // A callback can conclude the queued next attempt and
+                    // prepare yet another one. That replaces this execution's
+                    // pending retry in place, so it does not consume a second
+                    // outstanding slot.
+                    let replaces_pending = record.retry_due.is_some();
+                    let has_retry_slot =
+                        replaces_pending || inner.retry_jobs < self.config.retry_max_outstanding;
+                    if generation_current && has_retry_slot {
+                        record.attempt = record.attempt.saturating_add(1);
+                        record.retry_due = due;
+                        record.retry_answer = Some(answer.as_ref().clone());
+                        record.status = "queued";
+                        if !replaces_pending {
+                            inner.retry_jobs += 1;
+                        }
+                        true
+                    } else {
+                        retry_exhausted = true;
+                        false
                     }
-                    true
                 } else {
+                    // The retry could never start before expiry: Java falls
+                    // through to the normal completion, keeping this attempt's
+                    // cold metadata.
                     false
                 }
             } else {
@@ -1406,7 +1528,14 @@ impl InvocationShared {
                     inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
                 }
                 // The key tombstone, outcome archive and logical release are
-                // one step under this lock.
+                // one step under this lock. A retry-enqueue refusal archives
+                // the same error/status/headers but no cold metadata, as Java's
+                // `retryExhaustedUnderLock` does.
+                let terminal_answer = if retry_exhausted {
+                    without_cold_start(Arc::clone(answer))
+                } else {
+                    Arc::clone(answer)
+                };
                 let settled_at = Instant::now();
                 let finished_at = SystemTime::now();
                 publish_terminal(
@@ -1416,7 +1545,7 @@ impl InvocationShared {
                     &name,
                     idempotency_key.as_deref(),
                     &logical_released,
-                    answer,
+                    &terminal_answer,
                     started_at,
                     settled_at,
                     finished_at,
@@ -1424,7 +1553,7 @@ impl InvocationShared {
                 (
                     AttemptConclusion::Terminal {
                         waiters,
-                        answer: Arc::clone(answer),
+                        answer: terminal_answer,
                     },
                     wake,
                 )
@@ -1568,7 +1697,7 @@ impl InvocationShared {
             {
                 return None;
             }
-            let answer = Arc::new(record.retry_answer.take()?);
+            let answer = without_cold_start(Arc::new(record.retry_answer.take()?));
             record.retry_due.take()?;
             record.completed = true;
             let name = record.name.clone();
@@ -1641,7 +1770,7 @@ impl InvocationShared {
                 let Some(answer) = record.retry_answer.take() else {
                     continue;
                 };
-                let answer = Arc::new(answer);
+                let answer = without_cold_start(Arc::new(answer));
                 record.retry_due = None;
                 record.completed = true;
                 let name = record.name.clone();
@@ -1808,7 +1937,7 @@ impl InvocationShared {
                 output: outcome.answer.output.clone(),
                 error: outcome.answer.error.clone(),
                 cold_start: outcome.answer.cold_start,
-                init_duration_ms: outcome.answer.init_duration_ms,
+                init_duration_ms: archived_init_duration_ms(outcome.answer.init_duration_ms),
                 status_code: archived_status_code(outcome.answer.status_code),
                 headers: outcome.answer.headers.clone(),
                 encoding: outcome.answer.encoding.clone(),
@@ -2627,8 +2756,10 @@ async fn dispatch_attempt(
         .header("x-execution-id", execution_id.as_str())
         .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
-    if let Some(trace_id) = trace_id {
-        builder = builder.header("x-trace-id", trace_id);
+    if let Some(trace_id) = trace_id
+        && let Some(value) = header_value(&trace_id)
+    {
+        builder = builder.header("x-trace-id", value);
     }
 
     let response = builder
@@ -2716,7 +2847,8 @@ fn marked_answer(
     } else {
         Some(OutputValue::Raw(Arc::from(parse_raw_json(body)?)))
     };
-    let encoding = header_first(headers, "x-nanofaas-encoding").map(str::to_string);
+    let encoding = header_first(headers, "x-nanofaas-encoding");
+    let (cold_start, init_duration_ms) = cold_start_metadata(cold_start, init_duration_ms);
     Ok(TerminalAnswer {
         state: TerminalState::Success,
         output,
@@ -2737,6 +2869,7 @@ fn unmarked_success(
     init_duration_ms: Option<i64>,
 ) -> Result<TerminalAnswer, String> {
     let mut answer = TerminalAnswer::success();
+    let (cold_start, init_duration_ms) = cold_start_metadata(cold_start, init_duration_ms);
     answer.cold_start = cold_start;
     answer.init_duration_ms = init_duration_ms;
     // An absent body is the only "no output" case for an unmarked answer: a
@@ -2744,7 +2877,7 @@ fn unmarked_success(
     if body.is_empty() {
         return Ok(answer);
     }
-    let content_type = header_first(headers, "content-type").map(str::to_string);
+    let content_type = header_first(headers, "content-type");
     if let Some(content_type) = &content_type {
         if is_json_media_type(content_type) {
             answer.output = Some(OutputValue::Raw(Arc::from(parse_raw_json(body)?)));
@@ -2808,6 +2941,7 @@ fn external_failure(
         None
     };
     let retry_headers = retry_hint.and_then(|_| retry_after_header(headers));
+    let (cold_start, init_duration_ms) = cold_start_metadata(cold_start, init_duration_ms);
     TerminalAnswer {
         state: TerminalState::Error,
         output: None,
@@ -2822,6 +2956,40 @@ fn external_failure(
         init_duration_ms,
         retry_hint,
     }
+}
+
+/// Java `AttemptCompletion.completeUnderLock`: `markColdStart` is called only
+/// when the dispatch reported a cold start, and an absent or unparseable
+/// duration becomes zero. A warm dispatch never carries an init duration into
+/// the outcome, even if the runtime sent one.
+fn cold_start_metadata(cold_start: bool, init_duration_ms: Option<i64>) -> (bool, Option<i64>) {
+    if cold_start {
+        (true, Some(init_duration_ms.unwrap_or(0)))
+    } else {
+        (false, None)
+    }
+}
+
+/// The retry-exhaustion path (`concludeExhaustedRetry` /
+/// `retryExhaustedUnderLock`) records only the failed answer's error, status and
+/// headers; it never calls `markColdStart`, so the archived outcome is warm with
+/// no init duration.
+fn without_cold_start(mut answer: Arc<TerminalAnswer>) -> Arc<TerminalAnswer> {
+    if answer.cold_start || answer.init_duration_ms.is_some() {
+        // An owned retry answer is moved into its Arc before this call, so
+        // clearing metadata does not clone its potentially large error body.
+        // The direct shared-answer path still preserves other readers.
+        let metadata = Arc::make_mut(&mut answer);
+        metadata.cold_start = false;
+        metadata.init_duration_ms = None;
+    }
+    answer
+}
+
+/// Java `Outcome.initDurationMsOrNull`: the `NO_INIT` sentinel (-1) maps to null
+/// on the archived view, while zero and other negative values are retained.
+fn archived_init_duration_ms(init_duration_ms: Option<i64>) -> Option<i64> {
+    init_duration_ms.filter(|value| *value != -1)
 }
 
 /// Java `String.trim` on the header's bytes: only bytes at or below U+0020 are
@@ -2897,15 +3065,11 @@ fn translate_retry_wall(
 /// The outward `Retry-After` header: only present when the hint parsed, and the
 /// first wire value trimmed, exactly as `ExternalDispatcher.externalFailure`.
 fn retry_after_header(headers: &HeaderMap) -> Option<BTreeMap<String, String>> {
-    let first = headers
-        .get_all("retry-after")
-        .iter()
-        .map(axum::http::HeaderValue::as_bytes)
-        .next()?;
-    let first = std::str::from_utf8(java_trim_bytes(first)).ok()?;
+    let first = headers.get_all("retry-after").iter().next()?;
+    let trimmed = java_trim_bytes(first.as_bytes());
     Some(BTreeMap::from([(
         "retry-after".to_string(),
-        first.to_string(),
+        latin1_bytes(trimmed),
     )]))
 }
 
@@ -2916,16 +3080,20 @@ fn filter_allowed_response_headers(headers: &HeaderMap) -> BTreeMap<String, Stri
         if !ALLOWED_RESPONSE_HEADERS.contains(&key.as_str()) {
             continue;
         }
-        if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
-            // First value wins; D10 lowercases the key.
-            filtered.entry(key).or_insert_with(|| value.to_string());
+        if let Some(value) = headers.get(name) {
+            // First value wins; D10 lowercases the key and preserves the value.
+            filtered
+                .entry(key)
+                .or_insert_with(|| latin1_header_value(value));
         }
     }
     filtered
 }
 
-fn header_first<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
+/// The first value of a control header, bound as a Latin-1 String exactly as
+/// Netty/Spring would. `getFirst` is the first occurrence only.
+fn header_first(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get(name).map(latin1_header_value)
 }
 
 fn is_json_media_type(content_type: &str) -> bool {
@@ -3035,8 +3203,20 @@ pub fn header_name(name: &str) -> Option<HeaderName> {
     HeaderName::try_from(name.to_ascii_lowercase()).ok()
 }
 
+/// Encode an outward header value exactly as Netty's `HttpHeadersEncoder` does:
+/// `setCharSequence(..., US_ASCII)` maps each UTF-16 code unit at or below U+00FF
+/// to its Latin-1 byte and substitutes `?` for every larger unit (including both
+/// halves of a supplementary code point). A Latin-1-decoded wire value therefore
+/// round-trips to its original bytes instead of being re-encoded as UTF-8, while
+/// a callback's JSON Unicode value keeps its JSON form and follows Netty on the
+/// wire. Invalid header bytes (CR/LF and other controls) are refused, preserving
+/// the existing skip-invalid-header policy.
 pub fn header_value(value: &str) -> Option<HeaderValue> {
-    HeaderValue::try_from(value).ok()
+    let bytes: Vec<u8> = value
+        .encode_utf16()
+        .map(|unit| if unit > 0xFF { b'?' } else { unit as u8 })
+        .collect();
+    HeaderValue::from_bytes(&bytes).ok()
 }
 
 #[cfg(test)]
@@ -3275,6 +3455,150 @@ mod tests {
             parse_dispatch_attempt(Some("2147483647")),
             Some(2_147_483_647)
         );
+    }
+
+    /// `NumberUtils.parseNumber`/`Integer.decode` for an `Integer` target, as
+    /// probed against Spring 7.1.0. Empty converts to null; all Java whitespace
+    /// is removed; a hexadecimal prefix selects `Integer.decode`, which rejects
+    /// a sign after the prefix; decimal parsing uses `Integer.parseInt`.
+    #[test]
+    fn spring_integer_conversion_matches_pinned_number_utils() {
+        for (value, expected) in [
+            ("", None),
+            ("0x10", Some(16)),
+            ("#10", Some(16)),
+            ("+0x10", Some(16)),
+            ("010", Some(10)),
+            ("1 0", Some(10)),
+            ("+1", Some(1)),
+            (" 12 ", Some(12)),
+            ("\u{000B}12\u{000C}", Some(12)),
+            ("-0x80000000", Some(i32::MIN)),
+            ("-1", Some(-1)),
+            ("0", Some(0)),
+        ] {
+            assert_eq!(spring_integer(value), Ok(expected), "{value:?}");
+        }
+        for value in [
+            "0x+10",
+            "-0x-10",
+            "#-10",
+            "2147483648",
+            "0x80000000",
+            " ",
+            "nope",
+            "1\u{00A0}0",
+        ] {
+            assert_eq!(spring_integer(value), Err(()), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn caller_timeout_binds_the_first_repeated_value_and_empty_is_absent() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(caller_timeout_ms(&headers), Ok(None));
+        headers.append(
+            HeaderName::from_static("x-timeout-ms"),
+            HeaderValue::from_static(""),
+        );
+        assert_eq!(caller_timeout_ms(&headers), Ok(None));
+
+        headers.clear();
+        headers.append(
+            HeaderName::from_static("x-timeout-ms"),
+            HeaderValue::from_static("50"),
+        );
+        headers.append(
+            HeaderName::from_static("x-timeout-ms"),
+            HeaderValue::from_static("100"),
+        );
+        assert_eq!(caller_timeout_ms(&headers), Ok(Some(50)));
+
+        headers.clear();
+        headers.append(
+            HeaderName::from_static("x-timeout-ms"),
+            HeaderValue::from_static("invalid"),
+        );
+        assert_eq!(
+            caller_timeout_ms(&headers),
+            Err(TimeoutHeaderError::Conversion)
+        );
+    }
+
+    #[test]
+    fn latin1_header_values_round_trip_to_the_original_wire_bytes() {
+        let value = HeaderValue::from_bytes(&[0xC3, 0xA9]).expect("obs-text header");
+        assert_eq!(latin1_header_value(&value), "\u{00C3}\u{00A9}");
+        let outward = header_value("\u{00C3}\u{00A9}").expect("outward header");
+        assert_eq!(outward.as_bytes(), &[0xC3, 0xA9]);
+        // Netty substitutes '?' for every UTF-16 code unit above U+00FF, so the
+        // emoji contributes two substitution bytes.
+        let outward = header_value("\"€😀\"").expect("unicode header");
+        assert_eq!(outward.as_bytes(), b"\"???\"");
+    }
+
+    #[test]
+    fn repeated_string_header_joins_with_a_comma() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            HeaderName::from_static("x-trace-id"),
+            HeaderValue::from_static("alpha"),
+        );
+        headers.append(
+            HeaderName::from_static("x-trace-id"),
+            HeaderValue::from_static("beta"),
+        );
+        assert_eq!(
+            spring_string_header(&headers, "x-trace-id").as_deref(),
+            Some("alpha,beta")
+        );
+        assert_eq!(trace_id(&headers).as_deref(), Some("alpha,beta"));
+    }
+
+    #[test]
+    fn allowed_response_headers_keep_the_first_latin1_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("etag"),
+            HeaderValue::from_bytes(b"\"\xC3\xA9\"").expect("obs-text etag"),
+        );
+        headers.append(
+            HeaderName::from_static("etag"),
+            HeaderValue::from_static("\"second\""),
+        );
+        let filtered = filter_allowed_response_headers(&headers);
+        assert_eq!(
+            filtered.get("etag").map(String::as_str),
+            Some("\"\u{00C3}\u{00A9}\"")
+        );
+    }
+
+    #[test]
+    fn caller_header_forwarding_keeps_latin1_first_value_and_strips_hop_by_hop() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-review"),
+            HeaderValue::from_bytes(&[0xC3, 0xA9]).expect("obs-text caller header"),
+        );
+        headers.append(
+            HeaderName::from_static("x-review"),
+            HeaderValue::from_static("second"),
+        );
+        headers.insert(
+            HeaderName::from_static("connection"),
+            HeaderValue::from_static("X-Hop-Data"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-hop-data"),
+            HeaderValue::from_static("secret"),
+        );
+        let forwarded = filtered_caller_headers(&headers);
+        assert_eq!(
+            forwarded.get("x-review").map(String::as_str),
+            Some("\u{00C3}\u{00A9}")
+        );
+        assert!(!forwarded.contains_key("x-hop-data"));
+        assert!(!forwarded.contains_key("connection"));
     }
 
     /// A callback selects the outcome and keeps the live record; the transport
