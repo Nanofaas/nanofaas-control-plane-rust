@@ -10,7 +10,7 @@
 
 **Spec:** [Design del porting](../specs/2026-12-01-rust-port-design.md).
 
-**Stato:** piano iniziale per revisione. Il task 1 è assegnabile; i task seguenti hanno criteri e confini fissati ma vanno dettagliati con le fixture risultanti prima di assegnarli. Nessun codice prodotto in questa fase di pianificazione.
+**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 assegnato a DeepSeek; i task seguenti hanno criteri e confini fissati ma vanno dettagliati con le fixture risultanti prima di assegnarli. Codex procede tra i task senza chiedere approvazioni di routine.
 
 ## Global constraints
 

@@ -1,6 +1,6 @@
 # Design del porting NanoFaaS Rust
 
-Data: 2026-12-01. Stato: proposta concreta per revisione prima dell'implementazione.
+Data: 2026-12-01. Stato: riferimento operativo revisionato. L'utente ha confermato la delega a Codex e richiesto di continuare senza fermarsi ai normali checkpoint di pianificazione.
 
 ## Obiettivo e perimetro
 
