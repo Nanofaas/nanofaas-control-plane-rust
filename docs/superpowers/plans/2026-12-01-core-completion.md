@@ -120,6 +120,9 @@ No completed-M2 footprint or aggregate delivery-memory bound is claimed.
 ## Task 4 — Durable catalog and registry mutations
 
 Delivery is split into **4a storage/schema** and **4b registry/API/startup**.
+**4a accepted 2026-12-01** after independent review: 24 focused catalog tests,
+4 resource regressions, 298 workspace tests passing, syscall tracing of file/
+ancestor/parent syncs. See `docs/testing/catalog-progress.md`. 4b remains open.
 4a implements and independently verifies bounded load, source-compatible recovery
 records and atomic publication, without changing startup defaults. 4b owns the
 transaction across disk and visible registry state, including caller cancellation,

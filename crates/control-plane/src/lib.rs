@@ -1,6 +1,7 @@
 pub mod api;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
+pub(crate) mod catalog;
 pub mod config;
 pub(crate) mod idempotency;
 pub mod invocation;
@@ -19,3 +20,7 @@ pub use management::management_router;
 pub use registry::RegistryStats;
 pub use server::{bind_listeners, serve_with_shutdown};
 pub use state::AppState;
+
+#[cfg(test)]
+#[path = "../tests/support/catalog_review.rs"]
+mod catalog_review;

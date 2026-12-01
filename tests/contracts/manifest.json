@@ -121,7 +121,8 @@
     "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceSpec.java": "683855589b65393afdeb1ab52e276ce94ba0d6c38ca61ea2dfae1d2e41fba18f",
     "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/DeploymentMetadata.java": "c99f68bbb606fa16ba866135f768f4253b2ae4d5249f5815dda590df8ee282f0",
     "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/RegisteredFunction.java": "13d86b468106c2c2ba8b6af823e9caebe8f593c4f87a1dccd329c60bf9a0c846",
-    "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f"
+    "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f",
+    "docs/experiments/lifecycle-memory-2026-09/p19/dossiers/70ea3494d86e6435ac2de1cbb207311079135f129c573af8f45d09968bfd66d0/aborted/profile-none-wire-assumption/catalog.json": "c067e5616fb9ce99e040b0b6c4573e3859e8ac821508a3239c2a3f7e8060f0d6"
   },
   "cases": "core-external.json",
   "scenarios": "m2-scenarios.json"
