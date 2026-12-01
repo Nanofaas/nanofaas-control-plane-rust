@@ -12,3 +12,19 @@ Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per
 Il riferimento è [NanoFaaS Java](https://github.com/Nanofaas/nanofaas), inizialmente al commit `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. Gli aggiornamenti upstream vengono valutati esplicitamente, senza spostare la baseline durante una verifica.
 
 Codex mantiene architettura, piano e revisione. DeepSeek, tramite Claude Code con effort `xhigh`, contribuisce all'analisi e implementa incarichi circoscritti. Ogni consegna richiede verifica indipendente. Tutte le verifiche di esecuzione avvengono localmente, senza creare VM.
+
+## Avvio della slice attuale
+
+Richiede la toolchain indicata in `rust-toolchain.toml` e un linker C disponibile.
+Sulla macchina di sviluppo, la toolchain locale si attiva con
+`source .local/toolchain-env.sh` (file locale non versionato).
+
+```bash
+cargo run -p nanofaas-control-plane --locked -- --experimental-in-memory
+```
+
+API su `127.0.0.1:8080`, probe su
+`http://127.0.0.1:8081/actuator/health`. Il flag conferma che il catalogo è
+volatile: le funzioni registrate si perdono al riavvio. La slice attuale gestisce
+registrazione/lista/lettura/cancellazione; il dispatch non è ancora implementato.
+Vedere [funzionalità e limiti verificati](docs/testing/server-progress.md).
