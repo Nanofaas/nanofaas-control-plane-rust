@@ -2,7 +2,7 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: implementazione iniziale.** Toolchain locale verificata; inventario di 40 contratti accettato dopo revisione indipendente, con 33 test del validatore passati. Il server Rust gestisce catalogo EXTERNAL, invocazioni HTTP e probe: 61 test passati, incluso il runner dei 40 contratti. Lifecycle, saturazione e retention sono verificati; composizione e misure restano da completare per chiudere la prima milestone. La CLI minima è verificata con 56 test, comprese due prove contro il server reale. Dimensioni e prestazioni non sono ancora misurate.
+**Stato: implementazione iniziale.** Toolchain locale verificata; inventario di 40 contratti accettato dopo revisione indipendente, con 33 test del validatore passati. Il server Rust gestisce catalogo EXTERNAL, invocazioni HTTP e probe: 65 test passati, incluso il runner dei 40 contratti. Lifecycle, saturazione e retention sono verificati; composizione verificata; le misure di memoria restano da completare per chiudere la prima milestone. La CLI minima è verificata con 56 test, comprese due prove contro il server reale. Il core release verificato occupa 6,97 MiB; memoria e prestazioni sono ancora da misurare.
 
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)

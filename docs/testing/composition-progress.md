@@ -1,7 +1,7 @@
 # Rust composition, build identity and OpenAPI — Task 4
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **partial M1**. The exact module selector, build driver, artifact
+Status: **Task 4 accepted; M1 measurement pending**. The exact module selector, build driver, artifact
 manifest, static OpenAPI subset and the optional `build-metadata` module are
 implemented and tested. Only `build-metadata` has a Rust implementation; the
 other twelve pinned modules are architecturally selectable but not buildable.
@@ -204,19 +204,12 @@ Raw command output is in `.local/task4-tests.txt` (not committed).
 
 ## Explicit gaps
 
-- **Clean-artifact xtask build is pending Codex's commit.** This worktree is
-  dirty (modified tracked files and new untracked source), so the provenance
-  gate correctly refuses a distribution build:
-  `cargo run -p xtask -- build --preset core --profile release --output ...`
-  exits 1 with `source tree is dirty`. The agent did not commit the repository
-  to bypass the gate. After Codex reviews and commits, run the same command for
-  the core and `--modules build-metadata` selections.
-- The release binaries were built locally. The release core server was started
-  with the experimental in-memory flag, but direct `curl` probes required
-  per-command approval in this sandbox and were not run. Route presence and
-  absence were verified by integration tests that bind real TCP listeners and
-  issue real HTTP requests, including `/openapi.yaml`, the core 404 for
-  `/modules/build-metadata`, and the feature-enabled 200.
+- Distribution builds and real runtime probes passed after independent review
+  and integration with the bounded lifecycle at commit
+  `9e1e5a8ae6af898484fef010c58fb4efccb9c707`. Both artifacts use Rust 1.100.1,
+  target `x86_64-unknown-linux-gnu`, release profile and rustls.
+- Core: **7,306,992 bytes (6.97 MiB)**, SHA-256
+  `f7399f98be664ec2a575dcc2748476e887ed9fe3f8fe5c025c45b5a064d855de`.
 - Only `build-metadata` is implemented. The other twelve modules are validated
   but intentionally have no Cargo feature and no stub. `java-default` remains
   architecturally valid and unbuildable.
@@ -230,3 +223,34 @@ Raw command output is in `.local/task4-tests.txt` (not committed).
 - No Java runtime comparison was executed; field oracles were read from the
   pinned Java sources/tests. Base images are intentionally null; container and
   provider metadata are M4/M5 work.
+
+## Independent integrated acceptance
+
+The integrated workspace passed 65 core server tests, 54 normal CLI tests
+(two separately exercised CLI process tests remain opt-in) and 39 xtask tests.
+The server with `build-metadata` passed 73 tests. Formatting and workspace
+Clippy passed. Earlier counts above describe the isolated composition branch.
+
+Clean builds, from the commit above and an empty output directory:
+
+```sh
+cargo run -p xtask --locked -- build --preset core --profile release --output artifacts/m1-core
+cargo run -p xtask --locked -- build --modules build-metadata --profile release --output artifacts/m1-metadata
+```
+
+Real processes were started on distinct loopback ports. Both served OpenAPI;
+the core returned 404 for metadata, and the optional module returned 200 with
+revision, clean state and exact modules matching its manifest. Both binary
+hashes were independently verified and both validated configuration dumps ran
+before listeners. Raw local evidence: `.local/artifact-runtime-checks.jsonl`.
+
+The metadata artifact is **7,354,704 bytes (7.01 MiB)**, SHA-256
+`38fbbe57827ab9e40d7bbb6000bc41a181ea3da079a883054ff181d213b9ee85`.
+These are executable file sizes, not RSS, container image sizes or complete
+runtime footprints. Actual memory and loaded shared-library measurements are
+Task 5. No Java runtime comparison has been made.
+
+The first metadata publication failed because development build caches filled
+the local disk. The partial output was cleaned by the artifact writer; after
+removing generated caches from the integrated worktrees, publication and
+runtime checks passed. Source and SDK files were not removed.

@@ -10,7 +10,7 @@
 
 **Spec:** [Design del porting](../specs/2026-12-01-rust-port-design.md).
 
-**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 completato; registry/bootstrap e superficie HTTP del task 2 verificati. Task 3 verificato con integrazione locale completa; lifecycle/capacità del task 2 verificati; restano composizione e misure. Codex procede tra i task senza chiedere approvazioni di routine.
+**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 completato; registry/bootstrap e superficie HTTP del task 2 verificati. Task 3 verificato con integrazione locale completa; lifecycle/capacità del task 2 verificati; composizione verificata; restano le misure. Codex procede tra i task senza chiedere approvazioni di routine.
 
 ## Global constraints
 
@@ -84,11 +84,11 @@ Questo formato serve ai casi HTTP singoli. Scenari con più chiamate o riavvii v
 
 **Consuma:** copia versionata dei 13 descrittori in `tests/composition/descriptors/`, con origine e SHA-256 in `tests/composition/source.json`. Il checkout Java non è necessario alle normali build. **Produce:** comando di validazione selezione esatta, manifest artefatto `schemaVersion: 1` con `requestedModules`, `effectiveModules`, `dependencyFeatures`, `sourceCommit`, `lockfileSha256`, `target`, `rustcVersion`, `profile`, `tls`, `binarySha256`; OpenAPI coerente con le route implementate. Non include implementazioni fittizie dei moduli mancanti.
 
-- [ ] Test fallenti: core vuoto valido; due provider invalidi; autoscaler senza queue invalido; forecasting-wasm senza forecasting invalido; nessuna attivazione automatica; modulo noto ma non implementato rifiutato dal comando di build.
-- [ ] Implementare selezione minima e guardie della build diretta. Il validatore distingue selezione architetturalmente valida da build attualmente realizzabile.
-- [ ] Testare `requestedModules != effectiveModules` come errore; preset core costruibile e java-default valido ma ancora non costruibile. Le feature delle dipendenze non devono essere confuse con moduli applicativi.
-- [ ] Servire `/openapi.yaml` con sottoinsieme core e scostamenti M1 documentati; testare corrispondenza metodo/path con l'inventario route API, separato dal management.
-- [ ] Verificare dipendenze del binario core. Implementare build-metadata minimo dietro feature propria come requisito M1: identità e moduli del manifest, campi HTTP derivati dalle fixture del modulo. La build core ne resta priva. Testare core e core+build-metadata separatamente.
+- [x] Test fallenti: core vuoto valido; due provider invalidi; autoscaler senza queue invalido; forecasting-wasm senza forecasting invalido; nessuna attivazione automatica; modulo noto ma non implementato rifiutato dal comando di build.
+- [x] Implementare selezione minima e guardie della build diretta. Il validatore distingue selezione architetturalmente valida da build attualmente realizzabile.
+- [x] Testare `requestedModules != effectiveModules` come errore; preset core costruibile e java-default valido ma ancora non costruibile. Le feature delle dipendenze non devono essere confuse con moduli applicativi.
+- [x] Servire `/openapi.yaml` con sottoinsieme core e scostamenti M1 documentati; testare corrispondenza metodo/path con l'inventario route API, separato dal management.
+- [x] Verificare dipendenze del binario core. Implementare build-metadata minimo dietro feature propria come requisito M1: identità e moduli del manifest, campi HTTP derivati dalle fixture del modulo. La build core ne resta priva. Testare core e core+build-metadata separatamente.
 
 ## Task 5 — Misurare e decidere i budget
 

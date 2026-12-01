@@ -4,12 +4,12 @@ Stato aggiornato al 2026-12-01. Questa roadmap descrive il lavoro futuro; non ce
 
 ## Stato e responsabilità
 
-Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Registry/bootstrap, dispatch HTTP e lifecycle Rust verificati con 61 test, incluso il runner dei 40 contratti. CLI minima integrata e verificata con 56 test, inclusa la catena CLI/server/upstream. Composizione e misure restano da completare.
+Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Registry/bootstrap, dispatch HTTP e lifecycle Rust verificati con 65 test, incluso il runner dei 40 contratti. CLI minima integrata e verificata con 56 test, inclusa la catena CLI/server/upstream. Composizione e manifest verificati; restano le misure di memoria.
 
 | Milestone | Stato | Consegna | Evidenza necessaria per chiuderla |
 |---|---|---|---|
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
-| M1 — Fattibilità e prima slice | in corso | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione/misure da completare |
+| M1 — Fattibilità e prima slice | in corso | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, misure da completare |
 | M2 — Core completo | pianificata | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
 | M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
