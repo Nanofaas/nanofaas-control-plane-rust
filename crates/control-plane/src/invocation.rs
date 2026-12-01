@@ -65,6 +65,11 @@ const OUTCOME_MAP_SLOT_BYTES: usize = 64;
 const OUTCOME_ORDER_SLOT_BYTES: usize = 16;
 const OUTCOME_STRING_SLACK_BYTES: usize = 16;
 const OUTCOME_ERROR_OVERHEAD_BYTES: usize = 32;
+// A one-entry BTreeMap<String, String> allocates a 544-byte node on the
+// pinned Rust 1.100.1 target, before string buffers. Price a full node with
+// slack; a map-header-sized estimate would undercount compact outcomes.
+const OUTCOME_HEADER_MAP_OVERHEAD_BYTES: usize = 1024;
+const OUTCOME_HEADER_ENTRY_OVERHEAD_BYTES: usize = 48;
 
 /// One parsed `:invoke`/`:enqueue` body.
 #[derive(Debug, serde::Deserialize)]
@@ -297,7 +302,9 @@ pub struct TerminalAnswer {
     pub state: TerminalState,
     pub output: Option<OutputValue>,
     pub error: Option<ErrorInfo>,
-    pub status_code: Option<u16>,
+    /// Java binds a callback's `statusCode` as `Integer`; only [200,599] is
+    /// applied to the HTTP response, but every value is kept in the envelope.
+    pub status_code: Option<i32>,
     pub headers: Option<BTreeMap<String, String>>,
     pub encoding: Option<String>,
     pub cold_start: bool,
@@ -318,13 +325,13 @@ impl TerminalAnswer {
         }
     }
 
-    fn error(code: &str, message: String, status_code: Option<u16>) -> Self {
+    fn error(code: &str, message: String, status_code: Option<i32>) -> Self {
         Self {
             state: TerminalState::Error,
             output: None,
             error: Some(ErrorInfo {
-                code: code.to_string(),
-                message,
+                code: Some(code.to_string()),
+                message: Some(message),
             }),
             status_code,
             headers: None,
@@ -348,14 +355,13 @@ impl TerminalAnswer {
     }
 
     /// The HTTP status Java's `InvocationController.toResponse` chooses.
+    ///
+    /// Only [200,599] is a valid function-selected status; any other signed
+    /// 32-bit value falls back to 200, as `ResponseHeaderPolicy` does.
     pub fn http_status(&self) -> u16 {
-        let valid = self
-            .status_code
-            .is_some_and(|code| (200..=599).contains(&code));
-        if valid {
-            self.status_code.unwrap_or(200)
-        } else {
-            200
+        match self.status_code {
+            Some(code) if (200..=599).contains(&code) => code as u16,
+            _ => 200,
         }
     }
 
@@ -368,32 +374,73 @@ impl TerminalAnswer {
                 .is_some_and(|code| (200..=599).contains(&code))
     }
 
-    /// A keyless synchronous execution's archived status is compact: the caller
-    /// already received the payload on its own connection. Only the error, if
-    /// any, remains heap-backed.
+    /// A keyless synchronous execution's archived status is compact.
+    ///
+    /// `ExecutionRecord.toOutcome` drops the body and encoding because the
+    /// caller already received them on its own connection, but it preserves the
+    /// selected `statusCode` and only the exact
+    /// `X-NanoFaaS-Terminal-Execution-Id` header (if the result carried one).
+    /// This holds for callbacks too: the callback payload reaches the waiter,
+    /// not the archived `GET` status.
     fn compact_for_keyless(&self) -> Self {
         Self {
             state: self.state,
             output: None,
             error: self.error.clone(),
-            status_code: None,
-            headers: None,
+            // Java's Outcome maps a null status to `NO_STATUS` (0), and
+            // `statusCodeOrNull()` maps that sentinel back to null. A callback
+            // status of 0 therefore reaches the caller as 0 but the archived
+            // GET as null.
+            status_code: match self.status_code {
+                Some(0) | None => None,
+                selected => selected,
+            },
+            headers: terminal_execution_headers(self.headers.as_ref()),
             encoding: None,
             cold_start: self.cold_start,
             init_duration_ms: self.init_duration_ms,
         }
     }
 
-    /// Only error strings remain heap-backed in an M1 compact outcome.
-    /// Keyed outcome retention in M2 will need its own payload accounting.
+    /// The compact outcome keeps error strings and, at most, the one terminal
+    /// execution header. Payload and encoding are absent by construction.
     fn compact_heap_weight(&self) -> usize {
-        debug_assert!(self.output.is_none() && self.headers.is_none() && self.encoding.is_none());
-        self.error.as_ref().map_or(0, |error| {
+        debug_assert!(self.output.is_none() && self.encoding.is_none());
+        let error_weight = self.error.as_ref().map_or(0, |error| {
             OUTCOME_ERROR_OVERHEAD_BYTES
-                .saturating_add(owned_string_bytes(&error.code))
-                .saturating_add(owned_string_bytes(&error.message))
-        })
+                .saturating_add(error.code.as_ref().map_or(0, owned_string_bytes))
+                .saturating_add(error.message.as_ref().map_or(0, owned_string_bytes))
+        });
+        let header_weight = self.headers.as_ref().map_or(0, |headers| {
+            headers.iter().fold(
+                OUTCOME_HEADER_MAP_OVERHEAD_BYTES,
+                |weight, (name, value)| {
+                    weight
+                        .saturating_add(OUTCOME_HEADER_ENTRY_OVERHEAD_BYTES)
+                        .saturating_add(string_bytes(name))
+                        .saturating_add(string_bytes(value))
+                },
+            )
+        });
+        error_weight.saturating_add(header_weight)
     }
+}
+
+/// `ExecutionRecord.terminalExecutionHeaders`: only the exact terminal
+/// execution id survives into a keyless archived outcome. Keys are lowercase
+/// per D10; the value is unchanged.
+fn terminal_execution_headers(
+    headers: Option<&BTreeMap<String, String>>,
+) -> Option<BTreeMap<String, String>> {
+    let headers = headers?;
+    let value = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-nanofaas-terminal-execution-id"))
+        .map(|(_, value)| value.clone())?;
+    Some(BTreeMap::from([(
+        "x-nanofaas-terminal-execution-id".to_string(),
+        value,
+    )]))
 }
 
 /// A string's retained bytes: inline `String` storage plus the backing buffer
@@ -520,6 +567,25 @@ pub fn caller_timeout_ms(headers: &HeaderMap) -> Result<Option<u64>, &'static st
     Ok(Some(parsed as u64))
 }
 
+/// Parses `X-Dispatch-Attempt` exactly as `InvocationController.parseDispatchAttempt`
+/// does: absent, blank, unparsable, overflowing or non-positive values become
+/// `None` (Java's unspecified legacy completion path); a positive signed 32-bit
+/// value fences the completion.
+///
+/// `Integer.parseInt` does not trim. `+1` and leading zeros are accepted, the
+/// maximum signed 32-bit value is accepted, and surrounding whitespace or
+/// `2147483648` fail. An HTTP transport strips optional whitespace around the
+/// field value before the controller sees it, so a wire value ` 1 ` arrives
+/// here as `1`; the parser itself must not add a second trim.
+pub fn parse_dispatch_attempt(value: Option<&str>) -> Option<i32> {
+    let value = value?;
+    if value.chars().all(char::is_whitespace) {
+        return None;
+    }
+    let parsed = value.parse::<i32>().ok()?;
+    (parsed > 0).then_some(parsed)
+}
+
 /// Admission refusals, kept distinct from the 501 capability refusals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionError {
@@ -560,12 +626,54 @@ pub struct InvocationSnapshot {
     pub outcome_order_len: usize,
 }
 
-#[derive(Debug)]
+/// One admitted execution, in either of its two ownership phases.
+///
+/// The record stays in this map until the physical transport drains, even when
+/// a callback has already selected the logical outcome. `completed` is the
+/// single logical-completion flag: once set, the compact outcome is archived
+/// and a later transport or callback answer cannot replace it. The task handle
+/// and the waiter sender remain attached for shutdown cancellation and exactly
+/// one caller notification.
 struct LiveExecution {
     status: &'static str,
+    /// The function the execution was admitted under, for releasing its logical
+    /// execution quota at settlement.
+    name: String,
     started_at: SystemTime,
     admitted_at: Instant,
+    /// Registration generation the attempt was admitted under. Stable for the
+    /// whole execution; a delete/re-register cannot receive this attempt's
+    /// capacity release or callback.
+    generation: u64,
+    /// The current dispatch attempt. One physical attempt is number 1.
+    attempt: i32,
+    /// Whether the logical outcome has been selected and archived.
+    completed: bool,
+    /// Shared exactly-once guard for the logical execution reservation. It is
+    /// released at settlement (callback/HTTP/expiry) or, if the attempt never
+    /// settled, when the physical ownership guard drops.
+    logical_released: Arc<AtomicBool>,
+    /// The caller's one-shot result sender, taken by the single completion
+    /// that selects the outcome.
+    waiter: Option<oneshot::Sender<TerminalAnswer>>,
     task: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for LiveExecution {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiveExecution")
+            .field("status", &self.status)
+            .field("name", &self.name)
+            .field("started_at", &self.started_at)
+            .field("admitted_at", &self.admitted_at)
+            .field("generation", &self.generation)
+            .field("attempt", &self.attempt)
+            .field("completed", &self.completed)
+            .field("has_waiter", &self.waiter.is_some())
+            .field("has_task", &self.task.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -613,6 +721,20 @@ impl std::fmt::Debug for InvocationShared {
             .debug_struct("InvocationShared")
             .finish_non_exhaustive()
     }
+}
+
+/// What one completion selected under the live-record lock.
+#[derive(Debug)]
+enum Selection {
+    /// This call selected the outcome and archived it. The waiter, if any,
+    /// must be notified after the lock is released.
+    Selected(Option<oneshot::Sender<TerminalAnswer>>),
+    /// Another completion already selected the outcome.
+    AlreadySelected,
+    /// A positive attempt did not match the current attempt.
+    Stale,
+    /// Shutdown or drain removed the record.
+    Missing,
 }
 
 /// The HTTP client used for EXTERNAL dispatch could not be built.
@@ -743,11 +865,23 @@ impl InvocationShared {
             generation,
             input_bytes,
             concurrency: false,
+            logical_released: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Publishes a live record before the detached dispatch is spawned.
-    fn publish_live(&self, execution_id: &str, started_at: SystemTime) -> bool {
+    /// Publishes a live record before the detached dispatch is spawned. The
+    /// caller's waiter sender is installed here so a callback that arrives
+    /// before the task attaches can still select the outcome and wake the
+    /// caller.
+    fn publish_live(
+        &self,
+        execution_id: &str,
+        name: &str,
+        started_at: SystemTime,
+        generation: u64,
+        logical_released: Arc<AtomicBool>,
+        waiter: oneshot::Sender<TerminalAnswer>,
+    ) -> bool {
         let mut inner = self.lock_inner();
         if self.closed.load(Ordering::SeqCst) {
             return false;
@@ -756,8 +890,14 @@ impl InvocationShared {
             execution_id.to_string(),
             LiveExecution {
                 status: "queued",
+                name: name.to_string(),
                 started_at,
                 admitted_at: Instant::now(),
+                generation,
+                attempt: 1,
+                completed: false,
+                logical_released,
+                waiter: Some(waiter),
                 task: None,
             },
         );
@@ -766,11 +906,10 @@ impl InvocationShared {
 
     /// Attaches the detached task to its live record.
     ///
-    /// A missing record can mean the task already published its terminal answer
-    /// before this attachment ran. Dropping the handle detaches the task without
-    /// aborting it, so a completing execution still delivers its result. During
-    /// shutdown the record is removed before attachment; the closed flag then
-    /// aborts the task so its ownership is released.
+    /// A missing record can mean the task already drained and removed it before
+    /// this attachment ran, or that shutdown drained it. Dropping the handle
+    /// detaches a finishing task without aborting it; during shutdown the
+    /// closed flag aborts the task so its ownership is released.
     fn attach_task(&self, execution_id: &str, task: JoinHandle<()>) -> bool {
         let mut inner = self.lock_inner();
         if let Some(record) = inner.live.get_mut(execution_id) {
@@ -783,9 +922,13 @@ impl InvocationShared {
         false
     }
 
+    /// Marks the record running. A callback may have selected the logical
+    /// outcome before this runs; in that case no physical transport is started
+    /// and the caller's reservation is returned by the caller of this method.
     fn mark_running(&self, execution_id: &str) -> bool {
         let mut inner = self.lock_inner();
         if let Some(record) = inner.live.get_mut(execution_id)
+            && !record.completed
             && !self.closed.load(Ordering::SeqCst)
         {
             record.status = "running";
@@ -794,45 +937,117 @@ impl InvocationShared {
         false
     }
 
-    /// Publishes the terminal answer, then lets the waiter observe it. The store
-    /// update happens before the waiter is signalled, so a successful synchronous
-    /// response is immediately visible as terminal to `GET /v1/executions/{id}`.
-    fn publish_terminal(
+    /// Removes a record whose dispatch never started. A callback that settled
+    /// the execution before `mark_running` has already archived its outcome;
+    /// only the live physical record is left to drop.
+    fn abandon_unstarted(&self, execution_id: &str) {
+        let mut inner = self.lock_inner();
+        inner.live.remove(execution_id);
+    }
+
+    /// The single guarded logical-completion transition.
+    ///
+    /// `expected_attempt` is the positive dispatch attempt from a callback;
+    /// `None` is Java's unspecified legacy path. `retain_live` keeps the record
+    /// for physical-drain bookkeeping when a callback wins; an HTTP completion
+    /// has already drained and removes it. The archived outcome is the compact
+    /// keyless form, so a `GET` never exposes the callback payload.
+    fn select_outcome(
+        &self,
+        execution_id: &str,
+        expected_attempt: Option<i32>,
+        answer: &TerminalAnswer,
+        retain_live: bool,
+    ) -> Selection {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.live.get_mut(execution_id) else {
+            return Selection::Missing;
+        };
+        if let Some(expected) = expected_attempt
+            && record.attempt != expected
+        {
+            return Selection::Stale;
+        }
+        if record.completed {
+            // A late/duplicate callback or the transport's own answer after a
+            // callback win. Never replace the selected outcome. The transport
+            // answer is the physical drain: drop the bookkeeping record.
+            if !retain_live {
+                inner.live.remove(execution_id);
+            }
+            return Selection::AlreadySelected;
+        }
+        record.completed = true;
+        let name = record.name.clone();
+        let logical_released = Arc::clone(&record.logical_released);
+        let started_at = record.started_at;
+        let waiter = record.waiter.take();
+        // Logical settlement releases the execution admission reservation now.
+        // The canonical input bytes and the concurrency slot stay charged until
+        // the physical transport drains.
+        release_logical_execution(&mut inner, &name, &logical_released);
+        let finished_at = SystemTime::now();
+        let compact = answer.compact_for_keyless();
+        let weight = outcome_weight(execution_id, &compact);
+        if weight <= self.config.outcome_bytes {
+            let sequence = inner.next_outcome_sequence;
+            inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+            insert_outcome(
+                &mut inner,
+                &self.config,
+                execution_id.to_string(),
+                RetainedOutcome {
+                    answer: compact,
+                    started_at,
+                    finished_at,
+                    weight,
+                    expires_at: Instant::now()
+                        + Duration::from_millis(self.config.sync_outcome_ttl_ms),
+                    sequence,
+                },
+            );
+        }
+        if !retain_live {
+            inner.live.remove(execution_id);
+        }
+        Selection::Selected(waiter)
+    }
+
+    /// Completes the logical outcome from a runtime callback. The caller of
+    /// this method sends the returned waiter outside the lock. The live record
+    /// remains until the physical transport drains.
+    pub(crate) fn complete_callback(
+        &self,
+        execution_id: &str,
+        expected_attempt: Option<i32>,
+        answer: &TerminalAnswer,
+    ) -> Option<oneshot::Sender<TerminalAnswer>> {
+        match self.select_outcome(execution_id, expected_attempt, answer, true) {
+            Selection::Selected(waiter) => waiter,
+            Selection::AlreadySelected | Selection::Stale | Selection::Missing => None,
+        }
+    }
+
+    /// Completes the logical outcome from the transport's own answer. The
+    /// physical drain is over, so the live record is removed. Returns the
+    /// waiter to notify after the caller has released physical ownership.
+    fn complete_task(
         &self,
         execution_id: &str,
         answer: &TerminalAnswer,
-        started_at: SystemTime,
-        finished_at: SystemTime,
-    ) -> bool {
-        let mut inner = self.lock_inner();
-        if self.closed.load(Ordering::SeqCst) || inner.live.remove(execution_id).is_none() {
-            // Expiry, another terminal publisher, or shutdown already won.
-            return false;
+    ) -> Option<oneshot::Sender<TerminalAnswer>> {
+        match self.select_outcome(execution_id, None, answer, false) {
+            Selection::Selected(waiter) => waiter,
+            Selection::AlreadySelected | Selection::Stale | Selection::Missing => None,
         }
-        let compact = answer.compact_for_keyless();
-        let weight = outcome_weight(execution_id, &compact);
-        if weight > self.config.outcome_bytes {
-            return true;
-        }
-        let sequence = inner.next_outcome_sequence;
-        inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-        insert_outcome(
-            &mut inner,
-            &self.config,
-            execution_id.to_string(),
-            RetainedOutcome {
-                answer: compact,
-                started_at,
-                finished_at,
-                weight,
-                expires_at: Instant::now() + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                sequence,
-            },
-        );
-        true
     }
 
     /// Removes expired outcomes and administratively expires stuck live records.
+    ///
+    /// A record whose logical outcome was already selected by a callback is no
+    /// longer live: Java's store removes it from `inFlight` at settle. Its
+    /// physical transport is bounded by the dispatch deadline and is cancelled
+    /// by shutdown, so the administrative lifetime does not apply to it.
     fn sweep(&self) {
         let now = Instant::now();
         let max_lifetime = Duration::from_millis(self.config.max_lifetime_ms);
@@ -852,11 +1067,19 @@ impl InvocationShared {
         let expired_live: Vec<String> = inner
             .live
             .iter()
-            .filter(|(_, record)| now.saturating_duration_since(record.admitted_at) >= max_lifetime)
+            .filter(|(_, record)| {
+                !record.completed
+                    && now.saturating_duration_since(record.admitted_at) >= max_lifetime
+            })
             .map(|(id, _)| id.clone())
             .collect();
+        let mut notifications = Vec::new();
         for id in expired_live {
             if let Some(mut record) = inner.live.remove(&id) {
+                // Administrative expiry is a logical settlement too: the
+                // execution admission is released now; the physical input and
+                // concurrency follow the aborted transport's ownership drop.
+                release_logical_execution(&mut inner, &record.name, &record.logical_released);
                 if let Some(task) = record.task.take() {
                     task.abort();
                 }
@@ -864,8 +1087,8 @@ impl InvocationShared {
                     state: TerminalState::Timeout,
                     output: None,
                     error: Some(ErrorInfo {
-                        code: "EXECUTION_EXPIRED".to_string(),
-                        message: "Execution exceeded its maximum lifetime".to_string(),
+                        code: Some("EXECUTION_EXPIRED".to_string()),
+                        message: Some("Execution exceeded its maximum lifetime".to_string()),
                     }),
                     status_code: None,
                     headers: None,
@@ -874,33 +1097,77 @@ impl InvocationShared {
                     init_duration_ms: None,
                 };
                 let weight = outcome_weight(&id, &answer);
-                if weight > self.config.outcome_bytes {
-                    continue;
+                if weight <= self.config.outcome_bytes {
+                    let sequence = inner.next_outcome_sequence;
+                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+                    insert_outcome(
+                        &mut inner,
+                        &self.config,
+                        id,
+                        RetainedOutcome {
+                            answer: answer.clone(),
+                            started_at: record.started_at,
+                            finished_at: now_system,
+                            weight,
+                            expires_at: now
+                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
+                            sequence,
+                        },
+                    );
                 }
-                let sequence = inner.next_outcome_sequence;
-                inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-                insert_outcome(
-                    &mut inner,
-                    &self.config,
-                    id,
-                    RetainedOutcome {
-                        answer,
-                        started_at: record.started_at,
-                        finished_at: now_system,
-                        weight,
-                        expires_at: now + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                        sequence,
-                    },
-                );
+                if let Some(waiter) = record.waiter.take() {
+                    notifications.push((waiter, answer));
+                }
             }
         }
+        // A completed record normally removes itself when its task ends. If the
+        // task panicked before that, its ownership has already been dropped by
+        // unwinding; only the bookkeeping record is left.
+        let finished: Vec<String> = inner
+            .live
+            .iter()
+            .filter(|(_, record)| {
+                record.completed && record.task.as_ref().is_some_and(JoinHandle::is_finished)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            inner.live.remove(&id);
+        }
         compact_outcome_order(&mut inner);
+        drop(inner);
+        for (waiter, answer) in notifications {
+            let _ = waiter.send(answer);
+        }
     }
 
     pub fn status(&self, execution_id: &str) -> Option<ExecutionStatus> {
         self.sweep();
         let inner = self.lock_inner();
+        // The archived outcome is the public terminal view. A callback-settled
+        // record may still be physically draining in `live`; it must not leak a
+        // "running" status after the outcome was selected.
+        if let Some(outcome) = inner.outcomes.get(execution_id) {
+            return Some(ExecutionStatus {
+                execution_id: execution_id.to_string(),
+                status: outcome.answer.state.as_str().to_string(),
+                started_at: Some(format_rfc3339(outcome.started_at)),
+                finished_at: Some(format_rfc3339(outcome.finished_at)),
+                output: outcome.answer.output.clone(),
+                error: outcome.answer.error.clone(),
+                cold_start: outcome.answer.cold_start,
+                init_duration_ms: outcome.answer.init_duration_ms,
+                status_code: outcome.answer.status_code,
+                headers: outcome.answer.headers.clone(),
+                encoding: outcome.answer.encoding.clone(),
+            });
+        }
         if let Some(record) = inner.live.get(execution_id) {
+            // A settled record whose outcome was declined or evicted has no
+            // public status, matching Java's removal from `inFlight`.
+            if record.completed {
+                return None;
+            }
             return Some(ExecutionStatus {
                 execution_id: execution_id.to_string(),
                 status: record.status.to_string(),
@@ -915,22 +1182,7 @@ impl InvocationShared {
                 encoding: None,
             });
         }
-        inner
-            .outcomes
-            .get(execution_id)
-            .map(|outcome| ExecutionStatus {
-                execution_id: execution_id.to_string(),
-                status: outcome.answer.state.as_str().to_string(),
-                started_at: Some(format_rfc3339(outcome.started_at)),
-                finished_at: Some(format_rfc3339(outcome.finished_at)),
-                output: outcome.answer.output.clone(),
-                error: outcome.answer.error.clone(),
-                cold_start: outcome.answer.cold_start,
-                init_duration_ms: outcome.answer.init_duration_ms,
-                status_code: outcome.answer.status_code,
-                headers: outcome.answer.headers.clone(),
-                encoding: outcome.answer.encoding.clone(),
-            })
+        None
     }
 
     pub(crate) fn sweep_now(&self) {
@@ -943,7 +1195,15 @@ impl InvocationShared {
     pub fn snapshot(&self) -> InvocationSnapshot {
         let inner = self.lock_inner();
         InvocationSnapshot {
-            live: inner.live.len(),
+            // `execution_in_flight_records` keeps its Java meaning: records that
+            // have not selected a terminal outcome. A callback-settled record
+            // still draining its transport is counted by the reservation and
+            // concurrency gauges, not by the live-record gauge.
+            live: inner
+                .live
+                .values()
+                .filter(|record| !record.completed)
+                .count(),
             executions_global: inner.executions_global,
             executions_by_name: inner
                 .executions_by_name
@@ -985,7 +1245,14 @@ impl InvocationShared {
         let generation = context.generation;
         let started_at = context.started_at;
         let concurrency = context.dispatch.concurrency;
-        if !self.publish_live(&execution_id, started_at) {
+        if !self.publish_live(
+            &execution_id,
+            &ownership.name,
+            started_at,
+            generation,
+            ownership.logical_released(),
+            waiter,
+        ) {
             return Err(AdmissionError::Closed);
         }
         match self.try_concurrency(generation, concurrency) {
@@ -1003,13 +1270,19 @@ impl InvocationShared {
         let (start_tx, start_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             if start_rx.await.is_err() || !shared.mark_running(&task_execution_id) {
+                // The callback may have selected the outcome before this task
+                // started; Java does not submit a physical transport for an
+                // execution that is already terminal at dispatch time.
+                shared.abandon_unstarted(&task_execution_id);
                 return;
             }
             let answer = dispatch(&shared, context).await;
-            let published =
-                shared.publish_terminal(&task_execution_id, &answer, started_at, SystemTime::now());
+            // The logical outcome is selected under the lock; the waiter is
+            // notified only after physical ownership is released, as in the
+            // accepted M1 HTTP-first path.
+            let waiter = shared.complete_task(&task_execution_id, &answer);
             drop(ownership);
-            if published {
+            if let Some(waiter) = waiter {
                 let _ = waiter.send(answer);
             }
         });
@@ -1043,6 +1316,10 @@ impl InvocationShared {
         let mut inner = self.lock_inner();
         let live: Vec<LiveExecution> = inner.live.drain().map(|(_, record)| record).collect();
         for mut record in live {
+            // Shutdown concludes the logical execution for records that had not
+            // settled; physical input/concurrency are released by the aborted
+            // task's ownership drop.
+            release_logical_execution(&mut inner, &record.name, &record.logical_released);
             if let Some(task) = record.task.take() {
                 task.abort();
             }
@@ -1086,8 +1363,15 @@ pub struct ExecutionContext {
     pub started_at: SystemTime,
 }
 
-/// Releases the execution/input reservation and the concurrency slot exactly
-/// once, when the detached dispatch ends.
+/// Releases the physical ownership exactly once, when the detached dispatch
+/// ends.
+///
+/// The logical execution reservation has a shorter lifetime: Java's
+/// `ExecutionInputResources.settleLogicalExecution` closes the logical
+/// execution at settlement while the transport keeps its own physical input
+/// reference. `logical_released` makes the two release paths exactly-once even
+/// when a callback settles before the task starts, an expiry cancels the
+/// attempt, or shutdown drains it.
 #[derive(Debug)]
 pub struct ExecutionOwnership {
     shared: Arc<InvocationShared>,
@@ -1095,18 +1379,41 @@ pub struct ExecutionOwnership {
     generation: u64,
     input_bytes: usize,
     concurrency: bool,
+    logical_released: Arc<AtomicBool>,
+}
+
+impl ExecutionOwnership {
+    /// The exactly-once guard shared with the live record.
+    fn logical_released(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.logical_released)
+    }
 }
 
 impl Drop for ExecutionOwnership {
     fn drop(&mut self) {
         let mut inner = self.shared.lock_inner();
-        inner.executions_global = inner.executions_global.saturating_sub(1);
-        subtract_or_remove(&mut inner.executions_by_name, &self.name, 1);
+        if !self.logical_released.swap(true, Ordering::SeqCst) {
+            inner.executions_global = inner.executions_global.saturating_sub(1);
+            subtract_or_remove(&mut inner.executions_by_name, &self.name, 1);
+        }
         inner.input_bytes_global = inner.input_bytes_global.saturating_sub(self.input_bytes);
         subtract_or_remove(&mut inner.input_bytes_by_name, &self.name, self.input_bytes);
         if self.concurrency {
             subtract_or_remove(&mut inner.concurrency_by_generation, &self.generation, 1);
         }
+    }
+}
+
+/// Releases the logical execution reservation once. The physical input and
+/// concurrency stay charged until the transport drains.
+fn release_logical_execution(
+    inner: &mut InvocationInner,
+    name: &String,
+    logical_released: &AtomicBool,
+) {
+    if !logical_released.swap(true, Ordering::SeqCst) {
+        inner.executions_global = inner.executions_global.saturating_sub(1);
+        subtract_or_remove(&mut inner.executions_by_name, name, 1);
     }
 }
 
@@ -1353,7 +1660,7 @@ fn marked_answer(
         state: TerminalState::Success,
         output,
         error: None,
-        status_code: Some(status),
+        status_code: Some(i32::from(status)),
         headers: Some(filter_allowed_response_headers(headers)),
         encoding,
         cold_start,
@@ -1436,8 +1743,11 @@ fn external_failure(
     TerminalAnswer {
         state: TerminalState::Error,
         output: None,
-        error: Some(ErrorInfo { code, message }),
-        status_code: Some(status),
+        error: Some(ErrorInfo {
+            code: Some(code),
+            message: Some(message),
+        }),
+        status_code: Some(i32::from(status)),
         headers: retry_headers,
         encoding: None,
         cold_start,
@@ -1664,13 +1974,16 @@ mod tests {
         };
         let shared = InvocationShared::new(config).expect("client");
         let started = SystemTime::now();
-        assert!(shared.publish_live("race", started));
-        shared.publish_terminal(
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
             "race",
-            &TerminalAnswer::success(),
+            "fn",
             started,
-            SystemTime::now(),
-        );
+            1,
+            Arc::new(AtomicBool::new(false)),
+            waiter,
+        ));
+        shared.complete_task("race", &TerminalAnswer::success());
 
         let (done_tx, done_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -1693,7 +2006,15 @@ mod tests {
             ..Config::default()
         };
         let shared = InvocationShared::new(config).expect("client");
-        assert!(shared.publish_live("closed", SystemTime::now()));
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "closed",
+            "fn",
+            SystemTime::now(),
+            1,
+            Arc::new(AtomicBool::new(false)),
+            waiter,
+        ));
         shared.begin_shutdown();
 
         let (done_tx, done_rx) = oneshot::channel();
@@ -1717,8 +2038,8 @@ mod tests {
             state: TerminalState::Timeout,
             output: None,
             error: Some(ErrorInfo {
-                code: "EXECUTION_EXPIRED".to_string(),
-                message: "Execution exceeded its maximum lifetime".to_string(),
+                code: Some("EXECUTION_EXPIRED".to_string()),
+                message: Some("Execution exceeded its maximum lifetime".to_string()),
             }),
             status_code: None,
             headers: None,
@@ -1758,8 +2079,14 @@ mod tests {
                 "expired-id".to_string(),
                 LiveExecution {
                     status: "running",
+                    name: "fn".to_string(),
                     started_at: now - Duration::from_secs(1),
                     admitted_at: Instant::now() - Duration::from_secs(1),
+                    generation: 1,
+                    attempt: 1,
+                    completed: false,
+                    logical_released: Arc::new(AtomicBool::new(false)),
+                    waiter: None,
                     task: None,
                 },
             );
@@ -1782,6 +2109,206 @@ mod tests {
             inner.outcome_order.len() <= inner.outcomes.len().saturating_mul(2) + 64,
             "the expiration insertion must keep the order index bounded"
         );
+    }
+
+    /// `InvocationController.parseDispatchAttempt` uses `Integer.parseInt`
+    /// without trim. These are parser-level observations; the HTTP transport
+    /// removes wire OWS before the controller sees the value.
+    #[test]
+    fn dispatch_attempt_parsing_matches_java_integer_semantics() {
+        assert_eq!(parse_dispatch_attempt(None), None);
+        assert_eq!(parse_dispatch_attempt(Some("")), None);
+        assert_eq!(parse_dispatch_attempt(Some("   ")), None);
+        assert_eq!(parse_dispatch_attempt(Some("0")), None);
+        assert_eq!(parse_dispatch_attempt(Some("-1")), None);
+        assert_eq!(parse_dispatch_attempt(Some("not-an-int")), None);
+        assert_eq!(parse_dispatch_attempt(Some("2147483648")), None);
+        assert_eq!(parse_dispatch_attempt(Some(" 1")), None);
+        assert_eq!(parse_dispatch_attempt(Some("1 ")), None);
+        assert_eq!(parse_dispatch_attempt(Some("+1")), Some(1));
+        assert_eq!(parse_dispatch_attempt(Some("01")), Some(1));
+        assert_eq!(parse_dispatch_attempt(Some("1")), Some(1));
+        assert_eq!(
+            parse_dispatch_attempt(Some("2147483647")),
+            Some(2_147_483_647)
+        );
+    }
+
+    /// A callback selects the outcome and keeps the live record; the transport
+    /// answer cannot replace it; a duplicate callback is idempotent.
+    #[tokio::test]
+    async fn callback_selection_is_single_and_survives_the_transport_answer() {
+        let config = Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        };
+        let shared = InvocationShared::new(config).expect("client");
+        let (waiter, receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "cb",
+            "fn",
+            SystemTime::now(),
+            1,
+            Arc::new(AtomicBool::new(false)),
+            waiter,
+        ));
+        shared.mark_running("cb");
+
+        let callback = TerminalAnswer {
+            state: TerminalState::Success,
+            output: Some(OutputValue::Json(Value::String("callback".to_string()))),
+            error: None,
+            status_code: Some(201),
+            headers: Some(BTreeMap::from([("location".to_string(), "/x".to_string())])),
+            encoding: Some("base64".to_string()),
+            cold_start: false,
+            init_duration_ms: None,
+        };
+        let selected = shared
+            .complete_callback("cb", Some(1), &callback)
+            .expect("first callback selects the outcome");
+        assert!(selected.send(callback).is_ok());
+        assert!(receiver.await.is_ok(), "the waiter must be notified");
+
+        assert_eq!(shared.status("cb").unwrap().status, "success");
+        assert!(shared.status("cb").unwrap().output.is_none());
+        assert_eq!(shared.snapshot().live, 0);
+        assert_eq!(
+            shared
+                .snapshot()
+                .concurrency_by_generation
+                .get(&1u64)
+                .copied(),
+            None,
+            "no concurrency was acquired by this fixture"
+        );
+
+        assert!(
+            shared
+                .complete_callback("cb", Some(1), &TerminalAnswer::success())
+                .is_none()
+        );
+        assert!(
+            shared
+                .complete_callback("cb", Some(2), &TerminalAnswer::success())
+                .is_none()
+        );
+
+        // The transport answer is the physical drain: it removes the record
+        // without replacing the callback outcome.
+        assert!(
+            shared
+                .complete_task("cb", &TerminalAnswer::success())
+                .is_none()
+        );
+        assert_eq!(shared.status("cb").unwrap().status, "success");
+        assert!(shared.snapshot().live == 0);
+    }
+
+    /// A callback that wins before dispatch starts releases the logical
+    /// execution reservation once; the input and concurrency remain owned until
+    /// the abandoned attempt's ownership guard drops.
+    #[tokio::test]
+    async fn callback_before_dispatch_releases_each_reservation_once() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let mut ownership = shared
+            .admit_execution("fn", 1, 65)
+            .expect("execution admitted");
+        shared.try_concurrency(1, 4).expect("concurrency");
+        ownership.concurrency = true;
+
+        let (waiter, receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "prestart",
+            "fn",
+            SystemTime::now(),
+            1,
+            ownership.logical_released(),
+            waiter,
+        ));
+        let answer = TerminalAnswer::success();
+        let selected = shared
+            .complete_callback("prestart", Some(1), &answer)
+            .expect("callback selects before dispatch");
+        assert!(selected.send(answer).is_ok());
+        assert!(receiver.await.is_ok());
+
+        let settled = shared.snapshot();
+        assert_eq!(settled.executions_global, 0, "logical execution released");
+        assert_eq!(settled.input_bytes_global, 65, "physical input still owned");
+        assert_eq!(
+            settled.concurrency_by_generation.get(&1u64).copied(),
+            Some(1),
+            "physical concurrency still owned"
+        );
+        assert_eq!(settled.live, 0);
+
+        shared.abandon_unstarted("prestart");
+        drop(ownership);
+        let drained = shared.snapshot();
+        assert_eq!(drained.executions_global, 0);
+        assert_eq!(drained.input_bytes_global, 0);
+        assert!(drained.concurrency_by_generation.is_empty());
+    }
+
+    /// Administrative expiry is a logical settlement: the execution admission
+    /// is released and the waiter notified, while the physical input and
+    /// concurrency remain owned until the ownership guard drops.
+    #[tokio::test]
+    async fn administrative_expiry_releases_logical_execution_before_physical_ownership() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            max_lifetime_ms: 50,
+            ..Config::default()
+        })
+        .expect("client");
+        let mut ownership = shared
+            .admit_execution("fn", 1, 65)
+            .expect("execution admitted");
+        shared.try_concurrency(1, 4).expect("concurrency");
+        ownership.concurrency = true;
+
+        let (waiter, receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "expired",
+            "fn",
+            SystemTime::now(),
+            1,
+            ownership.logical_released(),
+            waiter,
+        ));
+        shared
+            .lock_inner()
+            .live
+            .get_mut("expired")
+            .unwrap()
+            .admitted_at = Instant::now() - Duration::from_secs(1);
+        shared.sweep();
+
+        let settled = shared.snapshot();
+        assert_eq!(settled.executions_global, 0, "logical execution released");
+        assert_eq!(settled.input_bytes_global, 65, "physical input still owned");
+        assert_eq!(
+            settled.concurrency_by_generation.get(&1u64).copied(),
+            Some(1),
+            "physical concurrency still owned"
+        );
+        assert_eq!(settled.live, 0);
+        assert_eq!(settled.outcomes, 1);
+        assert!(
+            receiver.await.is_ok(),
+            "expiry must notify the waiting caller"
+        );
+
+        drop(ownership);
+        let drained = shared.snapshot();
+        assert_eq!(drained.executions_global, 0);
+        assert_eq!(drained.input_bytes_global, 0);
+        assert!(drained.concurrency_by_generation.is_empty());
     }
 }
 

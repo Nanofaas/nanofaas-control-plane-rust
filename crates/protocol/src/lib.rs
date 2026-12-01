@@ -191,10 +191,13 @@ pub struct CapabilityUnavailable {
     pub capability: String,
 }
 
+/// Java `ErrorInfo` is an unconstrained record of nullable `String` fields:
+/// a callback error object may carry `null` code/message, and those nulls must
+/// survive to the waiter and the archived status.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ErrorInfo {
-    pub code: String,
-    pub message: String,
+    pub code: Option<String>,
+    pub message: Option<String>,
 }
 
 /// A function result payload.
@@ -233,7 +236,9 @@ pub struct InvocationResponse {
     pub status: String,
     pub output: Option<OutputValue>,
     pub error: Option<ErrorInfo>,
-    pub status_code: Option<u16>,
+    /// Java binds this as `Integer`: a callback may carry any signed 32-bit
+    /// value. Values outside [200,599] are not applied to the HTTP response.
+    pub status_code: Option<i32>,
     pub headers: Option<BTreeMap<String, String>>,
     pub encoding: Option<String>,
 }
@@ -250,7 +255,8 @@ pub struct ExecutionStatus {
     pub error: Option<ErrorInfo>,
     pub cold_start: bool,
     pub init_duration_ms: Option<i64>,
-    pub status_code: Option<u16>,
+    /// Same Java `Integer` binding as `InvocationResponse.status_code`.
+    pub status_code: Option<i32>,
     pub headers: Option<BTreeMap<String, String>>,
     pub encoding: Option<String>,
 }

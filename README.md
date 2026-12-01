@@ -2,7 +2,7 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. M2 completa callback, retry, idempotenza, catalogo e LOCAL. Gli SDK restano invariati.
+**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; M2 prosegue con retry, idempotenza, catalogo e LOCAL. Gli SDK restano invariati.
 
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)

@@ -735,6 +735,8 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
         );
     }
 
+    // M2 Task 2a implements callback completion. A valid request for an unknown
+    // execution returns 204 and creates no record.
     let callback = request(
         server.api_addr,
         "POST",
@@ -743,8 +745,8 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
         br#"{"success":true}"#,
     )
     .await;
-    assert_eq!(callback.status, 501, "{}", callback.text());
-    assert_eq!(callback.json()["capability"], "callback");
+    assert_eq!(callback.status, 204, "{}", callback.text());
+    assert!(callback.body.is_empty());
     assert_eq!(get_status_at(server.api_addr, "example").await.status, 404);
 
     let enqueue = request(

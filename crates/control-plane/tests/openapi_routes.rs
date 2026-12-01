@@ -81,6 +81,32 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
+    // M2 Task 2a is distinguished from retry/full M2.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "2a");
+    let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
+        .as_array()
+        .expect("supportedCapabilities");
+    assert!(
+        supported
+            .iter()
+            .any(|value| value.as_str().is_some_and(|text| text.contains("callback"))),
+        "callback completion must be listed as supported"
+    );
+    let unavailable = document["x-nanofaas-m1"]["unavailableCapabilities"]
+        .as_array()
+        .expect("unavailableCapabilities");
+    assert!(
+        unavailable
+            .iter()
+            .any(|value| value.as_str() == Some("retry scheduling")),
+        "retry scheduling must remain unavailable in 2a"
+    );
+    assert!(
+        !unavailable
+            .iter()
+            .any(|value| value.as_str() == Some("callback mutation")),
+        "the callback refusal must no longer be advertised"
+    );
 
     #[cfg(feature = "build-metadata")]
     let expected = {

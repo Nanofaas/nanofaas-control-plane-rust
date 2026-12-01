@@ -1,5 +1,7 @@
-//! Independent source-derived M1 review: capability refusal follows body binding.
-//! Java InvocationController.completeExecution uses @RequestBody @Valid InvocationResult.
+//! Independent source-derived review: callback body binding precedes the
+//! completion path. Java `InvocationController.completeExecution` uses
+//! `@RequestBody @Valid InvocationResult`; a valid body for an unknown
+//! execution returns 204 in M2 Task 2a.
 use nanofaas_control_plane::{AppState, Config, serve_with_shutdown};
 use tokio::{
     net::TcpListener,
@@ -8,7 +10,7 @@ use tokio::{
 };
 
 #[tokio::test]
-async fn malformed_callback_is_not_reported_as_a_valid_unimplemented_capability() {
+async fn malformed_callback_body_is_rejected_and_a_valid_unknown_execution_returns_204() {
     let state = AppState::new(Config {
         experimental_in_memory: true,
         ..Config::default()
@@ -31,7 +33,7 @@ async fn malformed_callback_is_not_reported_as_a_valid_unimplemented_capability(
         ("application/json", "null", 400),
         ("application/json", "", 400),
         ("text/plain", "{}", 415),
-        ("application/json", "{\"success\":true}", 501),
+        ("application/json", "{\"success\":true}", 204),
     ] {
         let response = client
             .post(format!(

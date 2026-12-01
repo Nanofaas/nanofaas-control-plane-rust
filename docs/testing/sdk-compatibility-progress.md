@@ -57,6 +57,14 @@ D10 lowercase keys with unchanged ETag value and terminal status. The SDK's
 Python context does not expose Rust's metadata accessor, so the probe does not
 invent one. No SDK code was edited; all 262 tracked SDK hashes remained unchanged.
 
+Task 2a additionally ran the optional unchanged-SDK `--callbacks` path against
+the debug server: the SDK delivered its real callback through the local
+observing forwarder for handler-selected 200, 404 and 500. Every callback was
+acknowledged `204` with `X-Dispatch-Attempt: 1` and the Python SDK trace id; the
+terminal execution status remained `success`. This is callback-acknowledgment
+compatibility for the unchanged SDK, not proof of retry or keyed lifecycle
+parity.
+
 Python 3.12 and dependencies from the SDK's own `uv.lock` were installed only
 inside the workspace. A copied manifest/lock resolves dependencies; the actual
 runtime imports the original SDK source with bytecode writes disabled.

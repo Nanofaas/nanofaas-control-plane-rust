@@ -9,12 +9,24 @@ fn shared() -> Arc<InvocationShared> {
     .unwrap()
 }
 
+fn publish(shared: &Arc<InvocationShared>, execution_id: &str, started_at: SystemTime) -> bool {
+    let (waiter, _receiver) = oneshot::channel();
+    shared.publish_live(
+        execution_id,
+        "fn",
+        started_at,
+        1,
+        Arc::new(AtomicBool::new(false)),
+        waiter,
+    )
+}
+
 #[tokio::test]
 async fn public_wall_clock_timestamp_does_not_expire_new_live_ownership() {
     let shared = shared();
     // Simulates a wall-clock discontinuity between timestamp creation and
     // maintenance. No system clock is changed; elapsed ownership is near zero.
-    assert!(shared.publish_live("clock", UNIX_EPOCH));
+    assert!(publish(&shared, "clock", UNIX_EPOCH));
     shared.sweep();
     assert!(
         shared.lock_inner().live.contains_key("clock"),
@@ -27,22 +39,29 @@ async fn public_wall_clock_timestamp_does_not_expire_new_live_ownership() {
 async fn a_late_terminal_publication_cannot_replace_the_first_outcome() {
     let shared = shared();
     let started = SystemTime::now();
-    assert!(shared.publish_live("once", started));
-    shared.publish_terminal(
-        "once",
-        &TerminalAnswer::error("FIRST", "first outcome".into(), None),
-        started,
-        started,
+    assert!(publish(&shared, "once", started));
+    assert!(
+        shared
+            .complete_task(
+                "once",
+                &TerminalAnswer::error("FIRST", "first outcome".into(), None)
+            )
+            .is_some()
     );
     let first_weight = shared.snapshot().outcome_bytes;
-    shared.publish_terminal("once", &TerminalAnswer::success(), started, started);
+    assert!(
+        shared
+            .complete_task("once", &TerminalAnswer::success())
+            .is_none(),
+        "the live record was removed by the first completion"
+    );
     let inner = shared.lock_inner();
     assert_eq!(
         inner.outcomes["once"]
             .answer
             .error
             .as_ref()
-            .map(|error| error.code.as_str()),
+            .and_then(|error| error.code.as_deref()),
         Some("FIRST")
     );
     assert_eq!(inner.outcome_bytes, first_weight);
@@ -58,7 +77,7 @@ async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_ans
     })
     .unwrap();
     let future_timestamp = SystemTime::now() + Duration::from_secs(3600);
-    assert!(shared.publish_live("expired", future_timestamp));
+    assert!(publish(&shared, "expired", future_timestamp));
     shared
         .lock_inner()
         .live
@@ -66,12 +85,12 @@ async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_ans
         .unwrap()
         .admitted_at = Instant::now() - Duration::from_secs(1);
     shared.sweep();
-    assert!(!shared.publish_terminal(
-        "expired",
-        &TerminalAnswer::success(),
-        future_timestamp,
-        SystemTime::now()
-    ));
+    assert!(
+        shared
+            .complete_task("expired", &TerminalAnswer::success())
+            .is_none(),
+        "the expired record was removed before the late answer"
+    );
     let inner = shared.lock_inner();
     assert!(inner.live.is_empty());
     assert_eq!(
@@ -84,8 +103,9 @@ async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_ans
             .error
             .as_ref()
             .unwrap()
-            .code,
-        "EXECUTION_EXPIRED"
+            .code
+            .as_deref(),
+        Some("EXECUTION_EXPIRED")
     );
     assert_eq!(inner.outcome_order.len(), 1);
 }

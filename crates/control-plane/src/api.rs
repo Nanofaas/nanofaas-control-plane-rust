@@ -1,7 +1,7 @@
 use crate::invocation::{
-    AdmissionError, IngressInvocation, TerminalAnswer, caller_timeout_ms, filtered_caller_headers,
-    has_idempotency_key, header_name, header_value, trace_id, upstream_body, validate_input,
-    waiter_timeout_response,
+    AdmissionError, IngressInvocation, TerminalAnswer, TerminalState, caller_timeout_ms,
+    filtered_caller_headers, has_idempotency_key, header_name, header_value,
+    parse_dispatch_attempt, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::registry::RegistryError;
 use crate::resolve::{capability_refusal, resolve, validate_spec};
@@ -17,11 +17,13 @@ use axum::routing::get;
 use axum::{Router, routing::post};
 use http_body_util::BodyExt;
 use nanofaas_protocol::{
-    ApiError, CapabilityUnavailable, FunctionResponse, FunctionSpec, InvocationQuotaError,
-    ValidationError,
+    ApiError, CapabilityUnavailable, ErrorInfo, FunctionResponse, FunctionSpec,
+    InvocationQuotaError, OutputValue, ValidationError,
 };
 use serde_json::Value;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::oneshot;
 
@@ -299,15 +301,17 @@ async fn get_execution(
     }
 }
 
-/// The Java callback route binds `@RequestBody @Valid InvocationResult`, so a
-/// malformed body is refused as a request error before the unimplemented
-/// callback capability is reported.
+/// The Java callback route binds `@RequestBody @Valid InvocationResult`. The
+/// output is kept as its raw JSON lexeme so large numbers reach the caller
+/// without a floating-point round trip. Unknown fields are refused, matching
+/// `spring.jackson.deserialization.fail-on-unknown-properties: true`.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CallbackBody {
+struct CallbackBody<'a> {
     #[serde(default)]
     success: bool,
-    output: Option<Value>,
+    #[serde(borrow)]
+    output: Option<&'a RawValue>,
     error: Option<CallbackError>,
     status_code: Option<i32>,
     headers: Option<BTreeMap<String, Value>>,
@@ -316,20 +320,91 @@ struct CallbackBody {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct CallbackError {
     code: Option<String>,
     message: Option<String>,
 }
 
+/// Builds the logical answer from the bound `InvocationResult`.
+///
+/// Java's compact constructor gives a failure without error details the
+/// `UNSPECIFIED_ERROR` code; the same normalization happens here before the
+/// answer can be selected. Callback header keys are lowercased for the D10
+/// envelope delta; values are unchanged. `Content-Type` is retained in the
+/// envelope but never becomes this hop's header (see `invoke_response`).
+fn callback_answer(callback: CallbackBody<'_>) -> Result<TerminalAnswer, ()> {
+    let output = match callback.output {
+        Some(raw) => Some(OutputValue::Raw(Arc::from(
+            RawValue::from_string(raw.get().to_string()).map_err(|_| ())?,
+        ))),
+        None => None,
+    };
+    let headers = match callback.headers {
+        Some(headers) => {
+            let mut converted = BTreeMap::new();
+            for (name, value) in headers {
+                let Some(value) = value.as_str() else {
+                    return Err(());
+                };
+                converted.insert(name.to_ascii_lowercase(), value.to_string());
+            }
+            Some(converted)
+        }
+        None => None,
+    };
+    if callback.success {
+        Ok(TerminalAnswer {
+            state: TerminalState::Success,
+            output,
+            error: None,
+            status_code: callback.status_code,
+            headers,
+            encoding: callback.encoding,
+            cold_start: false,
+            init_duration_ms: None,
+        })
+    } else {
+        let error = match callback.error {
+            // ErrorInfo is an unconstrained Java record: null code/message are
+            // preserved, not replaced with empty strings.
+            Some(error) => ErrorInfo {
+                code: error.code,
+                message: error.message,
+            },
+            None => ErrorInfo {
+                code: Some("UNSPECIFIED_ERROR".to_string()),
+                message: Some("The function reported a failure without error details".to_string()),
+            },
+        };
+        Ok(TerminalAnswer {
+            state: TerminalState::Error,
+            output: None,
+            error: Some(error),
+            status_code: callback.status_code,
+            headers,
+            encoding: None,
+            cold_start: false,
+            init_duration_ms: None,
+        })
+    }
+}
+
+/// `POST /v1/internal/executions/{executionId}:complete`.
+///
+/// The route always answers 204 for a valid request, including an unknown,
+/// stale or duplicate execution id. A positive `X-Dispatch-Attempt` fences the
+/// completion against the current attempt; absent, invalid or non-positive
+/// values use Java's unspecified legacy path. Selecting the outcome archives
+/// the compact keyless result and wakes the caller, while the physical
+/// transport keeps its ownership until it drains.
 async fn complete_execution(
     State(state): State<AppState>,
     Path(execution_id): Path<String>,
     request: Request,
 ) -> Response {
-    if !execution_id.ends_with(":complete") {
+    let Some(execution_id) = execution_id.strip_suffix(":complete") else {
         return StatusCode::NOT_FOUND.into_response();
-    }
+    };
     let headers = request.headers().clone();
     let config = state.config();
     let body = match read_limited_body(
@@ -346,23 +421,32 @@ async fn complete_execution(
     if !supported_json_content_type(&headers) {
         return unsupported_media_type();
     }
-    let callback: CallbackBody = match serde_json::from_slice(&body) {
+    let callback: CallbackBody<'_> = match serde_json::from_slice(&body) {
         Ok(callback) => callback,
         Err(_) => return bad_request(),
     };
-    if let Some(headers) = &callback.headers
-        && headers.values().any(|value| !value.is_string())
-    {
-        return bad_request();
+    let answer = match callback_answer(callback) {
+        Ok(answer) => answer,
+        Err(()) => return bad_request(),
+    };
+    if execution_id.trim().is_empty() {
+        // Java `@NotBlank` on the path variable maps to a 400 validation body.
+        return validation_error(vec!["executionId: Execution ID is required".to_string()]);
     }
-    let _ = (
-        callback.success,
-        callback.output,
-        callback.error,
-        callback.status_code,
-        callback.encoding,
+    let attempt = parse_dispatch_attempt(
+        headers
+            .get("x-dispatch-attempt")
+            .and_then(|value| value.to_str().ok()),
     );
-    capability_unavailable("callback")
+    let waiter = state
+        .invocation()
+        .complete_callback(execution_id, attempt, &answer);
+    // Notify outside the invocation lock. The physical transport, if any, is
+    // still owned by its task and releases capacity only when it drains.
+    if let Some(waiter) = waiter {
+        let _ = waiter.send(answer);
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 fn invoke_response(execution_id: &str, answer: &TerminalAnswer) -> Response {

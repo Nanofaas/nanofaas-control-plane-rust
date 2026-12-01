@@ -10,13 +10,13 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 |---|---|---|---|
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
-| M2 — Core completo | preparazione contratti in corso | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
+| M2 — Core completo | callback singolo tentativo accettate; retry prossimo incremento | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
 | M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
 
-Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; M1 è accettata; i nuovi contratti richiedono revisione prima degli incrementi runtime.
+Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; M1 e i nuovi contratti sono accettati. [M2 Task 2a](testing/callback-progress.md) è verificata; retry, idempotenza e persistenza restano da completare.
 
 M1 dipende da M0. M2 completa la base prima delle integrazioni M3–M5; i provider possono essere affrontati separatamente una volta stabile il lifecycle. M6 consolida tooling e misura avviati da M1, non li introduce alla fine. Ogni provider e modulo ha un'accettazione autonoma dentro la sua milestone.
 

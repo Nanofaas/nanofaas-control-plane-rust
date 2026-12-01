@@ -77,6 +77,12 @@ const MUST_NOT_DISPATCH: [&str; 7] = [
     "register-external-maxretries-positive",
 ];
 
+/// Deviations whose capability is implemented in the current increment. Their
+/// original Java oracle expectation is selected instead of the M1 refusal.
+/// Task 2a supports callback completion only; retry and idempotency deviations
+/// stay on their `expectedForM1` path.
+const SUPPORTED_DEVIATION_CASES: [&str; 1] = ["callback-internal-complete"];
+
 #[tokio::test]
 async fn m1_fixture_cases_pass() {
     let raw = include_str!("../../../tests/contracts/core-external.json");
@@ -176,11 +182,14 @@ async fn run_case(case: &Case) {
     )
     .await;
 
-    let mut expected = case
-        .deviation
-        .as_ref()
-        .and_then(|deviation| deviation.expected_for_m1.clone())
-        .unwrap_or_else(|| case.expected.clone());
+    let mut expected = if SUPPORTED_DEVIATION_CASES.contains(&case.id.as_str()) {
+        case.expected.clone()
+    } else {
+        case.deviation
+            .as_ref()
+            .and_then(|deviation| deviation.expected_for_m1.clone())
+            .unwrap_or_else(|| case.expected.clone())
+    };
     if let Some(subset) = &mut expected.json_subset {
         substitute(subset, &upstream_url);
         normalize_expected_headers_for_d10(subset);

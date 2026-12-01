@@ -109,7 +109,11 @@
     "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/RetryBackoffTest.java": "e2d370d8bacbfad135d70d1bf1644fb59d990469edecf6b316afd771a13c260c",
     "sdks/runtime-contract/README.md": "c53ac11c1f92e3c36830c324fe6b3cd6b7c8c9831885d2e1278f2d6987b664f8",
     "sdks/runtime-contract/failure-wire-corpus.json": "ac258771a837f7ad406b7de076d60617e26e6fbdb1cd3642e44c3864bcdc789e",
-    "sdks/runtime-contract/saturation-wire-corpus.json": "c57d2598a48becb23d45274eb980174ce300c486d2278f37b363b0d7abdec437"
+    "sdks/runtime-contract/saturation-wire-corpus.json": "c57d2598a48becb23d45274eb980174ce300c486d2278f37b363b0d7abdec437",
+    "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ErrorInfo.java": "eeb0e7a75a7497d34b30d4755cf2c25e719b815653168afd324bfca7c7d831ac",
+    "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/TerminalAnswer.java": "c700f3479beb3847c0dd4cbeaeb0b942cf5d9fb36f4b8a4c6d60bc92792fd89f",
+    "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionInputResources.java": "1bee49477a52cf8716efa89ceffc2a2665da22814b7de594afc06c0d7bf2fac8",
+    "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationQuotaLifecycleIntegrationTest.java": "d5fcc8a5893133e11057a6a9bef3c5852551f738035e3e7ee0f2fd7dbd6a7ab5"
   },
   "cases": "core-external.json",
   "scenarios": "m2-scenarios.json"

@@ -1,15 +1,72 @@
 #!/usr/bin/env python3
 """Check real dispatch to the original Python SDK, imported without writing its tree."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import socket
+import threading
 from check_sdk_rust_local import child, request
 
 
-def verify(server_binary, python, sdk_root):
+@contextmanager
+def callback_observer(api_port):
+    """Forward actual SDK callbacks and record their control-plane acknowledgments."""
+    records = []
+    changed = threading.Condition()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.connection.settimeout(5)
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 1024 * 1024:
+                self.send_error(413)
+                return
+            body = self.rfile.read(length)
+            upstream = http.client.HTTPConnection('127.0.0.1', api_port, timeout=5)
+            try:
+                upstream.request('POST', self.path, body, {
+                    'Content-Type': 'application/json',
+                    **{name: self.headers[name] for name in ('X-Dispatch-Attempt', 'X-Trace-Id')
+                       if name in self.headers},
+                })
+                response = upstream.getresponse()
+                status = response.status
+                response.read(1024 * 1024)
+            except (OSError, http.client.HTTPException):
+                status = 502
+            finally:
+                upstream.close()
+            with changed:
+                if len(records) < 32:
+                    records.append({
+                        'path': self.path, 'status': status, 'body': json.loads(body),
+                        'attempt': self.headers.get('X-Dispatch-Attempt'),
+                        'trace': self.headers.get('X-Trace-Id'),
+                    })
+                changed.notify_all()
+            self.send_response(status)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, records, changed
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def verify(server_binary, python, sdk_root, *, callbacks=False):
     fixture_directory = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
     with ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
@@ -30,6 +87,11 @@ def verify(server_binary, python, sdk_root):
         'HANDLER_MODULE': 'sdk_function_python',
     }
     with ExitStack() as stack:
+        if callbacks:
+            callback_port, callback_records, callback_changed = stack.enter_context(
+                callback_observer(api))
+            function_environment['CALLBACK_URL'] = (
+                f'http://127.0.0.1:{callback_port}/v1/internal/executions')
         stack.enter_context(child(
             [str(python), '-B', '-m', 'uvicorn', 'nanofaas.runtime.app:app',
              '--host', '127.0.0.1', '--port', str(function), '--no-access-log'],
@@ -68,7 +130,24 @@ def verify(server_binary, python, sdk_root):
             status, stored = request(api, 'GET', f"/v1/executions/{response['executionId']}")
             if status != 200 or stored['status'] != 'success':
                 raise AssertionError((status, stored))
-            results.append({'functionStatus': selected_status, 'terminalStatus': stored['status']})
+            result = {'functionStatus': selected_status, 'terminalStatus': stored['status']}
+            if callbacks:
+                path = f"/v1/internal/executions/{response['executionId']}:complete"
+                with callback_changed:
+                    if not callback_changed.wait_for(
+                        lambda: any(record['path'] == path for record in callback_records), timeout=5
+                    ):
+                        raise AssertionError(f'No actual SDK callback received for {path}')
+                    record = next(record for record in callback_records if record['path'] == path)
+                if (record['status'] != 204 or record['attempt'] != '1'
+                        or record['trace'] != 'python-sdk-trace'
+                        or record['body'].get('success') is not True
+                        or record['body'].get('output') != output
+                        or record['body'].get('statusCode') != selected_status):
+                    raise AssertionError(record)
+                result['callbackStatus'] = record['status']
+                result['dispatchAttempt'] = record['attempt']
+            results.append(result)
         return results
 
 
@@ -77,10 +156,12 @@ if __name__ == '__main__':
     parser.add_argument('--server-binary', required=True, type=Path)
     parser.add_argument('--python', required=True, type=Path)
     parser.add_argument('--sdk-root', required=True, type=Path)
+    parser.add_argument('--callbacks', action='store_true',
+                        help='Require real SDK callback delivery, acknowledgment and attempt identity')
     args = parser.parse_args()
     # Keep the venv interpreter path: resolving its symlink would bypass its dependencies.
     python = args.python.absolute()
     if not python.is_file():
         parser.error('Python interpreter does not exist')
     print(json.dumps(verify(args.server_binary.resolve(strict=True), python,
-                            args.sdk_root.resolve(strict=True)), indent=2))
+                            args.sdk_root.resolve(strict=True), callbacks=args.callbacks), indent=2))

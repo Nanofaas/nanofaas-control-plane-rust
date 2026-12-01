@@ -157,14 +157,15 @@ precedente per l'implementazione Rust.
 | `maxRetries` esplicito > 0 | `register-external-maxretries-positive` | 501 `retry` |
 | `Idempotency-Key` presente non vuoto | `invoke-with-idempotency-key` | 501 `idempotency` |
 | `Idempotency-Key` presente vuoto | `invoke-with-empty-idempotency-key` | 501 `idempotency` |
-| Callback internal complete | `callback-internal-complete` | 501 `callback` |
+| Callback internal complete | `callback-internal-complete` | M1: 501 `callback`; Task 2a: aspettativa Java originale `204` |
 | Enqueue senza async-queue | `enqueue-without-async-queue` | nessuno: 501 vuoto come Java |
 | Flag assente, configurazione persistente, catalogo volatile | S8, S9, S10 | errore di avvio / limitazione dichiarata |
 
 Il body comune dei rifiuti M1 è
 `{"error":"PORTING_CAPABILITY_UNAVAILABLE","message":"Capability unavailable in experimental M1","capability":"<id>"}`,
-con `<id>` uguale a `execution-mode`, `retry`, `idempotency` o `callback`. Il
-caso `enqueue-without-async-queue` non usa questo body: resta il 501 vuoto Java.
+con `<id>` uguale a `execution-mode`, `retry`, `idempotency` o `callback` nella
+slice M1. Task 2a rimuove solo `callback`: gli altri rifiuti restano. Il caso
+`enqueue-without-async-queue` non usa questo body: resta il 501 vuoto Java.
 
 ## Scenari nominati (non eseguibili come una sola richiesta)
 
@@ -342,8 +343,9 @@ Asserzioni:
   /v1/functions/{name}` → 404; upstream count 0;
 - registrazione EXTERNAL con `maxRetries=1` → 501 `retry`; `GET` → 404;
   upstream count 0;
-- `POST /v1/internal/executions/{id}:complete` → 501 `callback`; nessuna
-  mutazione osservabile (`GET /v1/executions/{id}` resta 404);
+- `POST /v1/internal/executions/{id}:complete` → M1: 501 `callback`; Task 2a:
+  `204` con body vuoto e nessuna mutazione per un'esecuzione sconosciuta
+  (`GET /v1/executions/{id}` resta 404);
 - `:enqueue` senza async-queue → 501 body vuoto; upstream count 0.
 
 Tutti i rifiuti precedono ammissione e dispatch. Riferimenti: tabella M1 del
@@ -438,8 +440,16 @@ logica.
 
 Contraddizione OpenAPI: `openapi/core.yaml` non dichiara né la route internal
 né `X-Dispatch-Attempt`. Task 2 deve aggiornare OpenAPI/documentazione insieme
-all'implementazione; la fixture M1 `callback-internal-complete` resta il 501
-`callback` finché Task 2 non rimuove lo scostamento.
+all'implementazione. **Task 2a (2026-12-01):** la route internal è implementata;
+il runner delle fixture seleziona ora l'aspettativa Java originale `204` per
+`callback-internal-complete` (la fixture resta invariata, il 501 non è più
+applicato). Il documento OpenAPI Rust resta un sottoinsieme pubblico e continua
+a escludere la route internal, ma descrive l'incremento 2a e mantiene `retry`,
+`idempotency` e `LOCAL` come non disponibili. Il completamento callback seleziona
+un solo esito logico, rilascia la prenotazione di esecuzione al settlement e
+mantiene input fisico e concorrenza fino al drain; la GET keyless SYNC conserva
+`statusCode` e il solo header `X-NanoFaaS-Terminal-Execution-Id` (chiave
+minuscola per D10), con `output` null.
 
 ### Callback, output archiviato e capacità fisica
 
@@ -811,3 +821,21 @@ Non coperto da questo corpus, da affrontare nei task successivi:
   M2/M6.
 - Confronto Java/Rust e test Java eseguiti: non eseguiti in Task 1; Java non è
   disponibile localmente e non si creano VM.
+
+### M2 Task 2a independent review additions
+
+`InvocationQuotaLifecycleIntegrationTest` and `ExecutionInputResources` distinguish
+logical execution quota (released at settlement) from input references and physical
+capacity (retained until transport drain). `ExecutionRecord.toOutcome` preserves
+statusCode and only the terminal execution ID header for keyless SYNC; zero is the
+`Outcome.NO_STATUS` sentinel and becomes null only in the archived status.
+`ErrorInfo` permits null code/message fields when the error object is present;
+only an absent/null error object on failure receives UNSPECIFIED_ERROR. The Rust
+OpenAPI marks those fields nullable to reflect the source behavior, correcting an
+omission in the original Java schema. These four additional review sources are
+pinned in the manifest (112 sources total); SDKs and original fixtures are unchanged.
+
+A local allocation probe on the pinned Rust toolchain measured 544 bytes for a
+single BTreeMap<String,String> node, excluding string buffers. Compact terminal
+header retention therefore prices a conservative 1024-byte node allowance plus
+entry/string weights; this is a policy estimate, not an RSS measurement.

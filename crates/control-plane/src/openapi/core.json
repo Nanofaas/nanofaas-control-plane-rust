@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents only the HTTP operations implemented by the Rust M1 slice, plus capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration accepts EXTERNAL functions with maxRetries=0 only; LOCAL, DEPLOYMENT, retries, idempotency, callbacks, the asynchronous queue, PATCH and replica routes are unavailable. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 Task 2a callback-completion increment, and capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration still accepts EXTERNAL functions with maxRetries=0 only; LOCAL, DEPLOYMENT, retry scheduling, idempotency, the asynchronous queue, PATCH and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -25,22 +25,39 @@
     "supportedCapabilities": [
       "EXTERNAL execution",
       "maxRetries=0",
-      "GET /openapi.yaml"
+      "GET /openapi.yaml",
+      "internal callback completion (single attempt, X-Dispatch-Attempt fencing)"
     ],
     "unavailableCapabilities": [
       "LOCAL execution",
       "DEPLOYMENT execution",
-      "retry",
+      "retry scheduling",
       "idempotency",
-      "callback mutation",
       "async-queue",
       "PATCH /v1/functions/{name}",
       "replica routes"
     ],
     "d10": "Approved permanent delta D10: InvocationResponse.headers and ExecutionStatus.headers map keys are lowercase in Rust; header values are unchanged. Java emitted the handler's original casing.",
     "selfEndpoint": "GET /openapi.yaml is served as a static document but is intentionally not listed under paths, matching the Java static-resource contract.",
-    "internalRoutes": "Routes under /v1/internal/ are callbacks for function pods and are intentionally excluded from this public contract.",
+    "internalRoutes": "Routes under /v1/internal/ are callbacks for function pods and are intentionally excluded from this public contract. POST /v1/internal/executions/{executionId}:complete is implemented for M2 Task 2a: a valid body always returns 204 for an unknown, stale or duplicate execution id; a positive X-Dispatch-Attempt fences the current attempt (one physical attempt is number 1), while absent, blank, unparsable, overflowing or non-positive values use Java's unspecified legacy path.",
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
+  },
+  "x-nanofaas-m2": {
+    "increment": "2a",
+    "scope": "single-attempt completion and callback ownership; retry scheduling, idempotency, LOCAL and catalog persistence are not part of this increment",
+    "implemented": [
+      "POST /v1/internal/executions/{executionId}:complete",
+      "positive X-Dispatch-Attempt fencing against the current attempt",
+      "callback-selected statusCode, headers and encoding forwarded to the waiting caller",
+      "logical settlement releases the execution admission; physical input and concurrency remain owned until transport drain",
+      "keyless SYNC archived GET keeps statusCode and only X-NanoFaaS-Terminal-Execution-Id, with output null"
+    ],
+    "notImplemented": [
+      "retry scheduling and Retry-After backoff",
+      "idempotency keys",
+      "LOCAL execution",
+      "catalog persistence"
+    ]
   },
   "paths": {
     "/v1/functions": {
@@ -1072,7 +1089,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Response headers retained under the same rule as output. Approved permanent delta D10: map keys are lowercase in Rust; header values are unchanged. Java emitted the handler's original casing."
+            "description": "Keyless synchronous outcomes retain only x-nanofaas-terminal-execution-id; readable outcomes retain result headers. Approved D10: header map keys are lowercase, values unchanged."
           },
           "encoding": {
             "type": "string"
@@ -1083,10 +1100,12 @@
         "type": "object",
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "nullable": true
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "nullable": true
           }
         }
       }

@@ -1,13 +1,13 @@
 # Rust control-plane progress — Tasks 2a/2b/2c
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **partial M1 slice**. Task 2a delivered the first compilable Rust
-server, a bounded in-memory EXTERNAL function registry, and startup/management
-behaviour. Task 2b adds the HTTP invocation surface, EXTERNAL dispatch and
-input/response validation. Task 2c adds the bounded execution lifecycle and real
-lifecycle/capacity tests (S1, S3–S7) plus conservative outcome-retention
-accounting. Task 2 is independently verified. Module composition and footprint measurement
-remain pending before M1 can be accepted.
+Status: **M1 accepted; M2 Task 2a callback increment accepted**.
+M1 delivered the bounded EXTERNAL registry, HTTP dispatch, lifecycle and CLI.
+[Composition](composition-progress.md) and the [absolute footprint baseline](footprint-m1-baseline.md)
+are accepted; the strict nominal-rate limitation remains documented. M2 Task 2a
+adds single-attempt callback completion, with logical execution quota released
+at settlement and physical input/concurrency retained until transport drain.
+Retry scheduling, idempotency, durable catalog and LOCAL remain subsequent work.
 
 ## Workspace
 
@@ -15,8 +15,8 @@ remain pending before M1 can be accepted.
   nested resource/scaling/offload types, enums, error bodies).
 - `crates/control-plane` — library plus the `nanofaas-control-plane` binary.
   It now contains the invocation admission/dispatch/retention module
-  (`src/invocation.rs`); a separate CLI crate, no module composition, no provider
-  dependency.
+  (`src/invocation.rs`); separate CLI and composition tooling crates, with no
+  provider dependency in the default core.
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` pinned to Rust 1.100.1
   (minimal profile with rustfmt/clippy).
 - `default = []` in both crates. Tokio current-thread runtime, Axum 0.8,
@@ -72,9 +72,15 @@ API listener:
 - `POST /v1/functions/{name}:enqueue` — binds the body, then `501` because no
   async-queue module is loaded.
 - `GET /v1/executions/{execution_id}` — retained execution status.
-- `POST /v1/internal/executions/{execution_id}:complete` — binds
-  `InvocationResult` (malformed body `400`, wrong media type `415`), then `501`
-  for the unimplemented callback capability. No callback mutation occurs.
+- `POST /v1/internal/executions/{execution_id}:complete` — M2 Task 2a binds
+  `InvocationResult` (malformed body `400`, wrong media type `415`) and always
+  returns `204` for a valid request, including an unknown, stale or duplicate
+  execution id. A positive `X-Dispatch-Attempt` fences the current attempt; one
+  physical attempt is number 1. Absent, blank, unparsable, overflowing or
+  non-positive values use Java's unspecified legacy completion path. The
+  callback selects one logical outcome, wakes the waiting caller and archives
+  the compact keyless status; the physical transport keeps its input and
+  concurrency ownership until it drains. Retry scheduling remains unavailable.
 
 Management listener only:
 
@@ -164,6 +170,13 @@ including a concurrent duplicate-registration race.
   execution/input/concurrency ownership; a caller disconnect releases only the
   waiter reservation. Capacity is released once by the `ExecutionOwnership` RAII
   guard when dispatch ends.
+- M2 Task 2a splits the admission reservation lifetimes, following
+  `InvocationQuotaLifecycleIntegrationTest` and `ExecutionInputResources`: the
+  logical execution reservation is released at settlement (HTTP completion,
+  callback selection or administrative expiry), while the canonical input bytes
+  and the concurrency slot stay charged until the physical transport drains. A
+  shared exactly-once flag makes the settlement and the ownership drop agree,
+  including a callback that wins before dispatch starts.
 - Admission reserves execution/input before waiter and rolls back on refusal.
   Execution/input/waiter quotas return the Java-shaped `429`
   `INVOCATION_QUOTA_EXCEEDED` body with `Retry-After: 1`; direct per-function
@@ -193,9 +206,14 @@ including a concurrent duplicate-registration race.
 - The outcome weight is a conservative Rust allocation estimate, not a Java
   116-byte parity value and not an RSS cap. It includes
   `size_of::<RetainedOutcome>()`, map and order-index slots, the execution id
-  twice (key plus index), and optional error-string capacities plus slack.
-  All M1 stored outcomes are compact, with no output/header/encoding payload;
-  generic payload accounting is deferred until M2 actually retains keyed outcomes.
+  twice (key plus index), optional error-string capacities, and the retained
+  terminal-execution header map plus its actual strings, each with slack.
+  Compact keyless SYNC outcomes drop output and encoding but preserve the
+  selected `statusCode` and only the exact `X-NanoFaaS-Terminal-Execution-Id`
+  header, matching `ExecutionRecord.toOutcome`; Java's `NO_STATUS` sentinel
+  (null or 0) maps back to null in the archived GET, while the waiting caller
+  keeps the original callback value. The JSON header key is lowercase per D10. Generic keyed payload accounting remains deferred until idempotency
+  retention is implemented.
 - Maximum execution lifetime uses a monotonic admission instant, independently
   of public wall-clock timestamps. The first terminal transition wins; a late
   publisher cannot replace it or append another retention-index entry. Dispatch
@@ -226,8 +244,19 @@ processes):
   unmarked decoding: plain-text and binary whitespace are preserved, unmarked
   JSON whitespace is `502 EXTERNAL_ERROR`.
 - `crates/control-plane/tests/callback_review.rs` pins callback body binding
-  before the capability refusal (malformed/null/empty `400`, wrong media type
-  `415`, valid body `501`).
+  (malformed/null/empty `400`, wrong media type `415`, valid unknown execution
+  `204`).
+- `crates/control-plane/tests/retry_callback.rs` covers Task 2a: callback
+  completion of a held caller with physical capacity still reserved, HTTP-first
+  completion, stale/duplicate/unspecified attempts, `Integer.parseInt` parsing
+  (`+1`, leading zeros, maximum signed value, overflow, no parser trim, wire
+  OWS), late callback after `408`, caller disconnect, shutdown after logical
+  completion, delete/re-register isolation, malformed bodies, failure without
+  error details, raw number precision, and callback-selected status/header/
+  encoding semantics.
+- `crates/control-plane/tests/callback_ownership_review.rs` is Codex-owned and
+  independently pins physical drain after callback, shutdown ownership,
+  out-of-range status preservation, and nullable `ErrorInfo` fields.
 - `crates/control-plane/tests/shutdown_review.rs` pins that shutdown closes an
   incomplete request connection before returning.
 - `crates/control-plane/tests/registry_management.rs` covers defaults/omissions,
@@ -266,11 +295,14 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-Current independent local result: `cargo test --workspace --locked` passes
-**61 control-plane test functions** (10 invocation unit tests, 1 fixture runner
-executing 40 M1 cases, 12 registry tests, 7 process tests, 1 input-shape test,
-3 response-whitespace tests, 1 callback test, 1 shutdown test, 20
-lifecycle/capacity tests, 5 observability tests) and **54 CLI contract tests**.
+Historical M1 Task 2c result (before composition and M2): `cargo test --workspace --locked` passed
+**86 control-plane test functions** (14 library/unit tests, 1 fixture runner
+executing 40 M1 cases, 4 Codex-owned callback-ownership review tests, 13
+Task 2a callback/attempt tests, 1 callback-binding test, 1 shutdown test, 20
+lifecycle/capacity tests, 5 observability tests, 3 OpenAPI tests, 12 registry
+tests, 7 process tests, 1 input-shape test, 3 response-whitespace tests, 1
+build-metadata test) and **54 CLI contract tests** plus 2 ignored real-server
+CLI integrations.
 The two explicit real-server CLI integrations are ignored by default and pass
 when run with `cargo test -p nanofaas-cli --locked --test cli_contract --
 --ignored`. Format and Clippy are clean. The contract inventory checker also
@@ -294,18 +326,22 @@ child on assertion failure.
 
 ## Known gaps (explicit)
 
-- `:invoke` dispatch, execution status, `:enqueue` refusal and explicit
-  idempotency/callback refusals are implemented. Idempotency-key presence is
-  refused with `501`; retries, callback mutation and the full callback
-  lifecycle remain M2. Task 2 is not complete.
+- `:invoke` dispatch, execution status, `:enqueue` refusal, idempotency refusal
+  and single-attempt callback completion are implemented. Idempotency-key
+  presence is still refused with `501`; retry scheduling and the keyed
+  callback/idempotency lifecycle remain M2 Task 2b/3. Task 2 is not complete.
 - S2 (keyed late-callback/idempotency lifecycle) remains M2 and is not
-  implemented. Module composition and footprint measurement remain pending;
-  Task 2 is not complete.
+  implemented. M2 Task 2 is not complete.
+- The callback binding limit currently reuses `max_registration_body_bytes`
+  (1 MiB by default). Java derives the invocation codec limit from
+  `ingressBodyBytes`; both defaults coincide, but a custom Rust configuration
+  must split these limits when configuration mapping is implemented.
 - `PATCH /v1/functions/{name}` and replica routes are M2/M4; they are absent,
   not stubbed as success.
 - Catalog persistence, restart recovery and pending removal are not
   implemented; M1 is volatile and refuses persistent configuration.
-- `/openapi.yaml` awaits Task 4. Prometheus and effective config dump are verified
+- `/openapi.yaml` and optional build-metadata composition are verified in
+  [composition progress](composition-progress.md). Prometheus and effective config dump are verified
   in [observability progress](observability-progress.md).
 - Real outbound HTTPS certificate checks and unchanged Rust SDK dispatch are
   verified separately: [HTTPS](https-progress.md), [SDK](sdk-compatibility-progress.md).
@@ -325,5 +361,23 @@ child on assertion failure.
 The registry byte limit is not an 8 MiB RAM guarantee: typed containers and
 response clones add overhead. Invocation owners, waiters, connection acceptance,
 ingress drain and retained outcomes now have explicit bounds, but the figures
-are logical estimates, not measured RSS. Module composition and footprint
-measurement remain pending.
+are logical estimates, not measured RSS. See the [M1 baseline](footprint-m1-baseline.md);
+its small-payload measurements are not worst-case memory guarantees for M2.
+
+## Independent M2 Task 2a acceptance
+
+The final reviewed workspace passed 86 control-plane test functions, including
+40 original fixture cases and four independent callback regressions; 54 CLI
+contracts plus the two explicit real-server CLI integrations; and 39 xtask tests.
+Format, Clippy with warnings denied, 52 Python inventory tests, and source hashes
+passed. Feature-specific metadata and composed OpenAPI checks also passed.
+The current debug build passed three real HTTPS cases, three unchanged Rust SDK
+cases, and three real Python SDK cases with callbacks acknowledged 204.
+All 262 SDK source hashes and the original fixture file stayed unchanged.
+
+Independent review corrected logical-versus-physical quota ownership, compact
+status/header preservation (including the zero sentinel), nullable error fields,
+and the retained header map's allocation allowance. Details and remaining limits
+are in [callback acceptance](callback-progress.md). The measured release artifact
+and 9.10 MiB median RSS baseline remain M1 evidence; this increment has not yet
+been given a release footprint claim.
