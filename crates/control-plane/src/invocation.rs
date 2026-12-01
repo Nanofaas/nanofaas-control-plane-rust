@@ -9,6 +9,7 @@
 use crate::config::Config;
 use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
+use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use nanofaas_protocol::{ErrorInfo, ExecutionStatus, InvocationResponse, OutputValue};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -1749,7 +1750,7 @@ pub struct ExecutionContext {
     /// cloned into every invocation.
     pub dispatch: DispatchSpec,
     pub generation: u64,
-    pub body: Vec<u8>,
+    pub body: Bytes,
     pub trace_id: Option<String>,
     pub started_at: SystemTime,
 }
@@ -2099,13 +2100,13 @@ fn host_key(endpoint: &str) -> String {
 }
 
 /// One physical attempt's owned dispatch input. Taking it by value lets the
-/// request body move into reqwest; the canonical body stays owned by the
-/// execution coordinator and is cloned for each attempt.
+/// request body move into reqwest; attempts share the immutable canonical
+/// allocation with the execution coordinator through cheap `Bytes` clones.
 struct AttemptContext {
     execution_id: String,
     attempt: i32,
     spec: DispatchSpec,
-    body: Vec<u8>,
+    body: Bytes,
     trace_id: Option<String>,
 }
 

@@ -230,7 +230,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         execution_id: execution_id.clone(),
         dispatch,
         generation,
-        body: upstream_body,
+        body: upstream_body.into(),
         trace_id: trace_id(&headers),
         started_at: SystemTime::now(),
     };

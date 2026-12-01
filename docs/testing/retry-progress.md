@@ -120,8 +120,8 @@ not evidence that the ownership fix cured TCP resets.
   count, not total heap accounting.
 - Retained transport bytes and large metadata with early callbacks still need
   the Task 5 edge budget; the canonical input ownership is shared by the
-  coordinator and each physical transport, and the request body is cloned
-  transiently per attempt.
+  coordinator and each physical transport, and attempts share the immutable request body through `Bytes` clones
+  without copying its payload or adding a dependency.
 - The M1 release footprint remains the published baseline; no new release
   artifact measurement is claimed here.
 

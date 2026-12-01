@@ -161,7 +161,7 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
             endpoint_url: Some(format!("http://{}/invoke", listener.local_addr().unwrap())),
         },
         generation: 1,
-        body: br#"{"input":0}"#.to_vec(),
+        body: Bytes::from_static(br#"{"input":0}"#),
         trace_id: None,
         started_at: SystemTime::now(),
     };
