@@ -117,7 +117,11 @@
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/ExecutorBackedInvocationEnqueuer.java": "05cdd05214c7516cdc10a7450e1cd0cc5bb87a999c71a8b25951a11f10ccbb93",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationEnqueuerAutoConfiguration.java": "0a4fba6a7150616b41f958dbea6f63c241e45f58197d6612903ab7710c4581a3",
     "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutorBackedInvocationEnqueuerTest.java": "4045e16b8525acb1cd18dc4f1458f37ff54ff8970fb40e6bd3d7f49197c5c4da",
-    "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/AttemptOwnership.java": "c932bd38307f2d280761bd826275bf18eeedcecbfbfdff5ad050b283db73866c"
+    "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/AttemptOwnership.java": "c932bd38307f2d280761bd826275bf18eeedcecbfbfdff5ad050b283db73866c",
+    "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceSpec.java": "683855589b65393afdeb1ab52e276ce94ba0d6c38ca61ea2dfae1d2e41fba18f",
+    "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/DeploymentMetadata.java": "c99f68bbb606fa16ba866135f768f4253b2ae4d5249f5815dda590df8ee282f0",
+    "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/RegisteredFunction.java": "13d86b468106c2c2ba8b6af823e9caebe8f593c4f87a1dccd329c60bf9a0c846",
+    "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f"
   },
   "cases": "core-external.json",
   "scenarios": "m2-scenarios.json"

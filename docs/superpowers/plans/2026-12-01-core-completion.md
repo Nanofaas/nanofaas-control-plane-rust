@@ -119,6 +119,15 @@ No completed-M2 footprint or aggregate delivery-memory bound is claimed.
 
 ## Task 4 — Durable catalog and registry mutations
 
+Delivery is split into **4a storage/schema** and **4b registry/API/startup**.
+4a implements and independently verifies bounded load, source-compatible recovery
+records and atomic publication, without changing startup defaults. 4b owns the
+transaction across disk and visible registry state, including caller cancellation,
+shutdown and real restart tests. A pre-rename failure leaves the old catalog
+intact; a post-rename directory-sync failure is explicitly uncertain and must not
+be reported as rollback. The integration must fail closed instead of serving a
+silently divergent in-memory registry.
+
 **Files:** new `crates/control-plane/src/catalog.rs`; `src/registry.rs`, `src/state.rs`, `src/api.rs`, `src/config.rs`, `src/main.rs`; tests `tests/catalog_recovery.rs` and registry mutation contracts. CLI update behavior is completed against these endpoints separately, not simulated by delete/create.
 
 **Interfaces:** pinned `FunctionCatalogSnapshot` representation and function mutation endpoints from `FunctionController`; existing EXTERNAL registrations plus explicit unsupported-provider handling. Java default catalog path is `build/nanofaas/functions.json`; migration/configuration mapping is documented before changing startup defaults.
