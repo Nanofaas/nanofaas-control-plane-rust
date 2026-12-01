@@ -7,10 +7,9 @@
 //! it finishes.
 
 use crate::config::Config;
+use crate::registry::DispatchSpec;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use nanofaas_protocol::{
-    ErrorInfo, ExecutionStatus, FunctionResponse, InvocationResponse, OutputValue,
-};
+use nanofaas_protocol::{ErrorInfo, ExecutionStatus, InvocationResponse, OutputValue};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserializer, Serialize};
 use serde_json::Value;
@@ -54,7 +53,18 @@ const ALLOWED_RESPONSE_HEADERS: [&str; 8] = [
     "vary",
 ];
 
-const OUTCOME_FIXED_WEIGHT: usize = 116;
+/// Conservative per-outcome retention accounting.
+///
+/// These are estimate weights, not allocator measurements or an RSS cap. The
+/// budget bounds the retained structures the control plane owns: the
+/// `RetainedOutcome` record, the map slot that holds it, the execution id (kept
+/// once as the key and once in the order index), and the heap-backed payload
+/// fields. The Rust record is larger than the Java compact 116-byte outcome,
+/// and duplicating the id in the order index was previously unpriced.
+const OUTCOME_MAP_SLOT_BYTES: usize = 64;
+const OUTCOME_ORDER_SLOT_BYTES: usize = 16;
+const OUTCOME_STRING_SLACK_BYTES: usize = 16;
+const OUTCOME_ERROR_OVERHEAD_BYTES: usize = 32;
 
 /// One parsed `:invoke`/`:enqueue` body.
 #[derive(Debug, serde::Deserialize)]
@@ -359,46 +369,60 @@ impl TerminalAnswer {
     }
 
     /// A keyless synchronous execution's archived status is compact: the caller
-    /// already received the payload on its own connection.
+    /// already received the payload on its own connection. Only the error, if
+    /// any, remains heap-backed.
     fn compact_for_keyless(&self) -> Self {
         Self {
+            state: self.state,
             output: None,
+            error: self.error.clone(),
             status_code: None,
             headers: None,
             encoding: None,
-            ..self.clone()
+            cold_start: self.cold_start,
+            init_duration_ms: self.init_duration_ms,
         }
     }
 
-    fn weight(&self) -> usize {
-        let mut weight = OUTCOME_FIXED_WEIGHT;
-        match &self.output {
-            Some(OutputValue::Raw(raw)) => weight = weight.saturating_add(raw.get().len()),
-            Some(OutputValue::Json(value)) => {
-                weight =
-                    weight.saturating_add(serde_json::to_vec(value).map_or(0, |bytes| bytes.len()));
-            }
-            None => {}
-        }
-        if let Some(error) = &self.error {
-            weight = weight
-                .saturating_add(error.code.len())
-                .saturating_add(error.message.len())
-                .saturating_add(32);
-        }
-        if let Some(headers) = &self.headers {
-            for (name, value) in headers {
-                weight = weight
-                    .saturating_add(name.len())
-                    .saturating_add(value.len())
-                    .saturating_add(8);
-            }
-        }
-        if let Some(encoding) = &self.encoding {
-            weight = weight.saturating_add(encoding.len());
-        }
-        weight
+    /// Only error strings remain heap-backed in an M1 compact outcome.
+    /// Keyed outcome retention in M2 will need its own payload accounting.
+    fn compact_heap_weight(&self) -> usize {
+        debug_assert!(self.output.is_none() && self.headers.is_none() && self.encoding.is_none());
+        self.error.as_ref().map_or(0, |error| {
+            OUTCOME_ERROR_OVERHEAD_BYTES
+                .saturating_add(owned_string_bytes(&error.code))
+                .saturating_add(owned_string_bytes(&error.message))
+        })
     }
+}
+
+/// A string's retained bytes: inline `String` storage plus the backing buffer
+/// and an allocator/alignment allowance. Rust strings are UTF-8, so `len()` is
+/// already the byte count.
+fn string_bytes(value: &str) -> usize {
+    std::mem::size_of::<String>()
+        .saturating_add(value.len())
+        .saturating_add(OUTCOME_STRING_SLACK_BYTES)
+}
+
+/// Owned strings expose their allocation capacity, which can exceed `len()`.
+/// Pricing capacity keeps a reallocated error string from being
+/// silently undercounted.
+fn owned_string_bytes(value: &String) -> usize {
+    std::mem::size_of::<String>()
+        .saturating_add(value.capacity())
+        .saturating_add(OUTCOME_STRING_SLACK_BYTES)
+}
+
+/// The full conservative weight of one retained outcome, including the map and
+/// order-index entries that hold the execution id twice.
+fn outcome_weight(execution_id: &str, answer: &TerminalAnswer) -> usize {
+    std::mem::size_of::<RetainedOutcome>()
+        .saturating_add(OUTCOME_MAP_SLOT_BYTES)
+        .saturating_add(OUTCOME_ORDER_SLOT_BYTES)
+        .saturating_add(string_bytes(execution_id))
+        .saturating_add(string_bytes(execution_id))
+        .saturating_add(answer.compact_heap_weight())
 }
 
 /// The wire body sent to the EXTERNAL endpoint. The input is embedded exactly as
@@ -531,12 +555,16 @@ pub struct InvocationSnapshot {
     pub concurrency_by_generation: BTreeMap<u64, usize>,
     pub outcomes: usize,
     pub outcome_bytes: usize,
+    /// Entries in the retention order index. Stale ids are compacted once the
+    /// index exceeds twice the retained outcomes plus a fixed slack.
+    pub outcome_order_len: usize,
 }
 
 #[derive(Debug)]
 struct LiveExecution {
     status: &'static str,
     started_at: SystemTime,
+    admitted_at: Instant,
     task: Option<JoinHandle<()>>,
 }
 
@@ -729,26 +757,41 @@ impl InvocationShared {
             LiveExecution {
                 status: "queued",
                 started_at,
+                admitted_at: Instant::now(),
                 task: None,
             },
         );
         true
     }
 
-    fn attach_task(&self, execution_id: &str, task: JoinHandle<()>) {
+    /// Attaches the detached task to its live record.
+    ///
+    /// A missing record can mean the task already published its terminal answer
+    /// before this attachment ran. Dropping the handle detaches the task without
+    /// aborting it, so a completing execution still delivers its result. During
+    /// shutdown the record is removed before attachment; the closed flag then
+    /// aborts the task so its ownership is released.
+    fn attach_task(&self, execution_id: &str, task: JoinHandle<()>) -> bool {
         let mut inner = self.lock_inner();
         if let Some(record) = inner.live.get_mut(execution_id) {
             record.task = Some(task);
-        } else {
+            return true;
+        }
+        if self.closed.load(Ordering::SeqCst) {
             task.abort();
         }
+        false
     }
 
-    fn mark_running(&self, execution_id: &str) {
+    fn mark_running(&self, execution_id: &str) -> bool {
         let mut inner = self.lock_inner();
-        if let Some(record) = inner.live.get_mut(execution_id) {
+        if let Some(record) = inner.live.get_mut(execution_id)
+            && !self.closed.load(Ordering::SeqCst)
+        {
             record.status = "running";
+            return true;
         }
+        false
     }
 
     /// Publishes the terminal answer, then lets the waiter observe it. The store
@@ -760,17 +803,22 @@ impl InvocationShared {
         answer: &TerminalAnswer,
         started_at: SystemTime,
         finished_at: SystemTime,
-    ) {
+    ) -> bool {
         let mut inner = self.lock_inner();
-        inner.live.remove(execution_id);
+        if self.closed.load(Ordering::SeqCst) || inner.live.remove(execution_id).is_none() {
+            // Expiry, another terminal publisher, or shutdown already won.
+            return false;
+        }
         let compact = answer.compact_for_keyless();
-        let weight = compact.weight();
+        let weight = outcome_weight(execution_id, &compact);
         if weight > self.config.outcome_bytes {
-            return;
+            return true;
         }
         let sequence = inner.next_outcome_sequence;
         inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-        inner.outcomes.insert(
+        insert_outcome(
+            &mut inner,
+            &self.config,
             execution_id.to_string(),
             RetainedOutcome {
                 answer: compact,
@@ -781,25 +829,7 @@ impl InvocationShared {
                 sequence,
             },
         );
-        inner.outcome_order.push_back(execution_id.to_string());
-        inner.outcome_bytes = inner.outcome_bytes.saturating_add(weight);
-        while inner.outcome_bytes > self.config.outcome_bytes {
-            let Some(front) = inner.outcome_order.pop_front() else {
-                break;
-            };
-            if let Some(outcome) = inner.outcomes.remove(&front) {
-                inner.outcome_bytes = inner.outcome_bytes.saturating_sub(outcome.weight);
-            }
-        }
-        if inner.outcome_order.len() > inner.outcomes.len().saturating_mul(2).saturating_add(64) {
-            let mut entries: Vec<(u64, String)> = inner
-                .outcomes
-                .iter()
-                .map(|(id, outcome)| (outcome.sequence, id.clone()))
-                .collect();
-            entries.sort();
-            inner.outcome_order = entries.into_iter().map(|(_, id)| id).collect();
-        }
+        true
     }
 
     /// Removes expired outcomes and administratively expires stuck live records.
@@ -822,12 +852,7 @@ impl InvocationShared {
         let expired_live: Vec<String> = inner
             .live
             .iter()
-            .filter(|(_, record)| {
-                now_system
-                    .duration_since(record.started_at)
-                    .unwrap_or_default()
-                    >= max_lifetime
-            })
+            .filter(|(_, record)| now.saturating_duration_since(record.admitted_at) >= max_lifetime)
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired_live {
@@ -848,36 +873,28 @@ impl InvocationShared {
                     cold_start: false,
                     init_duration_ms: None,
                 };
-                let weight = answer.weight();
-                if weight <= self.config.outcome_bytes {
-                    let sequence = inner.next_outcome_sequence;
-                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-                    inner.outcomes.insert(
-                        id.clone(),
-                        RetainedOutcome {
-                            answer,
-                            started_at: record.started_at,
-                            finished_at: SystemTime::now(),
-                            weight,
-                            expires_at: now
-                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                            sequence,
-                        },
-                    );
-                    inner.outcome_order.push_back(id);
-                    inner.outcome_bytes = inner.outcome_bytes.saturating_add(weight);
+                let weight = outcome_weight(&id, &answer);
+                if weight > self.config.outcome_bytes {
+                    continue;
                 }
+                let sequence = inner.next_outcome_sequence;
+                inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+                insert_outcome(
+                    &mut inner,
+                    &self.config,
+                    id,
+                    RetainedOutcome {
+                        answer,
+                        started_at: record.started_at,
+                        finished_at: now_system,
+                        weight,
+                        expires_at: now + Duration::from_millis(self.config.sync_outcome_ttl_ms),
+                        sequence,
+                    },
+                );
             }
         }
-        if inner.outcome_order.len() > inner.outcomes.len().saturating_mul(2).saturating_add(64) {
-            let mut entries: Vec<(u64, String)> = inner
-                .outcomes
-                .iter()
-                .map(|(id, outcome)| (outcome.sequence, id.clone()))
-                .collect();
-            entries.sort();
-            inner.outcome_order = entries.into_iter().map(|(_, id)| id).collect();
-        }
+        compact_outcome_order(&mut inner);
     }
 
     pub fn status(&self, execution_id: &str) -> Option<ExecutionStatus> {
@@ -920,8 +937,10 @@ impl InvocationShared {
         self.sweep();
     }
 
+    /// Observation-only counters. A snapshot does not run retention maintenance:
+    /// status reads and the background sweep do, so a metrics scrape cannot
+    /// silently repair an expired outcome or a stuck live record.
     pub fn snapshot(&self) -> InvocationSnapshot {
-        self.sweep();
         let inner = self.lock_inner();
         InvocationSnapshot {
             live: inner.live.len(),
@@ -950,6 +969,7 @@ impl InvocationShared {
                 .collect(),
             outcomes: inner.outcomes.len(),
             outcome_bytes: inner.outcome_bytes,
+            outcome_order_len: inner.outcome_order.len(),
         }
     }
 
@@ -964,10 +984,11 @@ impl InvocationShared {
         let execution_id = context.execution_id.clone();
         let generation = context.generation;
         let started_at = context.started_at;
+        let concurrency = context.dispatch.concurrency;
         if !self.publish_live(&execution_id, started_at) {
             return Err(AdmissionError::Closed);
         }
-        match self.try_concurrency(generation, context.function.concurrency) {
+        match self.try_concurrency(generation, concurrency) {
             Ok(()) => ownership.concurrency = true,
             Err(error) => {
                 let mut inner = self.lock_inner();
@@ -977,20 +998,25 @@ impl InvocationShared {
         }
         let shared = Arc::clone(self);
         let task_execution_id = execution_id.clone();
+        // Attach ownership before allowing any upstream I/O. Otherwise expiry
+        // can remove a record before its cancellation handle has been installed.
+        let (start_tx, start_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
-            shared.mark_running(&task_execution_id);
-            let answer = dispatch(&shared, &context).await;
-            shared.publish_terminal(
-                &task_execution_id,
-                &answer,
-                context.started_at,
-                SystemTime::now(),
-            );
-            let _ = waiter.send(answer);
+            if start_rx.await.is_err() || !shared.mark_running(&task_execution_id) {
+                return;
+            }
+            let answer = dispatch(&shared, context).await;
+            let published =
+                shared.publish_terminal(&task_execution_id, &answer, started_at, SystemTime::now());
             drop(ownership);
+            if published {
+                let _ = waiter.send(answer);
+            }
         });
-        self.attach_task(&execution_id, task);
-        Ok(())
+        if !self.attach_task(&execution_id, task) {
+            return Err(AdmissionError::Closed);
+        }
+        start_tx.send(()).map_err(|_| AdmissionError::Closed)
     }
 
     fn try_concurrency(&self, generation: u64, concurrency: i32) -> Result<(), AdmissionError> {
@@ -1051,7 +1077,9 @@ impl InvocationShared {
 #[derive(Debug)]
 pub struct ExecutionContext {
     pub execution_id: String,
-    pub function: FunctionResponse,
+    /// Only the fields the dispatcher reads; the full registered response is not
+    /// cloned into every invocation.
+    pub dispatch: DispatchSpec,
     pub generation: u64,
     pub body: Vec<u8>,
     pub trace_id: Option<String>,
@@ -1098,6 +1126,53 @@ impl Drop for WaiterGuard {
     }
 }
 
+/// The single bounded retention insertion path used by both terminal
+/// publication and administrative expiration. It replaces a previous record
+/// for the same id, enforces the byte budget by evicting oldest entries, and
+/// compacts the order index when stale ids accumulate.
+fn insert_outcome(
+    inner: &mut InvocationInner,
+    config: &Config,
+    execution_id: String,
+    outcome: RetainedOutcome,
+) {
+    if outcome.weight > config.outcome_bytes {
+        return;
+    }
+    if let Some(previous) = inner.outcomes.remove(&execution_id) {
+        inner.outcome_bytes = inner.outcome_bytes.saturating_sub(previous.weight);
+    }
+    let weight = outcome.weight;
+    inner.outcomes.insert(execution_id.clone(), outcome);
+    inner.outcome_order.push_back(execution_id);
+    inner.outcome_bytes = inner.outcome_bytes.saturating_add(weight);
+    while inner.outcome_bytes > config.outcome_bytes {
+        let Some(front) = inner.outcome_order.pop_front() else {
+            break;
+        };
+        if let Some(evicted) = inner.outcomes.remove(&front) {
+            inner.outcome_bytes = inner.outcome_bytes.saturating_sub(evicted.weight);
+        }
+    }
+    compact_outcome_order(inner);
+}
+
+/// Rebuilds the order index from the live outcome sequences once it holds more
+/// than twice the retained outcomes plus a fixed slack. Expired outcomes leave
+/// stale ids behind until this bounded compaction runs.
+fn compact_outcome_order(inner: &mut InvocationInner) {
+    if inner.outcome_order.len() <= inner.outcomes.len().saturating_mul(2).saturating_add(64) {
+        return;
+    }
+    let mut entries: Vec<(u64, String)> = inner
+        .outcomes
+        .iter()
+        .map(|(id, outcome)| (outcome.sequence, id.clone()))
+        .collect();
+    entries.sort();
+    inner.outcome_order = entries.into_iter().map(|(_, id)| id).collect();
+}
+
 fn subtract_or_remove<K: std::hash::Hash + Eq + Clone>(
     map: &mut HashMap<K, usize>,
     key: &K,
@@ -1136,10 +1211,25 @@ fn host_key(endpoint: &str) -> String {
     authority.to_ascii_lowercase()
 }
 
-async fn dispatch(shared: &Arc<InvocationShared>, context: &ExecutionContext) -> TerminalAnswer {
-    let timeout_ms = context.function.timeout_ms.max(1);
+/// The owned dispatch input. Taking it by value lets the request body move into
+/// reqwest instead of being cloned out of the execution context.
+struct DispatchRequest {
+    execution_id: String,
+    spec: DispatchSpec,
+    body: Vec<u8>,
+    trace_id: Option<String>,
+}
+
+async fn dispatch(shared: &Arc<InvocationShared>, context: ExecutionContext) -> TerminalAnswer {
+    let timeout_ms = context.dispatch.timeout_ms.max(1);
     let timeout = Duration::from_millis(timeout_ms as u64);
-    match tokio::time::timeout(timeout, dispatch_attempt(shared, context)).await {
+    let request = DispatchRequest {
+        execution_id: context.execution_id,
+        spec: context.dispatch,
+        body: context.body,
+        trace_id: context.trace_id,
+    };
+    match tokio::time::timeout(timeout, dispatch_attempt(shared, request)).await {
         Err(_) => TerminalAnswer::error(
             "EXTERNAL_TIMEOUT",
             format!("External request timed out after {timeout_ms}ms"),
@@ -1152,10 +1242,15 @@ async fn dispatch(shared: &Arc<InvocationShared>, context: &ExecutionContext) ->
 
 async fn dispatch_attempt(
     shared: &Arc<InvocationShared>,
-    context: &ExecutionContext,
+    request: DispatchRequest,
 ) -> Result<TerminalAnswer, String> {
-    let Some(endpoint) = context
-        .function
+    let DispatchRequest {
+        execution_id,
+        spec,
+        body,
+        trace_id,
+    } = request;
+    let Some(endpoint) = spec
         .endpoint_url
         .as_deref()
         .filter(|endpoint| !endpoint.trim().is_empty())
@@ -1168,17 +1263,20 @@ async fn dispatch_attempt(
     };
 
     let client = shared.client_for(endpoint);
-    let mut request = client
+    let mut builder = client
         .post(endpoint)
-        .header("x-execution-id", &context.execution_id)
+        .header("x-execution-id", execution_id.as_str())
         .header("x-dispatch-attempt", "1")
-        .header("content-type", "application/json")
-        .body(context.body.clone());
-    if let Some(trace_id) = &context.trace_id {
-        request = request.header("x-trace-id", trace_id);
+        .header("content-type", "application/json");
+    if let Some(trace_id) = trace_id {
+        builder = builder.header("x-trace-id", trace_id);
     }
 
-    let response = request.send().await.map_err(|error| error.to_string())?;
+    let response = builder
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let cold_start = header_first(&headers, "x-cold-start")
@@ -1531,4 +1629,162 @@ mod tests {
         let formatted = format_rfc3339(time);
         assert_eq!(formatted, "2026-01-01T00:00:00.000000000Z");
     }
+
+    #[test]
+    fn outcome_weight_prices_the_rust_record_and_duplicate_id() {
+        let id = "01234567-89ab-4cde-8f01-23456789abcd";
+        let answer = TerminalAnswer::success();
+        let weight = outcome_weight(id, &answer);
+        let record = std::mem::size_of::<RetainedOutcome>();
+        assert!(
+            weight
+                >= record
+                    + OUTCOME_MAP_SLOT_BYTES
+                    + OUTCOME_ORDER_SLOT_BYTES
+                    + 2 * string_bytes(id),
+            "weight {weight} must include the record, map slot, order slot and duplicated id"
+        );
+        assert!(
+            weight > 116,
+            "the Java 116-byte compact outcome underestimates the Rust record"
+        );
+
+        let error = TerminalAnswer::error("EXECUTION_EXPIRED", "message".to_string(), None);
+        assert!(
+            outcome_weight(id, &error) > weight,
+            "error strings must add to the retained weight"
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_does_not_abort_an_already_published_execution() {
+        let config = Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        };
+        let shared = InvocationShared::new(config).expect("client");
+        let started = SystemTime::now();
+        assert!(shared.publish_live("race", started));
+        shared.publish_terminal(
+            "race",
+            &TerminalAnswer::success(),
+            started,
+            SystemTime::now(),
+        );
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = done_tx.send(());
+        });
+        shared.attach_task("race", task);
+        let completed = tokio::time::timeout(Duration::from_secs(1), done_rx)
+            .await
+            .expect("attachment must not block");
+        assert!(
+            completed.is_ok(),
+            "attach aborted an execution that had already published its result"
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_aborts_a_task_after_shutdown_drained_its_record() {
+        let config = Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        };
+        let shared = InvocationShared::new(config).expect("client");
+        assert!(shared.publish_live("closed", SystemTime::now()));
+        shared.begin_shutdown();
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = done_tx.send(());
+        });
+        shared.attach_task("closed", task);
+        let completed = tokio::time::timeout(Duration::from_secs(1), done_rx)
+            .await
+            .expect("attachment must not block");
+        assert!(
+            completed.is_err(),
+            "a task attached after shutdown must be cancelled"
+        );
+    }
+
+    #[tokio::test]
+    async fn administrative_expiration_uses_the_bounded_retention_path() {
+        let success_answer = TerminalAnswer::success();
+        let timeout_answer = TerminalAnswer {
+            state: TerminalState::Timeout,
+            output: None,
+            error: Some(ErrorInfo {
+                code: "EXECUTION_EXPIRED".to_string(),
+                message: "Execution exceeded its maximum lifetime".to_string(),
+            }),
+            status_code: None,
+            headers: None,
+            encoding: None,
+            cold_start: false,
+            init_duration_ms: None,
+        };
+        let success_weight = outcome_weight("success-id", &success_answer);
+        let timeout_weight = outcome_weight("expired-id", &timeout_answer);
+        let cap = success_weight + timeout_weight - 1;
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            outcome_bytes: cap,
+            max_lifetime_ms: 50,
+            sync_outcome_ttl_ms: 60_000,
+            ..Config::default()
+        })
+        .expect("client");
+
+        let now = SystemTime::now();
+        {
+            let mut inner = shared.lock_inner();
+            insert_outcome(
+                &mut inner,
+                &shared.config,
+                "success-id".to_string(),
+                RetainedOutcome {
+                    answer: success_answer,
+                    started_at: now,
+                    finished_at: now,
+                    weight: success_weight,
+                    expires_at: Instant::now() + Duration::from_secs(60),
+                    sequence: 0,
+                },
+            );
+            inner.live.insert(
+                "expired-id".to_string(),
+                LiveExecution {
+                    status: "running",
+                    started_at: now - Duration::from_secs(1),
+                    admitted_at: Instant::now() - Duration::from_secs(1),
+                    task: None,
+                },
+            );
+        }
+
+        shared.sweep();
+
+        let inner = shared.lock_inner();
+        assert!(inner.live.is_empty());
+        assert_eq!(inner.outcomes.len(), 1);
+        assert!(inner.outcomes.contains_key("expired-id"));
+        assert!(!inner.outcomes.contains_key("success-id"));
+        assert_eq!(inner.outcome_bytes, timeout_weight);
+        assert!(inner.outcome_bytes <= cap);
+        assert_eq!(
+            inner.outcomes["expired-id"].answer.state,
+            TerminalState::Timeout
+        );
+        assert!(
+            inner.outcome_order.len() <= inner.outcomes.len().saturating_mul(2) + 64,
+            "the expiration insertion must keep the order index bounded"
+        );
+    }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/invocation_review.rs"]
+mod independent_review;

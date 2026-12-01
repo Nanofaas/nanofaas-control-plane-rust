@@ -222,3 +222,65 @@ fn metric(body: &str, name: &str) -> usize {
         })
         .unwrap_or_else(|| panic!("missing metric {name}: {body}"))
 }
+
+#[tokio::test]
+async fn scraping_metrics_does_not_perform_retention_maintenance() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use common::{FakeUpstream, FakeUpstreamConfig};
+    use nanofaas_control_plane::{AppState, management_router, router};
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: b"1".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    // Deliberately omit the maintenance task. A scrape must expose this failure,
+    // not silently repair it and make a load/drain measurement look healthy.
+    let state = AppState::new(Config {
+        experimental_in_memory: true,
+        sync_outcome_ttl_ms: 10,
+        ..Config::default()
+    })
+    .unwrap();
+    let api = router(state.clone());
+    let registration = api.clone().oneshot(Request::builder()
+        .method("POST").uri("/v1/functions").header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({"name":"scrape","image":"test","executionMode":"EXTERNAL","maxRetries":0,"endpointUrl":upstream.url()})).unwrap())).unwrap()).await.unwrap();
+    assert_eq!(registration.status(), 201);
+    let response = api
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/functions/scrape:invoke")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"input":1}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let metrics = management_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/actuator/prometheus")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = to_bytes(metrics.into_body(), 8192).await.unwrap();
+    let observed = metric(std::str::from_utf8(&body).unwrap(), "execution_store_size");
+    state.begin_shutdown();
+    upstream.shutdown().await;
+    assert_eq!(
+        observed, 1,
+        "scraping must not evict an expired but still retained outcome"
+    );
+}

@@ -70,7 +70,7 @@ async fn register(
             .into_response();
     }
 
-    let resolved = match resolve(spec) {
+    let resolved = match resolve(spec, state.config().max_lifetime_ms) {
         Ok(resolved) => resolved,
         Err(error) => {
             return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &error.message);
@@ -162,7 +162,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if input.get().trim() == "null" {
         return input_required();
     }
-    let (metadata, _body_headers) = match ingress.string_maps() {
+    let (metadata, _) = match ingress.string_maps() {
         Ok(maps) => maps,
         Err(_) => return bad_request(),
     };
@@ -173,7 +173,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         }
     };
 
-    let Some((function, generation)) = state.get_function_with_generation(&name) else {
+    let Some((dispatch, generation)) = state.get_dispatch_with_generation(&name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if has_idempotency_key(&headers) {
@@ -194,8 +194,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Ok(body) => body,
         Err(_) => return bad_request(),
     };
+    // The forwarded body owns its copy of the input lexeme. Release the parsed
+    // ingress view and the original request buffer before the caller wait so
+    // both are not retained while a detached execution is still running.
+    drop(ingress);
+    drop(body);
 
-    let caller_timeout = timeout_override.unwrap_or(function.timeout_ms.max(1) as u64);
+    let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
     let execution_id = state.invocation().next_execution_id();
     let ownership = match state
         .invocation()
@@ -215,12 +220,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let (sender, mut receiver) = oneshot::channel();
     let context = crate::invocation::ExecutionContext {
         execution_id: execution_id.clone(),
-        function,
+        dispatch,
         generation,
         body: upstream_body,
         trace_id: trace_id(&headers),
         started_at: SystemTime::now(),
     };
+    drop(headers);
     if let Err(error) = state
         .invocation()
         .spawn_execution(context, ownership, sender)

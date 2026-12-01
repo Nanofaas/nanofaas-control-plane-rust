@@ -1,12 +1,13 @@
-# Rust control-plane progress — Tasks 2a/2b
+# Rust control-plane progress — Tasks 2a/2b/2c
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 Status: **partial M1 slice**. Task 2a delivered the first compilable Rust
 server, a bounded in-memory EXTERNAL function registry, and startup/management
 behaviour. Task 2b adds the HTTP invocation surface, EXTERNAL dispatch and
-input/response validation. The execution lifecycle hardening (S1–S7), output
-retention accounting, module composition and footprint
-measurement remain pending; Task 2 is not complete.
+input/response validation. Task 2c adds the bounded execution lifecycle and real
+lifecycle/capacity tests (S1, S3–S7) plus conservative outcome-retention
+accounting. Task 2 is independently verified. Module composition and footprint measurement
+remain pending before M1 can be accepted.
 
 ## Workspace
 
@@ -82,8 +83,9 @@ Management listener only:
 - `GET /actuator/health/readiness`
 
 All three answer `200` with `{"status":"UP"}`. The API listener does not expose
-them, and `/healthz` is not served. `/actuator/prometheus` and `/openapi.yaml`
-are deliberately absent (Task 4 / later), not advertised as working.
+them, and `/healthz` is not served. `/actuator/prometheus` is management-only;
+see [configuration and ownership metrics](observability-progress.md).
+`/openapi.yaml` remains pending Task 4 integration.
 
 Registration semantics:
 
@@ -155,6 +157,54 @@ not an allocator measurement. Deleting an entry subtracts its exact recorded
 bytes, so capacity is released. Tests verify count/byte rejection and release,
 including a concurrent duplicate-registration race.
 
+## Execution lifecycle and retention (Task 2c)
+
+- Caller wait and detached dispatch are independent. A waiter timeout returns
+  `408` with the compact timeout envelope while the execution keeps its
+  execution/input/concurrency ownership; a caller disconnect releases only the
+  waiter reservation. Capacity is released once by the `ExecutionOwnership` RAII
+  guard when dispatch ends.
+- Admission reserves execution/input before waiter and rolls back on refusal.
+  Execution/input/waiter quotas return the Java-shaped `429`
+  `INVOCATION_QUOTA_EXCEEDED` body with `Retry-After: 1`; direct per-function
+  concurrency saturation is the Java empty `429`. Caps are exercised under two
+  functions.
+- Registration checks `timeoutMs x (maxRetries + 1)` against the running
+  `Config.max_lifetime_ms`, not a hard-coded 30 minutes.
+- Header filtering replaces, never merges, the body `headers` map. Every
+  `Connection` occurrence nominates hop-by-hop names; caller-supplied
+  execution/dispatch/trace/timeout/idempotency headers are stripped. The raw
+  input lexemes (whitespace, `2.50`) are forwarded unchanged.
+- Ingress is bounded before parsing (declared `Content-Length` and chunked
+  bytes), drains a bounded oversize body so the HTTP/1.1 connection stays
+  reusable, and leaves no residual state across repeated oversize refusals.
+- Upstream response bytes are capped for declared `Content-Length`, chunked and
+  close-delimited bodies. Transport refusal, upstream HTTP errors and dispatch
+  deadline (`504 EXTERNAL_TIMEOUT`) all release owners.
+- Delete/re-register creates a new generation. Concurrency is counted per
+  generation; per-name execution ownership spans both generations until each
+  dispatch drains.
+- Shutdown aborts owned executions and closes listeners/connections within
+  `shutdown_drain_ms`. The retention sweep holds only a weak reference to the
+  invocation state.
+- Outcome retention uses one insertion path for terminal publication and
+  administrative max-lifetime expiration. Both enforce `outcome_bytes` by
+  evicting oldest entries; expired outcomes and the order index are compacted.
+- The outcome weight is a conservative Rust allocation estimate, not a Java
+  116-byte parity value and not an RSS cap. It includes
+  `size_of::<RetainedOutcome>()`, map and order-index slots, the execution id
+  twice (key plus index), and optional error-string capacities plus slack.
+  All M1 stored outcomes are compact, with no output/header/encoding payload;
+  generic payload accounting is deferred until M2 actually retains keyed outcomes.
+- Maximum execution lifetime uses a monotonic admission instant, independently
+  of public wall-clock timestamps. The first terminal transition wins; a late
+  publisher cannot replace it or append another retention-index entry. Dispatch
+  starts only after its cancellation handle is attached, and successful completion
+  releases execution/input/concurrency ownership before waking the caller.
+- Invocation snapshots are observation-only and do not run retention
+  maintenance; `GET /v1/executions/{id}` and the background sweep do. A metrics
+  scrape therefore exposes expired-but-retained state instead of repairing it.
+
 ## Tests run locally
 
 Integration tests (real TCP listeners on `127.0.0.1:0`, real child
@@ -188,6 +238,25 @@ processes):
 - `crates/control-plane/tests/process_lifecycle.rs` covers missing flag,
   `--catalog-path` refusal, `NANOFAAS_REGISTRY_PATH` refusal, `--help`, custom
   ports, health, SIGTERM exit, and volatile-catalog restart.
+- `crates/control-plane/tests/lifecycle_capacity.rs` (20 tests, real TCP
+  listeners and fake upstream gates) covers S1 (waiter timeout and caller
+  disconnect ownership), S3 header forging/nominations/raw lexemes, S4 ingress
+  64-byte boundary/chunked reuse/repeated oversize enqueue, S5 transport
+  failures and `504` deadline ownership release, S6 immediate compact terminal
+  status, S7 unsupported-request non-admission/non-dispatch, execution/input/
+  waiter quotas under two functions, direct concurrency saturation, outcome TTL
+  and byte eviction, repeated load/drain cycles, generation isolation across
+  delete/re-register, shutdown cancellation, upstream response caps for
+  declared/chunked/close-delimited bodies, connection-cap refusal, near
+  input-shape limit cleanup, and the config-bounded registration budget.
+- `crates/control-plane/src/invocation.rs` unit tests additionally pin the
+  attach/publication race (a completed execution is not aborted; a task
+  attached after shutdown is), the administrative-expiration retention
+  insertion path, and the conservative outcome weight (record size, duplicate
+  id, map/order slots, error strings). The administrative expiration path is
+  library-tested because registration now refuses attempt budgets that would
+  reach `max_lifetime_ms`, so the HTTP path cannot reach it deterministically in
+  M1.
 
 Commands:
 
@@ -198,11 +267,17 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 Current independent local result: `cargo test --workspace --locked` passes
-**29 tests** (3 invocation unit tests, 1 fixture runner executing 40 M1 cases,
-12 registry tests, 7 process tests, 1 input-shape test, 3 response-whitespace
-tests, 1 callback test, 1 shutdown test). Format and Clippy are clean.
-The contract inventory checker also verifies all 40 cases and their source hashes.
-Evidence is in `.local/task2b-http-final-checks.txt` (not committed).
+**61 control-plane test functions** (10 invocation unit tests, 1 fixture runner
+executing 40 M1 cases, 12 registry tests, 7 process tests, 1 input-shape test,
+3 response-whitespace tests, 1 callback test, 1 shutdown test, 20
+lifecycle/capacity tests, 5 observability tests) and **54 CLI contract tests**.
+The two explicit real-server CLI integrations are ignored by default and pass
+when run with `cargo test -p nanofaas-cli --locked --test cli_contract --
+--ignored`. Format and Clippy are clean. The contract inventory checker also
+verifies all 40 cases and their source hashes. DeepSeek Task 2c evidence is in `.local/task2c-tests.txt`; independent final
+review evidence is in `.local/task2c-final-review-red.txt` and
+`.local/task2c-reviewed-tests.txt` (not committed). Three additional private-store
+regressions cover wall-clock discontinuities and late terminal publication.
 
 Codex independently added the six review regressions and reproduced their
 failures before correction. The final review also removed owned copies of
@@ -211,7 +286,8 @@ completed tasks are reaped during normal serving, and shutdown cancels and joins
 the owned connections instead of only dropping Axum's outer serve future.
 
 Review corrected decimal CPU precision loss, silent unsupported runtime environment
-inputs, and missing validation that attempt timeout budgets stay below 30 minutes.
+inputs, and missing validation that attempt timeout budgets stay below the
+configured execution max lifetime (30 minutes by default).
 Serde preserves number precision before digit validation. The supported Rust floor
 is the tested 1.100.1, not an unverified 1.85. Process tests also clean up their
 child on assertion failure.
@@ -222,14 +298,20 @@ child on assertion failure.
   idempotency/callback refusals are implemented. Idempotency-key presence is
   refused with `501`; retries, callback mutation and the full callback
   lifecycle remain M2. Task 2 is not complete.
-- Execution lifecycle hardening (S1–S7), output retention accounting, module
-  composition and footprint measurement remain pending.
+- S2 (keyed late-callback/idempotency lifecycle) remains M2 and is not
+  implemented. Module composition and footprint measurement remain pending;
+  Task 2 is not complete.
 - `PATCH /v1/functions/{name}` and replica routes are M2/M4; they are absent,
   not stubbed as success.
 - Catalog persistence, restart recovery and pending removal are not
   implemented; M1 is volatile and refuses persistent configuration.
-- `/actuator/prometheus` and `/openapi.yaml` are deferred; no fake metrics or
-  advertised endpoints exist.
+- `/openapi.yaml` awaits Task 4. Prometheus and effective config dump are verified
+  in [observability progress](observability-progress.md).
+- Real outbound HTTPS certificate checks and unchanged Rust SDK dispatch are
+  verified separately: [HTTPS](https-progress.md), [SDK](sdk-compatibility-progress.md).
+- Administrative max-lifetime expiration is exercised at library level because
+  registration refuses attempt budgets that would reach `max_lifetime_ms`; the
+  HTTP path cannot reach that sweep deterministically in M1.
 - The M1 CLI subset is verified, including real-server invocation integration;
   see [CLI progress](cli-progress.md). Full CLI functionality remains M5.
 - No Java runtime comparison was executed locally. Fixture expectations were
@@ -241,6 +323,7 @@ child on assertion failure.
   experimental bounds, not Java parity values.
 
 The registry byte limit is not an 8 MiB RAM guarantee: typed containers and
-response clones add overhead. Invocation owners, waiters and shutdown drain
-time now have bounds, but connection/queue bounds and retained-output accounting
-still need review before the first load and footprint measurement.
+response clones add overhead. Invocation owners, waiters, connection acceptance,
+ingress drain and retained outcomes now have explicit bounds, but the figures
+are logical estimates, not measured RSS. Module composition and footprint
+measurement remain pending.

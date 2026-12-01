@@ -167,7 +167,14 @@ caso `enqueue-without-async-queue` non usa questo body: resta il 501 vuoto Java.
 
 ## Scenari nominati (non eseguibili come una sola richiesta)
 
-### S1 `waiter-timeout-shared-execution` — M1
+Copertura Task 2c (2026-12-01): S1 e S3–S7 sono eseguiti da
+`crates/control-plane/tests/lifecycle_capacity.rs` con listener TCP reali e
+upstream fittizio con gate; S8–S10 restano coperti da
+`tests/process_lifecycle.rs`; S2 resta differito a M2; S11 è lavoro Codex e non
+è rivendicato qui. Le fixture congelate non sono state modificate; D10 resta
+invariato (chiavi della mappa `headers` in minuscolo, valori invariati).
+
+### S1 `waiter-timeout-shared-execution` — M1, coperto da Task 2c
 
 Perché non è una fixture: serve un'esecuzione in corso, un budget del waiter che
 scade e una lettura successiva; `setup` non crea esecuzioni.
@@ -209,7 +216,7 @@ Riferimenti: `WaiterTimeoutHttpContractTest.waiterTimeoutReturns408WithoutFuncti
 (408 e `ExecutionStatus`). In M1 l'invoke con chiave è 501: questo scenario usa
 il percorso keyless; la variante keyed/replay è S2 (M2).
 
-### S2 `late-callback-after-waiter-timeout` — M2
+### S2 `late-callback-after-waiter-timeout` — M2, differito
 
 Non eseguibile in M1: idempotenza e callback sono rifiutati con 501. Serve per
 verificare che un callback tardivo o duplicato non completi due volte
@@ -224,7 +231,7 @@ risultato; il conteggio delle risorse in volo torna a zero una sola volta.
 Riferimenti: `WaiterTimeoutHttpContractTest`, `DispatchLifecycleAndCancellationTest.doubleCallbackReleasesCapacityOnce`,
 `IdempotentRetentionContractTest`.
 
-### S3 `header-forging-and-connection-nominations` — M1
+### S3 `header-forging-and-connection-nominations` — M1, coperto da Task 2c
 
 Perché non è una fixture: l'aspettativa riguarda gli header ricevuti
 dall'upstream, non la risposta al chiamante. Serve un upstream che registra la
@@ -259,7 +266,7 @@ La risposta al chiamante è 200 con envelope `success`. Riferimenti:
 `invokeSync_callerCannotForgeHeadersViaBody`,
 `RawPayloadDispatchTest.theRuntimeReceivesThePayloadTextInsideTheUsualEnvelope`.
 
-### S4 `ingress-body-limit` — M1
+### S4 `ingress-body-limit` — M1, coperto da Task 2c
 
 Perché non è una fixture: il limite è configurazione di processo, non parte di
 `setup`.
@@ -285,7 +292,7 @@ Riferimenti: `IngressBodyLimitHttpTest.declaredContentLengthAboveTheLimitReturns
 `repeatedOversizedBodiesLeaveNoIngressStateThatRejectsTheNextBoundedBody`,
 `IngressBodyLimitWebFilter.java`.
 
-### S5 `upstream-connection-refused` — M1
+### S5 `upstream-connection-refused` — M1, coperto da Task 2c
 
 Perché non è una fixture: `setup.upstream` descrive un server attivo; serve una
 porta loopback riservata e chiusa.
@@ -298,7 +305,7 @@ nessun `Retry-After`; l'upstream non riceve richieste. Riferimenti:
 `ExternalDispatcherTimeoutTest.dispatch_connectionRefused_remainsExternalError`,
 `ExternalDispatcherTest.connectionRefusalHasNoRetryHint`.
 
-### S6 `execution-status-lifecycle` — M1
+### S6 `execution-status-lifecycle` — M1, coperto da Task 2c
 
 Perché non è una fixture: serve l'id di un'esecuzione completata, che `setup`
 non crea.
@@ -316,7 +323,7 @@ keyless `output`, `statusCode`, `headers`, `encoding` null.
 `InvocationResponseMapperTest.toStatus_regression_plainSuccess_hasNullEnvelope`,
 `InvocationControllerTest.getExecution_found_returns200`, `openapi/core.yaml`.
 
-### S7 `m1-unsupported-rejections-do-not-dispatch` — M1
+### S7 `m1-unsupported-rejections-do-not-dispatch` — M1, coperto da Task 2c
 
 Perché non è una fixture: le fixture verificano il 501, ma non provano che
 l'upstream non venga contattato e che il catalogo non venga mutato.
@@ -343,7 +350,7 @@ design (`docs/superpowers/specs/2026-12-01-rust-port-design.md`),
 `InvocationController.java`, `FunctionController.java`,
 `CoreOnlyApiTest.asyncEnqueueReturns501WhenAsyncQueueModuleIsNotLoaded`.
 
-### S8 `startup-requires-experimental-in-memory` — M1 (processo)
+### S8 `startup-requires-experimental-in-memory` — M1 (processo), coperto da process_lifecycle.rs
 
 Perché non è una fixture: riguarda l'avvio del processo, non una richiesta HTTP.
 
@@ -356,7 +363,7 @@ Con il flag: il processo resta attivo; `GET /actuator/health` sulla porta
 management restituisce 200 `{"status":"UP"}`; `GET /healthz` sulla porta API non
 restituisce 200 (404). Riferimenti: design M1, `application.yml`.
 
-### S9 `startup-refuses-persistent-catalog-config` — M1 (processo)
+### S9 `startup-refuses-persistent-catalog-config` — M1 (processo), coperto da process_lifecycle.rs
 
 Perché non è una fixture: configurazione di processo.
 
@@ -369,7 +376,7 @@ verifica il fail-closed, non un messaggio esatto non ancora definito.
 Riferimenti: `application.yml`, `FunctionCatalog.java`,
 `FunctionCatalogProperties.java`, design M1.
 
-### S10 `volatile-catalog-restart` — M1 (processo)
+### S10 `volatile-catalog-restart` — M1 (processo), coperto da process_lifecycle.rs
 
 Perché non è una fixture: richiede arresto e riavvio.
 
@@ -381,7 +388,7 @@ configurato o predefinito. È una limitazione M1 dichiarata, non una parità con
 il catalogo durevole Java; M2 introduce la persistenza. Riferimenti: design M1,
 `application.yml`, `FunctionCatalogProperties.java`.
 
-### S11 `management-health-and-no-healthz` — M1
+### S11 `management-health-and-no-healthz` — M1, verificato
 
 Perché non è una fixture: la porta management e le probe non sono parte di
 `setup`.
@@ -392,6 +399,8 @@ Con il flag sperimentale: `GET /actuator/health` sulla porta management → 200
 200); `GET /actuator/prometheus` sulla porta management → 200. Riferimenti:
 `ControlPlaneApiTest.issue018_healthEndpointIsUp`,
 `issue017_prometheusMetricsExposed`, `application.yml`, design M1.
+Verificato da `registry_management.rs` e dai cinque test `observability.rs`: le
+metriche leggono i contatori reali e non eseguono manutenzione durante lo scrape.
 
 ## Copertura residua dichiarata
 
@@ -399,14 +408,17 @@ Non coperto da questo corpus, da affrontare nei task successivi:
 
 - `PATCH /v1/functions/{name}`, `PUT/GET /v1/functions/{name}/replicas`,
   pending removal 409, mutazioni del catalogo: M2/M4.
-- Rate limiting, quota 429, queue-full 429, async-queue reale: M2/M3; non
-  esistono ancora fixture di processo per questi percorsi.
+- Rate limiting, queue-full 429 e async-queue reale: M2/M3. Le quote di
+  ammissione execution/input/waiter e la saturazione diretta di concorrenza
+  (`429` con body vuoto) sono invece coperte in M1 da Task 2c; non esistono
+  fixture di processo per rate limiting o coda.
 - Idempotenza completa (replay, 409 busy, 410 gone), retry/backoff, callback
   duplicati e tardivi: M2; S2 ne definisce solo il lifecycle principale.
 - `LOCAL` come esecuzione reale: M1 rifiuta la registrazione; M2.
 - Limiti di profondità/complessità/annidamento JSON: nessun test Java con un
-  budget letterale utilizzabile come oracolo; serve uno scenario nominato in
-  Task 2, non una fixture inventata.
+  budget letterale utilizzabile come oracolo. I conteggi token sono pinnati da
+  `input_shape_review.rs`; Task 2c verifica via HTTP il confine esatto e il
+  cleanup delle risorse per input vicini ai limiti, non una fixture inventata.
 - Risposte upstream 2xx vuote, JSON scalari, body marcato malformato e codici
   runtime non riconosciuti: i test Java esistono
   (`ExternalDispatcherTest.poolDispatchHandlesEmptySuccessfulResponse`,

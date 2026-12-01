@@ -180,7 +180,10 @@ fn cpu_fits_digits(value: &serde_json::Number) -> bool {
 /// EXTERNAL keeps a nullable `scalingConfig` exactly as supplied. DEPLOYMENT
 /// scaling is validated because an invalid DEPLOYMENT request is malformed
 /// before the experimental capability refusal.
-pub fn resolve(spec: FunctionSpec) -> Result<ResolvedFunctionSpec, ResolveError> {
+pub fn resolve(
+    spec: FunctionSpec,
+    execution_max_lifetime_ms: u64,
+) -> Result<ResolvedFunctionSpec, ResolveError> {
     let name = spec.name.ok_or_else(|| ResolveError {
         message: "name is required".to_string(),
     })?;
@@ -194,11 +197,11 @@ pub fn resolve(spec: FunctionSpec) -> Result<ResolvedFunctionSpec, ResolveError>
     let timeout_ms = spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let max_retries = spec.max_retries.unwrap_or(DEFAULT_MAX_RETRIES);
     let budget_ms = i64::from(timeout_ms) * (i64::from(max_retries) + 1);
-    const MAX_LIFETIME_MS: i64 = 30 * 60 * 1000;
-    if budget_ms >= MAX_LIFETIME_MS {
+    let max_lifetime_ms = i64::try_from(execution_max_lifetime_ms).unwrap_or(i64::MAX);
+    if budget_ms >= max_lifetime_ms {
         return Err(ResolveError {
             message: format!(
-                "timeoutMs x (maxRetries + 1) = {budget_ms} ms must be shorter than nanofaas.execution-store.max-lifetime ({MAX_LIFETIME_MS} ms): the execution would expire before its attempts could finish"
+                "timeoutMs x (maxRetries + 1) = {budget_ms} ms must be shorter than nanofaas.execution-store.max-lifetime ({max_lifetime_ms} ms): the execution would expire before its attempts could finish"
             ),
         });
     }

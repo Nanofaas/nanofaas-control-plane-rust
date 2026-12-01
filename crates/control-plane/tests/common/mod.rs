@@ -363,6 +363,9 @@ pub struct FakeUpstreamConfig {
     pub body: Vec<u8>,
     pub delay_ms: u64,
     pub chunked: bool,
+    /// Sends the body without `Content-Length` and closes the connection, so the
+    /// client must read the body until EOF.
+    pub omit_content_length: bool,
     pub close_without_response: bool,
     /// When present, the response is withheld until the watch value becomes true.
     pub release: Option<watch::Receiver<bool>>,
@@ -376,6 +379,7 @@ impl Default for FakeUpstreamConfig {
             body: Vec::new(),
             delay_ms: 0,
             chunked: false,
+            omit_content_length: false,
             close_without_response: false,
             release: None,
         }
@@ -438,6 +442,21 @@ impl FakeUpstream {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Bounded polling for a dispatch to reach the fake upstream. No fixed
+    /// success delay is assumed; the caller supplies the ceiling.
+    pub async fn wait_for_requests(&self, count: usize, limit: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            if self.request_count() >= count {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(2)).await;
+        }
     }
 
     pub async fn shutdown(mut self) {
@@ -566,7 +585,7 @@ async fn write_http_response(
     }
     if config.chunked {
         head.push_str("Transfer-Encoding: chunked\r\n");
-    } else {
+    } else if !config.omit_content_length {
         head.push_str(&format!("Content-Length: {}\r\n", config.body.len()));
     }
     head.push_str("Connection: close\r\n\r\n");

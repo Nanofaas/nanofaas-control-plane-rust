@@ -10,7 +10,7 @@
 
 **Spec:** [Design del porting](../specs/2026-12-01-rust-port-design.md).
 
-**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 completato; registry/bootstrap e superficie HTTP del task 2 verificati. Task 3 verificato con integrazione locale completa; restano lifecycle/capacità del task 2, composizione e misure. Codex procede tra i task senza chiedere approvazioni di routine.
+**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 completato; registry/bootstrap e superficie HTTP del task 2 verificati. Task 3 verificato con integrazione locale completa; lifecycle/capacità del task 2 verificati; restano composizione e misure. Codex procede tra i task senza chiedere approvazioni di routine.
 
 ## Global constraints
 
@@ -63,10 +63,10 @@ Questo formato serve ai casi HTTP singoli. Scenari con più chiamate o riavvii v
 
 - [x] Scrivere prima test HTTP fallenti per fixture M1: registrazione/list/get/delete EXTERNAL in memoria, invoke, GET execution, enqueue 501, health sulle route compatibili.
 - [x] Implementare forward verso upstream loopback reale, envelope e header; distinguere 408 del waiter, 504 upstream, 502 trasporto e risposte decise dalla funzione. Nessun canale senza capacità.
-- [ ] Implementare limiti minimi su body, esecuzioni e byte trattenuti e testare il rilascio su successo/errore/timeout/disconnessione. Le richieste del benchmark dichiarano `maxRetries: 0`; la slice non viene pubblicizzata come core completo.
-- [ ] Applicare i rifiuti esatti e il flag di avvio della tabella M1 nel design. Aggiungere TTL e limite in byte alla retention minima dei risultati; nessuna mappa senza limite in attesa di M2.
-- [ ] Verificare `cargo test -p nanofaas-control-plane --locked`, `cargo fmt --all -- --check` e `cargo clippy -p nanofaas-control-plane --all-targets --locked -- -D warnings`. Comandi futuri, non ancora eseguibili.
-- [ ] Codex verifica diff e test; nessuna accettazione sulla sola compilazione.
+- [x] Implementare limiti minimi su body, esecuzioni e byte trattenuti e testare il rilascio su successo/errore/timeout/disconnessione. Le richieste del benchmark dichiarano `maxRetries: 0`; la slice non viene pubblicizzata come core completo.
+- [x] Applicare i rifiuti esatti e il flag di avvio della tabella M1 nel design. Aggiungere TTL e limite in byte alla retention minima dei risultati; nessuna mappa senza limite in attesa di M2.
+- [x] Verificare `cargo test -p nanofaas-control-plane --locked`, `cargo fmt --all -- --check` e `cargo clippy -p nanofaas-control-plane --all-targets --locked -- -D warnings`. Eseguiti con la toolchain locale.
+- [x] Codex verifica diff e test; nessuna accettazione sulla sola compilazione.
 
 ## Task 3 — CLI minima e integrazione
 

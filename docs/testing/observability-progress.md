@@ -15,10 +15,11 @@ the actual admission counters. Input bytes follow the admission accounting polic
 they do not measure heap allocations or process RSS. All gauges are aggregate;
 there are no unbounded function-name labels, JVM metrics, or fabricated counters.
 
-Four local integration tests in `crates/control-plane/tests/observability.rs`
+Five local integration tests in `crates/control-plane/tests/observability.rs`
 passed: dumping with both requested ports occupied, startup validation, management
-route isolation/basic profile, and real upstream-gated invocation counters before
-and after completion. These tests establish instrumentation behavior, not memory
+route isolation/basic profile, real upstream-gated invocation counters before
+and after completion, and a scrape that observes expired retention without
+performing cleanup itself. These tests establish instrumentation behavior, not memory
 footprint or complete lifecycle correctness.
 
 ```bash

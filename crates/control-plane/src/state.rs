@@ -1,6 +1,6 @@
 use crate::config::{Config, ConfigError};
 use crate::invocation::{InvocationShared, InvocationSnapshot};
-use crate::registry::{Registry, RegistryError, RegistryStats};
+use crate::registry::{DispatchSpec, Registry, RegistryError, RegistryStats};
 use crate::resolve::ResolvedFunctionSpec;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -59,13 +59,10 @@ impl AppState {
         self.with_registry(|registry| registry.get(name))
     }
 
-    /// The active function together with the registration generation its
+    /// The active dispatch view together with the registration generation its
     /// invocation must attribute capacity to.
-    pub(crate) fn get_function_with_generation(
-        &self,
-        name: &str,
-    ) -> Option<(FunctionResponse, u64)> {
-        self.with_registry(|registry| registry.get_with_generation(name))
+    pub(crate) fn get_dispatch_with_generation(&self, name: &str) -> Option<(DispatchSpec, u64)> {
+        self.with_registry(|registry| registry.get_dispatch(name))
     }
 
     pub(crate) fn list_functions(&self) -> Vec<FunctionResponse> {

@@ -24,6 +24,18 @@ struct RegisteredFunction {
     generation: u64,
 }
 
+/// The only parts of a registered function an EXTERNAL dispatch needs.
+///
+/// Keeping this separate from `FunctionResponse` means an invocation does not
+/// clone the resolved command, environment or nested resource configuration
+/// that the dispatcher never reads.
+#[derive(Debug, Clone)]
+pub struct DispatchSpec {
+    pub timeout_ms: i32,
+    pub concurrency: i32,
+    pub endpoint_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistryStats {
     pub functions: usize,
@@ -90,11 +102,18 @@ impl Registry {
             .map(|function| function.response.clone())
     }
 
-    /// The active function and the registration generation it belongs to.
-    pub fn get_with_generation(&self, name: &str) -> Option<(FunctionResponse, u64)> {
-        self.functions
-            .get(name)
-            .map(|function| (function.response.clone(), function.generation))
+    /// The active dispatch view and the registration generation it belongs to.
+    pub fn get_dispatch(&self, name: &str) -> Option<(DispatchSpec, u64)> {
+        self.functions.get(name).map(|function| {
+            (
+                DispatchSpec {
+                    timeout_ms: function.response.timeout_ms,
+                    concurrency: function.response.concurrency,
+                    endpoint_url: function.response.endpoint_url.clone(),
+                },
+                function.generation,
+            )
+        })
     }
 
     pub fn list(&self) -> Vec<FunctionResponse> {
