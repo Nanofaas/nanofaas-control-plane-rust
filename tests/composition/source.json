@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sources": {
+    "descriptors/async-queue/module.properties": {
+      "sourcePath": "platform/modules/async-queue/module.properties",
+      "sha256": "cfa11f5a1b744da2833fac20fbe10efdf3af6798c5c10414b54facfdbc1de07e"
+    },
+    "descriptors/autoscaler/module.properties": {
+      "sourcePath": "platform/modules/autoscaler/module.properties",
+      "sha256": "d3207241097741bcbc2ff5fe80aa2588dc2e6259cd3c474eb75876cb4251d95b"
+    },
+    "descriptors/build-metadata/module.properties": {
+      "sourcePath": "platform/modules/build-metadata/module.properties",
+      "sha256": "164fc0e77ed6e1edb60d01f769aba2338ac81acc1fd25cdfe94ae447ba575a7b"
+    },
+    "descriptors/concurrency-control/module.properties": {
+      "sourcePath": "platform/modules/concurrency-control/module.properties",
+      "sha256": "3d3e63170b6dccbb1fca9c19395d5a34d432cd8b64e14d3bf6585867b9e55200"
+    },
+    "descriptors/container-deployment-provider/module.properties": {
+      "sourcePath": "platform/modules/container-deployment-provider/module.properties",
+      "sha256": "fce26bfa0a93e4a428f7d0319e83b01858913a44d49f574ac7e1a22997d1ba79"
+    },
+    "descriptors/containerd-deployment-provider/module.properties": {
+      "sourcePath": "platform/modules/containerd-deployment-provider/module.properties",
+      "sha256": "ec8e0c7abbdfe0d9f277f8584f66dcb0eafb46095545b1ad49b63bf9c1706c78"
+    },
+    "descriptors/forecasting/module.properties": {
+      "sourcePath": "platform/modules/forecasting/module.properties",
+      "sha256": "609f3968e9a248d33eaa53797f75a82dcaa46f857d2f3ae08f248d2012ed382a"
+    },
+    "descriptors/forecasting-wasm/module.properties": {
+      "sourcePath": "platform/modules/forecasting-wasm/module.properties",
+      "sha256": "061f1d41500fcc27fcb4660e055580470e6dd211a2d177d178ecdbc9d4ec5eb4"
+    },
+    "descriptors/k8s-deployment-provider/module.properties": {
+      "sourcePath": "platform/modules/k8s-deployment-provider/module.properties",
+      "sha256": "c6da64948ba76b0c3f2256d3d2c08b422615acffe55e1d02c5de3b8c30ae2117"
+    },
+    "descriptors/offload/module.properties": {
+      "sourcePath": "platform/modules/offload/module.properties",
+      "sha256": "2a533a4b17e96b937dd7f04d02f6d533f2bc36e684a5f6088e73ab3910ff8bbd"
+    },
+    "descriptors/p2p-discovery/module.properties": {
+      "sourcePath": "platform/modules/p2p-discovery/module.properties",
+      "sha256": "d1d47225a1986cc5b11456b8f65c76e40a96c5562e0e11f585cda258468aa816"
+    },
+    "descriptors/runtime-config/module.properties": {
+      "sourcePath": "platform/modules/runtime-config/module.properties",
+      "sha256": "6b6461d473da2fd9dd36fd0a5630fefddd4d76a9a5a20df8d3940364abb5d17c"
+    },
+    "descriptors/sync-queue/module.properties": {
+      "sourcePath": "platform/modules/sync-queue/module.properties",
+      "sha256": "e402b87807a51eec88398ae003bf5b792863090167bc27846bff996967ad00ca"
+    }
+  }
+}

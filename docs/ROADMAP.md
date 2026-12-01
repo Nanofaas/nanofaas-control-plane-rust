@@ -4,7 +4,7 @@ Stato aggiornato al 2026-12-01. Questa roadmap descrive il lavoro futuro; non ce
 
 ## Stato e responsabilità
 
-Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design, con correzioni valutate da Codex. Nessuna implementazione è stata ancora assegnata.
+Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario dei contratti implementato, con correzioni richieste dalla verifica indipendente; toolchain locale installata e verificata. Il server Rust è il prossimo incremento.
 
 | Milestone | Stato | Consegna | Evidenza necessaria per chiuderla |
 |---|---|---|---|
