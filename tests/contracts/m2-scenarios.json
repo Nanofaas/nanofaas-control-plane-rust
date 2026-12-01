@@ -1,0 +1,4230 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "precedence": [
+    "command-line",
+    "java-system-properties",
+    "environment",
+    "application.yml",
+    "property-class-defaults"
+  ],
+  "scenarios": [
+    {
+      "id": "callback-attempt-fencing-after-retry",
+      "stage": "M2",
+      "area": "callback",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+          "sha256": "faeabf649d3fa9224bdb3facfcc3cd2268a0e44ce7d999719020d30fa84ee22c",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "sha256": "33475394d9dbfb52e05ab2ffbac534c81ea4b6df9d713f30bb40797408d1025e",
+          "testMethods": [
+            "completeExecution_returns204AndCallsService",
+            "completeExecution_withDispatchAttemptHeader_passesAttemptToService",
+            "completeExecution_withMalformedDispatchAttemptHeader_usesLegacyCompletionPath",
+            "completeExecution_withNonPositiveDispatchAttemptHeader_usesLegacyCompletionPath"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerSlotReleaseTest.java",
+          "sha256": "c9a9dc29bc3cbead1a8956c3216949952945922358561b55a62e053c68b67e0d",
+          "testMethods": [
+            "completeExecution_publicCallbackWithStaleAttempt_doesNotMutateNextAttempt",
+            "completeExecution_withoutAttemptUsesCurrentAttemptInsideCompletionLock"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+          "sha256": "c391a8cad30141c79efac462bbec97085c6e97f6d49cc6d8189cf977f6b90edc",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+          "sha256": "ee4c984b79140e8b55e43dbeb217221cedb14df7241b84602ea4a24b56c142d5",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java",
+          "sha256": "8e3d0bf2f6af7a57abc3c40c716a8457d3e9c9b304ea45c1b3f5d3d70cf5b3da",
+          "testMethods": [
+            "logicalOutcomeDoesNotReleasePhysicalOwnership"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "sha256": "d94dcf09adfdb25c96e0d329163300d9c2fd51fad24e04f370e9192959619796",
+          "testMethods": [
+            "retryHonorsHintAndPreservesIdentity"
+          ]
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=1 and timeoutMs=5000.",
+        "The upstream delays the first unmarked 429 response beyond the 10 ms caller budget, so the caller sees 408 before the retry is prepared; the response carries Retry-After: 60 and the retry remains queued for 60 s, so the GET below happens before its due time.",
+        "The caller uses X-Timeout-Ms=10 so the shared execution survives the caller timeout.",
+        "The accepted attempt 2 callback completes while the retry is still queued; attempt 2 never has a physical transport."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 5000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 1
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 5000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 1
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke fn (A)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback A with X-Dispatch-Attempt='1'",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_A}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                "1"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "stale",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution A",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_A}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "queued",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback A with X-Dispatch-Attempt='2'",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_A}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                "2"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "accepted",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution A",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_A}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback A with X-Dispatch-Attempt='2'",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_A}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                "2"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "duplicate",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution A",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_A}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "stalePositiveAttemptIgnored",
+          "value": true
+        },
+        {
+          "name": "acceptedAttemptFencesCompletion",
+          "value": true
+        },
+        {
+          "name": "duplicateCallbackReturns204",
+          "value": true
+        },
+        {
+          "name": "retryRemainedQueuedUntilCompletion",
+          "value": true
+        },
+        {
+          "name": "upstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "capacityInFlightAfterFirstAttemptTransportDrain",
+          "value": 0
+        },
+        {
+          "name": "noPhysicalTransportForQueuedAttempt2",
+          "value": true
+        },
+        {
+          "name": "selectedCompletionOutput",
+          "value": "accepted"
+        },
+        {
+          "name": "keylessSyncArchivedOutputIsNull",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "AttemptCoordinatorTest and ExecutionCompletionHandlerSlotReleaseTest pin the positive-attempt fence; RetryBackoffIntegrationTest pins the Retry-After hint; AttemptCompletion.prepareRetry leaves the retry queued. ExecutionRecord.readableAfterFinishing and InvocationResponseMapper.toStatus(String, Outcome) omit output from the archived status of a keyless synchronous execution.",
+        "chosenBehavior": "A valid positive X-Dispatch-Attempt completes only when it equals the current attempt; stale or duplicate callbacks return 204 and do not mutate the selected outcome. The accepted attempt 2 completes the execution while the retry is queued, so attempt 2 has no physical transport. The completion result carries the callback output, but GET of the keyless synchronous execution reports success with output null. Attempt 1's physical capacity is released only when its transport drains.",
+        "sourceReferences": [
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerSlotReleaseTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java"
+        ]
+      }
+    },
+    {
+      "id": "callback-unspecified-attempt-header",
+      "stage": "M2",
+      "area": "callback",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+          "sha256": "faeabf649d3fa9224bdb3facfcc3cd2268a0e44ce7d999719020d30fa84ee22c",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "sha256": "33475394d9dbfb52e05ab2ffbac534c81ea4b6df9d713f30bb40797408d1025e",
+          "testMethods": [
+            "completeExecution_returns204AndCallsService",
+            "completeExecution_withMalformedDispatchAttemptHeader_usesLegacyCompletionPath",
+            "completeExecution_withNonPositiveDispatchAttemptHeader_usesLegacyCompletionPath"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerSlotReleaseTest.java",
+          "sha256": "c9a9dc29bc3cbead1a8956c3216949952945922358561b55a62e053c68b67e0d",
+          "testMethods": [
+            "completeExecution_withoutAttemptUsesCurrentAttemptInsideCompletionLock"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+          "sha256": "c391a8cad30141c79efac462bbec97085c6e97f6d49cc6d8189cf977f6b90edc",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+          "sha256": "ee4c984b79140e8b55e43dbeb217221cedb14df7241b84602ea4a24b56c142d5",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java",
+          "sha256": "8e3d0bf2f6af7a57abc3c40c716a8457d3e9c9b304ea45c1b3f5d3d70cf5b3da",
+          "testMethods": [
+            "logicalOutcomeDoesNotReleasePhysicalOwnership"
+          ]
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=0.",
+        "Each variant uses a fresh execution whose caller has timed out. The upstream holds that response at a gate until the variant assertions finish. Drain that physical transport and verify capacity returns to zero BEFORE starting the next variant; the five variants do not retain five simultaneous transports against concurrency 4.",
+        "A blank header is sent as an empty header value, not as an absent header.",
+        "Whitespace parse bounds are source-level observations: an HTTP transport may trim leading or trailing whitespace before the controller sees it, so no HTTP step asserts a whitespace-padded header."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke fn (U1)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback U1 with X-Dispatch-Attempt=None",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_U1}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "absent",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution U1",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_U1}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "invoke fn (U2)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback U2 with X-Dispatch-Attempt=''",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_U2}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                ""
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "blank",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution U2",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_U2}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "invoke fn (U3)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback U3 with X-Dispatch-Attempt='not-an-int'",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_U3}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                "not-an-int"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "malformed",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution U3",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_U3}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "invoke fn (U4)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback U4 with X-Dispatch-Attempt='0'",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_U4}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                "0"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "zero",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution U4",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_U4}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "invoke fn (U5)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback U5 with X-Dispatch-Attempt='-1'",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_U5}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Dispatch-Attempt",
+                "-1"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "negative",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution U5",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_U5}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "absentHeaderUsesLegacyCompletionPath",
+          "value": true
+        },
+        {
+          "name": "blankHeaderUsesLegacyCompletionPath",
+          "value": true
+        },
+        {
+          "name": "unparsableHeaderUsesLegacyCompletionPath",
+          "value": true
+        },
+        {
+          "name": "nonPositiveHeaderUsesLegacyCompletionPath",
+          "value": true
+        },
+        {
+          "name": "malformedHeaderIsNotRejectedWith4xx",
+          "value": true
+        },
+        {
+          "name": "unspecifiedFencingIsNotTightened",
+          "value": true
+        },
+        {
+          "name": "parsePlusOneAcceptedAsPositive",
+          "value": true
+        },
+        {
+          "name": "parseLeadingZeroAcceptedAsPositive",
+          "value": true
+        },
+        {
+          "name": "parseMaxSignedIntAccepted",
+          "value": true
+        },
+        {
+          "name": "parseWhitespaceRejectedByParse",
+          "value": true
+        },
+        {
+          "name": "parseOverflowRejectedByParse",
+          "value": true
+        },
+        {
+          "name": "parseDoesNotTrimWhitespace",
+          "value": true
+        },
+        {
+          "name": "capacityInFlightAfterLogicalCompletion",
+          "value": 1
+        },
+        {
+          "name": "capacityInFlightAfterTransportDrain",
+          "value": 0
+        },
+        {
+          "name": "keylessSyncArchivedOutputIsNull",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "InvocationController.parseDispatchAttempt uses Integer.parseInt without trim: absent, blank, non-positive, unparsable and overflow values return null; +1 and leading zeros parse as positive; the maximum signed 32-bit value is accepted. InvocationControllerTest pins the absent, malformed and non-positive paths. AttemptCoordinatorTest pins the logical-completion/physical-drain split. ExecutionRecord.readableAfterFinishing and InvocationResponseMapper.toStatus(String, Outcome) omit output from the archived keyless synchronous status.",
+        "chosenBehavior": "Absent, blank, non-positive, unparsable or overflowing X-Dispatch-Attempt is unspecified in Java: it uses the legacy completion path and may complete the current attempt; it must not be tightened into a 4xx rejection or an implicit fence. +1 and leading zeros are positive values; surrounding whitespace is not trimmed by the parser, although the HTTP transport may trim it before the controller sees it. A callback that completes the execution selects the logical outcome, but GET of the keyless synchronous execution reports success with output null; physical capacity stays held until the transport drains.",
+        "sourceReferences": [
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerSlotReleaseTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java"
+        ]
+      }
+    },
+    {
+      "id": "callback-late-after-waiter-timeout",
+      "stage": "M2",
+      "area": "callback",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/WaiterTimeoutHttpContractTest.java",
+          "sha256": "da0131a807755b8f018d519f384f50700baf105a9e1911410b7d600078f51154",
+          "testMethods": [
+            "waiterTimeoutReturns408WithoutFunctionStatusMarker"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionLifecycleTerminalTransitionTest.java",
+          "sha256": "19b9d050c19232f7f39440871f51b94ea17f2e5858712d047369b390c70cadfd",
+          "testMethods": [
+            "doubleCompletionIsIdempotent",
+            "completionAgainstAdministrativeExpirySettlesExactlyOnce"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/DispatchLifecycleAndCancellationTest.java",
+          "sha256": "31892fa83c3e0bb735c8853dd37cab1da108acc4d51a7dacafbaa410fcda95aa",
+          "testMethods": [
+            "doubleCallbackReleasesCapacityOnce"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/MarkedResponseCallbackOrderTest.java",
+          "sha256": "29fe6a99206588376dbe956e600c215205ff9e1f1f062319eae6a2bdbdbcc9cb",
+          "testMethods": [
+            "httpAndCallbackPublishTheSameOutputInBothOrders"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+          "sha256": "c391a8cad30141c79efac462bbec97085c6e97f6d49cc6d8189cf977f6b90edc",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+          "sha256": "ee4c984b79140e8b55e43dbeb217221cedb14df7241b84602ea4a24b56c142d5",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java",
+          "sha256": "8e3d0bf2f6af7a57abc3c40c716a8457d3e9c9b304ea45c1b3f5d3d70cf5b3da",
+          "testMethods": [
+            "logicalOutcomeDoesNotReleasePhysicalOwnership"
+          ]
+        }
+      ],
+      "preconditions": [
+        "Function `slow` is EXTERNAL with maxRetries=0 and timeoutMs=5000.",
+        "The upstream request is held at a gate; the caller budget is 10 ms.",
+        "The late upstream HTTP response is released only after the callback has selected the outcome and after the terminal assertions; the physical transport drains after the logical completion."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function slow",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "slow",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 5000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "slow",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 5000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke slow (L)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/slow:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Timeout-Ms",
+                "10"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 408,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "timeout",
+              "output": null,
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "read execution L",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_L}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "running",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback L with X-Dispatch-Attempt=None",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_L}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "callback",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution L",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_L}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "callback L with X-Dispatch-Attempt=None",
+          "request": {
+            "method": "POST",
+            "path": "/v1/internal/executions/${EXECUTION_ID_L}:complete",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "success": true,
+              "output": "duplicate",
+              "error": null
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 204,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read execution L",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_L}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null,
+              "output": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "preTerminalStatusIsRunning",
+          "value": true
+        },
+        {
+          "name": "lateCallbackCompletesSharedExecution",
+          "value": true
+        },
+        {
+          "name": "lateHttpResponseIgnored",
+          "value": true
+        },
+        {
+          "name": "duplicateCallbackReturns204",
+          "value": true
+        },
+        {
+          "name": "upstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "capacityInFlightAfterLogicalCompletion",
+          "value": 1
+        },
+        {
+          "name": "capacityInFlightAfterTransportDrain",
+          "value": 0
+        },
+        {
+          "name": "selectedCompletionOutput",
+          "value": "callback"
+        },
+        {
+          "name": "keylessSyncArchivedOutputIsNull",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "WaiterTimeoutHttpContractTest explicitly asserts that the live held transport maps to status running after the 408; AttemptCoordinatorTest pins that logical completion does not release physical ownership; MarkedResponseCallbackOrderTest and ExecutionLifecycleTerminalTransitionTest pin callback-first settlement and duplicate idempotence. ExecutionRecord.readableAfterFinishing and InvocationResponseMapper.toStatus(String, Outcome) omit output from the archived keyless synchronous status.",
+        "chosenBehavior": "A caller's 408 does not cancel the shared execution; the live held transport is still running. A late or duplicate callback returns 204, may select the logical outcome, and never overwrites a terminal result. The completion result carries the callback output, but GET of the keyless synchronous execution reports success with output null. Capacity stays held after logical completion and is released only when the transport drains.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/WaiterTimeoutHttpContractTest.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionLifecycleTerminalTransitionTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationResponseMapper.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java"
+        ]
+      }
+    },
+    {
+      "id": "retry-default-four-attempts",
+      "stage": "M2",
+      "area": "retry",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "sha256": "d94dcf09adfdb25c96e0d329163300d9c2fd51fad24e04f370e9192959619796",
+          "testMethods": [
+            "persistentFailureStopsAfterFourAttempts",
+            "retryHonorsHintAndPreservesIdentity"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java",
+          "sha256": "8e3d0bf2f6af7a57abc3c40c716a8457d3e9c9b304ea45c1b3f5d3d70cf5b3da",
+          "testMethods": [
+            "retryBudgetCountsAdditionalAttempts"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerTest.java",
+          "sha256": "2abfa807bf7cda6ad6aaed6e397f01cc3850089e8a1baecca63df6b7737e6b8b",
+          "testMethods": [
+            "completeExecution_afterMaxRetries_completesTheFuture"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+          "sha256": "c83b494203c2b4b2227af67aa3ae770b6b27dfcc32239a66edd3948f4ba1b102",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/resources/application.yml",
+          "sha256": "85c34f4775b4b88156fd72776f43bb6327f2bcbd6e73d2dae2e0ab8b7f1025a5",
+          "testMethods": []
+        },
+        {
+          "path": "openapi/core.yaml",
+          "sha256": "fe00cc05e7dce774b52a7aa3deff179fa90ed9b41e8ff9ae3def94703654c4ff",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries omitted and the Java default 3.",
+        "The upstream returns an unmarked 429 with Retry-After: 1 for every attempt."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke fn (R4)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 429,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [
+              "X-NanoFaaS-Function-Status"
+            ],
+            "jsonSubset": {
+              "status": "error",
+              "output": null,
+              "error": {
+                "code": "EXTERNAL_ERROR"
+              },
+              "statusCode": 429,
+              "headers": {
+                "Retry-After": "1"
+              },
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "upstreamRequests",
+          "value": 4
+        },
+        {
+          "name": "attemptCount",
+          "value": 4
+        },
+        {
+          "name": "retriesScheduled",
+          "value": 3
+        },
+        {
+          "name": "executionIdStable",
+          "value": true
+        },
+        {
+          "name": "rawInputStable",
+          "value": true
+        },
+        {
+          "name": "finalAnswerIsFunctionAnswer",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "RetryBackoffIntegrationTest.persistentFailureStopsAfterFourAttempts and AttemptCoordinatorTest.retryBudgetCountsAdditionalAttempts pin four attempts for maxRetries=3; AttemptCompletion.prepareRetry preserves executionId and the canonical request across attempts.",
+        "chosenBehavior": "maxRetries counts additional attempts: the default 3 means four total attempts. Unmarked 429/503 are retried under the backoff and Retry-After rules; the final failed attempt's answer is the invocation's answer.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/AttemptCoordinatorTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+          "openapi/core.yaml",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java"
+        ]
+      }
+    },
+    {
+      "id": "retry-marked-function-status-no-retry",
+      "stage": "M2",
+      "area": "retry",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "sha256": "d94dcf09adfdb25c96e0d329163300d9c2fd51fad24e04f370e9192959619796",
+          "testMethods": [
+            "functionSelected429IsOneSuccessfulEnvelope"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+          "sha256": "ddbf8fe7976677624735baa2c54c3c38ccfbd26a1bc077b5eb89a68db671d8ac",
+          "testMethods": [
+            "dispatch_functionStatusMarkerPresent_treatsNon2xxAsSuccess",
+            "retryHintOnlyBelongsToUnmarkedRateLimitAndUnavailableResponses"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+          "sha256": "06429defebc72c5493a05f212c5ab30fbd6b3b4ab2e3966a48236b73bbe95422",
+          "testMethods": []
+        },
+        {
+          "path": "sdks/runtime-contract/README.md",
+          "sha256": "c53ac11c1f92e3c36830c324fe6b3cd6b7c8c9831885d2e1278f2d6987b664f8",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=3.",
+        "The upstream marks its 429 and 500 responses with X-NanoFaaS-Function-Status: true."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 3
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 3
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke with a marked 429",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 429,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              },
+              "X-NanoFaaS-Function-Status": "true"
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": {
+                "ok": true
+              },
+              "error": null,
+              "statusCode": 429,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "invoke with a marked 500",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 500,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              },
+              "X-NanoFaaS-Function-Status": "true"
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": {
+                "ok": true
+              },
+              "error": null,
+              "statusCode": 500,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "marked429UpstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "marked500UpstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "markedResponsesAreSuccessfulEnvelopes",
+          "value": true
+        },
+        {
+          "name": "markedResponsesAreNotRetried",
+          "value": true
+        },
+        {
+          "name": "unmarked500RetryableWithoutHint",
+          "value": true
+        },
+        {
+          "name": "unmarked429And503MayCarryRetryAfter",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "RetryBackoffIntegrationTest.functionSelected429IsOneSuccessfulEnvelope and ExternalDispatcherTest.retryHintOnlyBelongsToUnmarkedRateLimitAndUnavailableResponses pin marked vs unmarked behaviour.",
+        "chosenBehavior": "A function-selected 429 or 500 (X-NanoFaaS-Function-Status: true) is a successful invocation envelope, is returned as a function result, and is not retried. Only unmarked failures are retried; only unmarked 429/503 may carry a Retry-After hint, and an unmarked 500 is retried with the local backoff and no hint.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcherTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java",
+          "sdks/runtime-contract/README.md"
+        ]
+      }
+    },
+    {
+      "id": "retry-identity-and-backoff",
+      "stage": "M2",
+      "area": "retry",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "sha256": "d94dcf09adfdb25c96e0d329163300d9c2fd51fad24e04f370e9192959619796",
+          "testMethods": [
+            "retryHonorsHintAndPreservesIdentity",
+            "connectionFailureRecoversAfterLocalBackoff"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerTest.java",
+          "sha256": "2abfa807bf7cda6ad6aaed6e397f01cc3850089e8a1baecca63df6b7737e6b8b",
+          "testMethods": [
+            "retry_preservesExecutionId",
+            "retry_clearsIdempotencyKey"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/RetryBackoffTest.java",
+          "sha256": "e2d370d8bacbfad135d70d1bf1644fb59d990469edecf6b316afd771a13c260c",
+          "testMethods": [
+            "doublesThenCapsWithoutShorteningAnUpstreamHint",
+            "tinyAndHugeDurationsStayPositiveAndBounded"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/RetryBackoff.java",
+          "sha256": "ef0563c17dde05928c6f7c82c131417b146fcb13fdcb65109b8cde8f77408511",
+          "testMethods": []
+        },
+        {
+          "path": "sdks/runtime-contract/README.md",
+          "sha256": "c53ac11c1f92e3c36830c324fe6b3cd6b7c8c9831885d2e1278f2d6987b664f8",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "sha256": "9f2031156b065e83c42eb83bee538e1573b6ca1994a3d020ecf88f6c783dbc90",
+          "testMethods": [
+            "theKeyStaysBoundAcrossInternalRetries"
+          ]
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=3.",
+        "The first upstream response is an unmarked 429 with Retry-After: 1; the second is 200 JSON \"ok\".",
+        "A separate connection-refusal case has no upstream hint, so the local backoff decides."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 3
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 3
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke fn (I)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": "ok",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "upstreamRequests",
+          "value": 2
+        },
+        {
+          "name": "firstDispatchAttemptHeader",
+          "value": "1"
+        },
+        {
+          "name": "secondDispatchAttemptHeader",
+          "value": "2"
+        },
+        {
+          "name": "executionIdStable",
+          "value": true
+        },
+        {
+          "name": "rawInputStable",
+          "value": true
+        },
+        {
+          "name": "upstreamRetryAfterHonored",
+          "value": true
+        },
+        {
+          "name": "equalJitterLowerBoundMs",
+          "value": 50
+        },
+        {
+          "name": "equalJitterUpperBoundExclusiveMs",
+          "value": 100
+        },
+        {
+          "name": "sampleMustBeInUnitInterval",
+          "value": true
+        },
+        {
+          "name": "minimumNonZeroDelayNs",
+          "value": 1
+        },
+        {
+          "name": "instantOverflowSaturatesToInstantMax",
+          "value": true
+        },
+        {
+          "name": "upstreamHintOnlyLengthensLocalDelay",
+          "value": true
+        },
+        {
+          "name": "maxBackoffMs",
+          "value": 2000
+        },
+        {
+          "name": "idempotencyKeyClearedOnInternalRetry",
+          "value": true
+        },
+        {
+          "name": "keyBindingRetainedForTerminalTombstone",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "RetryBackoffIntegrationTest.retryHonorsHintAndPreservesIdentity, RetryBackoffTest and ExecutionCompletionHandlerTest pin identity, backoff and key handling; IdempotentRetentionContractTest.theKeyStaysBoundAcrossInternalRetries pins that the record retains the binding while the internal retry task has no key; AttemptCompletion.prepareRetry preserves the canonical request.",
+        "chosenBehavior": "Every attempt preserves the original execution ID and raw input. The default backoff is 100 ms initial and 2 s maximum, exponential capped, equal jitter in the upper half of the base; the sample must be in [0,1), the minimum non-zero delay is 1 ns, Instant overflow saturates to Instant.MAX, and the later of local eligibility and upstream Retry-After wins. An internal retry task clears its idempotency key, but the execution record retains the binding for the terminal tombstone.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerTest.java",
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/execution/RetryBackoffTest.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/RetryBackoff.java",
+          "sdks/runtime-contract/README.md",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java"
+        ]
+      }
+    },
+    {
+      "id": "retry-lifetime-boundary",
+      "stage": "M2",
+      "area": "retry",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "sha256": "d94dcf09adfdb25c96e0d329163300d9c2fd51fad24e04f370e9192959619796",
+          "testMethods": [
+            "aRetryDueAfterTheExecutionsLifetimeConcludesWithTheFunctionsAnswer",
+            "aRetryTheQueueDeadlineWouldExpireConcludesWithTheFunctionsAnswer",
+            "administrativeExpiryRetiresWaitingRetry"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerAdministrativeExpiryTest.java",
+          "sha256": "b27bae5902f7ea369df472f0209546e812adca735168bcc72d6de7198ce45fe0",
+          "testMethods": [
+            "administrativeExpiryWinsOverDuplicateLateRetryRefusal"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java",
+          "sha256": "bbebb644c898efc0c254141cc74acd9b3def008b4ac76261663b98268acd6dfe",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+          "sha256": "c83b494203c2b4b2227af67aa3ae770b6b27dfcc32239a66edd3948f4ba1b102",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ExecutionLifetimeBudgetHttpTest.java",
+          "sha256": "a502b53091bf2cf4d483a17aeedda4eb10535918719f731046c876f9aa3da9c6",
+          "testMethods": [
+            "registrationCountsEveryRetryAttemptAgainstTheExecutionLifetime"
+          ]
+        }
+      ],
+      "preconditions": [
+        "This is an observations-only unit/clock scenario, not an HTTP registration flow.",
+        "RetryBackoffIntegrationTest constructs an InvocationTask directly, bypassing FunctionSpecResolver and the registry; the store's maxLifetime is one minute in that fixture and the clock/ticker are controlled by the test.",
+        "The task has timeoutMs=30000 and maxRetries=3; the upstream returns an unmarked 429 with Retry-After: 120, so the retry would be due after the execution's lifetime.",
+        "A real HTTP registration with timeoutMs=30000, maxRetries=3 and max-lifetime=60 s would be rejected by FunctionSpecResolver (30000 x (3+1) = 120000 >= 60000), as ExecutionLifetimeBudgetHttpTest pins; it cannot be the 201 registration of a real HTTP workflow."
+      ],
+      "steps": [],
+      "observations": [
+        {
+          "name": "fixtureConstructsInvocationTaskDirectly",
+          "value": true
+        },
+        {
+          "name": "fixtureBypassesFunctionRegistration",
+          "value": true
+        },
+        {
+          "name": "fixtureMaxLifetimeSeconds",
+          "value": 60
+        },
+        {
+          "name": "fixtureTimeoutMs",
+          "value": 30000
+        },
+        {
+          "name": "fixtureMaxRetries",
+          "value": 3
+        },
+        {
+          "name": "httpRegistrationWouldBeRejectedByLifetimeBudget",
+          "value": true
+        },
+        {
+          "name": "upstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "attemptCount",
+          "value": 1
+        },
+        {
+          "name": "retryDueAfterLifetime",
+          "value": true
+        },
+        {
+          "name": "noNewAttempt",
+          "value": true
+        },
+        {
+          "name": "finalAnswerIsFunctionAnswer",
+          "value": true
+        },
+        {
+          "name": "dueEqualsLifetimeNoAttempt",
+          "value": true
+        },
+        {
+          "name": "administrativeExpiryRetiresWaitingRetry",
+          "value": true
+        },
+        {
+          "name": "administrativeExpiryCode",
+          "value": "EXECUTION_EXPIRED"
+        }
+      ],
+      "decision": {
+        "reason": "RetryBackoffIntegrationTest.aRetryDueAfterTheExecutionsLifetimeConcludesWithTheFunctionsAnswer constructs the task directly and advances a controlled clock; FunctionSpecResolver.requireAttemptsFitTheExecutionLifetime rejects the same timeout/retry budget against a one-minute lifetime, so the HTTP registration path is not available. AttemptCompletion.startsBeforeExpiry pins that equality is not before expiry; ExecutionCompletionHandlerAdministrativeExpiryTest pins administrative expiry over a waiting retry.",
+        "chosenBehavior": "A retry due at or after the execution's remaining lifetime is never scheduled: the execution concludes with the failed attempt's own answer. A retry that is already waiting when administrative expiry wins concludes as EXECUTION_EXPIRED, and duplicate late refusals are no-ops. The observation is derived from the unit/clock fixture and the resolver, not from an HTTP registration.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/RetryBackoffIntegrationTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionCompletionHandlerAdministrativeExpiryTest.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/ExecutionLifetimeBudgetHttpTest.java"
+        ]
+      }
+    },
+    {
+      "id": "idempotency-pending-key-409",
+      "stage": "M2",
+      "area": "idempotency",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "sha256": "33475394d9dbfb52e05ab2ffbac534c81ea4b6df9d713f30bb40797408d1025e",
+          "testMethods": [
+            "invokeSync_keyStillClaimedByAnotherRequest_mapsTo409",
+            "invokeAsync_keyStillClaimedByAnotherRequest_mapsTo409"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "sha256": "257eb119984cc9c87e7a70d950feae9aa34abbd891db5e959babda1fac3b63b9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactoryTest.java",
+          "sha256": "59c787c1666e5a85e937d3d263d63a560de4a8f19990e1f09da709fbfc683f93",
+          "testMethods": [
+            "createOrReuseExecution_sameKeyWaitsForPendingClaimThenReturnsPublishedExecution",
+            "createOrReuseExecution_stopsWaitingOnAClaimThatIsNeverPublished"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java",
+          "sha256": "2b87d2712ce5e9474f7e4af7d7a06f63077b1faad6357f003835129022f74aa9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/IdempotencyKeyBusyException.java",
+          "sha256": "49a1212d9a8a03eeb2bb1018a4be419d2e7c08c61086202c130e3148de35b9ef",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=0 and timeoutMs=1000.",
+        "A first request has claimed key `k` and has not published it; the claim remains pending beyond the function timeout.",
+        "After the 409, the first claim is published or abandoned before the replay step; no function response is claimed while the claim is pending."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 1000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 1000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "second request with the same key while the claim is still pending",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 409,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "error": "IDEMPOTENCY_KEY_IN_USE"
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "replay after the claim is published or abandoned",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": "ok",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "pendingClaimWaitBoundedByFunctionTimeout",
+          "value": true
+        },
+        {
+          "name": "noSecondDispatchWhilePending",
+          "value": true
+        },
+        {
+          "name": "pendingClaimDoesNotAuthorizeSecondExecution",
+          "value": true
+        },
+        {
+          "name": "asyncPendingKeyMappingPreservedForQueueMilestone",
+          "value": true
+        },
+        {
+          "name": "pendingClaimReturns409NotAFunctionResponse",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "InvocationControllerTest maps IdempotencyKeyBusyException to 409 IDEMPOTENCY_KEY_IN_USE; InvocationExecutionFactory parks a duplicate only until the function timeout.",
+        "chosenBehavior": "A key still claimed by another request yields 409 IDEMPOTENCY_KEY_IN_USE after at most the function timeout; it never authorizes a second execution. The async mapping is the same Java oracle but the async queue remains unavailable in the M2 core.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactoryTest.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java"
+        ]
+      }
+    },
+    {
+      "id": "idempotency-evicted-outcome-410",
+      "stage": "M2",
+      "area": "idempotency",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "sha256": "33475394d9dbfb52e05ab2ffbac534c81ea4b6df9d713f30bb40797408d1025e",
+          "testMethods": [
+            "invokeSync_outcomeGone_mapsTo410WithExecutionId",
+            "invokeAsync_outcomeGone_mapsTo410WithExecutionId"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "sha256": "257eb119984cc9c87e7a70d950feae9aa34abbd891db5e959babda1fac3b63b9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "sha256": "9f2031156b065e83c42eb83bee538e1573b6ca1994a3d020ecf88f6c783dbc90",
+          "testMethods": [
+            "capacityEvictionLeavesABindingThatRepliesGoneInsteadOfReinvoking",
+            "capacityEvictionRepliesGoneEvenWhenTheExecutionSettledBeforeItsClaimWasPublished"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationServiceAsyncReplayTest.java",
+          "sha256": "bcdebcc5f7071fa75a369803febbd216211d9eb26c7c52438e9ec122209ab867",
+          "testMethods": [
+            "invokeAsync_replayOfEvictedOutcome_throwsOutcomeGoneInsteadOfReEnqueueing"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionLifecycleTerminalTransitionTest.java",
+          "sha256": "19b9d050c19232f7f39440871f51b94ea17f2e5858712d047369b390c70cadfd",
+          "testMethods": [
+            "weightEvictionDuringCompletionLeavesATombstoneAndNeverReDispatches"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/R2ArchiveEvictionReplayRegressionTest.java",
+          "sha256": "d47e59097c78752a429f18dfce0fd344d9b1bba3d1c3e4bbb5db86cd2bcbe911",
+          "testMethods": [
+            "replayDuringOutcomeEvictionAndArchiveDoesNotBecomeANewExecution"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java",
+          "sha256": "2b87d2712ce5e9474f7e4af7d7a06f63077b1faad6357f003835129022f74aa9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/OutcomeGoneException.java",
+          "sha256": "f156838a10c7dbb97a7d4c35e256e13c6f4089433f13cde0d75b738408ffe5d0",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=0.",
+        "The execution store's max-outcome-bytes is 1: the outcome payload cannot be retained.",
+        "The key binding remains terminal after the payload is evicted."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke fn (G)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k1"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": "gone-soon",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "replay the same key after the outcome payload was evicted",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k1"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 410,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read the evicted execution",
+          "request": {
+            "method": "GET",
+            "path": "/v1/executions/${EXECUTION_ID_G}",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 404,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "upstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "outcomeEvicted",
+          "value": true
+        },
+        {
+          "name": "keyTerminal",
+          "value": true
+        },
+        {
+          "name": "noReinvoke",
+          "value": true
+        },
+        {
+          "name": "executionIdStable",
+          "value": true
+        },
+        {
+          "name": "syncAndAsyncReplayShareThe410Mapping",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "IdempotentRetentionContractTest, InvocationServiceAsyncReplayTest, ExecutionLifecycleTerminalTransitionTest and R2ArchiveEvictionReplayRegressionTest pin the tombstone after byte eviction.",
+        "chosenBehavior": "When an outcome is evicted for byte pressure, the terminal idempotency binding remains. A replay returns 410 with the completed execution ID and no dispatch; GET of the evicted execution is 404. The same mapping applies to sync and async replays.",
+        "sourceReferences": [
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationServiceAsyncReplayTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/ExecutionLifecycleTerminalTransitionTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/R2ArchiveEvictionReplayRegressionTest.java"
+        ]
+      }
+    },
+    {
+      "id": "idempotency-key-saturation-and-replay",
+      "stage": "M2",
+      "area": "idempotency",
+      "sources": [
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyBudgetTest.java",
+          "sha256": "a2e62a2ea4aca95fac2c4f980493d41b99f3b8581c313c0abd5b9648e165acbb",
+          "testMethods": [
+            "replayOfAPresentKeyWorksAtSaturation",
+            "refusalsAreCountedWithoutLabels"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "sha256": "9f2031156b065e83c42eb83bee538e1573b6ca1994a3d020ecf88f6c783dbc90",
+          "testMethods": [
+            "anExhaustedKeyBudgetRejectsNewKeyedAdmissionsBeforeDispatchAndKeepsReplaysServiceable"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "sha256": "33475394d9dbfb52e05ab2ffbac534c81ea4b6df9d713f30bb40797408d1025e",
+          "testMethods": [
+            "invokeSync_keyBudgetExhausted_mapsTo429"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "sha256": "257eb119984cc9c87e7a70d950feae9aa34abbd891db5e959babda1fac3b63b9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java",
+          "sha256": "2b87d2712ce5e9474f7e4af7d7a06f63077b1faad6357f003835129022f74aa9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/resources/application.yml",
+          "sha256": "85c34f4775b4b88156fd72776f43bb6327f2bcbd6e73d2dae2e0ab8b7f1025a5",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=0.",
+        "The idempotency-key budget max-keys is 1; the first invoke below publishes the only key."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "invoke fn (S1)",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k1"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": "ok",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        },
+        {
+          "description": "new key at saturation is refused before dispatch",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k2"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 429,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": null,
+            "absentJsonPointers": [],
+            "bodyBase64": "",
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "replay of the existing key still works at saturation",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k1"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": "ok",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "keysHeld",
+          "value": 1
+        },
+        {
+          "name": "keyBudgetRejections",
+          "value": 1
+        },
+        {
+          "name": "replayAtSaturation",
+          "value": true
+        },
+        {
+          "name": "upstreamRequests",
+          "value": 1
+        },
+        {
+          "name": "metricName",
+          "value": "idempotency_key_budget_rejections"
+        },
+        {
+          "name": "metricLabelsEmpty",
+          "value": true
+        },
+        {
+          "name": "keyBudgetSeparateFromOutcomeBytes",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "IdempotencyKeyBudgetTest.replayOfAPresentKeyWorksAtSaturation and IdempotentRetentionContractTest.anExhaustedKeyBudgetRejectsNewKeyedAdmissionsBeforeDispatchAndKeepsReplaysServiceable pin the saturation contract.",
+        "chosenBehavior": "The key budget is an atomic reservation. A new keyed admission at saturation is refused with 429 before dispatch; a replay of a present key, live or terminal, still works and consumes no new slot. The rejection metric is unlabeled and the key budget is separate from the outcome byte budget.",
+        "sourceReferences": [
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyBudgetTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/InvocationControllerTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java"
+        ]
+      }
+    },
+    {
+      "id": "idempotency-admission-failure-releases-key",
+      "stage": "M2",
+      "area": "idempotency",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "sha256": "257eb119984cc9c87e7a70d950feae9aa34abbd891db5e959babda1fac3b63b9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "sha256": "9f2031156b065e83c42eb83bee538e1573b6ca1994a3d020ecf88f6c783dbc90",
+          "testMethods": [
+            "aLateSettleOfAReplacedExecutionDoesNotMarkTheCurrentBindingTerminal"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationServiceCancellationTest.java",
+          "sha256": "a3e779159bc137d20c710bb5220fdcbf39172ece19a4c50effaccc913c87be36",
+          "testMethods": [
+            "aKeyedRequestCancelledWhileBeingPreparedLeavesNoClaimAndNoRecord"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactoryTest.java",
+          "sha256": "59c787c1666e5a85e937d3d263d63a560de4a8f19990e1f09da709fbfc683f93",
+          "testMethods": [
+            "createOrReuseExecution_stopsWaitingOnAClaimThatIsNeverPublished"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyBudgetTest.java",
+          "sha256": "a2e62a2ea4aca95fac2c4f980493d41b99f3b8581c313c0abd5b9648e165acbb",
+          "testMethods": [
+            "abandoningAClaimReleasesItsSlotOnceAndTheSlotIsReusable",
+            "concurrentAbandonAndExpiryReleaseEachSlotExactlyOnceAndPermitNewClaims"
+          ]
+        }
+      ],
+      "preconditions": [
+        "Function `fn` is EXTERNAL with maxRetries=0.",
+        "The idempotency-key budget max-keys is 1.",
+        "A keyed admission fails after claiming the key (record publication failure or caller cancellation) before any dispatch."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 4,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "retry the same key after the failed admission",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions/fn:invoke",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Idempotency-Key",
+                "k"
+              ]
+            ],
+            "json": {
+              "input": "payload"
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {
+              "X-Execution-Id": {
+                "validator": "uuid"
+              }
+            },
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "status": "success",
+              "output": "ok",
+              "error": null,
+              "statusCode": null,
+              "headers": null,
+              "encoding": null
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {
+              "/executionId": "uuid"
+            }
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "claimReleasedExactlyOnce",
+          "value": true
+        },
+        {
+          "name": "slotReusable",
+          "value": true
+        },
+        {
+          "name": "noOrphanExecutionRecord",
+          "value": true
+        },
+        {
+          "name": "noDispatchOnFailedAdmission",
+          "value": true
+        },
+        {
+          "name": "publishedThenAbandonedBindingIsReclaimable",
+          "value": true
+        },
+        {
+          "name": "absenceOfRecordIsNotProofOfAbandonment",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "InvocationExecutionFactory.createClaimedRecord abandons the claim on failure; InvocationServiceCancellationTest and IdempotencyKeyBudgetTest pin release and reclaimability.",
+        "chosenBehavior": "An admission failure releases its key claim exactly once and leaves no orphan record. A published-then-abandoned binding becomes explicitly reclaimable; the mere absence of a live record or outcome is never proof of abandonment, and a stale settle cannot terminalize a rebound key.",
+        "sourceReferences": [
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationExecutionFactory.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/InvocationServiceCancellationTest.java",
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyBudgetTest.java"
+        ]
+      }
+    },
+    {
+      "id": "idempotency-terminal-ttl-from-completion",
+      "stage": "M2",
+      "area": "idempotency",
+      "sources": [
+        {
+          "path": "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyLifetimeTest.java",
+          "sha256": "fa3c1a1884fe61f709318056f29036f68ef6c91c032d7ab59fe05e6d60cf1ddc",
+          "testMethods": [
+            "aPublishedKeyLivesAsLongAsTheExecutionCanNotAsLongAsTheOutcome",
+            "aTerminalKeyLivesTtlFromCompletionNotFromPublication",
+            "markTerminalIsIdempotentAndDoesNotTouchUnkeyedOrPendingKeys",
+            "markTerminalIgnoresAKeyThatHasSinceBeenReboundToAnotherExecution",
+            "theDefaultsAgreeWithoutBeingToldTo"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "sha256": "9f2031156b065e83c42eb83bee538e1573b6ca1994a3d020ecf88f6c783dbc90",
+          "testMethods": [
+            "aKeyOutlivesALongExecutionForItsTerminalWindowThenAllowsANewExecution"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotencyOutlivesExecutionTest.java",
+          "sha256": "b45318b96b60ae877779fa207c879e0c9d315f76ee2239eb303c5e2c2cd5a073",
+          "testMethods": [
+            "aKeyShorterThanTheRecordDuplicatesTheExecution"
+          ]
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java",
+          "sha256": "2b87d2712ce5e9474f7e4af7d7a06f63077b1faad6357f003835129022f74aa9",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionLifecycle.java",
+          "sha256": "52b7218bfa2f5394378f2b8846404b79315a682561c8c1ec61de2959fa5067c6",
+          "testMethods": []
+        },
+        {
+          "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java",
+          "sha256": "bbebb644c898efc0c254141cc74acd9b3def008b4ac76261663b98268acd6dfe",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/resources/application.yml",
+          "sha256": "85c34f4775b4b88156fd72776f43bb6327f2bcbd6e73d2dae2e0ab8b7f1025a5",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "This is an observations-only store/clock scenario, not an HTTP workflow.",
+        "IdempotencyKeyLifetimeTest binds key `k` to `exec-1` directly and advances a manual ticker; ttl is 5 minutes and maxLifetime is 30 minutes.",
+        "The key is marked terminal at t=29m; the terminal ttl must run to t=34m, not to the old max(ttl, maxLifetime)=30m horizon.",
+        "A function with timeoutMs=30000 and maxRetries=0 cannot produce a real HTTP attempt that completes at 29 minutes; the factory/clock variant in IdempotentRetentionContractTest uses the same direct execution/clock technique."
+      ],
+      "steps": [],
+      "observations": [
+        {
+          "name": "fixtureBindsKeyDirectly",
+          "value": true
+        },
+        {
+          "name": "fixtureAdvancesClockBeforeTerminal",
+          "value": true
+        },
+        {
+          "name": "terminalMarkedAtMinute",
+          "value": 29
+        },
+        {
+          "name": "terminalTtlMinutes",
+          "value": 5
+        },
+        {
+          "name": "terminalExpiryAtMinute",
+          "value": 34
+        },
+        {
+          "name": "boundAtMinute31",
+          "value": true
+        },
+        {
+          "name": "bindingGoneAfterMinute34",
+          "value": true
+        },
+        {
+          "name": "newExecutionOnlyAfterTerminalExpiry",
+          "value": true
+        },
+        {
+          "name": "terminalTtlStartsAtCompletion",
+          "value": true
+        },
+        {
+          "name": "liveBindingLastsMaxLifetime",
+          "value": true
+        },
+        {
+          "name": "markTerminalIdempotent",
+          "value": true
+        },
+        {
+          "name": "markTerminalIgnoresPendingUnkeyedAndRebound",
+          "value": true
+        },
+        {
+          "name": "defaultsAgree",
+          "value": true
+        },
+        {
+          "name": "noHttpWorkflowInvented",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "IdempotencyKeyLifetimeTest binds the key directly and advances the clock: a terminal key lives for ttl measured from markTerminal, not from publication. IdempotentRetentionContractTest and IdempotencyOutlivesExecutionTest provide the factory/clock variants. The scenario is not an HTTP workflow.",
+        "chosenBehavior": "A published key lives as long as its execution can (maxLifetime). A terminal key lives for ttl measured from the completion, not from publication. markTerminal is idempotent, ignores pending/unkeyed/rebound bindings, and a new execution is allowed only after the terminal window expires. This is an observations-only store/clock contract; no HTTP attempt is claimed.",
+        "sourceReferences": [
+          "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyLifetimeTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotentRetentionContractTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/service/IdempotencyOutlivesExecutionTest.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyStore.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionLifecycle.java",
+          "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java"
+        ]
+      }
+    },
+    {
+      "id": "catalog-save-failure-preserves-previous",
+      "stage": "M2",
+      "area": "catalog",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalog.java",
+          "sha256": "ea405d548ab394f72b17b1e89d3391cb1e2935636070af1de9ee0aff7802a8c2",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogMutationContractTest.java",
+          "sha256": "5a6e14088cb7893410cda530d56d2ca5aebe68adc312d29db8f2e51f07869342",
+          "testMethods": [
+            "scalePersistenceFailureDoesNotConfirmOrCallTheProvider",
+            "patchProviderFailureIsReportedAfterTheNewDesiredSpecIsDurable",
+            "removeProviderFailureLeavesTheExistingSnapshotWithoutRewritingIt"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogRestorerTest.java",
+          "sha256": "7f55d81c23ab65a222200c57e2390b87c052e35317e44f66815c8a03187514a1",
+          "testMethods": [
+            "finalSnapshotErrorEscapesRun"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java",
+          "sha256": "faf5512ce9f9f669397c48101d61cd522804add64b71d34430a49c1bd9dc5950",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionService.java",
+          "sha256": "ea29bdc36606a914e3e156cd9811747e59919d3a701296d5d4b6e499878d1fad",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "The process has a durable catalog path; the catalog starts empty.",
+        "The function registered by the first step is EXTERNAL `fn` with concurrency 1.",
+        "The next catalog save is forced to fail before the atomic replacement.",
+        "The registered function is EXTERNAL, so no managed provider is involved; the cited managed-function test additionally pins that a failed save does not call the provider."
+      ],
+      "steps": [
+        {
+          "description": "register EXTERNAL function fn",
+          "request": {
+            "method": "POST",
+            "path": "/v1/functions",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "name": "fn",
+              "image": "img:latest",
+              "executionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 1,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 201,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "requestedExecutionMode": "EXTERNAL",
+              "effectiveExecutionMode": "EXTERNAL",
+              "endpointUrl": "${UPSTREAM_URL}",
+              "timeoutMs": 30000,
+              "concurrency": 1,
+              "queueSize": 100,
+              "maxRetries": 0
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "patch a mutable field while the catalog save fails",
+          "request": {
+            "method": "PATCH",
+            "path": "/v1/functions/fn",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "json": {
+              "concurrency": 2
+            },
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 503,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "error": "SERVICE_UNAVAILABLE"
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read the previous visible function after the failed save",
+          "request": {
+            "method": "GET",
+            "path": "/v1/functions/fn",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "fn",
+              "concurrency": 1
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "catalogWrites",
+          "value": 1
+        },
+        {
+          "name": "previousSnapshotIntact",
+          "value": true
+        },
+        {
+          "name": "providerNotCalled",
+          "value": true
+        },
+        {
+          "name": "temporaryFileCleanedUp",
+          "value": true
+        },
+        {
+          "name": "atomicReplacementRequired",
+          "value": true
+        },
+        {
+          "name": "parentDirectoryFsyncRequired",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "FunctionCatalogMutationContractTest.scalePersistenceFailureDoesNotConfirmOrCallTheProvider and FunctionCatalog.save pin the atomic-snapshot durability guarantee; FunctionController.blocking maps IllegalStateException to 503 SERVICE_UNAVAILABLE, which is the PATCH response below.",
+        "chosenBehavior": "A catalog save failure must not acknowledge the mutation or erase the previous valid catalog. Rust must write a temporary file, flush it, atomically replace the catalog and make the parent directory durable; a failed save leaves the previous visible and durable snapshot intact and does not call the provider.",
+        "sourceReferences": [
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalog.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogMutationContractTest.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogRestorerTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/FunctionController.java"
+        ]
+      }
+    },
+    {
+      "id": "catalog-restore-exact-backend",
+      "stage": "M2",
+      "area": "catalog",
+      "sources": [
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogRestorer.java",
+          "sha256": "c1ffb432527f75f63f04e54ea585cc4c1e4089b0a871b1209aa15229be170bdc",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogRestorerTest.java",
+          "sha256": "7f55d81c23ab65a222200c57e2390b87c052e35317e44f66815c8a03187514a1",
+          "testMethods": [
+            "restoresExactBackendBeforeReplacingCatalogAndReplayingListeners",
+            "missingBackendDegradesThatFunction",
+            "reconcileErrorDegradesThatFunction",
+            "reconcileReturningChangedBackendIsKeptUnreconciled",
+            "reconcileReturningDegradedExecutionModeIsKeptUnreconciled",
+            "listenerErrorEscapesRun",
+            "finalSnapshotErrorEscapesRun",
+            "processesFunctionsInNameOrder"
+          ]
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalog.java",
+          "sha256": "ea405d548ab394f72b17b1e89d3391cb1e2935636070af1de9ee0aff7802a8c2",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogSnapshot.java",
+          "sha256": "e7e55a577d90779aadfff2d6195fb68fa59632c25498dbeddf46442040e89ca2",
+          "testMethods": []
+        },
+        {
+          "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionRegistry.java",
+          "sha256": "490864453b01a2cc99127996f7a4eb16b58b321a842ea2fa076faaba4014ae42",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "The durable catalog contains a managed function `echo` with backend container-local and desired replicas 0.",
+        "The recorded backend's provider reconciles successfully and returns the same backend and execution mode."
+      ],
+      "steps": [
+        {
+          "description": "read the restored function list",
+          "request": {
+            "method": "GET",
+            "path": "/v1/functions",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": [
+              {
+                "name": "echo"
+              }
+            ],
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        },
+        {
+          "description": "read the restored function",
+          "request": {
+            "method": "GET",
+            "path": "/v1/functions/echo",
+            "headers": [],
+            "json": null,
+            "bodyBase64": null
+          },
+          "expected": {
+            "status": 200,
+            "requiredHeaders": {},
+            "forbiddenHeaders": [],
+            "jsonSubset": {
+              "name": "echo"
+            },
+            "absentJsonPointers": [],
+            "bodyBase64": null,
+            "dynamicFields": {}
+          }
+        }
+      ],
+      "observations": [
+        {
+          "name": "reconcileBeforeReplace",
+          "value": true
+        },
+        {
+          "name": "listenerAfterReplace",
+          "value": true
+        },
+        {
+          "name": "nameOrder",
+          "value": true
+        },
+        {
+          "name": "degradedFunctionKeptForRecovery",
+          "value": true
+        },
+        {
+          "name": "listenerErrorEscapes",
+          "value": true
+        },
+        {
+          "name": "finalSnapshotErrorEscapes",
+          "value": true
+        },
+        {
+          "name": "noResolveProvisionOrDeprovision",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "FunctionCatalogRestorerTest pins the restore ordering and per-function degradation; FunctionCatalog.save pins the final durable replacement.",
+        "chosenBehavior": "Startup reconciles each managed function against its exact recorded backend before one durable replacement and then replays listeners in name order. A missing backend or reconcile failure degrades only that function, which stays in the recovery catalog and is retried. Listener and final persistence failures escape startup; restore never calls resolve, provision or deprovision.",
+        "sourceReferences": [
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogRestorer.java",
+          "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogRestorerTest.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalog.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogSnapshot.java",
+          "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionRegistry.java"
+        ]
+      }
+    },
+    {
+      "id": "sdk-runtime-retry-identity",
+      "stage": "M2",
+      "area": "sdk",
+      "sources": [
+        {
+          "path": "sdks/runtime-contract/README.md",
+          "sha256": "c53ac11c1f92e3c36830c324fe6b3cd6b7c8c9831885d2e1278f2d6987b664f8",
+          "testMethods": []
+        },
+        {
+          "path": "sdks/runtime-contract/saturation-wire-corpus.json",
+          "sha256": "c57d2598a48becb23d45274eb980174ce300c486d2278f37b363b0d7abdec437",
+          "testMethods": []
+        },
+        {
+          "path": "sdks/runtime-contract/failure-wire-corpus.json",
+          "sha256": "ac258771a837f7ad406b7de076d60617e26e6fbdb1cd3642e44c3864bcdc789e",
+          "testMethods": []
+        }
+      ],
+      "preconditions": [
+        "The SDK runtime-contract corpus is unchanged at the pinned Java commit.",
+        "The control plane owns redispatch; SDK runtimes never redispatch."
+      ],
+      "steps": [],
+      "observations": [
+        {
+          "name": "dispatchRetryExecutionIdStable",
+          "value": true
+        },
+        {
+          "name": "dispatchRetryAttemptHeaderIncrements",
+          "value": true
+        },
+        {
+          "name": "callbackRetryAttemptEchoedUnchanged",
+          "value": true
+        },
+        {
+          "name": "runtimeNeverRedispatches",
+          "value": true
+        },
+        {
+          "name": "controlPlaneOwnsRetryDecision",
+          "value": true
+        },
+        {
+          "name": "sdkSourcesUnchanged",
+          "value": true
+        }
+      ],
+      "decision": {
+        "reason": "sdks/runtime-contract/README.md states the shared wire policy for dispatch retries and callback attempts; the corpora are pinned and unchanged.",
+        "chosenBehavior": "Across dispatch retries, X-Execution-Id stays stable and X-Dispatch-Attempt increments for each new invocation attempt. Callback delivery retries echo the current invocation's attempt unchanged. SDK runtimes never redispatch; the control plane owns the retry decision. No SDK file is edited.",
+        "sourceReferences": [
+          "sdks/runtime-contract/README.md",
+          "sdks/runtime-contract/saturation-wire-corpus.json",
+          "sdks/runtime-contract/failure-wire-corpus.json"
+        ]
+      }
+    }
+  ],
+  "configuration": [
+    {
+      "property": "server.port",
+      "env": "SERVER_PORT",
+      "default": 8080,
+      "status": "supported",
+      "rustM1": "flag",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Rust M1 accepts --listen; SERVER_PORT is ignored, not read. Task 5 maps the canonical property/env."
+    },
+    {
+      "property": "management.server.port",
+      "env": "MANAGEMENT_SERVER_PORT",
+      "default": 8081,
+      "status": "supported",
+      "rustM1": "flag",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Rust M1 accepts --management-listen; MANAGEMENT_SERVER_PORT is ignored, not read. Task 5 maps the canonical property/env."
+    },
+    {
+      "property": "management.endpoints.web.exposure.include",
+      "env": "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+      "default": "health,prometheus",
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Rust M1 exposes only /actuator/health, liveness, readiness and /actuator/prometheus from a fixed router; MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE is ignored, not read. Task 5 must diagnose a configured value requesting other endpoints."
+    },
+    {
+      "property": "nanofaas.retry.initial-backoff",
+      "env": "NANOFAAS_RETRY_INITIALBACKOFF",
+      "default": "100ms",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/RetryProperties.java",
+      "module": null,
+      "diagnostic": "M1 has no retry scheduling; NANOFAAS_RETRY_INITIALBACKOFF is rejected by the NANOFAAS_* guard. Task 2 implements it."
+    },
+    {
+      "property": "nanofaas.retry.max-backoff",
+      "env": "NANOFAAS_RETRY_MAXBACKOFF",
+      "default": "2s",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/RetryProperties.java",
+      "module": null,
+      "diagnostic": "M1 has no retry scheduling; NANOFAAS_RETRY_MAXBACKOFF is rejected by the NANOFAAS_* guard. Task 2 implements it."
+    },
+    {
+      "property": "nanofaas.registry.path",
+      "env": "NANOFAAS_REGISTRY_PATH",
+      "default": "build/nanofaas/functions.json",
+      "status": "supported",
+      "rustM1": "rejected",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogProperties.java",
+      "module": null,
+      "diagnostic": "M1 rejects --catalog-path and NANOFAAS_REGISTRY_PATH; Task 4 implements the durable catalog."
+    },
+    {
+      "property": "nanofaas.registry.restore-retry-interval",
+      "env": "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
+      "default": "30s",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogProperties.java",
+      "module": null,
+      "diagnostic": "M1 has no catalog restore; NANOFAAS_REGISTRY_RESTORERETRYINTERVAL is rejected by the NANOFAAS_* guard. Task 4 implements it."
+    },
+    {
+      "property": "nanofaas.execution-store.ttl",
+      "env": "NANOFAAS_EXECUTIONSTORE_TTL",
+      "default": "5m",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 retains only synchronous outcomes with sync_outcome_ttl_ms (30 s); the Java ttl (5 m) for readable outcomes is not implemented. NANOFAAS_EXECUTIONSTORE_TTL is rejected by the NANOFAAS_* guard. Task 3 implements it."
+    },
+    {
+      "property": "nanofaas.execution-store.sync-ttl",
+      "env": "NANOFAAS_EXECUTIONSTORE_SYNCTTL",
+      "default": "30s",
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal sync_outcome_ttl_ms matches 30 s; NANOFAAS_EXECUTIONSTORE_SYNCTTL is rejected by the NANOFAAS_* guard. Task 3 implements the key."
+    },
+    {
+      "property": "nanofaas.execution-store.max-lifetime",
+      "env": "NANOFAAS_EXECUTIONSTORE_MAXLIFETIME",
+      "default": "30m",
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal max_lifetime_ms matches 30 m; NANOFAAS_EXECUTIONSTORE_MAXLIFETIME is rejected by the NANOFAAS_* guard. Task 3 implements the key."
+    },
+    {
+      "property": "nanofaas.execution-store.max-outcomes",
+      "env": "NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES",
+      "default": 100000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 has no count cap on outcomes (byte-capped only); NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES is rejected by the NANOFAAS_* guard. Task 3 implements it."
+    },
+    {
+      "property": "nanofaas.execution-store.max-keys",
+      "env": "NANOFAAS_EXECUTIONSTORE_MAXKEYS",
+      "default": 100000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 has no idempotency-key budget; NANOFAAS_EXECUTIONSTORE_MAXKEYS is rejected by the NANOFAAS_* guard. Task 3 implements it."
+    },
+    {
+      "property": "nanofaas.execution-store.max-outcome-bytes",
+      "env": "NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES",
+      "default": 0,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
+      "module": null,
+      "diagnostic": "0 derives max-outcomes x 116 bytes (11,600,000) in Java; Rust M1 uses a fixed 11,600,000-byte outcome_bytes constant. NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES is rejected by the NANOFAAS_* guard. Task 3 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.ingress-body-bytes",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES",
+      "default": 1048576,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.executions-global",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL",
+      "default": 4096,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.executions-per-function",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION",
+      "default": 512,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.canonical-input-bytes-global",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESGLOBAL",
+      "default": 134217728,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESGLOBAL is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.canonical-input-bytes-per-function",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION",
+      "default": 33554432,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.waiters-global",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL",
+      "default": 8192,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.waiters-per-function",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION",
+      "default": 1024,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.max-input-references",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES",
+      "default": 64,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 shape validation counts depth, container entries, visited nodes and bytes, but has no input-reference count; NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.retained-input-max-depth",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH",
+      "default": 32,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.retained-input-max-container-entries",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES",
+      "default": 16384,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.retained-input-max-visited-nodes",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXVISITEDNODES",
+      "default": 65536,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXVISITEDNODES is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.invocation-capacity.retained-input-max-bytes-per-execution",
+      "env": "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXBYTESPEREXECUTION",
+      "default": 1048576,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal constant matches the default; NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXBYTESPEREXECUTION is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.defaults.timeout-ms",
+      "env": "NANOFAAS_DEFAULTS_TIMEOUTMS",
+      "default": 30000,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal default matches; NANOFAAS_DEFAULTS_TIMEOUTMS is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.defaults.concurrency",
+      "env": "NANOFAAS_DEFAULTS_CONCURRENCY",
+      "default": 4,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal default matches; NANOFAAS_DEFAULTS_CONCURRENCY is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.defaults.queue-size",
+      "env": "NANOFAAS_DEFAULTS_QUEUESIZE",
+      "default": 100,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal default matches; NANOFAAS_DEFAULTS_QUEUESIZE is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.defaults.max-retries",
+      "env": "NANOFAAS_DEFAULTS_MAXRETRIES",
+      "default": 3,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+      "module": null,
+      "diagnostic": "Rust M1 internal default matches; NANOFAAS_DEFAULTS_MAXRETRIES is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.rate.max-per-second",
+      "env": "NANOFAAS_RATE_MAXPERSECOND",
+      "default": 1000000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/RateLimiter.java",
+      "module": null,
+      "diagnostic": "M1 has no rate limiting; NANOFAAS_RATE_MAXPERSECOND is rejected by the NANOFAAS_* guard. Milestone M2/M3."
+    },
+    {
+      "property": "nanofaas.metrics.profile",
+      "env": "NANOFAAS_METRICS_PROFILE",
+      "default": "basic",
+      "status": "supported",
+      "rustM1": "flag",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/MetricsProfileConfiguration.java",
+      "module": null,
+      "diagnostic": "Rust M1 accepts --metrics-profile basic|soak; NANOFAAS_METRICS_PROFILE is rejected by the NANOFAAS_* guard. The Java advanced profile is not implemented and Task 5 must diagnose it."
+    },
+    {
+      "property": "nanofaas.http-client.connect-timeout-ms",
+      "env": "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
+      "default": 5000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 does not set a reqwest connect timeout; NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.max-in-memory-size-mb",
+      "env": "NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB",
+      "default": 16,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 caps upstream response bodies at 16 MiB (max_response_body_bytes); this is not the Java WebClient codec property. NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.http-client.max-connections",
+      "env": "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
+      "default": 500,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 max_connections=1024 is an inbound connection ceiling (server semaphore), not the Java outgoing pool max-connections=500. NANOFAAS_HTTPCLIENT_MAXCONNECTIONS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.pending-acquire-max-count",
+      "env": "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
+      "default": 0,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 reqwest pool has no acquisition queue; NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.pending-acquire-timeout-ms",
+      "env": "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
+      "default": 45000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 reqwest pool has no pending-acquire timeout; NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.max-idle-time-ms",
+      "env": "NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS",
+      "default": 30000,
+      "status": "supported",
+      "rustM1": "constant",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 reqwest pool_idle_timeout matches 30 s; NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS is rejected by the NANOFAAS_* guard. Task 5 implements the key."
+    },
+    {
+      "property": "nanofaas.http-client.max-life-time-ms",
+      "env": "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
+      "default": 0,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 has no connection max-life rotation; NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.eviction-interval-ms",
+      "env": "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
+      "default": 5000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 reqwest pool has no eviction-interval setting; NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.inactive-pool-dispose-interval-ms",
+      "env": "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+      "default": 5000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 reqwest pool has no inactive-pool dispose interval; NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.http-client.pool-inactivity-ms",
+      "env": "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
+      "default": 30000,
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+      "module": null,
+      "diagnostic": "Rust M1 reqwest pool has no pool-inactivity disposal; NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS is rejected by the NANOFAAS_* guard. Task 5 implements it."
+    },
+    {
+      "property": "nanofaas.scheduler.strategy",
+      "env": "NANOFAAS_SCHEDULER_STRATEGY",
+      "default": "",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SchedulerProperties.java",
+      "module": null,
+      "diagnostic": "The scheduler engine is an M3 module; M1 rejects NANOFAAS_SCHEDULER_STRATEGY via the NANOFAAS_* guard. Milestone M3 implements it."
+    },
+    {
+      "property": "nanofaas.deployment.default-backend",
+      "env": "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
+      "default": "",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentProperties.java",
+      "module": null,
+      "diagnostic": "Managed deployment providers are M4; M1 rejects NANOFAAS_DEPLOYMENT_DEFAULTBACKEND via the NANOFAAS_* guard."
+    },
+    {
+      "property": "nanofaas.deployment.wakeup.timeout",
+      "env": "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
+      "default": "30s",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentWakeUpProperties.java",
+      "module": null,
+      "diagnostic": "Managed deployment wake-up is M4; M1 rejects NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT via the NANOFAAS_* guard."
+    },
+    {
+      "property": "nanofaas.deployment.wakeup.poll-interval",
+      "env": "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
+      "default": "250ms",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentWakeUpProperties.java",
+      "module": null,
+      "diagnostic": "Managed deployment wake-up is M4; M1 rejects NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL via the NANOFAAS_* guard."
+    },
+    {
+      "property": "nanofaas.deployment.wakeup.ready-observation-max-age",
+      "env": "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
+      "default": "5s",
+      "status": "supported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/DeploymentWakeUpProperties.java",
+      "module": null,
+      "diagnostic": "Managed deployment wake-up is M4; M1 rejects NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE via the NANOFAAS_* guard."
+    },
+    {
+      "property": "nanofaas.admin.runtime-config.enabled",
+      "env": "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
+      "default": false,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "runtime-config",
+      "diagnostic": "The runtime-config module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.p2p.share-functions",
+      "env": "NANOFAAS_P2P_SHAREFUNCTIONS",
+      "default": false,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "p2p-discovery",
+      "diagnostic": "The p2p-discovery module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_P2P_SHAREFUNCTIONS is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.p2p.share-images",
+      "env": "NANOFAAS_P2P_SHAREIMAGES",
+      "default": false,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "p2p-discovery",
+      "diagnostic": "The p2p-discovery module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_P2P_SHAREIMAGES is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.p2p.share-resources",
+      "env": "NANOFAAS_P2P_SHARERESOURCES",
+      "default": false,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "p2p-discovery",
+      "diagnostic": "The p2p-discovery module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_P2P_SHARERESOURCES is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.k8s.namespace",
+      "env": "NANOFAAS_K8S_NAMESPACE",
+      "default": "",
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "k8s-deployment-provider",
+      "diagnostic": "The k8s-deployment-provider module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_K8S_NAMESPACE is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.k8s.callback-url",
+      "env": "NANOFAAS_K8S_CALLBACKURL",
+      "default": "http://control-plane.default.svc.cluster.local:8080/v1/internal/executions",
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "k8s-deployment-provider",
+      "diagnostic": "The k8s-deployment-provider module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_K8S_CALLBACKURL is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.scaling.poll-interval-ms",
+      "env": "NANOFAAS_SCALING_POLLINTERVALMS",
+      "default": 5000,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "autoscaler",
+      "diagnostic": "The autoscaler module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_SCALING_POLLINTERVALMS is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.scaling.default-min-replicas",
+      "env": "NANOFAAS_SCALING_DEFAULTMINREPLICAS",
+      "default": 1,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "autoscaler",
+      "diagnostic": "The autoscaler module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_SCALING_DEFAULTMINREPLICAS is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "nanofaas.scaling.default-max-replicas",
+      "env": "NANOFAAS_SCALING_DEFAULTMAXREPLICAS",
+      "default": 10,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "autoscaler",
+      "diagnostic": "The autoscaler module is not compiled in the core-only build; M1 does not read this setting (NANOFAAS_SCALING_DEFAULTMAXREPLICAS is rejected by the NANOFAAS_* guard). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.enabled",
+      "env": "SYNCQUEUE_ENABLED",
+      "default": true,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_ENABLED is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.admission-enabled",
+      "env": "SYNCQUEUE_ADMISSIONENABLED",
+      "default": true,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_ADMISSIONENABLED is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.max-depth",
+      "env": "SYNCQUEUE_MAXDEPTH",
+      "default": 200,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_MAXDEPTH is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.max-estimated-wait",
+      "env": "SYNCQUEUE_MAXESTIMATEDWAIT",
+      "default": "2s",
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_MAXESTIMATEDWAIT is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.max-queue-wait",
+      "env": "SYNCQUEUE_MAXQUEUEWAIT",
+      "default": "2s",
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_MAXQUEUEWAIT is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.retry-after-seconds",
+      "env": "SYNCQUEUE_RETRYAFTERSECONDS",
+      "default": 2,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_RETRYAFTERSECONDS is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.throughput-window",
+      "env": "SYNCQUEUE_THROUGHPUTWINDOW",
+      "default": "30s",
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_THROUGHPUTWINDOW is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "sync-queue.per-function-min-samples",
+      "env": "SYNCQUEUE_PERFUNCTIONMINSAMPLES",
+      "default": 50,
+      "status": "module-gated",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": "sync-queue",
+      "diagnostic": "The sync-queue module is not compiled in the core-only build; M1 does not read this setting (SYNCQUEUE_PERFUNCTIONMINSAMPLES is ignored in M1, not rejected). The module task must diagnose it, not activate it silently."
+    },
+    {
+      "property": "spring.jackson.deserialization.fail-on-unknown-properties",
+      "env": "SPRING_JACKSON_DESERIALIZATION_FAILONUNKNOWNPROPERTIES",
+      "default": true,
+      "status": "semantic-only",
+      "rustM1": "implemented",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "The Spring key/env is not read. Rust preserves the behavior: unknown fields are rejected with 400 BAD_REQUEST. This is a behavioral mapping, not acceptance of SPRING_JACKSON_DESERIALIZATION_FAILONUNKNOWNPROPERTIES."
+    },
+    {
+      "property": "spring.autoconfigure.exclude",
+      "env": "SPRING_AUTOCONFIGURE_EXCLUDE",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Spring auto-configuration does not exist in Rust; M1 ignores SPRING_AUTOCONFIGURE_EXCLUDE (it is not rejected). Task 5 must diagnose a configured value, not silently ignore it."
+    },
+    {
+      "property": "spring.profiles.active",
+      "env": "SPRING_PROFILES_ACTIVE",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Spring profiles are not emulated; M1 ignores SPRING_PROFILES_ACTIVE (it is not rejected). Task 5 must diagnose it, not silently ignore it."
+    },
+    {
+      "property": "spring.config.location",
+      "env": "SPRING_CONFIG_LOCATION",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Spring external configuration locations are not read; M1 ignores SPRING_CONFIG_LOCATION (it is not rejected). Task 5 must diagnose it, not silently ignore it."
+    },
+    {
+      "property": "server.ssl.enabled",
+      "env": "SERVER_SSL_ENABLED",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Server-side TLS is not implemented; M1 ignores SERVER_SSL_ENABLED (it is not rejected). Task 5 must diagnose it, not silently ignore it."
+    },
+    {
+      "property": "logging.config",
+      "env": "LOGGING_CONFIG",
+      "default": "${LOGGING_CONFIG:classpath:logback-spring.xml}",
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Spring logging configuration is not read; M1 ignores LOGGING_CONFIG (it is not rejected). Rust has its own logging configuration; Task 5 must diagnose the unsupported Spring setting."
+    },
+    {
+      "property": "logging.level",
+      "env": "LOGGING_LEVEL",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/resources/application.yml",
+      "module": null,
+      "diagnostic": "Spring logging levels are not read; M1 ignores LOGGING_LEVEL (it is not rejected). Task 5 must diagnose it, not silently ignore it."
+    },
+    {
+      "property": "java.tool.options",
+      "env": "JAVA_TOOL_OPTIONS",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/ControlPlaneApplication.java",
+      "module": null,
+      "diagnostic": "JVM option env vars and -X/-XX/-D/-agent options have no Rust equivalent; M1 ignores JAVA_TOOL_OPTIONS (it is not rejected). Task 5 must diagnose it, not silently ignore it."
+    },
+    {
+      "property": "jdk.java.options",
+      "env": "JDK_JAVA_OPTIONS",
+      "default": null,
+      "status": "unsupported",
+      "rustM1": "not-read",
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/ControlPlaneApplication.java",
+      "module": null,
+      "diagnostic": "JVM option env vars and -X/-XX/-D/-agent options have no Rust equivalent; M1 ignores JDK_JAVA_OPTIONS (it is not rejected). Task 5 must diagnose it, not silently ignore it."
+    }
+  ]
+}

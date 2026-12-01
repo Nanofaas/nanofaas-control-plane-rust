@@ -122,6 +122,8 @@ def _write_manifest(
     cases_file: str = "core-external.json",
     manifest_extra: dict[str, object] | None = None,
     case_text: str | None = None,
+    scenario_text: str | None = None,
+    scenarios_file: str = "m2-scenarios.json",
 ) -> Path:
     contracts = root / "contracts"
     contracts.mkdir(exist_ok=True)
@@ -134,11 +136,141 @@ def _write_manifest(
         "sources": sources,
         "cases": cases_file,
     }
+    if scenario_text is not None:
+        (contracts / scenarios_file).write_text(scenario_text, encoding="utf-8")
+        manifest["scenarios"] = scenarios_file
     if manifest_extra:
         manifest.update(manifest_extra)
     manifest_path = contracts / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest_path
+
+
+PRECEDENCE = [
+    "command-line",
+    "java-system-properties",
+    "environment",
+    "application.yml",
+    "property-class-defaults",
+]
+
+
+def _scenario(
+    *,
+    scenario_id: str = "m2-scenario",
+    sources: list[dict[str, object]] | None = None,
+    steps: list[dict[str, object]] | None = None,
+    observations: list[dict[str, object]] | None = None,
+    decision: dict[str, object] | None = None,
+    area: str = "retry",
+) -> dict[str, object]:
+    if sources is None:
+        sources = [
+            {"path": SOURCE_TEST, "sha256": "0" * 64, "testMethods": ["testMethod"]}
+        ]
+    if steps is None:
+        steps = [
+            {
+                "description": "first request",
+                "request": {
+                    "method": "GET",
+                    "path": "/v1/functions",
+                    "headers": [],
+                    "json": None,
+                    "bodyBase64": None,
+                },
+                "expected": {
+                    "status": 200,
+                    "requiredHeaders": {},
+                    "forbiddenHeaders": [],
+                    "jsonSubset": {"status": "success"},
+                    "absentJsonPointers": [],
+                    "bodyBase64": None,
+                    "dynamicFields": {},
+                },
+            },
+            {
+                "description": "second request",
+                "request": {
+                    "method": "GET",
+                    "path": "/v1/functions",
+                    "headers": [],
+                    "json": None,
+                    "bodyBase64": None,
+                },
+                "expected": {
+                    "status": 200,
+                    "requiredHeaders": {},
+                    "forbiddenHeaders": [],
+                    "jsonSubset": {"status": "success"},
+                    "absentJsonPointers": [],
+                    "bodyBase64": None,
+                    "dynamicFields": {},
+                },
+            },
+        ]
+    if observations is None:
+        observations = []
+    if decision is None:
+        decision = {
+            "reason": "frozen M2 behaviour",
+            "chosenBehavior": "documented",
+            "sourceReferences": [SOURCE_TEST],
+        }
+    return {
+        "id": scenario_id,
+        "stage": "M2",
+        "area": area,
+        "sources": sources,
+        "preconditions": ["a fresh process"],
+        "steps": steps,
+        "observations": observations,
+        "decision": decision,
+    }
+
+
+def _configuration(
+    *,
+    property_name: str = "nanofaas.retry.initial-backoff",
+    env: str = "NANOFAAS_RETRY_INITIALBACKOFF",
+    default: object = "100ms",
+    status: str = "supported",
+    rust_m1: str = "not-read",
+    source: str = SOURCE_JAVA,
+    module: object = None,
+    diagnostic: object = None,
+) -> dict[str, object]:
+    return {
+        "property": property_name,
+        "env": env,
+        "default": default,
+        "status": status,
+        "rustM1": rust_m1,
+        "source": source,
+        "module": module,
+        "diagnostic": diagnostic,
+    }
+
+
+def _scenario_document(
+    *,
+    head: str,
+    scenarios: list[dict[str, object]],
+    configuration: list[dict[str, object]] | None = None,
+    precedence: list[str] | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "schemaVersion": 1,
+            "sourceCommit": head,
+            "precedence": precedence if precedence is not None else PRECEDENCE,
+            "scenarios": scenarios,
+            "configuration": configuration
+            if configuration is not None
+            else [_configuration()],
+        },
+        indent=2,
+    )
 
 
 def _source_hashes(repo: Path, files: list[str]) -> dict[str, str]:
@@ -582,6 +714,195 @@ class ContractInventoryTest(unittest.TestCase):
             self.tmp, source_repo=self.source, head=self.head, sources=self.sources
         )
         self.assert_fails(_run_checker(not_git, manifest), "git")
+
+    # ── M2 scenario inventory ────────────────────────────────────────────────
+
+    def scenario_source(self) -> dict[str, object]:
+        return {
+            "path": SOURCE_TEST,
+            "sha256": self.sources[SOURCE_TEST],
+            "testMethods": ["testMethod"],
+        }
+
+    def scenario_manifest(
+        self,
+        *,
+        scenarios: list[dict[str, object]] | None = None,
+        configuration: list[dict[str, object]] | None = None,
+        precedence: list[str] | None = None,
+        scenario_text: str | None = None,
+    ) -> Path:
+        if scenario_text is None:
+            scenario_text = _scenario_document(
+                head=self.head,
+                scenarios=scenarios if scenarios is not None else [_scenario(sources=[self.scenario_source()])],
+                configuration=configuration,
+                precedence=precedence,
+            )
+        return _write_manifest(
+            self.tmp,
+            source_repo=self.source,
+            head=self.head,
+            sources=self.sources,
+            scenario_text=scenario_text,
+        )
+
+    def test_valid_scenario_inventory_passes(self) -> None:
+        manifest = self.scenario_manifest()
+        result = _run_checker(self.source, manifest)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 M2 scenario", result.stdout)
+        self.assertIn("1 configuration key", result.stdout)
+
+    def test_scenario_source_hash_mismatch_fails(self) -> None:
+        scenario = _scenario(
+            sources=[
+                {
+                    "path": SOURCE_TEST,
+                    "sha256": "0" * 64,
+                    "testMethods": ["testMethod"],
+                }
+            ]
+        )
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "hash")
+
+    def test_scenario_test_method_missing_fails(self) -> None:
+        scenario = _scenario(
+            sources=[
+                {
+                    "path": SOURCE_TEST,
+                    "sha256": self.sources[SOURCE_TEST],
+                    "testMethods": ["doesNotExist"],
+                }
+            ]
+        )
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "test")
+
+    def test_scenario_source_not_in_manifest_fails(self) -> None:
+        scenario = _scenario(
+            sources=[
+                {
+                    "path": "src/test/java/example/OtherTest.java",
+                    "sha256": "0" * 64,
+                    "testMethods": [],
+                }
+            ]
+        )
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "source")
+
+    def test_single_step_scenario_fails(self) -> None:
+        scenario = _scenario(
+            sources=[self.scenario_source()],
+            steps=[_scenario()["steps"][0]],
+            observations=[],
+        )
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "multistep")
+
+    def test_duplicate_scenario_ids_fail(self) -> None:
+        scenarios = [
+            _scenario(sources=[self.scenario_source()]),
+            _scenario(sources=[self.scenario_source()]),
+        ]
+        manifest = self.scenario_manifest(scenarios=scenarios)
+        self.assert_fails(_run_checker(self.source, manifest), "duplicate")
+
+    def test_unknown_scenario_field_fails(self) -> None:
+        scenario = _scenario(sources=[self.scenario_source()])
+        scenario["extra"] = True
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "unknown")
+
+    def test_scenario_without_decision_fails(self) -> None:
+        scenario = _scenario(sources=[self.scenario_source()], decision=None)
+        scenario["decision"] = None
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "decision")
+
+    def test_nonfinite_scenario_observation_fails(self) -> None:
+        scenario = _scenario(
+            sources=[self.scenario_source()],
+            observations=[{"name": "sample", "value": float("nan")}],
+        )
+        manifest = self.scenario_manifest(scenarios=[scenario])
+        self.assert_fails(_run_checker(self.source, manifest), "non-finite")
+
+    def test_scenario_source_commit_mismatch_fails(self) -> None:
+        scenario_text = _scenario_document(
+            head="0" * 40,
+            scenarios=[_scenario(sources=[self.scenario_source()])],
+        )
+        manifest = self.scenario_manifest(scenario_text=scenario_text)
+        self.assert_fails(_run_checker(self.source, manifest), "commit")
+
+    def test_scenario_precedence_mismatch_fails(self) -> None:
+        manifest = self.scenario_manifest(precedence=["environment", "application.yml"])
+        self.assert_fails(_run_checker(self.source, manifest), "precedence")
+
+    def test_empty_configuration_inventory_fails(self) -> None:
+        manifest = self.scenario_manifest(configuration=[])
+        self.assert_fails(_run_checker(self.source, manifest), "configuration")
+
+    def test_duplicate_configuration_property_fails(self) -> None:
+        manifest = self.scenario_manifest(configuration=[_configuration(), _configuration()])
+        self.assert_fails(_run_checker(self.source, manifest), "duplicate")
+
+    def test_configuration_env_mismatch_fails(self) -> None:
+        manifest = self.scenario_manifest(
+            configuration=[_configuration(env="WRONG_ENV_NAME")]
+        )
+        self.assert_fails(_run_checker(self.source, manifest), "environment")
+
+    def test_unsupported_configuration_requires_diagnostic(self) -> None:
+        manifest = self.scenario_manifest(
+            configuration=[
+                _configuration(
+                    property_name="spring.autoconfigure.exclude",
+                    env="SPRING_AUTOCONFIGURE_EXCLUDE",
+                    default="",
+                    status="unsupported",
+                    diagnostic=None,
+                )
+            ]
+        )
+        self.assert_fails(_run_checker(self.source, manifest), "diagnostic")
+
+    def test_module_gated_configuration_requires_module(self) -> None:
+        manifest = self.scenario_manifest(
+            configuration=[
+                _configuration(
+                    property_name="nanofaas.p2p.share-functions",
+                    env="NANOFAAS_P2P_SHAREFUNCTIONS",
+                    default=False,
+                    status="module-gated",
+                    module=None,
+                )
+            ]
+        )
+        self.assert_fails(_run_checker(self.source, manifest), "module")
+
+    def test_configuration_source_not_in_manifest_fails(self) -> None:
+        manifest = self.scenario_manifest(
+            configuration=[
+                _configuration(
+                    source="src/main/java/example/NotInSources.java"
+                )
+            ]
+        )
+        self.assert_fails(_run_checker(self.source, manifest), "source")
+
+    def test_explicit_null_scenarios_is_not_silently_disabled(self) -> None:
+        manifest = _write_manifest(
+            self.tmp,
+            source_repo=self.source,
+            head=self.head,
+            sources=self.sources,
+            manifest_extra={"scenarios": None},
+        )
+        self.assert_fails(_run_checker(self.source, manifest), "scenarios")
 
 
 if __name__ == "__main__":

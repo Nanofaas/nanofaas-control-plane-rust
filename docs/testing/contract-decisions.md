@@ -1,8 +1,9 @@
 # Decisioni sui contratti e scenari non-fixture
 
 Data: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Manifest: `tests/contracts/manifest.json`, 40 casi HTTP singoli in
-`tests/contracts/core-external.json`.
+Manifest: `tests/contracts/manifest.json`, 108 sorgenti pinnate, 40 casi HTTP
+singoli in `tests/contracts/core-external.json`, 15 scenari M2 e 72 chiavi di
+configurazione in `tests/contracts/m2-scenarios.json`.
 
 Questo documento registra le discordanze fra design, codice e test Java, e gli
 scenari che non possono essere descritti da una singola richiesta HTTP. Gli
@@ -401,6 +402,384 @@ Con il flag sperimentale: `GET /actuator/health` sulla porta management → 200
 `issue017_prometheusMetricsExposed`, `application.yml`, design M1.
 Verificato da `registry_management.rs` e dai cinque test `observability.rs`: le
 metriche leggono i contatori reali e non eseguono manutenzione durante lo scrape.
+
+## Task 1 M2 — contratti core aggiuntivi congelati (2026-12-01)
+
+Questa sezione è **preparazione di sorgenti e contratti**, non implementazione:
+non compila Rust, non esegue carichi, non modifica gli script di misura né gli
+artefatti e non rimuove gli scostamenti M1. Le asserzioni sono lette dai
+sorgenti e dai test Java pinnati; i test Java non sono stati eseguiti in questa
+consegna. Sono stati eseguiti il checker e i suoi test Python. Il manifest pinna
+108 sorgenti, conserva le 40 fixture M1 invariate e aggiunge 15 scenari M2 e 72
+chiavi di configurazione in `tests/contracts/m2-scenarios.json`. Gli scenari
+sono inventario e non vengono eseguiti da un runner generico: le prove
+eseguibili restano test d'integrazione nominati nei task successivi.
+
+### Callback internal complete
+
+La route è `POST /v1/internal/executions/{executionId}:complete` (prefisso
+`/v1` di classe) e restituisce sempre 204 quando la richiesta è valida, anche
+per un'esecuzione sconosciuta o già terminale. Il body è un `InvocationResult`.
+`InvocationController.parseDispatchAttempt` tratta `X-Dispatch-Attempt` così:
+
+- header assente, vuoto/blank, non numerico o non positivo → `null`;
+- intero positivo → valore dell'attempt.
+
+Con `null` viene usato il percorso legacy
+`completeExecution(executionId, result)`: il fencing è **non specificato** in
+Java. Non va trasformato in un rifiuto 4xx né in un fence implicito. Con un
+intero positivo, `AttemptCompletion.completeUnderLock` scarta la completion se
+`currentTask.attempt() != completedAttempt`; un callback tardivo, duplicato o
+riferito a un'epoch precedente resta 204 e non sostituisce l'outcome scelto.
+Un callback tardivo dopo un 408 del waiter può completare l'esecuzione
+condivisa; la risposta HTTP tardiva dell'upstream non la sovrascrive. Il rilascio
+della capacità fisica resta legato al drain del trasporto, non alla completion
+logica.
+
+Contraddizione OpenAPI: `openapi/core.yaml` non dichiara né la route internal
+né `X-Dispatch-Attempt`. Task 2 deve aggiornare OpenAPI/documentazione insieme
+all'implementazione; la fixture M1 `callback-internal-complete` resta il 501
+`callback` finché Task 2 non rimuove lo scostamento.
+
+### Callback, output archiviato e capacità fisica
+
+I tre scenari callback usano invoke sincrone senza `Idempotency-Key`. In Java
+`ExecutionRecord.readableAfterFinishing` è vero solo per ASYNC o per una
+esecuzione con chiave; `toOutcome` azzera `output` per una SYNC keyless
+(`ExecutionRecord.java`, righe 109-110 e 187+).
+`InvocationResponseMapper.toStatus(String, Outcome)` restituisce quindi
+`status="success"` con `output=null` per una GET terminale keyless. Il risultato
+di completion può trasportare l'output del callback (`selectedCompletionOutput`
+è un'osservazione unit-level), ma non va copiato nella GET: gli scenari keyless
+non rivendicano un payload leggibile via GET. La variante keyed di
+`WaiterTimeoutHttpContractTest` conserva il payload perché usa
+`Idempotency-Key`; non è il percorso di questi scenari.
+
+Dopo il 408 del waiter, con il trasporto upstream ancora trattenuto, lo stato
+live è `running`, non `queued`: `WaiterTimeoutHttpContractTest` asserisce
+`mapper.toStatus(record).status() == "running"` per il percorso non offloaded e
+`AttemptCoordinator.markRunning` conferma la transizione.
+
+La completion logica non rilascia la capacità fisica.
+`AttemptCoordinatorTest.logicalOutcomeDoesNotReleasePhysicalOwnership` osserva
+`lease.isReleased() == false` e `capacity.inFlight("fn") == 1` dopo
+`outcome.complete`, e `0` solo dopo `drained.complete`;
+`waitingRetryCannotReleaseAnUndrainedPhysicalLease` pinna lo stesso confine per
+un retry in attesa. Gli scenari callback distinguono quindi
+`capacityInFlightAfterLogicalCompletion` (1 con trasporto vivo) da
+`capacityInFlightAfterTransportDrain` (0).
+
+`InvocationController.parseDispatchAttempt` usa `Integer.parseInt` senza trim.
+`+1` e gli zeri iniziali sono positivi accettati; `2147483647` è accettato;
+`2147483648` e il whitespace producono `NumberFormatException` e quindi il
+percorso legacy. Il trasporto HTTP può rimuovere whitespace iniziale/finale
+prima del controller: per questo le osservazioni su whitespace sono
+source-derived e non asserzioni HTTP. `InvocationControllerTest` pinna solo
+assente, malformato e non positivo.
+
+### Retry-lifetime e terminal-TTL: fixture unit/clock, non HTTP
+
+`retry-lifetime-boundary` non è un flusso HTTP. `RetryBackoffIntegrationTest`
+costruisce direttamente un `InvocationTask` (bypassa `FunctionSpecResolver` e
+il registry), usa uno store con `maxLifetime` di un minuto e un clock/ticker
+controllati dal test; l'upstream risponde 429 non marcato con `Retry-After:
+120`. Con `timeoutMs=30000` e `maxRetries=3`, una registrazione HTTP reale con
+`max-lifetime=60s` sarebbe rifiutata da
+`FunctionSpecResolver.requireAttemptsFitTheExecutionLifetime`
+(`30000 * (3+1) = 120000 >= 60000`), come pinna
+`ExecutionLifetimeBudgetHttpTest`. Lo scenario è quindi observations-only:
+`httpRegistrationWouldBeRejectedByLifetimeBudget` e le osservazioni di
+lifetime/expiry derivano dal fixture unit/clock e dal resolver, non da una
+registrazione HTTP inventata. L'uguaglianza `due == now + remaining` non è
+"prima della scadenza" (`AttemptCompletion.startsBeforeExpiry`).
+
+`idempotency-terminal-ttl-from-completion` è analogamente observations-only:
+`IdempotencyKeyLifetimeTest` lega direttamente la chiave, avanza un ticker
+manuale di 29 minuti e chiama `markTerminal`; `ttl=5m` e `maxLifetime=30m`
+portano la scadenza terminale a 34m. Una funzione con `timeoutMs=30000` e
+`maxRetries=0` non può produrre un tentativo HTTP che completi a 29 minuti;
+`IdempotentRetentionContractTest` usa la stessa tecnica factory/clock. Lo
+scenario non inventa un workflow HTTP.
+
+### Retry
+
+`maxRetries` conta i tentativi **aggiuntivi**: il default Java 3 significa 4
+tentativi totali (tentativo iniziale + 3 retry), come pinnato da
+`AttemptCoordinatorTest.retryBudgetCountsAdditionalAttempts`,
+`RetryBackoffIntegrationTest.persistentFailureStopsAfterFourAttempts` e
+`ExecutionCompletionHandlerTest.completeExecution_afterMaxRetries_completesTheFuture`.
+Un risultato è retryable se non è `success` e
+`currentTask.attempt() <= maxRetries`.
+
+- Una risposta upstream con `X-NanoFaaS-Function-Status: true` e status valido
+  in `[200,599]` è un envelope `success` deciso dalla funzione: non viene
+  ritentata. Vale anche per 429 e 500 marcati. Un 429 marcato può conservare
+  `Retry-After` come metadato della funzione, ma non è un'istruzione di retry
+  della piattaforma.
+- Un errore non marcato è retryable. Solo 429 e 503 non marcati possono fornire
+  `Retry-After`; un 500 non marcato diventa `502 EXTERNAL_ERROR` e viene
+  ritentato con il backoff locale, senza hint. Una connessione rifiutata non ha
+  hint.
+- Backoff: default iniziale 100 ms, massimo 2 s
+  (`nanofaas.retry.initial-backoff`, `nanofaas.retry.max-backoff`), crescita
+  esponenziale con cap, equal jitter nella metà superiore della base
+  (`lower = base/2`, `width = base - lower`, campione in `[0,1)`, delay
+  `lower + width*sample`). Il tempo di eleggibilità è il più tardo tra backoff
+  locale e `Retry-After` upstream. Overflow e `Instant.MAX` sono gestiti senza
+  wrap; un hint nel passato non accorcia il backoff locale.
+- Un retry con due uguale o successiva alla vita residua dell'esecuzione non
+  viene schedulato: l'esecuzione conclude con la risposta del tentativo fallito.
+  L'uguaglianza non è "prima della scadenza". Un retry già in attesa quando
+  vince l'expiry amministrativa conclude `EXECUTION_EXPIRED`; i rifiuti tardivi
+  duplicati sono no-op. Un retry rifiutato dalla coda conclude con l'errore del
+  tentativo, senza attendere indefinitamente.
+- Identità: ogni tentativo conserva `executionId` e input canonico originali;
+  `X-Execution-Id` resta stabile e `X-Dispatch-Attempt` incrementa. Il task
+  interno di retry azzera la propria `Idempotency-Key`, ma il record conserva il
+  binding per la tombstone terminale.
+- Ownership fisica: la completion logica non rilascia il lease; solo il drain
+  grezzo del trasporto rilascia lease e input fisico. Un nuovo tentativo non può
+  osservare capacità libera prima del drain precedente. Il deadline del
+  tentativo usa un timer wheel dedicato, non il common pool.
+- `FunctionSpecResolver.requireAttemptsFitTheExecutionLifetime` rifiuta una
+  funzione se `timeoutMs * (maxRetries + 1) >= max-lifetime`.
+
+Contraddizioni/underdocumentation OpenAPI: il default 3 e la descrizione del
+backoff sono presenti; non sono espliciti il no-retry per 429/500 marcati, il
+retry del 500 non marcato senza hint e il confine di lifetime. Task 2 deve
+allineare OpenAPI e documentazione delle capacità quando implementa.
+
+### Idempotenza
+
+La chiave è composta come `functionName + ":" + key`; una chiave `null` o blank
+segue il percorso non-keyed (`isBlank`). Gli stati sono pending, published,
+abandoned e terminal, con expiry derivata:
+
+- pending e published: `max-lifetime`;
+- terminal: `ttl` a partire da `markTerminal`, cioè dalla completion, non dalla
+  pubblicazione.
+
+Comportamenti congelati:
+
+- **Pending key → 409**: un duplicato attende al massimo `spec.timeoutMs`; poi
+  `IdempotencyKeyBusyException` viene mappata a 409 con body JSON
+  `{"error":"IDEMPOTENCY_KEY_IN_USE","message":...}`. Non autorizza una seconda
+  esecuzione.
+- **Outcome evitto per byte → 410**: se il binding è terminal ma l'outcome è
+  stato evitto per capacità, il replay restituisce 410 con body vuoto e
+  `X-Execution-Id` dell'esecuzione completata; non viene rieseguito nulla.
+  `GET /v1/executions/{id}` restituisce 404. Vale per sync e async.
+- **Saturazione chiavi**: `max-keys` è una prenotazione atomica, separata dal
+  budget byte degli outcome. Una nuova chiave a saturazione è rifiutata con 429
+  vuoto prima del dispatch; il replay di una chiave già presente (live o
+  terminal) resta servibile e non consuma uno slot. La metrica
+  `idempotency_key_budget_rejections` è senza label (nessun execution id o
+  chiave utente).
+- **Fallimento di ammissione**: `createClaimedRecord` rimuove il record, fa
+  rollback delle risorse e abbandona il claim; la cancellazione del chiamante
+  durante la preparazione fa lo stesso tramite `abandonAdmission`. Un binding
+  published-then-abandoned diventa esplicitamente reclaimable; solo quello stato
+  è reclamabile. L'assenza di record/outcome non è prova di abbandono. Un
+  `markTerminal` tardivo ignora binding pending, unkeyed, abandoned o rebound a
+  un'altra esecuzione; la transizione terminale è idempotente.
+- **Evizione byte**: l'eviction dell'outcome lascia il binding terminale; il
+  replay non ridispatcha.
+
+Contraddizione OpenAPI: 410 e il 429 per budget chiavi sono documentati;
+`IDEMPOTENCY_KEY_IN_USE` (409) non lo è — la descrizione 409 di invoke/enqueue
+parla solo di `FUNCTION_REMOVAL_PENDING`. Sono due 409 distinti e non vanno
+conflati. Task 3 deve aggiornare OpenAPI insieme all'implementazione.
+
+### Catalogo durevole
+
+- Snapshot `FunctionCatalogSnapshot(schemaVersion=1, functions)` ordinato per
+  nome; nomi duplicati e spec non valide sono rifiutati. `load` rifiuta uno
+  schema sconosciuto e un file illeggibile.
+- `save` crea la directory, scrive un file temporaneo `.functions-*.json`,
+  applica permessi best-effort 0700/0600, esegue `force(true)`, sostituisce con
+  `ATOMIC_MOVE`/`REPLACE_EXISTING`, forza la directory parent e cancella il
+  temporaneo. Un errore produce `IllegalStateException` e lascia il catalogo
+  precedente; `FunctionController` mappa `IllegalStateException` a 503
+  `SERVICE_UNAVAILABLE`. Non si conferma una mutazione non persistita e non si
+  chiama il provider prima della durabilità.
+- Le mutazioni uguali o già correnti non riscrivono il catalogo e non notificano
+  i dipendenti. Un fallimento del provider dopo la persistenza mantiene il
+  target desired durevole per la riconciliazione al restart; un fallimento di
+  save non conferma e non chiama il provider.
+- `FunctionCatalogRestorer` gira prima della readiness: riconcilia ogni funzione
+  managed contro il backend esatto registrato, con desired replicas e
+  deployment objects; un fallimento degrada solo quella funzione, la mantiene
+  nel catalogo di recovery e la ritenta ogni
+  `nanofaas.registry.restore-retry-interval`. Dopo la riconciliazione esegue una
+  sola `replaceAllAfterRestore` e poi i listener in ordine di nome. Errori dei
+  listener o del save finale propagano fuori dall'avvio; il restorer non chiama
+  resolve, provision o deprovision.
+- Il percorso Java predefinito è `build/nanofaas/functions.json`
+  (`nanofaas.registry.path`). Task 4 deve documentare migrazione e mapping prima
+  di cambiare il default di startup Rust.
+
+### Inventario della configurazione core
+
+Precedenza di produzione, dalla più alta alla più bassa:
+
+1. argomenti da riga di comando (`--nanofaas...` / proprietà dirette);
+2. proprietà di sistema Java (`-D...`);
+3. variabili d'ambiente del sistema operativo;
+4. `application.yml`;
+5. default delle classi di proprietà/record.
+
+Le sorgenti di test possono avere precedenza maggiore nei test, ma non fanno
+parte del contratto di produzione. Questa lista a cinque livelli è il
+sottoinsieme dichiarato dal contratto, **non** l'intera precedenza di bootstrap
+di Spring Boot: Spring Boot supporta anche `SPRING_APPLICATION_JSON`, profili,
+import, ecc., e Rust non dichiara di portarli. La forma canonica di una variabile
+d'ambiente Spring per una proprietà kebab-case è: maiuscolo, punti → underscore,
+trattini rimossi. La mappatura è confermata dalla documentazione ufficiale
+Spring Boot,
+<https://docs.spring.io/spring-boot/reference/features/external-config.html>;
+l'hash locale di `application.yml` non dimostra il binding del framework, la
+fonte primaria è la documentazione. Esempi:
+
+| Proprietà | Variabile canonica |
+|---|---|
+| `nanofaas.retry.initial-backoff` | `NANOFAAS_RETRY_INITIALBACKOFF` |
+| `nanofaas.execution-store.max-keys` | `NANOFAAS_EXECUTIONSTORE_MAXKEYS` |
+| `nanofaas.invocation-capacity.ingress-body-bytes` | `NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES` |
+| `nanofaas.defaults.max-retries` | `NANOFAAS_DEFAULTS_MAXRETRIES` |
+| `server.port` | `SERVER_PORT` |
+
+`application.yml` contiene anche placeholder espliciti:
+`NANOFAAS_REGISTRY_PATH`, `NANOFAAS_SCHEDULER_STRATEGY`,
+`NANOFAAS_P2P_SHAREFUNCTIONS`, `NANOFAAS_P2P_SHAREIMAGES`,
+`NANOFAAS_P2P_SHARERESOURCES`, `LOGGING_CONFIG`. Una proprietà diretta
+`nanofaas.*` di precedenza superiore vince sull'intero valore di
+`application.yml`; una variabile d'ambiente con lo stesso nome del placeholder
+ne fornisce il valore. Le altre chiavi si legano tramite la forma canonica
+rilassata.
+
+Default core rilevanti (elenco completo e macchina-verificabile in
+`m2-scenarios.json`, sezione `configuration`):
+
+| Gruppo | Default |
+|---|---|
+| porte | API 8080, management 8081 |
+| retry | initial 100 ms, max 2 s |
+| registry | path `build/nanofaas/functions.json`, restore-retry 30 s |
+| execution-store | ttl 5 m, sync-ttl 30 s, max-lifetime 30 m, max-outcomes 100000, max-keys 100000, max-outcome-bytes 0 (derivato: max-outcomes × 116 byte) |
+| invocation-capacity | ingress 1048576 B; executions 4096/512; input canonico 134217728/33554432 B; waiters 8192/1024; max-input-references 64; retained-input depth 32, entries 16384, nodes 65536, bytes/execution 1048576 |
+| defaults | timeoutMs 30000, concurrency 4, queueSize 100, maxRetries 3 |
+| rate | maxPerSecond 1000000 |
+| metrics | profile `basic` (Rust M1: `basic`/`soak`; `advanced` non implementato) |
+| http-client | connect 5000 ms, max in-memory 16 MB, max-connections 500, pending-acquire 0→1000, acquire timeout 45000 ms, idle 30000 ms, max-life 0, eviction 5000 ms, inactive dispose 5000 ms, pool inactivity 30000 ms |
+| scheduler/deployment | strategy `""`, default-backend `""`, wakeup 30 s/250 ms/5 s (M3/M4) |
+
+### Semantica di `status` e `rustM1`
+
+`status` descrive il contratto Java: `supported` (proprietà letta dal core),
+`module-gated` (proprietà di un modulo non compilato nella build core-only),
+`unsupported` (nessun equivalente Rust; il valore configurato va diagnosticato)
+e `semantic-only` (la chiave Spring non viene letta, ma il comportamento
+osservabile è preservato).
+
+`rustM1` descrive solo la mappatura/default dell'implementazione Rust M1, **non**
+l'accettazione del nome canonico della proprietà o della variabile d'ambiente:
+
+- `implemented`: comportamento presente in Rust M1 senza leggere la chiave.
+- `constant`: una costante/default interno Rust coincide col default, ma la
+  proprietà e la sua env non vengono lette.
+- `flag`: un flag CLI Rust offre un equivalente, ma la proprietà/env canonica
+  non viene letta.
+- `not-read`: nessuna implementazione Rust M1 legge la proprietà; la env
+  `NANOFAAS_*` è rifiutata dal guard, oppure una env Spring/`SERVER_*`/
+  `LOGGING_*` è ignorata.
+- `rejected`: Rust M1 rifiuta esplicitamente l'input corrispondente.
+
+Anche quando una costante o un flag Rust esiste, le env canoniche non sono
+accettate in M1: `reject_unsupported_environment` rifiuta ogni `NANOFAAS_*`
+tranne `NANOFAAS_JAVA_ROOT`; le env Spring, `SERVER_*`, `LOGGING_*`,
+`JAVA_TOOL_OPTIONS` e `JDK_JAVA_OPTIONS` sono attualmente **ignorate, non
+rifiutate**. Task 5 deve implementare le chiavi riconosciute e diagnosticare
+esplicitamente le impostazioni non supportate; le diagnosi "must diagnose" negli
+scenari descrivono il requisito pianificato, non un comportamento già presente.
+
+Correzioni Rust M1 registrate rispetto alla bozza:
+
+- Il pool HTTP in uscita Rust non implementa `max-connections=500`, la coda di
+  acquisizione (`pending-acquire-*`), `max-life-time`, `eviction-interval`,
+  `inactive-pool-dispose-interval` o `pool-inactivity`. Il valore Rust
+  `max_connections=1024` è un limite di connessioni **in ingresso** (semaforo
+  del server), diverso dal pool in uscita Java. Rust configura solo
+  `pool_idle_timeout`, `pool_max_idle_per_host` e un host cache.
+- `nanofaas.execution-store.ttl` (5 m) non è implementato: M1 trattiene solo
+  outcome sincroni con `sync_outcome_ttl_ms=30 s`.
+- `nanofaas.invocation-capacity.max-input-references` non è implementato: la
+  validazione Rust conta profondità, entry, nodi e byte, non riferimenti.
+- `nanofaas.http-client.max-in-memory-size-mb` è mappato alla costante Rust
+  `max_response_body_bytes=16 MiB` (cap sul body upstream), non alla proprietà
+  del codec WebClient Java.
+
+Validazioni lette dai sorgenti: `RetryProperties` richiede durate positive e
+ordinate; `ExecutionStoreProperties` normalizza ttl/sync-ttl/max-lifetime e
+applica `sync-ttl <= ttl`, deriva il budget byte e mantiene `max-keys` separato;
+`InvocationCapacityProperties` richiede valori positivi, per-function ≤ global,
+`retained-input-max-bytes-per-execution ≤ canonical-input-bytes-per-function` e
+ingress ≤ `Integer.MAX_VALUE`; `FunctionCatalogProperties` richiede
+restore-retry positivo; `DeploymentWakeUpProperties` richiede durate positive;
+`HttpClientProperties` applica default e deriva `pending-acquire-max-count`;
+`MetricsProfileConfiguration` accetta `basic`, `advanced`, `soak` e fallisce su
+un valore ignoto.
+
+**Spring/JVM non supportati, da diagnosticare esplicitamente (requisito
+pianificato):** qualsiasi chiave `spring.*` non elencata come semantica (per
+esempio `spring.autoconfigure.exclude`, `spring.profiles.*`, `spring.config.*`,
+`spring.main.*`), `server.ssl.*`, `logging.*` (configurazione Spring) e endpoint
+management oltre health/prometheus. Opzioni JVM `-X*`, `-XX:*`, `-D*`,
+`-agentlib`, `-javaagent`, `-H:*`, `--enable-preview` e variabili JVM
+`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS` non hanno equivalente
+Rust. Attualmente M1 **ignora** queste env Spring/`SERVER_*`/`LOGGING_*`/JVM: non
+le rifiuta. Task 5 deve diagnosticarle esplicitamente invece di ignorarle. Unica
+eccezione semantica:
+`spring.jackson.deserialization.fail-on-unknown-properties: true` non viene
+letta come chiave Spring, ma il comportamento (campi sconosciuti → 400
+`BAD_REQUEST`) è preservato. Le chiavi `nanofaas.*` dei moduli non compilati
+restano module-gated: in M1 le env `NANOFAAS_*` sono rifiutate dal guard, mentre
+le env non-`NANOFAAS_*` dei moduli (per esempio `SYNCQUEUE_*`) sono ignorate; il
+task del modulo deve diagnosticarle, non attivarle silenziosamente. Lo stato M1
+corrente è esplicito: solo flag CLI (`--experimental-in-memory`, `--listen`,
+`--management-listen`, `--metrics-profile`, `--dump-config`), rifiuto di
+`--catalog-path` e rifiuto di ogni `NANOFAAS_*` tranne `NANOFAAS_JAVA_ROOT`.
+Task 5 implementerà le chiavi riconosciute; Task 1 non cambia questo
+comportamento.
+
+### Contraddizioni OpenAPI registrate
+
+- La route internal di callback e `X-Dispatch-Attempt` non sono dichiarate in
+  `openapi/core.yaml`.
+- Il 409 `IDEMPOTENCY_KEY_IN_USE` per una chiave pending non è documentato; il
+  409 documentato su invoke/enqueue è `FUNCTION_REMOVAL_PENDING`.
+- Il no-retry per risposte marcate 429/500, il retry del 500 non marcato senza
+  hint e il confine di lifetime non sono espliciti nella descrizione OpenAPI
+  dei retry.
+- Il comportamento non specificato di `X-Dispatch-Attempt` assente/blank/
+  non valido/non positivo non è documentato.
+- `Retry-After` nella risposta 429 OpenAPI descrive l'overload della
+  piattaforma; un 429 marcato può trasportarlo come metadato della funzione
+  senza che la piattaforma ritenti.
+
+Il 410 con `X-Execution-Id`, il 429 per budget chiavi e la descrizione di
+`Idempotency-Key` sono invece coerenti con il codice Java pinnato. Le correzioni
+OpenAPI vanno fatte insieme alle implementazioni dei Task 2–5, non in questa
+consegna.
+
+### SDK invariati
+
+I file di `sdks/runtime-contract/` sono pinnati nel manifest e non sono stati
+modificati. Il README congelato afferma che, attraverso i retry di dispatch,
+`X-Execution-Id` resta stabile e `X-Dispatch-Attempt` incrementa, mentre i retry
+di consegna del callback ripetono l'attempt corrente invariato; i runtime SDK
+non ridispatchano e la decisione di retry appartiene al control plane. Task 5
+eseguirà i contratti SDK invariati dove i runtime sono disponibili; un runtime
+non disponibile resta una limitazione dichiarata, non un test superato.
 
 ## Copertura residua dichiarata
 

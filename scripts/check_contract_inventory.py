@@ -13,6 +13,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -20,11 +21,61 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
+SCENARIO_SCHEMA_VERSION = 1
 VALIDATORS = {"uuid", "timestamp", "nonempty-string"}
 STAGES = {"M1", "M2"}
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
-MANIFEST_KEYS = {"schemaVersion", "sourceCommit", "sources", "cases"}
+MANIFEST_REQUIRED_KEYS = {"schemaVersion", "sourceCommit", "sources", "cases"}
+MANIFEST_KEYS = MANIFEST_REQUIRED_KEYS | {"scenarios"}
+SCENARIO_FILE_KEYS = {
+    "schemaVersion",
+    "sourceCommit",
+    "scenarios",
+    "configuration",
+    "precedence",
+}
+SCENARIO_KEYS = {
+    "id",
+    "stage",
+    "area",
+    "sources",
+    "preconditions",
+    "steps",
+    "observations",
+    "decision",
+}
+SCENARIO_SOURCE_KEYS = {"path", "sha256", "testMethods"}
+SCENARIO_STEP_KEYS = {"description", "request", "expected"}
+OBSERVATION_KEYS = {"name", "value"}
+CONFIGURATION_KEYS = {
+    "property",
+    "env",
+    "default",
+    "status",
+    "rustM1",
+    "source",
+    "module",
+    "diagnostic",
+}
+SCENARIO_AREAS = {
+    "callback",
+    "retry",
+    "idempotency",
+    "catalog",
+    "configuration",
+    "lifecycle",
+    "sdk",
+}
+CONFIGURATION_STATUSES = {"supported", "module-gated", "unsupported", "semantic-only"}
+RUST_STATUSES = {"constant", "flag", "not-read", "rejected", "implemented"}
+CONFIGURATION_PRECEDENCE = [
+    "command-line",
+    "java-system-properties",
+    "environment",
+    "application.yml",
+    "property-class-defaults",
+]
 CASE_KEYS = {
     "id",
     "sourcePath",
@@ -74,6 +125,8 @@ EXECUTION_MODES = {"LOCAL", "EXTERNAL", "DEPLOYMENT"}
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 TEST_DECLARATION_RE = re.compile(r"^\s*void\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", re.MULTILINE)
+PROPERTY_RE = re.compile(r"^[a-z][a-z0-9.-]*$")
+ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 class ContractError(Exception):
@@ -462,7 +515,238 @@ def _git_head(source: Path) -> str:
     return head
 
 
-def _validate_manifest(manifest_path: Path, source: Path) -> int:
+def _canonical_environment_name(property_name: str) -> str:
+    """Spring Boot's canonical environment spelling for a lower-case kebab property."""
+    return property_name.upper().replace(".", "_").replace("-", "")
+
+
+def _validate_scalar(value: Any, label: str) -> None:
+    if value is None or isinstance(value, (str, bool, int)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ContractError(f"{label} must be a finite JSON number")
+        return
+    raise ContractError(f"{label} must be a JSON scalar")
+
+
+def _validate_scenario_source(
+    value: Any,
+    label: str,
+    sources: dict[str, Path],
+    hashes: dict[str, str],
+) -> None:
+    source = _require_object(value, label, SCENARIO_SOURCE_KEYS)
+    path = _require_string(source["path"], f"{label}.path")
+    if path not in sources:
+        raise ContractError(f"{label}.path {path!r} is not declared in sources")
+    digest = _require_string(source["sha256"], f"{label}.sha256")
+    if not HASH_RE.fullmatch(digest):
+        raise ContractError(f"{label}.sha256 has an invalid SHA-256 hash: {digest!r}")
+    if hashes[path] != digest:
+        raise ContractError(
+            f"{label}.sha256 hash mismatch for {path}: "
+            f"scenario {digest} != manifest {hashes[path]}"
+        )
+    methods = _require_list(source["testMethods"], f"{label}.testMethods")
+    try:
+        text = sources[path].read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ContractError(f"{label}.path {path!r} is not readable UTF-8: {exc}") from exc
+    declared = {match.group(1) for match in TEST_DECLARATION_RE.finditer(text)}
+    for index, method in enumerate(methods):
+        method_label = f"{label}.testMethods[{index}]"
+        method = _require_string(method, method_label)
+        if method not in declared:
+            raise ContractError(
+                f"{method_label} {method!r} is not a declared test method in {path}"
+            )
+
+
+def _validate_scenario(
+    value: Any,
+    index: int,
+    sources: dict[str, Path],
+    hashes: dict[str, str],
+    seen_ids: set[str],
+) -> None:
+    label = f"scenario[{index}]"
+    scenario = _require_object(value, label, SCENARIO_KEYS)
+    scenario_id = _require_string(scenario["id"], f"{label}.id")
+    if scenario_id in seen_ids:
+        raise ContractError(f"duplicate scenario id: {scenario_id}")
+    seen_ids.add(scenario_id)
+    label = f"scenario {scenario_id!r}"
+
+    stage = _require_string(scenario["stage"], f"{label}.stage")
+    if stage != "M2":
+        raise ContractError(f"{label}.stage must be 'M2'")
+    area = _require_string(scenario["area"], f"{label}.area")
+    if area not in SCENARIO_AREAS:
+        raise ContractError(f"{label}.area must be one of {sorted(SCENARIO_AREAS)}")
+
+    raw_sources = _require_list(scenario["sources"], f"{label}.sources")
+    if not raw_sources:
+        raise ContractError(f"{label}.sources must not be empty")
+    for source_index, source in enumerate(raw_sources):
+        _validate_scenario_source(
+            source, f"{label}.sources[{source_index}]", sources, hashes
+        )
+
+    preconditions = _require_list(scenario["preconditions"], f"{label}.preconditions")
+    for precondition_index, precondition in enumerate(preconditions):
+        _require_string(
+            precondition, f"{label}.preconditions[{precondition_index}]"
+        )
+
+    steps = _require_list(scenario["steps"], f"{label}.steps")
+    for step_index, step in enumerate(steps):
+        step_label = f"{label}.steps[{step_index}]"
+        step = _require_object(step, step_label, SCENARIO_STEP_KEYS)
+        _require_string(step["description"], f"{step_label}.description")
+        _validate_request(step["request"], f"{step_label}.request")
+        _validate_expected(step["expected"], f"{step_label}.expected")
+
+    observations = _require_list(scenario["observations"], f"{label}.observations")
+    for observation_index, observation in enumerate(observations):
+        observation_label = f"{label}.observations[{observation_index}]"
+        observation = _require_object(observation, observation_label, OBSERVATION_KEYS)
+        _require_string(observation["name"], f"{observation_label}.name")
+        _validate_scalar(observation["value"], f"{observation_label}.value")
+
+    if len(steps) + len(observations) < 2:
+        raise ContractError(
+            f"{label} must be multistep: at least two steps or observations; "
+            "a single-request fixture would misrepresent this contract"
+        )
+
+    decision = scenario["decision"]
+    if decision is None:
+        raise ContractError(f"{label}.decision is required for a frozen M2 scenario")
+    _validate_decision(decision, f"{label}.decision", set(sources))
+
+
+def _validate_configuration_entry(
+    value: Any,
+    index: int,
+    sources: dict[str, Path],
+    seen_properties: set[str],
+) -> None:
+    label = f"configuration[{index}]"
+    entry = _require_object(value, label, CONFIGURATION_KEYS)
+    property_name = _require_string(entry["property"], f"{label}.property")
+    if not PROPERTY_RE.fullmatch(property_name):
+        raise ContractError(
+            f"{label}.property {property_name!r} is not a canonical lower-case "
+            "kebab-case property name"
+        )
+    if property_name in seen_properties:
+        raise ContractError(f"duplicate configuration property: {property_name}")
+    seen_properties.add(property_name)
+
+    env_name = _require_string(entry["env"], f"{label}.env")
+    if not ENV_RE.fullmatch(env_name):
+        raise ContractError(
+            f"{label}.env {env_name!r} is not an upper-case environment name"
+        )
+    canonical = _canonical_environment_name(property_name)
+    if env_name != canonical:
+        raise ContractError(
+            f"{label}.env {env_name!r} is not the canonical environment spelling "
+            f"{canonical!r} for {property_name!r}"
+        )
+
+    _validate_scalar(entry["default"], f"{label}.default")
+    status = _require_string(entry["status"], f"{label}.status")
+    if status not in CONFIGURATION_STATUSES:
+        raise ContractError(
+            f"{label}.status must be one of {sorted(CONFIGURATION_STATUSES)}"
+        )
+    rust_status = _require_string(entry["rustM1"], f"{label}.rustM1")
+    if rust_status not in RUST_STATUSES:
+        raise ContractError(
+            f"{label}.rustM1 must be one of {sorted(RUST_STATUSES)}"
+        )
+    source = _require_string(entry["source"], f"{label}.source")
+    if source not in sources:
+        raise ContractError(f"{label}.source {source!r} is not declared in sources")
+
+    module = entry["module"]
+    if module is not None:
+        _require_string(module, f"{label}.module")
+    diagnostic = entry["diagnostic"]
+    if diagnostic is not None:
+        _require_string(diagnostic, f"{label}.diagnostic")
+    if status == "module-gated" and module is None:
+        raise ContractError(
+            f"{label}.module is required when status is 'module-gated'"
+        )
+    if status in {"unsupported", "semantic-only"} and diagnostic is None:
+        raise ContractError(
+            f"{label}.diagnostic is required when status is {status!r}; "
+            "unsupported settings must be diagnosed, not silently ignored"
+        )
+
+
+def _validate_scenarios_file(
+    path: Path,
+    manifest_source_commit: str,
+    sources: dict[str, Path],
+    hashes: dict[str, str],
+) -> tuple[int, int]:
+    payload = _load_json(path, "scenarios file")
+    payload = _require_object(payload, "scenarios file", SCENARIO_FILE_KEYS)
+
+    version = _require_int(payload["schemaVersion"], "scenarios.schemaVersion")
+    if version != SCENARIO_SCHEMA_VERSION:
+        raise ContractError(
+            f"unsupported scenario schema version {version!r}; this checker understands "
+            f"schemaVersion {SCENARIO_SCHEMA_VERSION}"
+        )
+    source_commit = _require_string(
+        payload["sourceCommit"], "scenarios.sourceCommit"
+    )
+    if not COMMIT_RE.fullmatch(source_commit):
+        raise ContractError(
+            "scenarios.sourceCommit is not a 40-character git SHA: "
+            f"{source_commit!r}"
+        )
+    if source_commit != manifest_source_commit:
+        raise ContractError(
+            "scenarios sourceCommit mismatch: "
+            f"{source_commit} != manifest {manifest_source_commit}"
+        )
+
+    precedence = _require_list(payload["precedence"], "scenarios.precedence")
+    if precedence != CONFIGURATION_PRECEDENCE:
+        raise ContractError(
+            f"scenarios.precedence must be exactly {CONFIGURATION_PRECEDENCE}; "
+            f"got {precedence!r}"
+        )
+
+    raw_scenarios = _require_list(payload["scenarios"], "scenarios.scenarios")
+    if not raw_scenarios:
+        raise ContractError("scenarios.scenarios must not be empty")
+    seen_ids: set[str] = set()
+    for index, scenario in enumerate(raw_scenarios):
+        _validate_scenario(scenario, index, sources, hashes, seen_ids)
+
+    raw_configuration = _require_list(
+        payload["configuration"], "scenarios.configuration"
+    )
+    if not raw_configuration:
+        raise ContractError(
+            "scenarios.configuration must not be empty: the M2 configuration "
+            "inventory is part of the frozen contract"
+        )
+    seen_properties: set[str] = set()
+    for index, entry in enumerate(raw_configuration):
+        _validate_configuration_entry(entry, index, sources, seen_properties)
+
+    return len(raw_scenarios), len(raw_configuration)
+
+
+def _validate_manifest(manifest_path: Path, source: Path) -> tuple[int, int, int]:
     if not source.exists():
         raise ContractError(f"source checkout is missing: {source}")
     if not source.is_dir():
@@ -471,7 +755,14 @@ def _validate_manifest(manifest_path: Path, source: Path) -> int:
         raise ContractError(f"manifest is missing: {manifest_path}")
 
     manifest = _load_json(manifest_path, "manifest")
-    manifest = _require_object(manifest, "manifest", MANIFEST_KEYS)
+    if not isinstance(manifest, dict):
+        raise ContractError("manifest must be a JSON object")
+    unknown = sorted(set(manifest) - MANIFEST_KEYS)
+    if unknown:
+        raise ContractError(f"manifest has unknown field(s): {unknown}")
+    missing = sorted(MANIFEST_REQUIRED_KEYS - set(manifest))
+    if missing:
+        raise ContractError(f"manifest is missing field(s): {missing}")
 
     version = _require_int(manifest["schemaVersion"], "manifest.schemaVersion")
     if version != SCHEMA_VERSION:
@@ -536,7 +827,24 @@ def _validate_manifest(manifest_path: Path, source: Path) -> int:
     seen_ids: set[str] = set()
     for index, case in enumerate(cases):
         _validate_case(case, index, sources, seen_ids)
-    return len(cases)
+
+    scenario_count = 0
+    configuration_count = 0
+    if "scenarios" in manifest:
+        # An explicit null must not silently disable the M2 inventory.
+        scenarios_name = _require_string(
+            manifest["scenarios"], "manifest.scenarios"
+        )
+        scenarios_path = _resolve_inside(
+            manifest_path.parent, scenarios_name, "scenarios file"
+        )
+        if not scenarios_path.is_file():
+            raise ContractError(f"scenarios file is missing: {scenarios_name}")
+        scenario_count, configuration_count = _validate_scenarios_file(
+            scenarios_path, source_commit, sources, raw_sources
+        )
+
+    return len(cases), scenario_count, configuration_count
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -564,11 +872,16 @@ def main(argv: list[str] | None = None) -> int:
         args.manifest.resolve() if args.manifest is not None else default_manifest_path()
     )
     try:
-        count = _validate_manifest(manifest_path, args.source)
+        cases, scenarios, configuration = _validate_manifest(
+            manifest_path, args.source
+        )
     except ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"verified {count} contract case(s) from {manifest_path}")
+    print(
+        f"verified {cases} contract case(s), {scenarios} M2 scenario(s), "
+        f"{configuration} configuration key(s) from {manifest_path}"
+    )
     return 0
 
 

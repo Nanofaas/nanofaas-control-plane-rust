@@ -10,7 +10,7 @@
 
 **Spec:** [approved port design](../specs/2026-12-01-rust-port-design.md).
 
-**Entry gate:** M1 lifecycle, composition and measured artifact accepted. This plan prepares the next work; it does not mark M1 complete or authorize agents to overlap writes to its lifecycle implementation. Concrete internal interfaces below the HTTP boundary are assigned from the accepted M1 code when each task begins.
+**Entry gate:** M1 lifecycle, composition and absolute measured feasibility are accepted; the strict nominal-rate limitation remains documented in the M1 baseline. Task 1 source contracts have passed independent review. Delegate one bounded runtime increment at a time; concrete internal interfaces below the HTTP boundary are assigned from the accepted code when each task begins.
 
 ## Global constraints
 
@@ -40,13 +40,18 @@ compete with the footprint run.
 
 **Sources:** `AttemptCoordinatorTest`, `RetryBackoffTest`, `RetryBackoffIntegrationTest`, `ExecutionCompletionHandlerTest`, `IdempotencyStoreTest`, `IdempotencyKeyBudgetTest`, `IdempotencyKeyLifetimeTest`, `IdempotencyOutlivesExecutionTest`, `FunctionCatalogMutationContractTest`, `FunctionCatalogRestorerTest`, and unchanged `sdks/runtime-contract/`.
 
-- [ ] Pin source hashes and read assertions before adding Rust expectations. Record contradictions with OpenAPI explicitly.
-- [ ] Freeze callback dispatch-attempt parsing: absent, blank, non-positive or unparsable header becomes unspecified in Java; a valid positive attempt fences the completion. Unknown/late/duplicate valid callbacks still return 204. Do not silently tighten this public contract.
-- [ ] Freeze retry semantics: default 3 additional attempts; marked function-selected HTTP failures are successful invocation envelopes and are not retried. Preserve original execution ID and input across attempts.
-- [ ] Freeze 409 pending-key, 410 evicted-outcome, key saturation/replay and admission-failure reclamation behavior from the actual controller/admission tests.
-- [ ] Include dispatch-attempt integer boundaries (`+1`, leading zeros, surrounding whitespace, maximum signed 32-bit value and overflow) from `Integer.parseInt`; positive Rust `u64` parsing alone is not equivalent.
-- [ ] Inventory recognized core configuration keys, environment spellings and precedence before enabling them; retain explicit diagnostics for unsupported Spring/JVM settings.
-- [ ] Run the inventory checker and its Python tests; Codex accepts the new oracles before implementations consume them.
+- [x] Pin source hashes and read assertions before adding Rust expectations. Record contradictions with OpenAPI explicitly.
+- [x] Freeze callback dispatch-attempt parsing: absent, blank, non-positive or unparsable header becomes unspecified in Java; a valid positive attempt fences the completion. Unknown/late/duplicate valid callbacks still return 204. Do not silently tighten this public contract.
+- [x] Freeze retry semantics: default 3 additional attempts; marked function-selected HTTP failures are successful invocation envelopes and are not retried. Preserve original execution ID and input across attempts.
+- [x] Freeze 409 pending-key, 410 evicted-outcome, key saturation/replay and admission-failure reclamation behavior from the actual controller/admission tests.
+- [x] Include dispatch-attempt integer boundaries (`+1`, leading zeros, surrounding whitespace, maximum signed 32-bit value and overflow) from `Integer.parseInt`; positive Rust `u64` parsing alone is not equivalent.
+- [x] Inventory recognized core configuration keys, environment spellings and precedence before enabling them; retain explicit diagnostics for unsupported Spring/JVM settings.
+- [x] Run the inventory checker and its Python tests; Codex accepts the new oracles before implementations consume them.
+
+Task 1 acceptance: 40 original fixtures unchanged, 15 source-derived scenarios,
+72 configuration keys, 108 pinned sources; checker and 52 Python tests passed.
+Unit/clock scenarios are explicitly not HTTP execution evidence. Codex corrected
+per-variant physical drain sequencing after independent semantic review.
 
 ## Task 2 — Attempts, callbacks and bounded retry scheduling
 
