@@ -883,3 +883,14 @@ see the [OpenJDK implementation of Duration.dividedBy](https://cr.openjdk.org/~n
 Rust's standard duration division supplies the equivalent operation. The initial
 retry draft failed these regressions; the corrected standard division passes
 both independent tests.
+
+
+### M2 Task 3 acceptance
+
+Idempotency is now implemented and independently accepted; the original Java
+fixture expectations are selected for both nonblank and blank key cases.
+The 40 frozen fixtures remain unchanged. D10 (lowercase response header keys,
+unchanged values and SDKs) and D11 (unambiguous function/key identity) remain
+explicit permanent differences. See [idempotency evidence](idempotency-progress.md)
+for concurrent replay, pending 409, evicted 410, retained full outcomes,
+resource lifecycle and unchanged SDK checks.

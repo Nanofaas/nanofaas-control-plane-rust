@@ -1,6 +1,6 @@
 use crate::invocation::{
-    AdmissionError, IngressInvocation, TerminalAnswer, TerminalState, caller_timeout_ms,
-    filtered_caller_headers, has_idempotency_key, header_name, header_value,
+    AdmissionError, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
+    archived_status_code, caller_timeout_ms, filtered_caller_headers, header_name, header_value,
     parse_dispatch_attempt, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::registry::RegistryError;
@@ -17,14 +17,15 @@ use axum::routing::get;
 use axum::{Router, routing::post};
 use http_body_util::BodyExt;
 use nanofaas_protocol::{
-    ApiError, CapabilityUnavailable, ErrorInfo, FunctionResponse, FunctionSpec,
-    InvocationQuotaError, OutputValue, ValidationError,
+    ApiError, ErrorInfo, FunctionResponse, FunctionSpec, InvocationQuotaError, OutputValue,
+    ValidationError,
 };
+use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::oneshot;
 
 pub fn router(state: AppState) -> Router {
@@ -184,8 +185,166 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let Some((dispatch, generation)) = state.get_dispatch_with_generation(&name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if has_idempotency_key(&headers) {
-        return capability_unavailable("idempotency");
+
+    // Java `isBlank`: an absent or blank header follows the unkeyed path. The
+    // nonblank contents are the key, byte for byte (D11 pair identity).
+    let idempotency_key = idempotency_key(&headers);
+
+    if let Some(key) = idempotency_key {
+        let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
+        loop {
+            let lookup = resolve_keyed_lookup(&state, &name, &key, dispatch.timeout_ms).await;
+            match lookup {
+                KeyedLookup::Busy => return key_in_use(),
+                KeyedLookup::Closed => return service_unavailable(),
+                KeyedLookup::BudgetExhausted => {
+                    drop(ingress);
+                    drop(body);
+                    drop(headers);
+                    drop(metadata);
+                    return StatusCode::TOO_MANY_REQUESTS.into_response();
+                }
+                KeyedLookup::Settled {
+                    execution_id,
+                    answer,
+                } => {
+                    let waiter_guard = match state.invocation().reserve_waiter(&name) {
+                        Ok(guard) => guard,
+                        Err(error) => return admission_response(error),
+                    };
+                    // An existing key lookup precedes fresh input estimation:
+                    // the replacement body is not retained while the archived
+                    // result is served.
+                    drop(ingress);
+                    drop(body);
+                    drop(headers);
+                    drop(metadata);
+                    let response = invoke_response(&execution_id, &answer, true);
+                    drop(waiter_guard);
+                    return response;
+                }
+                KeyedLookup::Gone { execution_id } => {
+                    let waiter_guard = match state.invocation().reserve_waiter(&name) {
+                        Ok(guard) => guard,
+                        Err(error) => return admission_response(error),
+                    };
+                    drop(ingress);
+                    drop(body);
+                    drop(headers);
+                    drop(metadata);
+                    let response = outcome_gone(&execution_id);
+                    drop(waiter_guard);
+                    return response;
+                }
+                KeyedLookup::Live { execution_id } => {
+                    let waiter_guard = match state.invocation().reserve_waiter(&name) {
+                        Ok(guard) => guard,
+                        Err(error) => return admission_response(error),
+                    };
+                    let (sender, receiver) = oneshot::channel();
+                    if !state.invocation().subscribe_live(&execution_id, sender) {
+                        // The execution completed between lookup and
+                        // registration; re-read the key without retaining the
+                        // replacement body.
+                        drop(waiter_guard);
+                        continue;
+                    }
+                    drop(ingress);
+                    drop(body);
+                    drop(headers);
+                    drop(metadata);
+                    let waited =
+                        tokio::time::timeout(Duration::from_millis(caller_timeout), receiver).await;
+                    drop(waiter_guard);
+                    return match waited {
+                        Ok(Ok(answer)) => invoke_response(&execution_id, &answer, false),
+                        Ok(Err(_)) => api_error(
+                            StatusCode::BAD_GATEWAY,
+                            "EXTERNAL_ERROR",
+                            "Execution failed before publishing a result",
+                        ),
+                        Err(_) => waiter_timeout(&execution_id),
+                    };
+                }
+                KeyedLookup::Fresh { token } => {
+                    // RAII: any failure or cancellation before publication
+                    // abandons this fenced pending claim.
+                    let mut claim = state.invocation().keyed_claim(&name, &key, token);
+                    let input_bytes = match validate_input(input, config) {
+                        Ok(bytes) => bytes,
+                        Err(reason) => {
+                            return api_error(
+                                StatusCode::BAD_REQUEST,
+                                "BAD_REQUEST",
+                                &format!("Invocation input rejected: {reason}"),
+                            );
+                        }
+                    };
+                    let upstream_body =
+                        match upstream_body(input, metadata, filtered_caller_headers(&headers)) {
+                            Ok(body) => body,
+                            Err(_) => return bad_request(),
+                        };
+                    drop(ingress);
+                    drop(body);
+
+                    let execution_id = state.invocation().next_execution_id();
+                    let ownership =
+                        match state
+                            .invocation()
+                            .admit_execution(&name, generation, input_bytes)
+                        {
+                            Ok(ownership) => ownership,
+                            Err(error) => return admission_response(error),
+                        };
+                    let waiter_guard = match state.invocation().reserve_waiter(&name) {
+                        Ok(guard) => guard,
+                        Err(error) => {
+                            drop(ownership);
+                            return admission_response(error);
+                        }
+                    };
+
+                    let (sender, mut receiver) = oneshot::channel();
+                    let context = crate::invocation::ExecutionContext {
+                        execution_id: execution_id.clone(),
+                        dispatch,
+                        generation,
+                        body: upstream_body.into(),
+                        trace_id: trace_id(&headers),
+                        started_at: SystemTime::now(),
+                    };
+                    drop(headers);
+                    if let Err(error) = state.invocation().spawn_execution(
+                        context,
+                        ownership,
+                        sender,
+                        Some(&mut claim),
+                    ) {
+                        drop(waiter_guard);
+                        return admission_response(error);
+                    }
+                    drop(claim);
+
+                    let waited =
+                        tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver)
+                            .await;
+                    drop(waiter_guard);
+                    return match waited {
+                        Ok(Ok(answer)) => invoke_response(&execution_id, &answer, false),
+                        Ok(Err(_)) => api_error(
+                            StatusCode::BAD_GATEWAY,
+                            "EXTERNAL_ERROR",
+                            "Execution failed before publishing a result",
+                        ),
+                        Err(_) => waiter_timeout(&execution_id),
+                    };
+                }
+                KeyedLookup::Pending | KeyedLookup::Unresolved => {
+                    unreachable!("resolve_keyed_lookup waits until a non-transient state")
+                }
+            }
+        }
     }
 
     let input_bytes = match validate_input(input, config) {
@@ -237,7 +396,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     drop(headers);
     if let Err(error) = state
         .invocation()
-        .spawn_execution(context, ownership, sender)
+        .spawn_execution(context, ownership, sender, None)
     {
         drop(waiter_guard);
         return admission_response(error);
@@ -246,13 +405,46 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let waited = tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver).await;
     drop(waiter_guard);
     match waited {
-        Ok(Ok(answer)) => invoke_response(&execution_id, &answer),
+        Ok(Ok(answer)) => invoke_response(&execution_id, &answer, false),
         Ok(Err(_)) => api_error(
             StatusCode::BAD_GATEWAY,
             "EXTERNAL_ERROR",
             "Execution failed before publishing a result",
         ),
         Err(_) => waiter_timeout(&execution_id),
+    }
+}
+
+/// Waits for a pending or unresolved keyed lookup, registering the wake future
+/// before each recheck so a transition cannot be lost. The wait is bounded by
+/// the function's own timeout, not the caller's later result budget. No reactor
+/// thread is blocked: the future yields on `Notify` or the remaining deadline.
+async fn resolve_keyed_lookup(
+    state: &AppState,
+    name: &str,
+    key: &str,
+    function_timeout_ms: i32,
+) -> KeyedLookup {
+    let deadline = Instant::now() + Duration::from_millis(function_timeout_ms.max(1) as u64);
+    loop {
+        let wake = state.invocation().idempotency_wake();
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        match state.invocation().keyed_lookup(name, key, Instant::now()) {
+            KeyedLookup::Pending | KeyedLookup::Unresolved => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return KeyedLookup::Busy;
+                }
+                let remaining = deadline - now;
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep(remaining) => return KeyedLookup::Busy,
+                }
+            }
+            other => return other,
+        }
     }
 }
 
@@ -443,26 +635,63 @@ async fn complete_execution(
             .get("x-dispatch-attempt")
             .and_then(|value| value.to_str().ok()),
     );
-    let waiter = state
+    let answer = Arc::new(answer);
+    let waiters = state
         .invocation()
         .complete_callback(execution_id, attempt, &answer);
-    // Notify outside the invocation lock. The physical transport, if any, is
-    // still owned by its task and releases capacity only when it drains.
-    if let Some(waiter) = waiter {
-        let _ = waiter.send(answer);
+    // Notify outside the invocation lock, sharing the same immutable answer.
+    // The physical transport, if any, is still owned by its task and releases
+    // capacity only when it drains.
+    for waiter in waiters {
+        let _ = waiter.send(Arc::clone(&answer));
     }
     StatusCode::NO_CONTENT.into_response()
 }
 
-fn invoke_response(execution_id: &str, answer: &TerminalAnswer) -> Response {
-    let payload = answer.invocation_response(execution_id);
+/// Borrowed serialization view for one invocation envelope. It shares the
+/// stored `TerminalAnswer` without cloning its output, headers or encoding per
+/// replay; the separately allocated response buffer is not claimed as a heap
+/// bound (Task 5 budgets delivery bytes).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvocationResponseRef<'a> {
+    execution_id: &'a str,
+    status: &'a str,
+    output: Option<&'a OutputValue>,
+    error: Option<&'a ErrorInfo>,
+    status_code: Option<i32>,
+    headers: Option<&'a BTreeMap<String, String>>,
+    encoding: Option<&'a str>,
+}
+
+fn invoke_response(execution_id: &str, answer: &TerminalAnswer, archived: bool) -> Response {
+    let status_code = if archived {
+        archived_status_code(answer.status_code)
+    } else {
+        answer.status_code
+    };
+    let payload = InvocationResponseRef {
+        execution_id,
+        status: answer.state.as_str(),
+        output: answer.output.as_ref(),
+        error: answer.error.as_ref(),
+        status_code,
+        headers: answer.headers.as_ref(),
+        encoding: answer.encoding.as_deref(),
+    };
     let mut response = Json(payload).into_response();
+    let http_status = match status_code {
+        Some(code) if (200..=599).contains(&code) => code as u16,
+        _ => 200,
+    };
     *response.status_mut() =
-        StatusCode::from_u16(answer.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        StatusCode::from_u16(http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     if let (Some(name), Some(value)) = (header_name("x-execution-id"), header_value(execution_id)) {
         response.headers_mut().insert(name, value);
     }
-    if answer.function_decided() {
+    let function_decided = answer.state == TerminalState::Success
+        && status_code.is_some_and(|code| (200..=599).contains(&code));
+    if function_decided {
         if let Some(name) = header_name("x-nanofaas-function-status") {
             response
                 .headers_mut()
@@ -489,6 +718,66 @@ fn invoke_response(execution_id: &str, answer: &TerminalAnswer) -> Response {
         }
     }
     response
+}
+
+fn outcome_gone(execution_id: &str) -> Response {
+    let mut response = StatusCode::GONE.into_response();
+    if let (Some(name), Some(value)) = (header_name("x-execution-id"), header_value(execution_id)) {
+        response.headers_mut().insert(name, value);
+    }
+    response
+}
+
+fn key_in_use() -> Response {
+    let mut response = Json(ApiError {
+        error: "IDEMPOTENCY_KEY_IN_USE".to_string(),
+        message: "Idempotency key is still claimed by another request".to_string(),
+    })
+    .into_response();
+    *response.status_mut() = StatusCode::CONFLICT;
+    response
+}
+
+fn service_unavailable() -> Response {
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+/// Java `String.isBlank`: true when every character is Java whitespace. Java
+/// excludes the non-breaking spaces U+00A0/U+2007/U+202F and does not treat
+/// U+0085 as whitespace; Rust's Unicode `is_whitespace` includes them, so they
+/// are excluded explicitly. A blank header is unkeyed; every nonblank key is
+/// preserved byte-for-byte (Latin-1 header decoding, as Spring binds a String).
+fn idempotency_key(headers: &HeaderMap) -> Option<String> {
+    let values: Vec<String> = headers
+        .get_all("idempotency-key")
+        .iter()
+        .map(|value| {
+            value
+                .as_bytes()
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect()
+        })
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    // Spring's String converter joins repeated @RequestHeader values with a
+    // comma and no spaces.
+    let key = values.join(",");
+    if key.chars().all(java_is_whitespace) {
+        None
+    } else {
+        Some(key)
+    }
+}
+
+fn java_is_whitespace(character: char) -> bool {
+    matches!(
+        character,
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{001C}'..='\u{001F}'
+    ) || (character.is_whitespace()
+        && !matches!(character, '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}'))
 }
 
 fn waiter_timeout(execution_id: &str) -> Response {
@@ -519,7 +808,9 @@ fn admission_response(error: AdmissionError) -> Response {
             response
         }
         AdmissionError::Saturated => StatusCode::TOO_MANY_REQUESTS.into_response(),
-        AdmissionError::Closed => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        AdmissionError::Closed | AdmissionError::ClaimLost => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
     }
 }
 
@@ -626,18 +917,6 @@ fn unsupported_media_type() -> Response {
         "UNSUPPORTED_MEDIA_TYPE",
         "Content-Type must be application/json or application/*+json",
     )
-}
-
-fn capability_unavailable(capability: &str) -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(CapabilityUnavailable {
-            error: "PORTING_CAPABILITY_UNAVAILABLE".to_string(),
-            message: "Capability unavailable in experimental M1".to_string(),
-            capability: capability.to_string(),
-        }),
-    )
-        .into_response()
 }
 
 fn not_found() -> Response {

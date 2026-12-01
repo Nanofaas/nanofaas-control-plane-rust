@@ -1,190 +1,238 @@
-# M2 Task 3a bounded idempotency binding store
+# M2 Task 3a/3b idempotency store and HTTP ownership
 
-Status: Task 3a independently accepted by Codex on 2026-12-01. Task 3b
-(HTTP integration, configuration, metrics and OpenAPI) is pending. This is
-**not** acceptance of Task 3 or of M2.
-`Idempotency-Key` is still refused with the 501 capability response in
-`src/api.rs`; no HTTP 409/410/429 behaviour or idempotency metric is claimed by
-this increment.
+Status: **Tasks 3a and 3b independently accepted by Codex on 2026-12-01.**
+This completes Task 3, not M2 or the full port. Durable catalog, LOCAL and the
+aggregate edge byte budgets remain M2 work; queues belong to M3. The
+`Idempotency-Key` refusal was removed for `:invoke`; `:enqueue`, LOCAL/DEPLOYMENT
+and other unavailable module operations still refuse explicitly.
 
 ## Source semantics
 
 Pinned Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. Read directly:
 `IdempotencyStore.java`, `IdempotencyStoreTest`, `IdempotencyKeyBudgetTest`,
 `IdempotencyKeyLifetimeTest`, `IdempotencyOutlivesExecutionTest`,
-`IdempotentRetentionContractTest`, `ExecutionFixtures`,
-`InvocationExecutionFactory`, `InvocationEnqueueSupport` and
-`ExecutionStoreProperties`.
+`IdempotentRetentionContractTest`, `ExecutionFixtures`, `ExecutionRecord`,
+`ExecutionStore`, `ExecutionLifecycle`, `OutcomeWeigher`,
+`InvocationExecutionFactory`, `InvocationEnqueueSupport`,
+`ReactiveInvocationCoordinator`, `InvocationController`,
+`InvocationResponseMapper` and `ExecutionStoreProperties`.
 
 - Four binding states: pending (claim token), published (execution id),
-  abandoned (execution id), terminal (execution id).
-- Retention: pending, published and abandoned live for `max_lifetime` from the
-  transition that created that state. Terminal retention is `terminal_ttl`
-  from the **first** successful terminal transition, not from publication.
-  Repeated terminal transitions and reads do not restart it.
-- An expired binding is logically absent on every operation even before
-  maintenance. Explicit `sweep` releases the slots of expired entries nobody
-  touched; it scans the bounded map, so there is no expiry index or timer
-  queue. Reads never sweep.
+  abandoned (execution id), terminal (execution id). Pending/published/
+  abandoned retention is `max_lifetime` from their transition; terminal
+  retention is `ttl` from the first successful terminal transition. Repeated
+  terminal transitions and reads do not restart it.
+- Expired bindings are logically absent on every operation before maintenance.
+  `sweep` releases untouched expired slots; it scans the bounded map, so there
+  is no expiry index or per-key timer. Snapshot and Prometheus reads never
+  sweep.
 - Only an explicitly abandoned binding with the matching execution id is
   reclaimable. A published binding whose record or outcome is absent is **not**
-  proof of abandonment. A terminal binding is the outcome-independent
-  tombstone; reclaim never applies to it.
+  proof of abandonment. A terminal binding is the tombstone when the outcome
+  payload is evicted or declined.
 - Stale claim tokens cannot publish or release a newer claim. A stale execution
   id cannot terminalise or reclaim a binding rebound to a newer execution.
-- Capacity is `max_keys` entries. The existing-entry lookup happens before the
-  capacity check, so saturation rejects only new keys and still serves replays.
-  An entry owns exactly one slot across all its transitions; insertion and the
-  count are atomic under the caller's mutex, so no atomic framework is needed.
-  `clear` releases every observed slot and does not close the store.
-- No payload hash/equality requirement, no additional public key-length limit,
-  and non-blank key contents are preserved exactly (spaces, case and NBSP are
-  distinct).
+- `max_keys` bounds entries, not state changes: one slot per binding for its
+  whole life. Existing lookup precedes capacity, so saturation rejects only new
+  keys and still serves live/terminal replays. Admission failure or caller
+  cancellation before publication abandons the fenced pending claim; a
+  published-then-abandoned admission is explicitly reclaimable.
+- `clear` releases every observed slot and does not close the store. Shutdown
+  clears the store after closed admission.
 
-### Identity compatibility correction (D11)
+### D11 identity correction
 
-The store identity is the pair `(functionName, key)`. Java composes
-`functionName + ":" + key`, which collides `("a:b", "c")` with `("a", "b:c")`.
-The tuple is a deliberate correction required by the approved unambiguous
-per-function identity/isolation contract, not a property already present in
-Java. The HTTP proof of the correction belongs to Task 3b.
+Identity is `(functionName, key)`, not Java's `functionName + ":" + key`. The
+tuple deliberately corrects Java's delimiter collision: `("a:b", "c")` and
+`("a", "b:c")` remain distinct, as required by the approved unambiguous
+per-function identity. This is a compatibility correction, not a property Java
+already has. No payload comparison, key normalization or SDK change is
+introduced.
+
+### HTTP behavior
+
+- `Idempotency-Key` blank (Java `isBlank`) is unkeyed. Nonblank values are
+  preserved byte-for-byte via Latin-1 header decoding; NBSP, U+2007 and U+202F
+  are not blank (Java excludes them), and repeated header values join with a
+  comma and no spaces, matching Spring's String binding.
+- Existing-key lookup precedes fresh input estimation and execution admission:
+  a replay does not consume another execution/input quota and does not
+  re-estimate the replacement payload. Fresh input is validated only for a new
+  claim.
+- A pending duplicate waits at most the **function** timeout, not the caller's
+  `X-Timeout-Ms`, then returns 409 `IDEMPOTENCY_KEY_IN_USE` with the pinned
+  message `Idempotency key is still claimed by another request`. The caller's
+  timeout only bounds its later result wait.
+- A keyed execution shares one execution id and one immutable
+  `Arc<TerminalAnswer>` among all waiters and the archived outcome. Live,
+  settled and gone replays all consume the bounded waiter quota; a caller
+  timeout/disconnect drops only its own waiter channel. A timed-out replay does
+  not cancel the shared execution, its key, its retries or its outcome.
+- A terminal keyed outcome retains the full output, status, headers and
+  encoding for `ttl` (Java default 300000 ms). Keyless synchronous outcomes stay
+  compact with the separate `sync_ttl` (30000 ms). Raw numeric JSON is preserved
+  exactly. The archived/replay view maps a callback status 0 (and absent status)
+  to null; the first caller still receives 0.
+- Byte eviction or an outcome whose conservative weight exceeds the budget
+  leaves the terminal key binding: replay returns 410 with an empty body and
+  `X-Execution-Id`, GET returns 404, and nothing is redispatched.
+- A completed live record retained only to own an undrained transport is never
+  returned as a live replay; lookup consults the archived outcome first, then
+  excludes completed records.
+- Settlement is centralized: callback, HTTP transport, retry refusal, function
+  deletion retirement and administrative expiry all publish the terminal key,
+  archive the outcome and release the logical execution under the same
+  invocation lock. The key tombstone and outcome visibility are one atomic
+  step. The key and outcome deadlines use one captured monotonic settlement
+  instant.
+
+## Configuration and observability
+
+- `Config::ttl_ms` (default 300000) is the keyed-outcome/key terminal retention;
+  `Config::sync_outcome_ttl_ms` (default 30000) remains keyless only;
+  `Config::max_keys` (default 100000) bounds key slots. `max_lifetime_ms`
+  supplies pending/published/abandoned retention.
+- Java `ExecutionStoreProperties` normalization is applied: a sync TTL longer
+  than `ttl` is reduced to `ttl`.
+- CLI flags `--ttl-ms` and `--max-keys` are validated and included in
+  `--dump-config`. Full Spring environment binding remains Task 5.
+- Management metrics: `idempotency_keys_held` (gauge) and
+  `idempotency_key_budget_rejections_total` (unlabeled counter, Micrometer's
+  Prometheus counter suffix). Neither carries a key or execution-id label.
+  Metrics scrapes are observation-only and never run the sweep.
 
 ## Implemented interface
 
-New `crates/control-plane/src/idempotency.rs`, declared as
-`pub(crate) mod idempotency` in `src/lib.rs`. The module is internal because
-Task 3b places it under `InvocationShared`'s existing lock; the temporary
-module-scope `allow(dead_code)` and the `lib.rs` note must be removed then.
+New `crates/control-plane/src/idempotency.rs`, declared `pub(crate) mod
+idempotency` in `src/lib.rs`. The store has `new(max_lifetime, terminal_ttl,
+max_keys)` and mutable methods `acquire_or_get`, `claim_if_matches`,
+`publish_claim`, `abandon_claim`, `mark_reclaimable`, `mark_terminal`, `sweep`,
+`clear`, plus pure `occupied`/`rejections`. It has no internal synchronisation:
+`InvocationInner` owns it under the existing invocation mutex, so lookup,
+capacity reservation and insertion are atomic and no lock is held across an
+await.
 
-`IdempotencyStore::new(max_lifetime, terminal_ttl, max_keys)` rejects zero
-limits. The mutable API is:
-
-- `acquire_or_get(function, key, now)` → `Claimed { token }`,
-  `Existing { execution_id, terminal }`, `Pending`, `BudgetExhausted`.
-- `claim_if_matches(function, key, expected_execution_id, now)` → the same
-  result set plus `Missing`; it reclaims only an abandoned matching binding.
-- `publish_claim(function, key, token, execution_id, now)` → `Result<(),
-  ClaimPublishError>`; a stale token is refused without touching a newer claim.
-- `abandon_claim(function, key, token, now)` → `bool`; only the current pending
-  claim is removed and its slot released.
-- `mark_reclaimable(function, key, expected_execution_id, now)` → `bool`; only
-  a published matching binding moves to abandoned.
-- `mark_terminal(function, key, expected_execution_id, now)` → `bool`; only a
-  published matching binding moves to terminal. Idempotent.
-- `sweep(now)` → number of slots released by explicit maintenance.
-- `clear()` and `occupied()`; the latter is a pure read that never sweeps.
-
-Expiry deadlines use `Instant::checked_add`; an unrepresentable deadline is
-`None` (effectively never) and the count cap still bounds storage. The claim
-token counter is monotonic and is not reset by `clear`, so old tokens cannot
-match a post-clear claim.
-
-Java's `isBlank` header handling is deliberately **not** implemented inside the
-store: blank-to-unkeyed belongs to HTTP integration in 3b, and the store must
-not trim arbitrary key contents.
-
-The Codex-owned independent store review is included as a private test module
-via `#[cfg(test)] #[path = "../tests/support/idempotency_review.rs"] mod
-independent_review;`. Only whitespace formatting was applied to that support
-file; its assertions were not changed.
+The HTTP integration lives in `src/api.rs`, `src/invocation.rs`,
+`src/config.rs`, `src/main.rs`, `src/state.rs`, `src/management.rs` and
+`src/openapi/core.json`. The keyed lookup uses a `Notify` wake registered before
+each recheck; publication, terminal settlement, expiry and shutdown wake pending
+lookups. Closed waiter channels are pruned on replay subscription, so sequential
+timed-out replays cannot accumulate beyond the waiter quota.
 
 ## Tests actually run
 
 All local; no VM, remote application execution or Java runtime. The local
 toolchain was activated from the untracked `.local/toolchain-env.sh`.
 
-1. The pre-implementation focused check failed with unresolved store types
-   (a compilation failure, not a failing behavioural assertion).
-2. `cargo test -p nanofaas-control-plane --offline --lib idempotency`:
-   **26 passed** — 23 store unit tests plus 3 Codex independent review tests.
-3. `cargo test -p nanofaas-control-plane --offline --lib`: **51 passed**
-   (25 pre-existing library tests plus the 26 above).
-4. `cargo fmt --all -- --check`: clean.
-5. `cargo clippy -p nanofaas-control-plane --all-targets --locked --offline --
-   -D warnings`: clean.
+- `cargo test -p nanofaas-control-plane --offline --lib`: **55 passed**,
+  including 23 store unit tests, 3 Codex store review tests, 4 Codex
+  idempotency lifecycle regressions (publication wake, bounded closed waiter
+  channels, pending function-deadline before waiter reservation, read-only
+  metrics scrape), and the pre-existing retry/callback ownership tests.
+- `cargo test -p nanofaas-control-plane --offline --test idempotency`:
+  **12 passed**. Covers exact key capacity and replay at saturation; concurrent
+  distinct-key cap; rejected-input and waiter-quota claim abandonment; live
+  binding outliving terminal TTL and replay after TTL; caller timeout/disconnect
+  isolation; callback full-answer retention and archived status-0 normalization;
+  retry then keyed replay without a third dispatch; deletion/recreation keeping
+  the retained key; background expiry without requests or scrapes; blank
+  unkeyed header and keyed nonblank header; shutdown releasing keys, waiters,
+  executions and outcomes.
+- `cargo test -p nanofaas-control-plane --offline --test
+  idempotency_ownership_review`: **13 Codex HTTP regressions passed** (8
+  concurrent waiters sharing one execution, raw precise payload replay, caller
+  50 ms timeout preserving the shared execution, D11 colon collision, byte
+  evicted 410/GET 404/no redispatch, replay not re-estimating replacement input,
+  callback eviction while the transport is held, callback full payload with
+  archived zero status, function recreation, non-ASCII keys, repeated headers,
+  settled/gone waiter capacity).
+- `cargo test -p nanofaas-control-plane --offline --test external_contract`:
+  **1 passed**; the original 40 fixtures are unchanged, and the two idempotency
+  deviations now select their Java 200 expectations. The empty-key case follows
+  Java's unkeyed path.
+- `cargo test -p nanofaas-control-plane --offline --test lifecycle_capacity`:
+  **20 passed**, including the updated s7 capability expectations.
+- `cargo test -p nanofaas-control-plane --offline --test openapi_routes
+  --test observability --test response_whitespace_review`: **13 passed**
+  (OpenAPI baseline 0.24.0, Rust increment 3b, config dump flags, metrics, and unmarked decoding
+  including an explicit absent-Content-Type base64 regression).
+- `cargo test --workspace --locked --offline --no-fail-fast`: **passed**,
+  with **177 control-plane, 54 CLI and 39 xtask tests passed**; the two
+  explicitly ignored CLI real-process tests passed separately.
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`:
+  clean.
 
-Covered by the 23 unit tests: the pending→published→terminal sequence; terminal
-ignoring pending/abandoned; terminal ttl starting once at completion; published
-lifetime being `max_lifetime` rather than the terminal ttl; pending, published
-and abandoned retention starting at their own transitions; exact-cap
-saturation with replay of live and terminal bindings; the delimiter-collision
-pair staying distinct; stale publish/abandon tokens; stale execution ids for
-terminal/reclaim; published bindings not reclaimable without explicit
-abandonment; in-place reclaim with one slot; `Missing`; logical expiry before
-sweep with a fresh claim and late old operations; late abandon of an expired
-claim; untouched expiry released only by `sweep`; read-only `occupied`;
-outcome-independent terminal tombstone; `clear` reopening the budget; checked
-deadline overflow; zero-limit rejection; and two multithread caller-`Mutex`
-tests (one owner for a shared key, exact cap for distinct keys). Instants are
-explicit and deterministic; no test uses a sleep as proof of ordering.
+Independent review reproduced and fixed two production defects: pending callers
+were not notified when a claim became a live execution, and sequential timed-out
+replays retained closed oneshot channels. Both failed before the fixes and passed
+afterward. Four private review tests also verify the pending function deadline
+before waiter admission and read-only Prometheus output, including the rejection
+counter, without racing a background timer.
 
-The three Codex review tests additionally pin token non-reuse across `clear`,
-per-transition retention windows with equality expiry, and exact key contents
-(`" key "`, `"KEY"`, `key\u{a0}`) remaining distinct.
+The batch regression runs five cycles of eight distinct keys, four simultaneous
+callers per key: **160 responses, 40 physical dispatches**, with keys, outcomes,
+live records, execution reservations, input bytes and waiters returning to zero
+between cycles. Each cycle has a fresh gated upstream: the shared test harness's
+watch gate is single-use. Reusing that gate caused an initial test failure, not a
+production failure. This is a lifecycle test, not a footprint benchmark.
 
-## Integration hooks required for Task 3b
+The existing fake-upstream default remains unchanged. Five new JSON fixtures now
+explicitly declare `Content-Type: application/json`; their original omissions
+legitimately selected base64 decoding. The separate absent-Content-Type regression
+is retained. OpenAPI keeps the pinned API version 0.24.0 and identifies this Rust
+increment in `x-nanofaas-m2`, without inventing an upstream release.
 
-1. **Configuration.** Add the terminal retention (`ttl`, Java default 5 min)
-   and `max_keys` (Java default 100 000) to `Config`, validating positivity.
-   Existing `max_lifetime_ms` supplies pending/published/abandoned retention.
-   Do not substitute `sync_outcome_ttl_ms` (30 s) for keyed terminal retention.
-2. **Ownership.** Add the store to `InvocationInner` (or an equivalent field
-   read under `InvocationShared::lock_inner`) and call every method while
-   holding that same guard, passing one `Instant::now()` per operation. The
-   existing lookup + capacity + insertion then becomes atomic without another
-   lock.
-3. **Admission.** Call `acquire_or_get` before dispatch:
-   `Claimed` → create the record, run the admission action, then
-   `publish_claim`; on admission failure `abandon_claim`; if the admission was
-   published and then explicitly given up, `mark_reclaimable`. `Pending` → wait
-   at most the function's `timeoutMs`, then map to 409
-   `IDEMPOTENCY_KEY_IN_USE` (not an immediate 409). `BudgetExhausted` → 429
-   before dispatch. `Existing` → replay path. `Missing` from
-   `claim_if_matches` → park and re-read; never mint an execution on the
-   strength of an absent record/outcome.
-4. **Replay and terminal.** `Existing` live → wait on the shared execution.
-   `Existing` terminal with an archived outcome → serve it without a new
-   dispatch. `Existing` terminal with the outcome byte-evicted → 410 with an
-   empty body and the completed `X-Execution-Id`, sync and async. The terminal
-   transition calls `mark_terminal` with the expected execution id under the
-   same lock; repeats are safe. A late settle from a replaced execution must
-   not terminalise the newer binding.
-5. **Maintenance.** Call `sweep(Instant::now())` from the existing 500 ms
-   maintenance path (`InvocationShared::sweep_now`, driven by
-   `AppState::start_background`) and `clear()` during shutdown/drain. Expired
-   entries are already logically absent before the sweep; the sweep only
-   returns slots of entries no request touched.
-6. **Metrics.** Expose `occupied()` as the unlabeled `idempotency_keys_held`
-   gauge. The unlabeled `idempotency_key_budget_rejections` counter is not part
-   of 3a; 3b adds it at the budget-exhausted mapping (or in the store) with no
-   key or execution-id labels.
-7. **HTTP/OpenAPI.** Apply Java `isBlank` at the HTTP layer (blank header =
-   unkeyed) and preserve all non-blank contents exactly; introduce no stricter
-   public key limit in `compat`. Update OpenAPI for 409/410/429, remove the 501
-   idempotency refusal and reselect fixtures/expectations only after the HTTP
-   tests pass.
-8. **Tests.** The store is `pub(crate)`. Task 3b's HTTP tests exercise it
-   through the server; a direct external store test would require a deliberate
-   decision to promote the module or expose a test surface.
+Independent real-process checks passed: HTTPS certificate verification (three
+cases), unchanged Rust SDK (three), CLI/server/upstream (two), and unchanged
+Python SDK with callbacks, retries and idempotent replay (three: selected HTTP
+200/404/500, callback 204 on attempt 2, two physical dispatches, no dispatch on
+replay). Python replay preserves full status/output/headers/encoding despite a
+replacement input. Reproduce the keyed Python check with:
+
+```bash
+python3 scripts/check_sdk_python_local.py \
+  --server-binary target/debug/nanofaas-control-plane \
+  --python .local/sdk-python-probe/.venv/bin/python \
+  --sdk-root ../nanofaas/sdks/python --callbacks --retries --idempotency
+```
+
+Metadata composition passed its runtime test plus three OpenAPI checks. The
+inventory validator passed 52 tests, covering 40 original fixtures, 15 M2
+scenarios and 72 configuration keys. All 262 tracked SDK hashes remain unchanged.
+Local evidence is kept in `.local/m2-task3-*-independent.txt`,
+`.local/m2-task3-independent-green.txt` and `.local/m2-task3-real-integration.txt`;
+raw machine-specific logs are not committed.
+
+## Changed files
+
+- Production: `crates/control-plane/src/idempotency.rs` (rejection counter,
+  temporary `dead_code` allowance removed), `src/lib.rs`, `src/config.rs`,
+  `src/main.rs`, `src/state.rs`, `src/invocation.rs`, `src/api.rs`,
+  `src/management.rs`, `src/openapi/core.json`.
+- Tests: new `tests/idempotency.rs`; updated `tests/external_contract.rs`,
+  `tests/lifecycle_capacity.rs`,
+  `tests/observability.rs`, `tests/openapi_routes.rs`,
+  `tests/response_whitespace_review.rs`.
+- Docs: `README.md`, `docs/ROADMAP.md`, `docs/testing/server-progress.md`,
+  `docs/testing/cli-progress.md`, this file.
+- Codex authored the independent HTTP/private regressions and the keyed Python
+  SDK probe, reviewed the implementation, corrected fixture assumptions and
+  timing-dependent tests, and ran the acceptance checks above.
 
 ## Limits
 
-- No HTTP integration, config keys, metrics, OpenAPI or capability removal in
-  this increment; `Idempotency-Key` still returns 501. No HTTP 410/409/429
-  evidence is claimed.
-- `max_keys` bounds entries; retained key bytes are not separately bounded
-  here. The plan requires explicit edge-profile key/header byte accounting
-  before edge acceptance; `compat` must not silently gain a stricter key
+- No Java runtime execution is claimed. The real SDK, CLI and TLS checks above
+  ran locally against Rust.
+- M2 still needs durable catalog, LOCAL and aggregate edge byte budgets.
+  Queues remain M3; provider execution remains M4.
+- Keyed outcomes retain full payloads; retained key bytes are bounded by count
+  (`max_keys`) but not separately by bytes. Edge-profile key/header byte limits
+  remain a later explicit decision; `compat` does not gain a stricter public key
   contract.
-- Remove the temporary `allow(dead_code)` in 3b; keep the store internal.
-- The Codex-owned `tests/idempotency_ownership_review.rs` is a Task 3b HTTP
-  acceptance file. Clippy compiled it as an all-targets test, but it was not
-  run: it exercises keyed HTTP behaviour and is expected to fail while the 501
-  refusal remains. No HTTP result is claimed from it here.
-- No Java runtime execution, no SDK changes and no dependency changes
-  (`Cargo.lock` unchanged).
-
-Codex independently ran all 26 store tests against the actual source, then
-the Cargo library subset (26 passed), formatting and all-target Clippy. The
-seven independent HTTP acceptance tests fail against the current 501 refusal
-and remain work in progress for 3b; they are not passing store evidence.
+- Pruning closed waiters bounds sequential churn on one execution; aggregate
+  retained channels and vector capacity across executions still need Task 5
+  byte accounting. Active waiter counters are not an allocator measurement.
+- The separately allocated HTTP response buffer is not claimed as part of the
+  retained-heap bound; Task 5 will budget delivery bytes.
+- No new dependency and no `Cargo.lock` change. No footprint claim is made.

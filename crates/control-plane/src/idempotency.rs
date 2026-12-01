@@ -32,14 +32,8 @@
 //!
 //! The store has no internal synchronisation. Its methods take `&mut self`, so
 //! the caller owns the one mutex that makes lookup, capacity reservation and
-//! insertion atomic. Task 3b will place it under `InvocationShared`'s existing
+//! insertion atomic. Task 3b places it under `InvocationShared`'s existing
 //! lock.
-//!
-//! TEMPORARY (Task 3a): this module is not wired into the invocation path yet,
-//! so `dead_code` is allowed at module scope. Remove the allowance in Task 3b
-//! together with the note in `lib.rs`.
-
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -153,6 +147,9 @@ pub(crate) struct IdempotencyStore {
     terminal_ttl: Duration,
     max_keys: usize,
     occupied: usize,
+    /// New keyed admissions refused because the key budget was exhausted. A
+    /// plain unlabeled counter, never reset by `clear` (matching Java).
+    rejections: u64,
     next_token: u64,
     entries: BindingsByFunction,
 }
@@ -177,6 +174,7 @@ impl IdempotencyStore {
             terminal_ttl,
             max_keys,
             occupied: 0,
+            rejections: 0,
             next_token: 0,
             entries: HashMap::new(),
         })
@@ -187,6 +185,11 @@ impl IdempotencyStore {
     /// must stay truthful without running maintenance.
     pub(crate) fn occupied(&self) -> usize {
         self.occupied
+    }
+
+    /// New keyed admissions refused by the key budget. A pure read.
+    pub(crate) fn rejections(&self) -> u64 {
+        self.rejections
     }
 
     /// Claims a free key, replays an existing binding, or refuses a new key at
@@ -206,6 +209,7 @@ impl IdempotencyStore {
             self.remove(function, key);
         }
         if self.occupied >= self.max_keys {
+            self.rejections = self.rejections.saturating_add(1);
             return AcquireResult::BudgetExhausted;
         }
         let token = self.insert_pending(function, key, now);

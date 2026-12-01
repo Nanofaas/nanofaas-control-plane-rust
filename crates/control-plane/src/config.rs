@@ -24,7 +24,14 @@ pub const DEFAULT_RETAINED_INPUT_MAX_ENTRIES: usize = 16_384;
 pub const DEFAULT_RETAINED_INPUT_MAX_NODES: usize = 65_536;
 pub const DEFAULT_RETAINED_INPUT_MAX_BYTES: usize = 1_048_576;
 pub const DEFAULT_MAX_LIFETIME_MS: u64 = 30 * 60 * 1000;
+/// Java `nanofaas.execution-store.ttl`: retention of a readable outcome and of
+/// its idempotency-key tombstone. Five minutes.
+pub const DEFAULT_TTL_MS: u64 = 5 * 60 * 1000;
+/// Java `nanofaas.execution-store.sync-ttl`: retention of a keyless synchronous
+/// outcome only.
 pub const DEFAULT_SYNC_OUTCOME_TTL_MS: u64 = 30_000;
+/// Java `nanofaas.execution-store.max-keys`: the bounded idempotency-key slots.
+pub const DEFAULT_MAX_KEYS: usize = 100_000;
 pub const DEFAULT_OUTCOME_BYTES: usize = 11_600_000;
 pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS: u64 = 30_000;
@@ -71,7 +78,12 @@ pub struct Config {
     pub retained_input_max_nodes: usize,
     pub retained_input_max_bytes: usize,
     pub max_lifetime_ms: u64,
+    /// Keyed-outcome and idempotency-key terminal retention. Separate from the
+    /// shorter keyless synchronous retention.
+    pub ttl_ms: u64,
     pub sync_outcome_ttl_ms: u64,
+    /// Bound on idempotency-key bindings; one slot per entry.
+    pub max_keys: usize,
     pub outcome_bytes: usize,
     pub max_response_body_bytes: usize,
     pub http_pool_idle_timeout_ms: u64,
@@ -120,7 +132,9 @@ impl Default for Config {
             retained_input_max_nodes: DEFAULT_RETAINED_INPUT_MAX_NODES,
             retained_input_max_bytes: DEFAULT_RETAINED_INPUT_MAX_BYTES,
             max_lifetime_ms: DEFAULT_MAX_LIFETIME_MS,
+            ttl_ms: DEFAULT_TTL_MS,
             sync_outcome_ttl_ms: DEFAULT_SYNC_OUTCOME_TTL_MS,
+            max_keys: DEFAULT_MAX_KEYS,
             outcome_bytes: DEFAULT_OUTCOME_BYTES,
             max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
             http_pool_idle_timeout_ms: DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS,
@@ -166,6 +180,16 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// Applies Java `ExecutionStoreProperties` normalization: a keyless
+    /// synchronous retention longer than the readable-outcome ttl is reduced to
+    /// that ttl, because nothing can read it for longer.
+    pub fn normalized(mut self) -> Self {
+        if self.sync_outcome_ttl_ms > self.ttl_ms {
+            self.sync_outcome_ttl_ms = self.ttl_ms;
+        }
+        self
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !self.experimental_in_memory {
             return Err(ConfigError::MissingExperimentalFlag);
@@ -200,6 +224,7 @@ impl Config {
             ("http_pool_max_hosts", self.http_pool_max_hosts),
             ("max_connections", self.max_connections),
             ("retry_max_outstanding", self.retry_max_outstanding),
+            ("max_keys", self.max_keys),
         ] {
             if value == 0 {
                 return Err(ConfigError::InvalidLimit(name));
@@ -207,6 +232,7 @@ impl Config {
         }
         for (name, value) in [
             ("max_lifetime_ms", self.max_lifetime_ms),
+            ("ttl_ms", self.ttl_ms),
             ("sync_outcome_ttl_ms", self.sync_outcome_ttl_ms),
             ("http_pool_idle_timeout_ms", self.http_pool_idle_timeout_ms),
             ("shutdown_drain_ms", self.shutdown_drain_ms),

@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 Task 2b callback-completion and bounded-retry increments, and capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. LOCAL, DEPLOYMENT, idempotency, the asynchronous queue, PATCH and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry and idempotency increments, and capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. LOCAL, DEPLOYMENT, the asynchronous queue, PATCH and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -26,12 +26,12 @@
       "EXTERNAL execution",
       "EXTERNAL retry scheduling (Java default maxRetries=3; capped exponential backoff with equal jitter and unmarked 429/503 Retry-After hints)",
       "GET /openapi.yaml",
-      "internal callback completion (attempt fencing, retry preparation and terminal selection)"
+      "internal callback completion (attempt fencing, retry preparation and terminal selection)",
+      "idempotency keys scoped by (function name, key)"
     ],
     "unavailableCapabilities": [
       "LOCAL execution",
       "DEPLOYMENT execution",
-      "idempotency",
       "async-queue",
       "PATCH /v1/functions/{name}",
       "replica routes"
@@ -42,8 +42,8 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "2b",
-    "scope": "callback ownership plus bounded retry scheduling; idempotency, LOCAL and catalog persistence are not part of this increment",
+    "increment": "3b",
+    "scope": "callback ownership, bounded retry scheduling and idempotency-key ownership; LOCAL and catalog persistence are not part of this increment",
     "implemented": [
       "POST /v1/internal/executions/{executionId}:complete",
       "positive X-Dispatch-Attempt fencing against the current attempt",
@@ -53,10 +53,13 @@
       "Java default maxRetries=3 means four total attempts; retries preserve the execution id and raw canonical input",
       "capped exponential backoff with equal jitter; the later of local eligibility and an unmarked 429/503 Retry-After wins",
       "one bounded retry wait per admitted execution; physical concurrency is reacquired per attempt and never reused before drain",
-      "an unavailable lease, a changed function generation or the 264-job bound refuses the retry with the triggering failed answer"
+      "an unavailable lease, a changed function generation or the 264-job bound refuses the retry with the triggering failed answer",
+      "Idempotency-Key claims are pending/published/abandoned/terminal with bounded maxKeys slots; existing lookup precedes fresh input admission",
+      "a duplicate pending claim waits at most the function timeout, then returns 409 IDEMPOTENCY_KEY_IN_USE",
+      "keyed terminal outcomes retain the full output, status, headers and encoding for the terminal ttl; byte eviction leaves a tombstone replayed as 410",
+      "blank keys are unkeyed (Java isBlank); nonblank key bytes are preserved and scoped by the (function, key) pair"
     ],
     "notImplemented": [
-      "idempotency keys",
       "LOCAL execution",
       "catalog persistence"
     ]
@@ -225,7 +228,7 @@
     "/v1/functions/{name}:invoke": {
       "post": {
         "summary": "Invoke a function synchronously",
-        "description": "Dispatches one EXTERNAL invocation and waits for the caller's budget. The caller's timeout does not cancel the shared execution. Idempotency-key presence is refused with 501 in M1.",
+        "description": "Dispatches one EXTERNAL invocation and waits for the caller's budget. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path.",
         "operationId": "invokeFunctionSync",
         "parameters": [
           {
@@ -288,6 +291,26 @@
           "404": {
             "description": "Function not registered"
           },
+          "409": {
+            "description": "The idempotency key is still claimed by another request after the function timeout. This is distinct from FUNCTION_REMOVAL_PENDING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The idempotency key is terminal but its outcome payload was evicted for capacity. The response body is empty and carries the completed execution id; nothing is redispatched.",
+            "headers": {
+              "X-Execution-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "408": {
             "description": "The caller's wait budget expired. Only this caller's wait concluded; the shared execution may still complete. The body is an InvocationResponse with status timeout.",
             "headers": {
@@ -319,7 +342,7 @@
             }
           },
           "429": {
-            "description": "Admission quota exhausted, or direct-dispatch saturation. Quota failures carry Retry-After: 1 and InvocationQuotaError; saturation may return an empty body.",
+            "description": "Admission quota exhausted, direct-dispatch saturation, or idempotency maxKeys exhausted by a new key. Quota failures carry Retry-After: 1 and InvocationQuotaError; saturation and the key budget return an empty body. A replay of an existing key is served even at key saturation.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before retrying, when the overload is retryable.",
@@ -332,16 +355,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/InvocationQuotaError"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "M1 capability unavailable: an Idempotency-Key header was supplied; idempotency is not implemented.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CapabilityUnavailable"
                 }
               }
             }
@@ -477,7 +490,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "M1 refuses any presence of this header with 501; idempotency is not implemented."
+        "description": "Idempotency key scoped by the (function name, key) pair. A blank value follows the unkeyed Java isBlank path; nonblank contents are preserved exactly."
       },
       "TraceId": {
         "name": "X-Trace-Id",

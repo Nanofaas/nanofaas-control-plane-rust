@@ -2,8 +2,6 @@ pub mod api;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
 pub mod config;
-// Task 3a binding store; Task 3b wires it into `InvocationShared` and removes
-// the temporary `dead_code` allowance inside the module.
 pub(crate) mod idempotency;
 pub mod invocation;
 pub mod management;

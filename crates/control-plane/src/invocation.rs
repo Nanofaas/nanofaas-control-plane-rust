@@ -7,6 +7,7 @@
 //! it finishes.
 
 use crate::config::Config;
+use crate::idempotency::{AcquireResult, IdempotencyStore};
 use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
 use axum::body::Bytes;
@@ -72,6 +73,12 @@ const OUTCOME_ERROR_OVERHEAD_BYTES: usize = 32;
 // slack; a map-header-sized estimate would undercount compact outcomes.
 const OUTCOME_HEADER_MAP_OVERHEAD_BYTES: usize = 1024;
 const OUTCOME_HEADER_ENTRY_OVERHEAD_BYTES: usize = 48;
+// The shared `Arc<TerminalAnswer>` allocation (strong/weak counters) plus the
+// answer record itself. Payload, error, header and encoding buffers are priced
+// separately. This allocation is shared by waiters and the store, not copied
+// per replay.
+const OUTCOME_ANSWER_ARC_BYTES: usize =
+    std::mem::size_of::<TerminalAnswer>() + 2 * std::mem::size_of::<usize>();
 
 /// One parsed `:invoke`/`:enqueue` body.
 #[derive(Debug, serde::Deserialize)]
@@ -348,19 +355,6 @@ impl TerminalAnswer {
         }
     }
 
-    /// The public envelope for this terminal answer.
-    pub fn invocation_response(&self, execution_id: &str) -> InvocationResponse {
-        InvocationResponse {
-            execution_id: execution_id.to_string(),
-            status: self.state.as_str().to_string(),
-            output: self.output.clone(),
-            error: self.error.clone(),
-            status_code: self.status_code,
-            headers: self.headers.clone(),
-            encoding: self.encoding.clone(),
-        }
-    }
-
     /// The HTTP status Java's `InvocationController.toResponse` chooses.
     ///
     /// Only [200,599] is a valid function-selected status; any other signed
@@ -398,10 +392,7 @@ impl TerminalAnswer {
             // `statusCodeOrNull()` maps that sentinel back to null. A callback
             // status of 0 therefore reaches the caller as 0 but the archived
             // GET as null.
-            status_code: match self.status_code {
-                Some(0) | None => None,
-                selected => selected,
-            },
+            status_code: archived_status_code(self.status_code),
             headers: terminal_execution_headers(self.headers.as_ref()),
             encoding: None,
             cold_start: self.cold_start,
@@ -410,10 +401,10 @@ impl TerminalAnswer {
         }
     }
 
-    /// The compact outcome keeps error strings and, at most, the one terminal
-    /// execution header. Payload and encoding are absent by construction.
-    fn compact_heap_weight(&self) -> usize {
-        debug_assert!(self.output.is_none() && self.encoding.is_none());
+    /// The retained heap weight of this answer: error strings, the full header
+    /// map, the payload and the encoding. A compact keyless answer has no
+    /// payload or encoding by construction, so the same function prices both.
+    fn heap_weight(&self) -> usize {
         let error_weight = self.error.as_ref().map_or(0, |error| {
             OUTCOME_ERROR_OVERHEAD_BYTES
                 .saturating_add(error.code.as_ref().map_or(0, owned_string_bytes))
@@ -430,7 +421,38 @@ impl TerminalAnswer {
                 },
             )
         });
-        error_weight.saturating_add(header_weight)
+        let output_weight = self.output.as_ref().map_or(0, output_heap_weight);
+        let encoding_weight = self.encoding.as_ref().map_or(0, owned_string_bytes);
+        error_weight
+            .saturating_add(header_weight)
+            .saturating_add(output_weight)
+            .saturating_add(encoding_weight)
+    }
+}
+
+/// Java's `Outcome.NO_STATUS` maps a null or zero status to null on the
+/// archived view. The first caller still receives a callback status of 0 as 0.
+pub(crate) fn archived_status_code(status_code: Option<i32>) -> Option<i32> {
+    match status_code {
+        Some(0) | None => None,
+        selected => selected,
+    }
+}
+
+/// The retained bytes of one output payload. `Raw` keeps the caller's exact
+/// lexeme once, shared through `Arc`. The current constructors only produce
+/// `Json(Value::String)` (text/plain and base64 fallbacks); any other `Value`
+/// is not bounded here, so it is priced as unretainable rather than silently
+/// undercounted.
+fn output_heap_weight(output: &OutputValue) -> usize {
+    match output {
+        OutputValue::Raw(raw) => std::mem::size_of::<Arc<RawValue>>()
+            .saturating_add(raw.get().len())
+            .saturating_add(OUTCOME_STRING_SLACK_BYTES),
+        OutputValue::Json(Value::String(value)) => {
+            std::mem::size_of::<Value>().saturating_add(owned_string_bytes(value))
+        }
+        OutputValue::Json(_) => usize::MAX,
     }
 }
 
@@ -450,6 +472,11 @@ fn terminal_execution_headers(
         value,
     )]))
 }
+
+/// The bounded caller waiters of one shared execution. Each entry is one
+/// caller's channel; the terminal transition drains the vector and sends the
+/// same `Arc` answer to every live waiter.
+type Waiters = Vec<oneshot::Sender<Arc<TerminalAnswer>>>;
 
 /// A string's retained bytes: inline `String` storage plus the backing buffer
 /// and an allocator/alignment allowance. Rust strings are UTF-8, so `len()` is
@@ -477,7 +504,8 @@ fn outcome_weight(execution_id: &str, answer: &TerminalAnswer) -> usize {
         .saturating_add(OUTCOME_ORDER_SLOT_BYTES)
         .saturating_add(string_bytes(execution_id))
         .saturating_add(string_bytes(execution_id))
-        .saturating_add(answer.compact_heap_weight())
+        .saturating_add(OUTCOME_ANSWER_ARC_BYTES)
+        .saturating_add(answer.heap_weight())
 }
 
 /// The wire body sent to the EXTERNAL endpoint. The input is embedded exactly as
@@ -604,6 +632,10 @@ pub enum AdmissionError {
     /// surfaces this as an empty 429 (`QueueFullException`).
     Saturated,
     Closed,
+    /// The pending claim expired or vanished before publication. This is an
+    /// internal invariant race (claim lifetime is `max_lifetime`), surfaced as
+    /// an empty 503 rather than inventing a second execution.
+    ClaimLost,
 }
 
 impl AdmissionError {
@@ -612,9 +644,40 @@ impl AdmissionError {
             Self::Execution => Some("execution"),
             Self::Input => Some("input"),
             Self::Waiter => Some("waiter"),
-            Self::Saturated | Self::Closed => None,
+            Self::Saturated | Self::Closed | Self::ClaimLost => None,
         }
     }
+}
+
+/// What a keyed lookup found under the invocation lock.
+///
+/// `Settled` and `Gone` are terminal bindings: the first has an archived
+/// outcome (full for a keyed execution), the second is the tombstone left by
+/// byte eviction or a declined outcome. `Live` is a published binding whose
+/// record has not selected an outcome. `Unresolved` is a published binding
+/// whose record and outcome are both absent: that is not abandonment, so the
+/// caller parks and re-reads.
+#[derive(Debug, Clone)]
+pub(crate) enum KeyedLookup {
+    Fresh {
+        token: String,
+    },
+    Live {
+        execution_id: String,
+    },
+    Settled {
+        execution_id: String,
+        answer: Arc<TerminalAnswer>,
+    },
+    Gone {
+        execution_id: String,
+    },
+    Pending,
+    Unresolved,
+    /// The pending-claim wait reached the function timeout; map to 409.
+    Busy,
+    BudgetExhausted,
+    Closed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -636,6 +699,10 @@ pub struct InvocationSnapshot {
     /// accepted direct-scheduler limit; this is a policy counter, not a heap
     /// measurement.
     pub retry_waiting: usize,
+    /// Occupied idempotency-key slots, including expired entries not yet swept.
+    pub idempotency_keys_held: usize,
+    /// New keyed admissions refused by the key budget. No key/execution labels.
+    pub idempotency_key_budget_rejections: u64,
 }
 
 /// One admitted execution, in either of its two ownership phases.
@@ -673,9 +740,13 @@ struct LiveExecution {
     /// released at settlement (callback/HTTP/expiry) or, if the attempt never
     /// settled, when the physical ownership guard drops.
     logical_released: Arc<AtomicBool>,
-    /// The caller's one-shot result sender, taken by the single completion
-    /// that selects the outcome.
-    waiter: Option<oneshot::Sender<TerminalAnswer>>,
+    /// The idempotency key the execution was admitted under, stable across
+    /// retries; `None` for an unkeyed execution.
+    idempotency_key: Option<String>,
+    /// Every caller waiting on this shared execution. The terminal transition
+    /// drains them and sends one shared `Arc` answer; a caller timeout drops
+    /// only its own sender.
+    waiters: Waiters,
     task: Option<JoinHandle<()>>,
     /// Monotonic eligibility of the next attempt, set when a retry is prepared.
     retry_due: Option<Instant>,
@@ -692,11 +763,11 @@ enum AttemptConclusion {
     Ignored,
     /// The next attempt is prepared and must be published by the coordinator.
     RetryPrepared,
-    /// The invocation's terminal answer was selected; the waiter (if any) must
-    /// be notified outside the lock.
+    /// The invocation's terminal answer was selected; every waiter must be
+    /// notified outside the lock with the same shared answer.
     Terminal {
-        waiter: Option<oneshot::Sender<TerminalAnswer>>,
-        answer: TerminalAnswer,
+        waiters: Waiters,
+        answer: Arc<TerminalAnswer>,
     },
 }
 
@@ -724,7 +795,7 @@ fn retry_fits_lifetime(due: Option<Instant>, admitted_at: Instant, lifetime: Dur
 
 #[derive(Debug)]
 struct RetainedOutcome {
-    answer: TerminalAnswer,
+    answer: Arc<TerminalAnswer>,
     started_at: SystemTime,
     finished_at: SystemTime,
     weight: usize,
@@ -732,7 +803,7 @@ struct RetainedOutcome {
     sequence: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct InvocationInner {
     live: HashMap<String, LiveExecution>,
     outcomes: HashMap<String, RetainedOutcome>,
@@ -749,6 +820,36 @@ struct InvocationInner {
     /// Executions waiting for or dispatching a retry, bounded by
     /// `Config::retry_max_outstanding`.
     retry_jobs: usize,
+    /// Idempotency-key bindings. Guarded by the same mutex as the live records
+    /// and outcomes, so key protection and outcome visibility are one atomic
+    /// step and there is no second lock ordering to reason about.
+    idempotency: IdempotencyStore,
+}
+
+impl InvocationInner {
+    fn new(config: &Config) -> Self {
+        Self {
+            live: HashMap::new(),
+            outcomes: HashMap::new(),
+            outcome_order: VecDeque::new(),
+            outcome_bytes: 0,
+            executions_global: 0,
+            executions_by_name: HashMap::new(),
+            input_bytes_global: 0,
+            input_bytes_by_name: HashMap::new(),
+            waiters_global: 0,
+            waiters_by_name: HashMap::new(),
+            concurrency_by_generation: HashMap::new(),
+            next_outcome_sequence: 0,
+            retry_jobs: 0,
+            idempotency: IdempotencyStore::new(
+                Duration::from_millis(config.max_lifetime_ms),
+                Duration::from_millis(config.ttl_ms),
+                config.max_keys,
+            )
+            .expect("idempotency limits must be validated before construction"),
+        }
+    }
 }
 
 struct ClientPool {
@@ -781,6 +882,9 @@ pub struct InvocationShared {
     pool: Mutex<ClientPool>,
     next_execution_id: AtomicU64,
     closed: AtomicBool,
+    /// Wakes pending keyed lookups after a binding transition, a terminal
+    /// transition, expiry or shutdown. Never held while waiting.
+    idempotency_wake: Arc<Notify>,
 }
 
 impl std::fmt::Debug for InvocationShared {
@@ -804,23 +908,26 @@ impl InvocationShared {
         config: Config,
         gate: Arc<dyn GenerationGate>,
     ) -> Result<Arc<Self>, ClientBuildError> {
+        let config = config.normalized();
         let client = build_client(&config).map_err(|_| ClientBuildError)?;
         let backoff = RetryBackoff::new(
             Duration::from_millis(config.retry_initial_backoff_ms),
             Duration::from_millis(config.retry_max_backoff_ms),
         )
         .expect("retry backoff configuration must be validated before construction");
+        let inner = InvocationInner::new(&config);
         Ok(Arc::new(Self {
             config,
             backoff,
             gate,
-            inner: Mutex::new(InvocationInner::default()),
+            inner: Mutex::new(inner),
             pool: Mutex::new(ClientPool {
                 client,
                 hosts: BTreeSet::new(),
             }),
             next_execution_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            idempotency_wake: Arc::new(Notify::new()),
         }))
     }
 
@@ -892,6 +999,113 @@ impl InvocationShared {
         })
     }
 
+    /// The wake handle pending keyed lookups register on before re-reading the
+    /// store. Registration happens before the recheck, so a transition between
+    /// the two cannot be lost.
+    pub(crate) fn idempotency_wake(&self) -> Arc<Notify> {
+        Arc::clone(&self.idempotency_wake)
+    }
+
+    /// One keyed lookup under the invocation lock. Key transitions and outcome
+    /// visibility share this lock, so a terminal binding cannot be observed
+    /// without its archived outcome or tombstone state.
+    pub(crate) fn keyed_lookup(&self, function: &str, key: &str, now: Instant) -> KeyedLookup {
+        let mut inner = self.lock_inner();
+        if self.closed.load(Ordering::SeqCst) {
+            return KeyedLookup::Closed;
+        }
+        loop {
+            match inner.idempotency.acquire_or_get(function, key, now) {
+                AcquireResult::Claimed { token } => return KeyedLookup::Fresh { token },
+                AcquireResult::Pending => return KeyedLookup::Pending,
+                AcquireResult::BudgetExhausted => return KeyedLookup::BudgetExhausted,
+                AcquireResult::Missing => continue,
+                AcquireResult::Existing {
+                    execution_id,
+                    terminal,
+                } => {
+                    // The outcome wins over the record: a callback-settled
+                    // record may still be retained only to own an undrained
+                    // transport, and must not masquerade as a live invocation.
+                    if let Some(outcome) = inner.outcomes.get(&execution_id) {
+                        return KeyedLookup::Settled {
+                            execution_id,
+                            answer: Arc::clone(&outcome.answer),
+                        };
+                    }
+                    if let Some(record) = inner.live.get(&execution_id) {
+                        if !record.completed {
+                            return KeyedLookup::Live { execution_id };
+                        }
+                        if terminal {
+                            return KeyedLookup::Gone { execution_id };
+                        }
+                        return KeyedLookup::Unresolved;
+                    }
+                    if terminal {
+                        return KeyedLookup::Gone { execution_id };
+                    }
+                    // A published binding with no record/outcome is not proof
+                    // of abandonment. Only an explicitly abandoned binding is
+                    // reclaimable; otherwise park and re-read.
+                    match inner
+                        .idempotency
+                        .claim_if_matches(function, key, &execution_id, now)
+                    {
+                        AcquireResult::Claimed { token } => {
+                            return KeyedLookup::Fresh { token };
+                        }
+                        AcquireResult::Pending => return KeyedLookup::Pending,
+                        AcquireResult::BudgetExhausted => return KeyedLookup::BudgetExhausted,
+                        AcquireResult::Missing => continue,
+                        AcquireResult::Existing { .. } => return KeyedLookup::Unresolved,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Registers one more caller on a live execution. The waiter quota must
+    /// already have been reserved. Returns false when the record completed or
+    /// vanished between lookup and registration; the caller re-reads.
+    pub(crate) fn subscribe_live(
+        &self,
+        execution_id: &str,
+        waiter: oneshot::Sender<Arc<TerminalAnswer>>,
+    ) -> bool {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.live.get_mut(execution_id) else {
+            return false;
+        };
+        if record.completed {
+            return false;
+        }
+        // A timed-out or disconnected caller drops its receiver; retaining its
+        // closed sender until terminal completion would let sequential expired
+        // replays accumulate beyond the waiter quota.
+        record.waiters.retain(|sender| !sender.is_closed());
+        record.waiters.push(waiter);
+        true
+    }
+
+    /// Creates the RAII guard for a fresh keyed claim. Dropping it before
+    /// publication abandons the claim with the fenced token; a stale token
+    /// cannot remove a newer replacement.
+    pub(crate) fn keyed_claim(
+        self: &Arc<Self>,
+        function: &str,
+        key: &str,
+        token: String,
+    ) -> KeyedClaimGuard {
+        KeyedClaimGuard {
+            shared: Arc::clone(self),
+            function: function.to_string(),
+            key: key.to_string(),
+            token,
+            published: false,
+        }
+    }
+
     /// Reserves the logical execution and its retained input bytes atomically.
     pub fn admit_execution(
         self: &Arc<Self>,
@@ -939,6 +1153,10 @@ impl InvocationShared {
     /// caller's waiter sender is installed here so a callback that arrives
     /// before the task attaches can still select the outcome and wake the
     /// caller. The retry wake handle is shared with the coordinator.
+    ///
+    /// Kept as the unkeyed fixture entry point; production keyed admissions go
+    /// through `insert_live` with their pending claim.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn publish_live(
         &self,
@@ -949,11 +1167,46 @@ impl InvocationShared {
         started_at: SystemTime,
         logical_released: Arc<AtomicBool>,
         retry_wake: Arc<Notify>,
-        waiter: oneshot::Sender<TerminalAnswer>,
+        waiter: oneshot::Sender<Arc<TerminalAnswer>>,
     ) -> bool {
+        self.insert_live(
+            execution_id,
+            name,
+            generation,
+            max_retries,
+            started_at,
+            logical_released,
+            retry_wake,
+            waiter,
+            None,
+            None,
+        )
+        .is_ok()
+    }
+
+    /// Inserts the live record and, for a keyed admission, publishes its pending
+    /// claim under the same lock. Publishing the claim here rather than after
+    /// dispatch removes the window in which a terminal execution could be
+    /// visible while its key was still pending; the claim and the record become
+    /// visible together. A failed publish leaves the claim pending and the
+    /// caller's `KeyedClaimGuard` abandons it.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_live(
+        &self,
+        execution_id: &str,
+        name: &str,
+        generation: u64,
+        max_retries: i32,
+        started_at: SystemTime,
+        logical_released: Arc<AtomicBool>,
+        retry_wake: Arc<Notify>,
+        waiter: oneshot::Sender<Arc<TerminalAnswer>>,
+        idempotency_key: Option<&str>,
+        claim_token: Option<&str>,
+    ) -> Result<(), AdmissionError> {
         let mut inner = self.lock_inner();
         if self.closed.load(Ordering::SeqCst) {
-            return false;
+            return Err(AdmissionError::Closed);
         }
         inner.live.insert(
             execution_id.to_string(),
@@ -967,14 +1220,34 @@ impl InvocationShared {
                 attempt: 1,
                 completed: false,
                 logical_released,
-                waiter: Some(waiter),
+                idempotency_key: idempotency_key.map(str::to_owned),
+                waiters: vec![waiter],
                 task: None,
                 retry_due: None,
                 retry_answer: None,
                 retry_wake,
             },
         );
-        true
+        let published_key = if let (Some(key), Some(token)) = (idempotency_key, claim_token) {
+            let published =
+                inner
+                    .idempotency
+                    .publish_claim(name, key, token, execution_id, Instant::now());
+            if published.is_err() {
+                inner.live.remove(execution_id);
+                return Err(AdmissionError::ClaimLost);
+            }
+            true
+        } else {
+            false
+        };
+        drop(inner);
+        if published_key {
+            // Pending duplicates may already be registered on the wake handle;
+            // publication must wake them so they join this execution.
+            self.idempotency_wake.notify_waiters();
+        }
+        Ok(())
     }
 
     /// Attaches the detached task to its live record.
@@ -1045,12 +1318,13 @@ impl InvocationShared {
     /// The live record stays after terminal selection until the execution
     /// coordinator has drained every transport, so shutdown can still abort a
     /// logically settled but physically undrained attempt. The coordinator
-    /// removes it at exit. The archived outcome is the compact keyless form.
+    /// removes it at exit. A keyed answer is archived in full; a keyless one is
+    /// compacted.
     fn conclude_attempt(
         &self,
         execution_id: &str,
         expected_attempt: Option<i32>,
-        answer: &TerminalAnswer,
+        answer: &Arc<TerminalAnswer>,
     ) -> AttemptConclusion {
         let (conclusion, wake) = {
             let mut guard = self.lock_inner();
@@ -1094,7 +1368,7 @@ impl InvocationShared {
                 if fits_lifetime && generation_current && has_retry_slot {
                     record.attempt = record.attempt.saturating_add(1);
                     record.retry_due = due;
-                    record.retry_answer = Some(answer.clone());
+                    record.retry_answer = Some(answer.as_ref().clone());
                     record.status = "queued";
                     if !replaces_pending {
                         inner.retry_jobs += 1;
@@ -1123,79 +1397,75 @@ impl InvocationShared {
                 let name = record.name.clone();
                 let logical_released = Arc::clone(&record.logical_released);
                 let started_at = record.started_at;
-                let waiter = record.waiter.take();
+                let idempotency_key = record.idempotency_key.clone();
+                let waiters = std::mem::take(&mut record.waiters);
                 let wake = Arc::clone(&record.retry_wake);
                 if retry_was_pending {
                     inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
                 }
-                // Logical settlement releases the execution admission
-                // reservation now. The canonical input bytes and the
-                // concurrency slots stay charged until every physical
-                // transport drains.
-                release_logical_execution(inner, &name, &logical_released);
+                // The key tombstone, outcome archive and logical release are
+                // one step under this lock.
+                let settled_at = Instant::now();
                 let finished_at = SystemTime::now();
-                let compact = answer.compact_for_keyless();
-                let weight = outcome_weight(execution_id, &compact);
-                if weight <= self.config.outcome_bytes {
-                    let sequence = inner.next_outcome_sequence;
-                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-                    insert_outcome(
-                        inner,
-                        &self.config,
-                        execution_id.to_string(),
-                        RetainedOutcome {
-                            answer: compact,
-                            started_at,
-                            finished_at,
-                            weight,
-                            expires_at: Instant::now()
-                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                            sequence,
-                        },
-                    );
-                }
+                publish_terminal(
+                    inner,
+                    &self.config,
+                    execution_id,
+                    &name,
+                    idempotency_key.as_deref(),
+                    &logical_released,
+                    answer,
+                    started_at,
+                    settled_at,
+                    finished_at,
+                );
                 (
                     AttemptConclusion::Terminal {
-                        waiter,
-                        answer: answer.clone(),
+                        waiters,
+                        answer: Arc::clone(answer),
                     },
                     wake,
                 )
             }
         };
+        let terminal = matches!(conclusion, AttemptConclusion::Terminal { .. });
         wake.notify_one();
+        if terminal {
+            self.idempotency_wake.notify_waiters();
+        }
         conclusion
     }
 
     /// Completes the logical outcome from a runtime callback. The caller of
-    /// this method sends the returned waiter outside the lock. The live record
-    /// remains until the physical transport drains. A retryable failure
-    /// prepares the next attempt and returns no waiter.
+    /// this method sends the returned waiters outside the lock, sharing the
+    /// same answer. The live record remains until the physical transport
+    /// drains. A retryable failure prepares the next attempt and returns no
+    /// waiters.
     pub(crate) fn complete_callback(
         &self,
         execution_id: &str,
         expected_attempt: Option<i32>,
-        answer: &TerminalAnswer,
-    ) -> Option<oneshot::Sender<TerminalAnswer>> {
+        answer: &Arc<TerminalAnswer>,
+    ) -> Waiters {
         match self.conclude_attempt(execution_id, expected_attempt, answer) {
-            AttemptConclusion::Terminal { waiter, .. } => waiter,
-            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => None,
+            AttemptConclusion::Terminal { waiters, .. } => waiters,
+            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => Vec::new(),
         }
     }
 
-    /// Completes an attempt from its own transport. The physical drain is over,
-    /// so the live record is removed on terminal selection. Returns the waiter
-    /// to notify after the caller has released physical ownership. Kept for the
-    /// private-store regressions; the coordinator calls `conclude_attempt`.
+    /// Completes an attempt from its own transport. Kept for the private-store
+    /// regressions; the coordinator calls `conclude_attempt` directly. The
+    /// first waiter is returned for the single-waiter fixture path.
     #[cfg(test)]
     fn complete_task(
         &self,
         execution_id: &str,
         expected_attempt: Option<i32>,
         answer: &TerminalAnswer,
-    ) -> Option<oneshot::Sender<TerminalAnswer>> {
-        match self.conclude_attempt(execution_id, expected_attempt, answer) {
-            AttemptConclusion::Terminal { waiter, .. } => waiter,
+    ) -> Option<oneshot::Sender<Arc<TerminalAnswer>>> {
+        let answer = Arc::new(answer.clone());
+        match self.conclude_attempt(execution_id, expected_attempt, &answer) {
+            AttemptConclusion::Terminal { waiters, .. } => waiters.into_iter().next(),
             AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => None,
         }
     }
@@ -1276,8 +1546,8 @@ impl InvocationShared {
         &self,
         execution_id: &str,
         expected_attempt: i32,
-    ) -> Option<(TerminalAnswer, Option<oneshot::Sender<TerminalAnswer>>)> {
-        let (answer, waiter, wake) = {
+    ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
+        let (answer, waiters, wake) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
             let record = inner.live.get_mut(execution_id)?;
@@ -1291,44 +1561,38 @@ impl InvocationShared {
             {
                 return None;
             }
-            let answer = record.retry_answer.take()?;
+            let answer = Arc::new(record.retry_answer.take()?);
             record.retry_due.take()?;
             record.completed = true;
             let name = record.name.clone();
             let logical_released = Arc::clone(&record.logical_released);
             let started_at = record.started_at;
-            let waiter = record.waiter.take();
+            let idempotency_key = record.idempotency_key.clone();
+            let waiters = std::mem::take(&mut record.waiters);
             let wake = Arc::clone(&record.retry_wake);
             inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
-            release_logical_execution(inner, &name, &logical_released);
+            let settled_at = Instant::now();
             let finished_at = SystemTime::now();
-            let compact = answer.compact_for_keyless();
-            let weight = outcome_weight(execution_id, &compact);
-            if weight <= self.config.outcome_bytes {
-                let sequence = inner.next_outcome_sequence;
-                inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-                insert_outcome(
-                    inner,
-                    &self.config,
-                    execution_id.to_string(),
-                    RetainedOutcome {
-                        answer: compact,
-                        started_at,
-                        finished_at,
-                        weight,
-                        expires_at: Instant::now()
-                            + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                        sequence,
-                    },
-                );
-            }
+            publish_terminal(
+                inner,
+                &self.config,
+                execution_id,
+                &name,
+                idempotency_key.as_deref(),
+                &logical_released,
+                &answer,
+                started_at,
+                settled_at,
+                finished_at,
+            );
             // Keep the completed record until the coordinator drains every
             // transport; shutdown uses its task handle to abort an undrained
             // attempt after a logical settlement.
-            (answer, waiter, wake)
+            (answer, waiters, wake)
         };
         wake.notify_one();
-        Some((answer, waiter))
+        self.idempotency_wake.notify_waiters();
+        Some((answer, waiters))
     }
 
     /// Retires every waiting retry admitted under `function`, mirroring
@@ -1339,6 +1603,7 @@ impl InvocationShared {
     pub fn retire_function(&self, function: &str) {
         let mut notifications = Vec::new();
         let mut wakes = Vec::new();
+        let mut settled_any = false;
         {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
@@ -1369,47 +1634,47 @@ impl InvocationShared {
                 let Some(answer) = record.retry_answer.take() else {
                     continue;
                 };
+                let answer = Arc::new(answer);
                 record.retry_due = None;
                 record.completed = true;
                 let name = record.name.clone();
                 let logical_released = Arc::clone(&record.logical_released);
                 let started_at = record.started_at;
-                let waiter = record.waiter.take();
+                let idempotency_key = record.idempotency_key.clone();
+                let waiters = std::mem::take(&mut record.waiters);
                 let wake = Arc::clone(&record.retry_wake);
                 inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
-                release_logical_execution(inner, &name, &logical_released);
+                let settled_at = Instant::now();
                 let finished_at = SystemTime::now();
-                let compact = answer.compact_for_keyless();
-                let weight = outcome_weight(&id, &compact);
-                if weight <= self.config.outcome_bytes {
-                    let sequence = inner.next_outcome_sequence;
-                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-                    insert_outcome(
-                        inner,
-                        &self.config,
-                        id,
-                        RetainedOutcome {
-                            answer: compact,
-                            started_at,
-                            finished_at,
-                            weight,
-                            expires_at: Instant::now()
-                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                            sequence,
-                        },
-                    );
-                }
-                if let Some(waiter) = waiter {
-                    notifications.push((waiter, answer));
+                publish_terminal(
+                    inner,
+                    &self.config,
+                    &id,
+                    &name,
+                    idempotency_key.as_deref(),
+                    &logical_released,
+                    &answer,
+                    started_at,
+                    settled_at,
+                    finished_at,
+                );
+                if !waiters.is_empty() {
+                    notifications.push((waiters, Arc::clone(&answer)));
                 }
                 wakes.push(wake);
+                settled_any = true;
             }
         }
         for wake in wakes {
             wake.notify_one();
         }
-        for (waiter, answer) in notifications {
-            let _ = waiter.send(answer);
+        if settled_any {
+            self.idempotency_wake.notify_waiters();
+        }
+        for (waiters, answer) in notifications {
+            for waiter in waiters {
+                let _ = waiter.send(Arc::clone(&answer));
+            }
         }
     }
 
@@ -1423,6 +1688,9 @@ impl InvocationShared {
         let now = Instant::now();
         let max_lifetime = Duration::from_millis(self.config.max_lifetime_ms);
         let mut inner = self.lock_inner();
+        // Expired key bindings release their slots without waiting for a
+        // request on that key. The sweep is a bounded scan, not an index.
+        let idempotency_released = inner.idempotency.sweep(now);
         let expired_outcomes: Vec<String> = inner
             .outcomes
             .iter()
@@ -1445,6 +1713,7 @@ impl InvocationShared {
             .map(|(id, _)| id.clone())
             .collect();
         let mut notifications = Vec::new();
+        let mut settled_any = false;
         for id in expired_live {
             if let Some(mut record) = inner.live.remove(&id) {
                 // Administrative expiry is a logical settlement too: the
@@ -1455,11 +1724,10 @@ impl InvocationShared {
                     inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
                 }
                 record.retry_answer = None;
-                release_logical_execution(&mut inner, &record.name, &record.logical_released);
                 if let Some(task) = record.task.take() {
                     task.abort();
                 }
-                let answer = TerminalAnswer {
+                let answer = Arc::new(TerminalAnswer {
                     state: TerminalState::Timeout,
                     output: None,
                     error: Some(ErrorInfo {
@@ -1472,29 +1740,24 @@ impl InvocationShared {
                     cold_start: false,
                     init_duration_ms: None,
                     retry_hint: None,
-                };
-                let weight = outcome_weight(&id, &answer);
-                if weight <= self.config.outcome_bytes {
-                    let sequence = inner.next_outcome_sequence;
-                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-                    insert_outcome(
-                        &mut inner,
-                        &self.config,
-                        id,
-                        RetainedOutcome {
-                            answer: answer.clone(),
-                            started_at: record.started_at,
-                            finished_at: now_system,
-                            weight,
-                            expires_at: now
-                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                            sequence,
-                        },
-                    );
+                });
+                let waiters = std::mem::take(&mut record.waiters);
+                publish_terminal(
+                    &mut inner,
+                    &self.config,
+                    &id,
+                    &record.name,
+                    record.idempotency_key.as_deref(),
+                    &record.logical_released,
+                    &answer,
+                    record.started_at,
+                    now,
+                    now_system,
+                );
+                if !waiters.is_empty() {
+                    notifications.push((waiters, answer));
                 }
-                if let Some(waiter) = record.waiter.take() {
-                    notifications.push((waiter, answer));
-                }
+                settled_any = true;
             }
         }
         // A completed record normally removes itself when its task ends. If the
@@ -1513,8 +1776,13 @@ impl InvocationShared {
         }
         compact_outcome_order(&mut inner);
         drop(inner);
-        for (waiter, answer) in notifications {
-            let _ = waiter.send(answer);
+        if idempotency_released > 0 || settled_any {
+            self.idempotency_wake.notify_waiters();
+        }
+        for (waiters, answer) in notifications {
+            for waiter in waiters {
+                let _ = waiter.send(Arc::clone(&answer));
+            }
         }
     }
 
@@ -1534,7 +1802,7 @@ impl InvocationShared {
                 error: outcome.answer.error.clone(),
                 cold_start: outcome.answer.cold_start,
                 init_duration_ms: outcome.answer.init_duration_ms,
-                status_code: outcome.answer.status_code,
+                status_code: archived_status_code(outcome.answer.status_code),
                 headers: outcome.answer.headers.clone(),
                 encoding: outcome.answer.encoding.clone(),
             });
@@ -1608,6 +1876,8 @@ impl InvocationShared {
             outcome_bytes: inner.outcome_bytes,
             outcome_order_len: inner.outcome_order.len(),
             retry_waiting: inner.retry_jobs,
+            idempotency_keys_held: inner.idempotency.occupied(),
+            idempotency_key_budget_rejections: inner.idempotency.rejections(),
         }
     }
 
@@ -1618,34 +1888,41 @@ impl InvocationShared {
         self: &Arc<Self>,
         context: ExecutionContext,
         ownership: ExecutionOwnership,
-        waiter: oneshot::Sender<TerminalAnswer>,
+        waiter: oneshot::Sender<Arc<TerminalAnswer>>,
+        claim: Option<&mut KeyedClaimGuard>,
     ) -> Result<(), AdmissionError> {
         let execution_id = context.execution_id.clone();
         let generation = context.generation;
         let started_at = context.started_at;
         let concurrency = context.dispatch.concurrency;
         let max_retries = context.dispatch.max_retries;
+        let name = ownership.name.clone();
+        let idempotency_key = claim.as_ref().map(|claim| claim.key.clone());
+        let claim_token = claim.as_ref().map(|claim| claim.token.clone());
         let wake = Arc::new(Notify::new());
-        if !self.publish_live(
+        // Capacity is acquired before publication, mirroring Java's admission
+        // action preceding publishAdmission. A refusal therefore leaves the
+        // claim pending for the RAII guard to abandon, never a published
+        // binding with no live record.
+        let first_slot = self.try_concurrency(generation, concurrency)?;
+        if let Err(error) = self.insert_live(
             &execution_id,
-            &ownership.name,
+            &name,
             generation,
             max_retries,
             started_at,
             ownership.logical_released(),
             Arc::clone(&wake),
             waiter,
+            idempotency_key.as_deref(),
+            claim_token.as_deref(),
         ) {
-            return Err(AdmissionError::Closed);
+            drop(first_slot);
+            return Err(error);
         }
-        let first_slot = match self.try_concurrency(generation, concurrency) {
-            Ok(slot) => slot,
-            Err(error) => {
-                let mut inner = self.lock_inner();
-                inner.live.remove(&execution_id);
-                return Err(error);
-            }
-        };
+        if let Some(claim) = claim {
+            claim.mark_published();
+        }
         let shared = Arc::clone(self);
         // The canonical input ownership is shared by the coordinator and every
         // physical transport, so cancellation cannot free it before the
@@ -1663,9 +1940,35 @@ impl InvocationShared {
             run_execution(shared, context, ownership, first_slot, wake).await;
         });
         if !self.attach_task(&execution_id, task) {
+            self.cleanup_spawned_admission(&execution_id, &name, idempotency_key.as_deref());
             return Err(AdmissionError::Closed);
         }
-        start_tx.send(()).map_err(|_| AdmissionError::Closed)
+        if start_tx.send(()).is_err() {
+            self.cleanup_spawned_admission(&execution_id, &name, idempotency_key.as_deref());
+            return Err(AdmissionError::Closed);
+        }
+        Ok(())
+    }
+
+    /// Undoes a published admission that could not be attached or started. The
+    /// execution never ran, so the published binding becomes explicitly
+    /// reclaimable rather than being inferred abandoned from its absence.
+    fn cleanup_spawned_admission(
+        &self,
+        execution_id: &str,
+        name: &str,
+        idempotency_key: Option<&str>,
+    ) {
+        {
+            let mut inner = self.lock_inner();
+            inner.live.remove(execution_id);
+            if let Some(key) = idempotency_key {
+                inner
+                    .idempotency
+                    .mark_reclaimable(name, key, execution_id, Instant::now());
+            }
+        }
+        self.idempotency_wake.notify_waiters();
     }
 
     /// Acquires one physical attempt slot. The returned guard releases the slot
@@ -1719,6 +2022,12 @@ impl InvocationShared {
         inner.outcomes.clear();
         inner.outcome_order.clear();
         inner.outcome_bytes = 0;
+        // Closed admission is set before this drain, so no new pending claim
+        // can be inserted after the clear. Waiters on keyed lookups are woken
+        // to observe the closed state.
+        inner.idempotency.clear();
+        drop(inner);
+        self.idempotency_wake.notify_waiters();
     }
 
     pub fn is_closed(&self) -> bool {
@@ -1740,6 +2049,40 @@ impl InvocationShared {
         }
         pool.hosts.insert(host);
         pool.client.clone()
+    }
+}
+
+/// A fresh keyed admission's pending claim. Publication happens under the
+/// invocation lock in `insert_live`; if any validation, admission, spawn or
+/// cancellation path drops the guard before that, the pending claim is
+/// abandoned with its fenced token. A stale guard cannot debit a newer claim.
+#[derive(Debug)]
+pub(crate) struct KeyedClaimGuard {
+    shared: Arc<InvocationShared>,
+    function: String,
+    key: String,
+    token: String,
+    published: bool,
+}
+
+impl KeyedClaimGuard {
+    fn mark_published(&mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for KeyedClaimGuard {
+    fn drop(&mut self) {
+        if self.published {
+            return;
+        }
+        {
+            let mut inner = self.shared.lock_inner();
+            inner
+                .idempotency
+                .abandon_claim(&self.function, &self.key, &self.token, Instant::now());
+        }
+        self.shared.idempotency_wake.notify_waiters();
     }
 }
 
@@ -1865,10 +2208,10 @@ async fn run_execution(
                 .as_ref()
                 .is_some_and(|(name, generation)| shared.generation_is_current(name, *generation));
             if !generation_ok {
-                if let Some((answer, waiter)) = shared.refuse_retry(&execution_id, attempt)
-                    && let Some(waiter) = waiter
-                {
-                    let _ = waiter.send(answer);
+                if let Some((answer, waiters)) = shared.refuse_retry(&execution_id, attempt) {
+                    for waiter in waiters {
+                        let _ = waiter.send(Arc::clone(&answer));
+                    }
                 }
             } else {
                 let generation = current.expect("checked generation").1;
@@ -1884,11 +2227,12 @@ async fn run_execution(
                         ),
                         RetryStart::Refused => {
                             drop(slot);
-                            if let Some((answer, waiter)) =
+                            if let Some((answer, waiters)) =
                                 shared.refuse_retry(&execution_id, attempt)
-                                && let Some(waiter) = waiter
                             {
-                                let _ = waiter.send(answer);
+                                for waiter in waiters {
+                                    let _ = waiter.send(Arc::clone(&answer));
+                                }
                             }
                         }
                         RetryStart::Expired => {
@@ -1901,10 +2245,11 @@ async fn run_execution(
                         RetryStart::Changed => drop(slot),
                     },
                     Err(_) => {
-                        if let Some((answer, waiter)) = shared.refuse_retry(&execution_id, attempt)
-                            && let Some(waiter) = waiter
+                        if let Some((answer, waiters)) = shared.refuse_retry(&execution_id, attempt)
                         {
-                            let _ = waiter.send(answer);
+                            for waiter in waiters {
+                                let _ = waiter.send(Arc::clone(&answer));
+                            }
                         }
                     }
                 }
@@ -1922,10 +2267,13 @@ async fn run_execution(
             joined = in_flight.join_next(), if !in_flight.is_empty() => {
                 let Some(Ok(outcome)) = joined else { continue };
                 let Some(answer) = outcome.answer else { continue };
-                if let AttemptConclusion::Terminal { waiter: Some(waiter), answer } =
+                let answer = Arc::new(answer);
+                if let AttemptConclusion::Terminal { waiters, answer } =
                     shared.conclude_attempt(&execution_id, Some(outcome.attempt), &answer)
                 {
-                    let _ = waiter.send(answer);
+                    for waiter in waiters {
+                        let _ = waiter.send(Arc::clone(&answer));
+                    }
                 }
             }
             _ = async {
@@ -1983,6 +2331,68 @@ fn spawn_attempt(
             answer: Some(answer),
         }
     });
+}
+
+/// The one terminal publication step shared by every settlement path:
+/// callback, HTTP transport, retry refusal, function retirement, administrative
+/// expiry and shutdown-owned records.
+///
+/// Under the invocation lock it moves a keyed binding to its terminal tombstone
+/// before the outcome becomes visible, releases the logical execution
+/// reservation, and archives either the full keyed answer or the compact
+/// keyless one. The same `settled_at` monotonic instant drives both the key and
+/// the outcome deadline, so the key can never expire earlier than its outcome
+/// merely because two `Instant::now()` calls differed by a nanosecond. A key
+/// already expired or rebound to a newer execution is left alone by the store.
+#[allow(clippy::too_many_arguments)]
+fn publish_terminal(
+    inner: &mut InvocationInner,
+    config: &Config,
+    execution_id: &str,
+    name: &String,
+    idempotency_key: Option<&str>,
+    logical_released: &AtomicBool,
+    answer: &Arc<TerminalAnswer>,
+    started_at: SystemTime,
+    settled_at: Instant,
+    finished_at: SystemTime,
+) {
+    if let Some(key) = idempotency_key {
+        inner
+            .idempotency
+            .mark_terminal(name, key, execution_id, settled_at);
+    }
+    release_logical_execution(inner, name, logical_released);
+    let (archived, ttl_ms) = if idempotency_key.is_some() {
+        // A readable keyed outcome keeps the full answer, shared through the
+        // same Arc the waiters received.
+        (Arc::clone(answer), config.ttl_ms)
+    } else {
+        // A keyless synchronous outcome is compact: its body already reached
+        // the caller on its own connection.
+        (
+            Arc::new(answer.compact_for_keyless()),
+            config.sync_outcome_ttl_ms,
+        )
+    };
+    let weight = outcome_weight(execution_id, &archived);
+    if weight <= config.outcome_bytes {
+        let sequence = inner.next_outcome_sequence;
+        inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+        insert_outcome(
+            inner,
+            config,
+            execution_id.to_string(),
+            RetainedOutcome {
+                answer: archived,
+                started_at,
+                finished_at,
+                weight,
+                expires_at: settled_at + Duration::from_millis(ttl_ms),
+                sequence,
+            },
+        );
+    }
 }
 
 /// Releases the logical execution reservation once. The physical input and
@@ -2731,7 +3141,7 @@ mod tests {
                 &shared.config,
                 "success-id".to_string(),
                 RetainedOutcome {
-                    answer: success_answer,
+                    answer: Arc::new(success_answer),
                     started_at: now,
                     finished_at: now,
                     weight: success_weight,
@@ -2751,7 +3161,8 @@ mod tests {
                     attempt: 1,
                     completed: false,
                     logical_released: Arc::new(AtomicBool::new(false)),
-                    waiter: None,
+                    idempotency_key: None,
+                    waiters: Vec::new(),
                     task: None,
                     retry_due: None,
                     retry_answer: None,
@@ -2835,10 +3246,13 @@ mod tests {
             init_duration_ms: None,
             retry_hint: None,
         };
+        let callback = Arc::new(callback);
         let selected = shared
             .complete_callback("cb", Some(1), &callback)
+            .into_iter()
+            .next()
             .expect("first callback selects the outcome");
-        assert!(selected.send(callback).is_ok());
+        assert!(selected.send(Arc::clone(&callback)).is_ok());
         assert!(receiver.await.is_ok(), "the waiter must be notified");
 
         assert_eq!(shared.status("cb").unwrap().status, "success");
@@ -2856,13 +3270,13 @@ mod tests {
 
         assert!(
             shared
-                .complete_callback("cb", Some(1), &TerminalAnswer::success())
-                .is_none()
+                .complete_callback("cb", Some(1), &Arc::new(TerminalAnswer::success()))
+                .is_empty()
         );
         assert!(
             shared
-                .complete_callback("cb", Some(2), &TerminalAnswer::success())
-                .is_none()
+                .complete_callback("cb", Some(2), &Arc::new(TerminalAnswer::success()))
+                .is_empty()
         );
 
         // The transport answer is the physical drain: it removes the record
@@ -2902,11 +3316,13 @@ mod tests {
             Arc::new(Notify::new()),
             waiter,
         ));
-        let answer = TerminalAnswer::success();
+        let answer = Arc::new(TerminalAnswer::success());
         let selected = shared
             .complete_callback("prestart", Some(1), &answer)
+            .into_iter()
+            .next()
             .expect("callback selects before dispatch");
-        assert!(selected.send(answer).is_ok());
+        assert!(selected.send(Arc::clone(&answer)).is_ok());
         assert!(receiver.await.is_ok());
 
         let settled = shared.snapshot();

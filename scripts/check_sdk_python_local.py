@@ -135,7 +135,9 @@ def retry_proxy(function_port):
         thread.join(timeout=5)
 
 
-def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False):
+def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, idempotency=False):
+    if idempotency and not retries:
+        raise ValueError("idempotency probe requires retries to count physical dispatches")
     fixture_directory = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
     with ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
@@ -183,7 +185,8 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False):
             status, response = request(api, 'POST', '/v1/functions/python-sdk-probe:invoke', {
                 'input': input_value, 'metadata': {'source': 'SDK unchanged'},
                 'headers': {'x-check': 'forged', 'x-execution-id': 'forged'}},
-                {'X-Check': 'transport', 'X-Trace-Id': 'python-sdk-trace'})
+                {'X-Check': 'transport', 'X-Trace-Id': 'python-sdk-trace',
+                 **({'Idempotency-Key': f'python-sdk-{selected_status}'} if idempotency else {})})
             if status != selected_status or response['status'] != 'success':
                 raise AssertionError((status, response))
             output = response['output']
@@ -228,6 +231,23 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False):
                     raise AssertionError(record)
                 result['callbackStatus'] = record['status']
                 result['dispatchAttempt'] = record['attempt']
+            if idempotency:
+                for field in ('output', 'error', 'statusCode', 'headers', 'encoding'):
+                    if stored.get(field) != response.get(field):
+                        raise AssertionError(('keyed status lost result data', field, stored))
+                with dispatch_lock:
+                    before_dispatches = len(dispatch_records)
+                replay_status, replay = request(
+                    api, 'POST', '/v1/functions/python-sdk-probe:invoke',
+                    {'input': {'status': 201, 'replacement': 'must not execute'}},
+                    {'Idempotency-Key': f'python-sdk-{selected_status}'})
+                if replay_status != selected_status or replay != response:
+                    raise AssertionError(('keyed replay changed the original answer', replay_status, replay))
+                with dispatch_lock:
+                    if len(dispatch_records) != before_dispatches:
+                        raise AssertionError('keyed replay performed another physical dispatch')
+                result['keyedReplayStatus'] = replay_status
+                result['replayDispatched'] = False
             results.append(result)
         return results
 
@@ -241,11 +261,15 @@ if __name__ == '__main__':
                         help='Require real SDK callback delivery, acknowledgment and attempt identity')
     parser.add_argument('--retries', action='store_true',
                         help='Fail the first dispatch locally and verify retry identity with the real SDK')
+    parser.add_argument('--idempotency', action='store_true',
+                        help='Replay each keyed result without another dispatch (requires --retries)')
     args = parser.parse_args()
+    if args.idempotency and not args.retries:
+        parser.error('--idempotency requires --retries')
     # Keep the venv interpreter path: resolving its symlink would bypass its dependencies.
     python = args.python.absolute()
     if not python.is_file():
         parser.error('Python interpreter does not exist')
     print(json.dumps(verify(args.server_binary.resolve(strict=True), python,
                             args.sdk_root.resolve(strict=True), callbacks=args.callbacks,
-                            retries=args.retries), indent=2))
+                            retries=args.retries, idempotency=args.idempotency), indent=2))

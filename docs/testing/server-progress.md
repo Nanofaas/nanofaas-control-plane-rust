@@ -9,7 +9,10 @@ adds callback completion, with logical execution quota released at settlement
 and physical input/concurrency retained until transport drain. M2 Task 2b adds
 bounded retry scheduling (Java default four attempts, capped jittered backoff,
 Retry-After hints and a 264-job bound); see [retry progress](retry-progress.md).
-Idempotency, durable catalog and LOCAL remain subsequent work.
+M2 Task 3b adds the bounded idempotency-key store and its HTTP integration
+(shared keyed waiters, 409 pending, 410 tombstone, 429 key budget); see
+[idempotency progress](idempotency-progress.md). Durable catalog and LOCAL
+remain subsequent work.
 
 ## Workspace
 
@@ -341,14 +344,14 @@ child on assertion failure.
 
 ## Known gaps (explicit)
 
-- `:invoke` dispatch, execution status, `:enqueue` refusal, idempotency refusal,
-  callback completion and bounded retry scheduling are implemented.
-  Idempotency-key presence is still refused with `501`; the keyed
-  callback/idempotency lifecycle remains M2 Task 3. Task 2c integrated
+- `:invoke` dispatch, execution status, `:enqueue` refusal, callback completion,
+  bounded retry scheduling and idempotency-key ownership are implemented.
+  Task 3b is implemented and awaits independent acceptance; see
+  [idempotency evidence](idempotency-progress.md). Task 2c integrated
   expiry/deletion/shutdown/saturation and SDK/CLI checks are accepted; see
   [retry evidence](retry-progress.md).
-- S2 (keyed late-callback/idempotency lifecycle) remains M2 and is not
-  implemented. Task 3 remains incomplete.
+- The keyed lifecycle is exercised by the new HTTP tests and the independent
+  Codex regressions. The full M2 core still needs catalog persistence and LOCAL.
 - The callback binding limit currently reuses `max_registration_body_bytes`
   (1 MiB by default). Java derives the invocation codec limit from
   `ingressBodyBytes`; both defaults coincide, but a custom Rust configuration

@@ -23,7 +23,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let parsed = parse_args(args)?;
     reject_unsupported_environment()?;
 
-    let config = parsed.config;
+    let config = parsed.config.normalized();
     if parsed.dump_config {
         config.validate().map_err(|error| error.to_string())?;
         println!(
@@ -104,6 +104,20 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                 config.retry_max_outstanding =
                     parse_positive_usize("--retry-max-outstanding", value)?;
             }
+            "--ttl-ms" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--ttl-ms requires milliseconds".to_string())?;
+                config.ttl_ms = parse_positive_u64("--ttl-ms", value)?;
+            }
+            "--max-keys" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--max-keys requires a positive count".to_string())?;
+                config.max_keys = parse_positive_usize("--max-keys", value)?;
+            }
             "--catalog-path" => {
                 return Err(
                     "unsupported option --catalog-path: persistent catalog is not available in experimental M1"
@@ -141,6 +155,14 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                     "--retry-max-outstanding",
                     value.trim_start_matches("--retry-max-outstanding="),
                 )?;
+            }
+            value if value.starts_with("--ttl-ms=") => {
+                config.ttl_ms =
+                    parse_positive_u64("--ttl-ms", value.trim_start_matches("--ttl-ms="))?;
+            }
+            value if value.starts_with("--max-keys=") => {
+                config.max_keys =
+                    parse_positive_usize("--max-keys", value.trim_start_matches("--max-keys="))?;
             }
             value if value.starts_with("--catalog-path=") => {
                 return Err(
@@ -220,6 +242,12 @@ fn print_usage() {
     println!("  --retry-max-backoff-ms MS      Maximum retry delay (default 2000).");
     println!(
         "  --retry-max-outstanding N      Bound on retries waiting/dispatching (default 264)."
+    );
+    println!(
+        "  --ttl-ms MS                    Keyed outcome/key terminal retention (default 300000)."
+    );
+    println!(
+        "  --max-keys N                   Bound on idempotency-key bindings (default 100000)."
     );
     println!(
         "  --dump-config              Print validated effective configuration without binding ports."

@@ -32,6 +32,18 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         "Live execution records.",
         snapshot.live,
     );
+    gauge(
+        &mut output,
+        "idempotency_keys_held",
+        "Idempotency-key slots currently reserved.",
+        snapshot.idempotency_keys_held,
+    );
+    counter(
+        &mut output,
+        "idempotency_key_budget_rejections_total",
+        "Keyed admissions refused because the key budget was exhausted.",
+        snapshot.idempotency_key_budget_rejections,
+    );
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(
             &mut output,
@@ -65,6 +77,14 @@ fn gauge(output: &mut String, name: &str, help: &str, value: usize) {
     writeln!(
         output,
         "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
+    )
+    .expect("writing to a String cannot fail");
+}
+
+fn counter(output: &mut String, name: &str, help: &str, value: u64) {
+    writeln!(
+        output,
+        "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}"
     )
     .expect("writing to a String cannot fail");
 }

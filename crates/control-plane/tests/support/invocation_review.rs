@@ -115,3 +115,6 @@ async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_ans
     );
     assert_eq!(inner.outcome_order.len(), 1);
 }
+
+#[path = "idempotency_lifecycle_review.rs"]
+mod idempotency_lifecycle_review;

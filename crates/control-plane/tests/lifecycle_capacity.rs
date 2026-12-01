@@ -677,21 +677,6 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     let server = TestServer::start(experimental()).await;
     register_ok(&server, "valid", &upstream.url(), json!({})).await;
 
-    for (label, key) in [("non-empty", "key"), ("empty", "")] {
-        let response = invoke_json_at(
-            server.api_addr,
-            "valid",
-            json!("p"),
-            &[("Idempotency-Key".to_string(), key.to_string())],
-        )
-        .await;
-        assert_eq!(response.status, 501, "{label}: {}", response.text());
-        let body = response.json();
-        assert_eq!(body["error"], "PORTING_CAPABILITY_UNAVAILABLE", "{body}");
-        assert_eq!(body["capability"], "idempotency", "{body}");
-        assert!(response.header("x-execution-id").is_none());
-    }
-
     for (label, spec, capability) in [
         (
             "DEPLOYMENT",
@@ -778,6 +763,39 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     assert!(enqueue.body.is_empty());
 
     assert_eq!(upstream.request_count(), 0);
+
+    // Task 3b implements idempotency: a blank header follows the unkeyed path,
+    // a nonblank key dispatches once and then replays the same execution.
+    let blank = invoke_json_at(
+        server.api_addr,
+        "valid",
+        json!("p"),
+        &[("Idempotency-Key".to_string(), String::new())],
+    )
+    .await;
+    assert_eq!(blank.status, 200, "{}", blank.text());
+    assert!(blank.header("x-execution-id").is_some());
+
+    let keyed = invoke_json_at(
+        server.api_addr,
+        "valid",
+        json!("p"),
+        &[("Idempotency-Key".to_string(), "key".to_string())],
+    )
+    .await;
+    assert_eq!(keyed.status, 200, "{}", keyed.text());
+    let keyed_id = keyed.header("x-execution-id").expect("execution id");
+    let replay = invoke_json_at(
+        server.api_addr,
+        "valid",
+        json!("p"),
+        &[("Idempotency-Key".to_string(), "key".to_string())],
+    )
+    .await;
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    assert_eq!(replay.header("x-execution-id"), Some(keyed_id));
+    assert_eq!(upstream.request_count(), 2);
+
     wait_owners_zero(&server).await;
     // "valid" and the M2 Task 2b "retried" registration are both retained;
     // the unsupported modes were refused before mutation.

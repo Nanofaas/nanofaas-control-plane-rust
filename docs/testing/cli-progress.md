@@ -171,8 +171,9 @@ and `.local/cli-merge-checks.txt` (integrated workspace), all uncommitted logs.
 ## Known gaps (explicit)
 
 - Callback/retry lifecycle and saturation acceptance is recorded in
-  [server retry evidence](retry-progress.md). The full core milestone still
-  requires idempotency, catalog and LOCAL.
+  [server retry evidence](retry-progress.md); idempotency is recorded in
+  [server idempotency evidence](idempotency-progress.md). The full core
+  milestone still requires catalog and LOCAL.
 - `exec get` prints the server's JSON body rather than re-serializing a typed
   `ExecutionStatus`; pretty-printed or unknown-field bodies can therefore differ
   from Java CLI output.

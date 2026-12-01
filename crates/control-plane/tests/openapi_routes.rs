@@ -81,8 +81,8 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 2b is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "2b");
+    // M2 Task 3b is distinguished from the remaining M2 work.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "3b");
     let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
         .as_array()
         .expect("supportedCapabilities");
@@ -98,6 +98,12 @@ async fn served_document_is_the_versioned_m1_subset() {
             .any(|value| value.as_str().is_some_and(|text| text.contains("retry"))),
         "retry scheduling must be listed as supported in 2b"
     );
+    assert!(
+        supported.iter().any(|value| value
+            .as_str()
+            .is_some_and(|text| text.contains("idempotency"))),
+        "idempotency keys must be listed as supported in 3b"
+    );
     let unavailable = document["x-nanofaas-m1"]["unavailableCapabilities"]
         .as_array()
         .expect("unavailableCapabilities");
@@ -112,6 +118,12 @@ async fn served_document_is_the_versioned_m1_subset() {
             .iter()
             .any(|value| value.as_str() == Some("callback mutation")),
         "the callback refusal must no longer be advertised"
+    );
+    assert!(
+        !unavailable
+            .iter()
+            .any(|value| value.as_str() == Some("idempotency")),
+        "the idempotency refusal must no longer be advertised"
     );
 
     #[cfg(feature = "build-metadata")]

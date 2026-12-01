@@ -96,13 +96,13 @@ Task 3 is next. The core milestone remains incomplete.
 
 **Interfaces:** existing `Idempotency-Key` invocation header, common completion state from Task 2, bounded waiter admissions, and execution outcomes. Key identity is scoped by function using an unambiguous pair; D11 documents the deliberate correction of Java delimiter collisions. Preserve all nonblank key contents.
 
-- [ ] Add failing concurrent tests: same key produces one upstream invocation; distinct keys stop at the exact budget; replay of an existing key works at saturation; per-caller timeout/disconnect releases only that waiter.
-- [ ] Add expiry/eviction tests: live binding lasts the maximum execution lifetime, terminal TTL starts at completion, terminal transition is idempotent, and byte-evicted outcome replay returns 410 with execution ID and no dispatch.
-- [ ] Add failure-path tests: an abandoned claim is reclaimable, a merely absent live/outcome record is not proof of abandonment, stale releases cannot debit a newer binding, expiry returns capacity without incoming requests or metrics scrapes.
-- [ ] Implement explicit pending/published/abandoned/terminal binding states with bounded slots and single-owner release. Keep key/tombstone retention independent from result bytes. Bound key length and waiter count using pinned policies.
-- [ ] Share immutable terminal results among waiters; do not clone large payloads for each replay. Keep a waiter timeout separate from shared execution completion.
-- [ ] Expose real aggregate key occupancy/rejection metrics with Java-compatible names; no key/execution-ID metric labels. Remove the idempotency refusal and update fixture selection/OpenAPI only after tests pass.
-- [ ] Run server suite, HTTP races on a multithread test runtime where useful, and repeated load/drain with repeated and unique keys. Codex reviews all ownership transitions before committing.
+- [x] Add failing concurrent tests: same key produces one upstream invocation; distinct keys stop at the exact budget; replay of an existing key works at saturation; per-caller timeout/disconnect releases only that waiter.
+- [x] Add expiry/eviction tests: live binding lasts the maximum execution lifetime, terminal TTL starts at completion, terminal transition is idempotent, and byte-evicted outcome replay returns 410 with execution ID and no dispatch.
+- [x] Add failure-path tests: an abandoned claim is reclaimable, a merely absent live/outcome record is not proof of abandonment, stale releases cannot debit a newer binding, expiry returns capacity without incoming requests or metrics scrapes.
+- [x] Implement explicit pending/published/abandoned/terminal binding states with bounded slots and single-owner release. Keep key/tombstone retention independent from result bytes. Bound waiter count using pinned policies; key-byte limits remain the explicit Task 5 work below.
+- [x] Share immutable terminal results among waiters; do not clone large payloads for each replay. Keep a waiter timeout separate from shared execution completion.
+- [x] Expose real aggregate key occupancy/rejection metrics with Java-compatible names; no key/execution-ID metric labels. Remove the idempotency refusal and update fixture selection/OpenAPI only after tests pass.
+- [x] Run server suite, HTTP races on a multithread test runtime where useful, and repeated load/drain with repeated and unique keys. Codex reviews all ownership transitions before committing.
 
 Before edge-profile acceptance, account for retained key bytes as well as key
 count: the Java controller has no per-key `@Size` constraint, and a count cap
@@ -112,8 +112,10 @@ Do not silently introduce a stricter public key contract in `compat`.
 
 Task 3a (binding store) is independently accepted: 23 unit tests plus three
 independent transition/expiry tests; see [store evidence](../../testing/idempotency-progress.md).
-Task 3b integrates HTTP, shared waiters, full outcomes, maintenance and metrics;
-its seven independent HTTP regressions currently fail against the explicit 501.
+Task 3b is independently accepted: 13 HTTP review regressions, four private
+lifecycle reviews, five keyed load/drain cycles, unchanged SDK replay checks and
+the full workspace checks. See [acceptance evidence](../../testing/idempotency-progress.md).
+No completed-M2 footprint or aggregate delivery-memory bound is claimed.
 
 ## Task 4 — Durable catalog and registry mutations
 

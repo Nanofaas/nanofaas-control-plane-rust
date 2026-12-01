@@ -67,9 +67,7 @@ struct Deviation {
 
 /// Cases whose M1 refusal must precede admission: the upstream is configured
 /// but must never receive a request.
-const MUST_NOT_DISPATCH: [&str; 7] = [
-    "invoke-with-idempotency-key",
-    "invoke-with-empty-idempotency-key",
+const MUST_NOT_DISPATCH: [&str; 5] = [
     "enqueue-without-async-queue",
     "register-omitted-execution-mode",
     "register-explicit-deployment-with-endpoint",
@@ -80,9 +78,12 @@ const MUST_NOT_DISPATCH: [&str; 7] = [
 /// Deviations whose capability is implemented in the current increment. Their
 /// original Java oracle expectation is selected instead of the M1 refusal.
 /// Task 2b adds retry scheduling, so the maxRetries registration cases use
-/// their Java expectations; idempotency deviations stay on `expectedForM1`.
-const SUPPORTED_DEVIATION_CASES: [&str; 3] = [
+/// their Java expectations; Task 3b adds idempotency, including the empty
+/// header's Java unkeyed path.
+const SUPPORTED_DEVIATION_CASES: [&str; 5] = [
     "callback-internal-complete",
+    "invoke-with-idempotency-key",
+    "invoke-with-empty-idempotency-key",
     "register-external-maxretries-omitted",
     "register-external-maxretries-positive",
 ];

@@ -55,8 +55,30 @@ fn dump_config_reports_effective_values_without_binding_ports() {
     assert_eq!(value["metrics_profile"], "soak");
     assert_eq!(value["experimental_in_memory"], true);
     assert_eq!(value["input_bytes_global"], 134_217_728);
+    assert_eq!(value["ttl_ms"], 300_000);
     assert_eq!(value["sync_outcome_ttl_ms"], 30_000);
+    assert_eq!(value["max_keys"], 100_000);
     assert_eq!(value["max_response_body_bytes"], 16 * 1024 * 1024);
+}
+
+#[test]
+fn dump_config_reports_idempotency_limits() {
+    let result = configuration_command(&[
+        "--experimental-in-memory",
+        "--ttl-ms",
+        "1234",
+        "--max-keys",
+        "7",
+        "--dump-config",
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["ttl_ms"], 1234);
+    assert_eq!(value["max_keys"], 7);
 }
 
 #[test]

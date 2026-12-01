@@ -38,6 +38,7 @@ struct AppStateInner {
 
 impl AppState {
     pub fn new(config: Config) -> Result<Self, ConfigError> {
+        let config = config.normalized();
         config.validate()?;
         let registry = Arc::new(Mutex::new(Registry::new()));
         let gate = Arc::new(RegistryGate {
