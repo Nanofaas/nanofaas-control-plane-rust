@@ -298,11 +298,15 @@ fn validate_deployment_scaling(scaling: Option<&ScalingConfig>) -> Result<(), Re
 }
 
 /// Returns the experimental refusal for a valid request that needs an
-/// unimplemented capability. Validation and resolver checks run first. Retry
-/// scheduling is implemented in M2 Task 2b, so only non-EXTERNAL execution
-/// modes are refused here.
+/// unimplemented capability. Validation and resolver checks run first.
+///
+/// EXTERNAL and LOCAL are implemented. LOCAL identity dispatch is Task 5a and
+/// never needs a provider; DEPLOYMENT still requires managed provider
+/// application/reconciliation (M4) and is refused here. An omitted mode has
+/// already resolved to DEPLOYMENT, so it is refused too: this build never
+/// silently infers LOCAL or EXTERNAL.
 pub fn capability_refusal(spec: &ResolvedFunctionSpec) -> Option<CapabilityUnavailable> {
-    if spec.execution_mode == ExecutionMode::External {
+    if spec.execution_mode != ExecutionMode::Deployment {
         return None;
     }
     Some(CapabilityUnavailable {

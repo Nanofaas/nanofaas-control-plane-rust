@@ -79,13 +79,17 @@ const MUST_NOT_DISPATCH: [&str; 5] = [
 /// original Java oracle expectation is selected instead of the M1 refusal.
 /// Task 2b adds retry scheduling, so the maxRetries registration cases use
 /// their Java expectations; Task 3b adds idempotency, including the empty
-/// header's Java unkeyed path.
-const SUPPORTED_DEVIATION_CASES: [&str; 5] = [
+/// header's Java unkeyed path. Task 5a adds LOCAL identity dispatch, so the
+/// explicit-LOCAL registration uses its original Java expectation. The
+/// DEPLOYMENT degradation cases stay on their M1 refusal because managed
+/// provider application remains M4 work.
+const SUPPORTED_DEVIATION_CASES: [&str; 6] = [
     "callback-internal-complete",
     "invoke-with-idempotency-key",
     "invoke-with-empty-idempotency-key",
     "register-external-maxretries-omitted",
     "register-external-maxretries-positive",
+    "register-explicit-local",
 ];
 
 #[tokio::test]

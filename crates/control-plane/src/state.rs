@@ -398,6 +398,20 @@ mod tests {
         .expect("valid spec")
     }
 
+    fn resolved_local(name: &str) -> ResolvedFunctionSpec {
+        resolve(
+            serde_json::from_value(json!({
+                "name": name,
+                "image": "unused",
+                "executionMode": "LOCAL",
+                "maxRetries": 0
+            }))
+            .expect("spec JSON"),
+            30 * 60 * 1000,
+        )
+        .expect("valid spec")
+    }
+
     async fn wait_until(mut predicate: impl FnMut() -> bool, label: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -513,6 +527,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(liveness.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn local_admission_is_refused_after_an_uncertain_catalog_commit() {
+        let dir = TempDir::new("local-fail-closed");
+        let state = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+        state
+            .register_function(resolved_local("identity"))
+            .await
+            .unwrap();
+
+        state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterRename);
+        let error = state
+            .register_function(resolved_local("other"))
+            .await
+            .expect_err("the injected post-rename failure must be uncertain");
+        assert!(
+            matches!(error, MutationError::CommitUncertain(_)),
+            "{error:?}"
+        );
+        assert!(state.catalog_failed());
+
+        let invoke = crate::api::router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/functions/identity:invoke")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"input":1}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            invoke.status(),
+            503,
+            "LOCAL must not be admitted after a failed catalog commit"
+        );
+        let snapshot = state.invocation_snapshot();
+        assert_eq!(snapshot.executions_global, 0);
+        assert_eq!(snapshot.input_bytes_global, 0);
     }
 
     #[tokio::test]

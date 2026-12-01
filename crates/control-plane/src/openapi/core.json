@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency and durable-catalog increments, and capabilities explicitly refused with 501. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. LOCAL, DEPLOYMENT, the asynchronous queue and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency, durable-catalog and LOCAL identity-dispatch increments, and capabilities explicitly refused with 501. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL and LOCAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. LOCAL registration needs no endpoint, and LOCAL invocation returns the canonical input as the output without contacting endpointUrl or runtimeCommand. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT provider application, the asynchronous queue and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -25,15 +25,15 @@
     "supportedCapabilities": [
       "EXTERNAL execution",
       "EXTERNAL retry scheduling (Java default maxRetries=3; capped exponential backoff with equal jitter and unmarked 429/503 Retry-After hints)",
+      "LOCAL identity dispatch (registration needs no endpoint; invocation returns the canonical raw input lexeme as the output and performs no outbound request)",
       "GET /openapi.yaml",
       "internal callback completion (attempt fencing, retry preparation and terminal selection)",
       "idempotency keys scoped by (function name, key)",
-      "durable function catalog with atomic publication and startup restore",
+      "durable function catalog with atomic publication and startup restore, including available restored LOCAL records",
       "PATCH /v1/functions/{name} for concurrency, timeoutMs, maxRetries and concurrencyControl",
       "unavailable managed recovery records hidden from public get/list and refused with 409 FUNCTION_APPLICATION_PENDING"
     ],
     "unavailableCapabilities": [
-      "LOCAL execution",
       "DEPLOYMENT execution",
       "async-queue",
       "replica routes",
@@ -45,9 +45,14 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "4b",
-    "scope": "durable catalog registry/API/startup integration, PATCH and unavailable managed recovery records; LOCAL, DEPLOYMENT provider application and the asynchronous queue remain subsequent work",
+    "increment": "5a",
+    "scope": "LOCAL identity dispatch over the accepted admission, ownership, idempotency and retention machinery, including durable-catalog restore and PATCH; DEPLOYMENT provider application and the asynchronous queue remain subsequent work",
     "implemented": [
+      "LOCAL registration needs no endpoint and reports requested/effective LOCAL",
+      "LOCAL invocation returns the canonical raw input lexeme as the output; arbitrary-precision numbers, nested objects/arrays and every scalar survive unchanged",
+      "LOCAL ignores endpointUrl/runtimeCommand and performs zero outbound requests, including when an endpoint is registered",
+      "LOCAL still acquires execution, input, waiter and physical concurrency ownership and uses the shared settlement, idempotency and retention path",
+      "a restored valid LOCAL catalog record becomes available after restart; PATCH preserves LOCAL",
       "POST /v1/internal/executions/{executionId}:complete",
       "positive X-Dispatch-Attempt fencing against the current attempt",
       "callback-selected statusCode, headers and encoding forwarded to the waiting caller",
@@ -70,7 +75,6 @@
       "a managed recovery record without a provider stays hidden, reserves its name and returns 409 FUNCTION_APPLICATION_PENDING; DELETE does not forget it while its backend is unavailable"
     ],
     "notImplemented": [
-      "LOCAL execution",
       "DEPLOYMENT provider application and reconciliation (M4)",
       "replica routes",
       "asynchronous queue"
@@ -100,7 +104,7 @@
       },
       "post": {
         "summary": "Register a function",
-        "description": "Accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; timeoutMs x (maxRetries + 1) must fit the execution lifetime. Unsupported capabilities are refused with 501 before registry mutation. An acknowledged registration is persisted atomically before the visible commit; a pre-rename failure leaves the previous catalog and registry intact. A name reserved by an unavailable managed recovery record returns 409 FUNCTION_APPLICATION_PENDING. Image registry validation (Java 422/424) is not implemented.",
+        "description": "Accepts EXTERNAL and LOCAL functions with the Java default maxRetries=3 or any validated non-negative value; timeoutMs x (maxRetries + 1) must fit the execution lifetime. LOCAL does not require endpointUrl. DEPLOYMENT is refused with 501 before registry mutation. An acknowledged registration is persisted atomically before the visible commit; a pre-rename failure leaves the previous catalog and registry intact. A name reserved by an unavailable managed recovery record returns 409 FUNCTION_APPLICATION_PENDING. Image registry validation (Java 422/424) is not implemented.",
         "operationId": "registerFunction",
         "requestBody": {
           "required": true,
@@ -154,7 +158,7 @@
             }
           },
           "501": {
-            "description": "Capability unavailable: non-EXTERNAL execution mode. Retry scheduling is implemented for EXTERNAL functions.",
+            "description": "Capability unavailable: DEPLOYMENT execution mode. EXTERNAL and LOCAL registration are implemented.",
             "content": {
               "application/json": {
                 "schema": {
@@ -320,7 +324,7 @@
     "/v1/functions/{name}:invoke": {
       "post": {
         "summary": "Invoke a function synchronously",
-        "description": "Dispatches one EXTERNAL invocation and waits for the caller's budget. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path.",
+        "description": "Dispatches one EXTERNAL or LOCAL invocation and waits for the caller's budget. LOCAL returns the canonical input immediately without contacting endpointUrl, while still acquiring admission, ownership, idempotency and retention semantics. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path.",
         "operationId": "invokeFunctionSync",
         "parameters": [
           {
@@ -726,7 +730,7 @@
           },
           "endpointUrl": {
             "type": "string",
-            "description": "HTTP endpoint of the function, required for EXTERNAL execution mode"
+            "description": "HTTP endpoint of the function, required for EXTERNAL execution mode; LOCAL ignores it"
           },
           "executionMode": {
             "type": "string",
@@ -735,7 +739,7 @@
               "EXTERNAL",
               "DEPLOYMENT"
             ],
-            "description": "Only EXTERNAL is implemented. Omitted mode resolves to DEPLOYMENT and is refused with 501; LOCAL remains Task 5 and DEPLOYMENT provider application remains M4."
+            "description": "EXTERNAL and LOCAL are implemented. Omitted mode resolves to DEPLOYMENT and is refused with 501; DEPLOYMENT provider application remains M4. LOCAL returns the invocation input and never contacts an endpoint."
           },
           "runtimeMode": {
             "type": "string",

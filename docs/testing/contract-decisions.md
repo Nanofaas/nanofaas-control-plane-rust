@@ -894,3 +894,12 @@ unchanged values and SDKs) and D11 (unambiguous function/key identity) remain
 explicit permanent differences. See [idempotency evidence](idempotency-progress.md)
 for concurrent replay, pending 409, evicted 410, retained full outcomes,
 resource lifecycle and unchanged SDK checks.
+
+## M2 Task 5a — LOCAL accettato
+
+La registrazione LOCAL seleziona ora l’aspettativa Java originale `201` del
+corpus immutato. Il dispatch restituisce l’input e ignora endpoint e comando
+runtime; catalogo e PATCH conservano il modo al riavvio. Verificati replay
+idempotente, status compatto/full, validazione, quote e drain. DEPLOYMENT resta
+rifiutato senza provider. Evidenza: [LOCAL](local-progress.md). D10 e D11
+restano invariati; nessuna nuova misura di footprint M2 è dichiarata.

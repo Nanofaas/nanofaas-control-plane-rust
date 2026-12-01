@@ -1,7 +1,7 @@
-# Rust control-plane progress — Tasks 2a/2b/2c
+# Rust control-plane progress
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **M1 accepted; M2 Tasks 2a/2b/2c independently accepted**.
+Status: **M1 accepted; M2 Tasks 2–4 and LOCAL Task 5a independently accepted**.
 M1 delivered the bounded EXTERNAL registry, HTTP dispatch, lifecycle and CLI.
 [Composition](composition-progress.md) and the [absolute footprint baseline](footprint-m1-baseline.md)
 are accepted; the strict nominal-rate limitation remains documented. M2 Task 2a
@@ -15,8 +15,7 @@ M2 Task 3b adds the bounded idempotency-key store and its HTTP integration
 listeners bind, mutations are owned transactions, PATCH follows the Java
 `FunctionUpdateRequest` contract, and unavailable managed recovery records are
 hidden and refused with 409. See [catalog progress](catalog-progress.md).
-Provider application/reconciliation (M4) and LOCAL execution (Task 5) remain
-subsequent work.
+LOCAL identity dispatch is independently accepted in Task 5a; see [LOCAL evidence](local-progress.md). Remaining core configuration/HTTP compatibility and aggregate memory ownership are Tasks 5b/5c. Provider application/reconciliation remains M4.
 
 ## Workspace
 

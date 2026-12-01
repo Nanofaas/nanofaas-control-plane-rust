@@ -155,13 +155,14 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
     let context = ExecutionContext {
         execution_id: "owned".into(),
         dispatch: DispatchSpec {
+            execution_mode: ExecutionMode::External,
             timeout_ms: 30_000,
             concurrency: 1,
             max_retries: 0,
             endpoint_url: Some(format!("http://{}/invoke", listener.local_addr().unwrap())),
         },
         generation: 1,
-        body: Bytes::from_static(br#"{"input":0}"#),
+        input: DispatchInput::External(Bytes::from_static(br#"{"input":0}"#)),
         trace_id: None,
         started_at: SystemTime::now(),
     };

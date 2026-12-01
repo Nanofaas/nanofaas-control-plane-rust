@@ -12,7 +12,9 @@ use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use nanofaas_protocol::{ErrorInfo, ExecutionStatus, InvocationResponse, OutputValue};
+use nanofaas_protocol::{
+    ErrorInfo, ExecutionMode, ExecutionStatus, InvocationResponse, OutputValue,
+};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserializer, Serialize};
 use serde_json::Value;
@@ -2091,6 +2093,18 @@ impl Drop for KeyedClaimGuard {
     }
 }
 
+/// The canonical input owned by one execution.
+///
+/// EXTERNAL retains the serialized upstream body; LOCAL retains the exact raw
+/// input lexeme that becomes the identity output. The two modes never share a
+/// payload, so an EXTERNAL execution does not also retain a second copy of its
+/// input and a LOCAL execution never builds an upstream body.
+#[derive(Debug, Clone)]
+pub enum DispatchInput {
+    External(Bytes),
+    Local(Arc<RawValue>),
+}
+
 #[derive(Debug)]
 pub struct ExecutionContext {
     pub execution_id: String,
@@ -2098,7 +2112,7 @@ pub struct ExecutionContext {
     /// cloned into every invocation.
     pub dispatch: DispatchSpec,
     pub generation: u64,
-    pub body: Bytes,
+    pub input: DispatchInput,
     pub trace_id: Option<String>,
     pub started_at: SystemTime,
 }
@@ -2310,7 +2324,7 @@ fn spawn_attempt(
         execution_id: context.execution_id.clone(),
         attempt,
         spec: context.dispatch.clone(),
-        body: context.body.clone(),
+        input: context.input.clone(),
         trace_id: context.trace_id.clone(),
     };
     let shared = Arc::clone(shared);
@@ -2521,21 +2535,59 @@ struct AttemptContext {
     execution_id: String,
     attempt: i32,
     spec: DispatchSpec,
-    body: Bytes,
+    input: DispatchInput,
     trace_id: Option<String>,
 }
 
+/// Java `LocalDispatcher`: `DispatchResult.warm(InvocationResult.success(
+/// task.request().input()))`. The input is returned as the output, with no
+/// cold-start information, status, headers or encoding, and no endpoint is
+/// contacted.
+fn local_answer(input: Arc<RawValue>) -> TerminalAnswer {
+    TerminalAnswer {
+        state: TerminalState::Success,
+        output: Some(OutputValue::Raw(input)),
+        error: None,
+        status_code: None,
+        headers: None,
+        encoding: None,
+        cold_start: false,
+        init_duration_ms: None,
+        retry_hint: None,
+    }
+}
+
 async fn dispatch(shared: &Arc<InvocationShared>, context: AttemptContext) -> TerminalAnswer {
-    let timeout_ms = context.spec.timeout_ms.max(1);
-    let timeout = Duration::from_millis(timeout_ms as u64);
-    match tokio::time::timeout(timeout, dispatch_attempt(shared, context)).await {
-        Err(_) => TerminalAnswer::error(
-            "EXTERNAL_TIMEOUT",
-            format!("External request timed out after {timeout_ms}ms"),
-            Some(504),
+    match context.spec.execution_mode {
+        ExecutionMode::Local => match context.input {
+            DispatchInput::Local(input) => local_answer(input),
+            DispatchInput::External(_) => TerminalAnswer::error(
+                "LOCAL_INPUT_MISSING",
+                "LOCAL dispatch requires the canonical input value".to_string(),
+                Some(500),
+            ),
+        },
+        ExecutionMode::External => {
+            let timeout_ms = context.spec.timeout_ms.max(1);
+            let timeout = Duration::from_millis(timeout_ms as u64);
+            match tokio::time::timeout(timeout, dispatch_attempt(shared, context)).await {
+                Err(_) => TerminalAnswer::error(
+                    "EXTERNAL_TIMEOUT",
+                    format!("External request timed out after {timeout_ms}ms"),
+                    Some(504),
+                ),
+                Ok(Ok(answer)) => answer,
+                Ok(Err(message)) => TerminalAnswer::error("EXTERNAL_ERROR", message, Some(502)),
+            }
+        }
+        // A DEPLOYMENT function is never available in this build: registration
+        // refuses it and restored records stay unavailable. Reaching this branch
+        // is an internal invariant failure, not a silent EXTERNAL fallback.
+        ExecutionMode::Deployment => TerminalAnswer::error(
+            "EXECUTION_MODE_UNAVAILABLE",
+            "DEPLOYMENT dispatch requires a managed provider".to_string(),
+            Some(501),
         ),
-        Ok(Ok(answer)) => answer,
-        Ok(Err(message)) => TerminalAnswer::error("EXTERNAL_ERROR", message, Some(502)),
     }
 }
 
@@ -2547,9 +2599,16 @@ async fn dispatch_attempt(
         execution_id,
         attempt,
         spec,
-        body,
+        input,
         trace_id,
     } = context;
+    let DispatchInput::External(body) = input else {
+        return Ok(TerminalAnswer::error(
+            "EXTERNAL_INPUT_MISSING",
+            "EXTERNAL dispatch requires a serialized upstream body".to_string(),
+            Some(500),
+        ));
+    };
     let Some(endpoint) = spec
         .endpoint_url
         .as_deref()

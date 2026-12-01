@@ -58,6 +58,9 @@ impl RegisteredFunction {
 /// that the dispatcher never reads.
 #[derive(Debug, Clone)]
 pub struct DispatchSpec {
+    /// The effective execution mode. LOCAL returns the invocation input and
+    /// never contacts an endpoint; EXTERNAL uses `endpoint_url`.
+    pub execution_mode: ExecutionMode,
     pub timeout_ms: i32,
     pub concurrency: i32,
     /// Additional attempts after the first, from the resolved function spec.
@@ -248,7 +251,8 @@ impl Registry {
         Ok(registry)
     }
 
-    /// Registers a resolved EXTERNAL function and publishes a new generation.
+    /// Registers a resolved EXTERNAL or LOCAL function and publishes a new
+    /// generation. DEPLOYMENT is refused before this boundary.
     pub(crate) fn register(
         &mut self,
         spec: ResolvedFunctionSpec,
@@ -400,6 +404,7 @@ impl Registry {
                 },
                 None => DispatchLookup::Available(
                     DispatchSpec {
+                        execution_mode: function.response.effective_execution_mode,
                         timeout_ms: function.response.timeout_ms,
                         concurrency: function.response.concurrency,
                         max_retries: function.response.max_retries,
@@ -493,11 +498,12 @@ pub(crate) fn response_for(entry: &CatalogEntry) -> FunctionResponse {
 
 /// Decides whether a restored record is publicly available in this build.
 ///
-/// EXTERNAL records are available. A managed DEPLOYMENT record is kept as an
-/// unavailable recovery record with the Java missing-provider message. LOCAL
-/// and unspecified-mode records are also kept but explicitly unavailable until
-/// their execution modes are implemented; this is a labelled temporary
-/// incompatibility, not Java parity.
+/// EXTERNAL and LOCAL records are available: LOCAL identity dispatch does not
+/// need a provider or an endpoint, so a restored valid LOCAL record serves
+/// immediately. A managed DEPLOYMENT record is kept as an unavailable recovery
+/// record with the Java missing-provider message. A record with no execution
+/// mode stays unavailable because this build never silently infers LOCAL or
+/// EXTERNAL for it.
 fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
     let name = entry.spec.name.as_deref().unwrap_or_default();
     let effective = entry
@@ -505,7 +511,7 @@ fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
         .effective_execution_mode
         .or(entry.spec.execution_mode);
     match effective {
-        Some(ExecutionMode::External) => None,
+        Some(ExecutionMode::External) | Some(ExecutionMode::Local) => None,
         Some(ExecutionMode::Deployment) => {
             let backend = entry
                 .deployment_metadata
@@ -526,10 +532,6 @@ fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
                 managed,
             })
         }
-        Some(ExecutionMode::Local) => Some(Unavailable {
-            reason: bounded_reason("LOCAL execution is not available in this build"),
-            managed: false,
-        }),
         None => Some(Unavailable {
             reason: bounded_reason("the catalog record has no execution mode"),
             managed: false,

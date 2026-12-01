@@ -677,43 +677,69 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     let server = TestServer::start(experimental()).await;
     register_ok(&server, "valid", &upstream.url(), json!({})).await;
 
-    for (label, spec, capability) in [
-        (
-            "DEPLOYMENT",
-            json!({"name":"dep","image":"img","executionMode":"DEPLOYMENT","endpointUrl":upstream.url(),"maxRetries":0}),
-            "execution-mode",
-        ),
-        (
-            "LOCAL",
-            json!({"name":"local","image":"img","executionMode":"LOCAL","maxRetries":0}),
-            "execution-mode",
-        ),
-    ] {
-        let response = request(
-            server.api_addr,
-            "POST",
-            "/v1/functions",
-            &json_headers(),
-            &serde_json::to_vec(&spec).unwrap(),
-        )
-        .await;
-        assert_eq!(response.status, 501, "{label}: {}", response.text());
-        assert_eq!(response.json()["capability"], capability, "{label}");
-        let name = spec["name"].as_str().unwrap();
-        assert_eq!(
-            request(
-                server.api_addr,
-                "GET",
-                &format!("/v1/functions/{name}"),
-                &[],
-                &[],
-            )
+    // DEPLOYMENT still needs a managed provider (M4): a valid request is
+    // refused before registry mutation and never reaches the upstream.
+    let deployment = json!({
+        "name":"dep","image":"img","executionMode":"DEPLOYMENT",
+        "endpointUrl":upstream.url(),"maxRetries":0
+    });
+    let response = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &serde_json::to_vec(&deployment).unwrap(),
+    )
+    .await;
+    assert_eq!(response.status, 501, "DEPLOYMENT: {}", response.text());
+    assert_eq!(response.json()["capability"], "execution-mode");
+    assert_eq!(
+        request(server.api_addr, "GET", "/v1/functions/dep", &[], &[])
             .await
             .status,
-            404,
-            "{label} must not be registered"
-        );
-    }
+        404,
+        "DEPLOYMENT must not be registered"
+    );
+
+    // M2 Task 5a implements LOCAL identity dispatch. Registration needs no
+    // endpoint and invocation returns the input without contacting the
+    // registered (or any) endpoint.
+    let local = json!({
+        "name":"local","image":"img","executionMode":"LOCAL","maxRetries":0
+    });
+    let registered = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &serde_json::to_vec(&local).unwrap(),
+    )
+    .await;
+    assert_eq!(registered.status, 201, "{}", registered.text());
+    assert_eq!(registered.json()["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(
+        request(server.api_addr, "GET", "/v1/functions/local", &[], &[])
+            .await
+            .status,
+        200,
+        "LOCAL must be registered"
+    );
+    let local_invoke = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions/local:invoke",
+        &json_headers(),
+        br#"{"input":{"n":1}}"#,
+    )
+    .await;
+    assert_eq!(local_invoke.status, 200, "{}", local_invoke.text());
+    assert_eq!(local_invoke.json()["status"], "success");
+    assert_eq!(local_invoke.json()["output"], json!({"n": 1}));
+    assert_eq!(
+        upstream.request_count(),
+        0,
+        "LOCAL must not dispatch to the registered upstream"
+    );
 
     // M2 Task 2b implements retry scheduling: a positive maxRetries registers.
     let retried = request(
@@ -797,9 +823,10 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     assert_eq!(upstream.request_count(), 2);
 
     wait_owners_zero(&server).await;
-    // "valid" and the M2 Task 2b "retried" registration are both retained;
-    // the unsupported modes were refused before mutation.
-    assert_eq!(server.state.registry_stats().functions, 2);
+    // "valid", the M2 Task 2b "retried" registration and the M2 Task 5a
+    // "local" registration are retained; DEPLOYMENT was refused before
+    // mutation.
+    assert_eq!(server.state.registry_stats().functions, 3);
 
     server.shutdown().await;
     upstream.shutdown().await;

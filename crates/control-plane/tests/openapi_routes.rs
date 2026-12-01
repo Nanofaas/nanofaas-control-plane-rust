@@ -84,8 +84,8 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 4b is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "4b");
+    // M2 Task 5a is distinguished from the remaining M2 work.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "5a");
     let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
         .as_array()
         .expect("supportedCapabilities");
@@ -107,9 +107,27 @@ async fn served_document_is_the_versioned_m1_subset() {
             .is_some_and(|text| text.contains("idempotency"))),
         "idempotency keys must be listed as supported in 3b"
     );
+    assert!(
+        supported
+            .iter()
+            .any(|value| value.as_str().is_some_and(|text| text.contains("LOCAL"))),
+        "LOCAL identity dispatch must be listed as supported in 5a"
+    );
     let unavailable = document["x-nanofaas-m1"]["unavailableCapabilities"]
         .as_array()
         .expect("unavailableCapabilities");
+    assert!(
+        !unavailable
+            .iter()
+            .any(|value| value.as_str() == Some("LOCAL execution")),
+        "the LOCAL execution refusal must no longer be advertised"
+    );
+    assert!(
+        unavailable
+            .iter()
+            .any(|value| value.as_str() == Some("DEPLOYMENT execution")),
+        "DEPLOYMENT remains explicitly unavailable"
+    );
     assert!(
         !unavailable
             .iter()

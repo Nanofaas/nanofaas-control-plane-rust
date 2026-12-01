@@ -1,10 +1,10 @@
 use crate::catalog_coordinator::MutationError;
 use crate::invocation::{
-    AdmissionError, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
+    AdmissionError, DispatchInput, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
     archived_status_code, caller_timeout_ms, filtered_caller_headers, header_name, header_value,
     parse_dispatch_attempt, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
-use crate::registry::{DispatchLookup, FunctionUpdateRequest, RegistryError};
+use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
 use crate::state::AppState;
 use axum::Json;
@@ -18,7 +18,8 @@ use axum::routing::get;
 use axum::{Router, routing::post};
 use http_body_util::BodyExt;
 use nanofaas_protocol::{
-    ApiError, ErrorInfo, FunctionSpec, InvocationQuotaError, OutputValue, ValidationError,
+    ApiError, ErrorInfo, ExecutionMode, FunctionSpec, InvocationQuotaError, OutputValue,
+    ValidationError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -328,11 +329,11 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             );
                         }
                     };
-                    let upstream_body =
-                        match upstream_body(input, metadata, filtered_caller_headers(&headers)) {
-                            Ok(body) => body,
-                            Err(_) => return bad_request(),
-                        };
+                    let dispatch_input = match dispatch_input(&dispatch, input, metadata, &headers)
+                    {
+                        Ok(input) => input,
+                        Err(_) => return bad_request(),
+                    };
                     drop(ingress);
                     drop(body);
 
@@ -358,7 +359,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         execution_id: execution_id.clone(),
                         dispatch,
                         generation,
-                        body: upstream_body.into(),
+                        input: dispatch_input,
                         trace_id: trace_id(&headers),
                         started_at: SystemTime::now(),
                     };
@@ -405,13 +406,14 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             );
         }
     };
-    let upstream_body = match upstream_body(input, metadata, filtered_caller_headers(&headers)) {
-        Ok(body) => body,
+    let dispatch_input = match dispatch_input(&dispatch, input, metadata, &headers) {
+        Ok(input) => input,
         Err(_) => return bad_request(),
     };
-    // The forwarded body owns its copy of the input lexeme. Release the parsed
-    // ingress view and the original request buffer before the caller wait so
-    // both are not retained while a detached execution is still running.
+    // The canonical input owns its copy of the raw lexeme (LOCAL) or the
+    // forwarded body (EXTERNAL). Release the parsed ingress view and the
+    // original request buffer before the caller wait so both are not retained
+    // while a detached execution is still running.
     drop(ingress);
     drop(body);
 
@@ -437,7 +439,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         execution_id: execution_id.clone(),
         dispatch,
         generation,
-        body: upstream_body.into(),
+        input: dispatch_input,
         trace_id: trace_id(&headers),
         started_at: SystemTime::now(),
     };
@@ -493,6 +495,31 @@ async fn resolve_keyed_lookup(
             }
             other => return other,
         }
+    }
+}
+
+/// Builds the canonical input owned by the execution coordinator.
+///
+/// LOCAL retains the exact raw input lexeme as the identity output: it never
+/// builds an upstream body, reads caller headers for forwarding, or touches the
+/// registered endpoint. EXTERNAL keeps the accepted serialized upstream body.
+/// DEPLOYMENT cannot reach this point: registration refuses it and restored
+/// records stay unavailable, so no mode is silently inferred.
+fn dispatch_input(
+    dispatch: &DispatchSpec,
+    input: &RawValue,
+    metadata: Option<BTreeMap<String, String>>,
+    headers: &HeaderMap,
+) -> Result<DispatchInput, ()> {
+    match dispatch.execution_mode {
+        ExecutionMode::Local => {
+            let owned = RawValue::from_string(input.get().to_string()).map_err(|_| ())?;
+            Ok(DispatchInput::Local(Arc::from(owned)))
+        }
+        ExecutionMode::External => upstream_body(input, metadata, filtered_caller_headers(headers))
+            .map(|body| DispatchInput::External(body.into()))
+            .map_err(|_| ()),
+        ExecutionMode::Deployment => Err(()),
     }
 }
 

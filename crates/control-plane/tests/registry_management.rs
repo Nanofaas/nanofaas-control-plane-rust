@@ -284,15 +284,12 @@ async fn validation_rejects_malformed_inputs() {
 async fn experimental_refusals_precede_registration() {
     let server = TestServer::start(experimental_config()).await;
 
+    // An omitted mode resolves to DEPLOYMENT, which needs a managed provider
+    // (M4). This build never silently infers EXTERNAL or LOCAL for it.
     let refused: Vec<(&str, Value, &str)> = vec![
         (
             "omitted execution mode",
             json!({"name": "fn", "image": "img", "endpointUrl": "http://127.0.0.1:1/invoke", "maxRetries": 0}),
-            "execution-mode",
-        ),
-        (
-            "LOCAL",
-            json!({"name": "fn", "image": "img", "executionMode": "LOCAL", "maxRetries": 0}),
             "execution-mode",
         ),
         (
@@ -310,6 +307,17 @@ async fn experimental_refusals_precede_registration() {
         assert_eq!(body["message"], "Capability unavailable in experimental M1");
         assert_eq!(body["capability"], capability, "{label}");
     }
+
+    // M2 Task 5a implements LOCAL identity dispatch: no endpoint is required
+    // and registration succeeds.
+    let local = post_function(
+        &server,
+        &json!({"name": "local", "image": "img", "executionMode": "LOCAL", "maxRetries": 0}),
+    )
+    .await;
+    assert_eq!(local.status, 201, "LOCAL: {}", local.text());
+    assert_eq!(local.json()["requestedExecutionMode"], "LOCAL");
+    assert_eq!(local.json()["effectiveExecutionMode"], "LOCAL");
 
     // M2 Task 2b implements retry scheduling: the Java default 3 and an
     // explicit positive value register normally instead of being refused.
@@ -359,9 +367,9 @@ async fn experimental_refusals_precede_registration() {
     }
 
     let stats = server.state.registry_stats();
-    // "retry-default", "retry-positive" and "accepted"; refused modes were not
-    // registered.
-    assert_eq!(stats.functions, 3);
+    // "retry-default", "retry-positive", "accepted" and "local"; refused
+    // DEPLOYMENT modes were not registered.
+    assert_eq!(stats.functions, 4);
     assert!(stats.bytes > 0);
 
     server.shutdown().await;

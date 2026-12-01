@@ -1,7 +1,7 @@
 # M2 Task 4 — bounded durable catalog, registry/API/startup integration
 
 Status: **Tasks 4a and 4b accepted after independent Codex review (2026-12-01).** M2 is not complete and no footprint or aggregate-memory claim is
-made. Provider application/reconciliation (M4), LOCAL execution (Task 5), the
+made. LOCAL identity dispatch and restore were subsequently accepted in [Task 5a](local-progress.md). Provider application/reconciliation (M4), the
 replica routes and the asynchronous queue remain unimplemented and explicitly
 refused.
 
@@ -225,7 +225,7 @@ as a format oracle makes no claim about the experiment's performance result.
 - EXTERNAL records restore as available. A managed DEPLOYMENT record stays an
   unavailable recovery record with the Java missing-provider message; a
   DEPLOYMENT record without a backend is also unavailable. LOCAL and
-  unspecified-mode records are kept but explicitly unavailable until Task 5.
+  unspecified-mode records were kept unavailable in Task 4b. Task 5a makes valid LOCAL records available; unspecified-mode records remain unavailable.
   No managed endpoint is rewritten as EXTERNAL.
 - Unavailable records are hidden from public get/list, reserve their names and
   answer invoke/register/PATCH with `409 FUNCTION_APPLICATION_PENDING`. The
@@ -236,7 +236,7 @@ as a format oracle makes no claim about the experiment's performance result.
   `max_registry_bytes`; startup fails if the restored registry exceeds either
   budget. DELETE of a managed recovery record whose provider is unavailable
   returns 503 and retains the record so cleanup can be retried; it is never
-  forgotten. Non-managed unavailable records (LOCAL/unspecified) can be deleted
+  forgotten. Non-managed unavailable records (unspecified mode; also LOCAL before Task 5a) can be deleted
   because they own no provider resource.
 
 ### Owned mutation transaction
@@ -341,9 +341,7 @@ than comparing identical serialized bytes.
 
 - Provider application/reconciliation for managed DEPLOYMENT records is M4; this
   build has no provider and no stub poller.
-- LOCAL execution is Task 5. A restored LOCAL record is kept but explicitly
-  unavailable in this build (409 pending), a temporary incompatibility rather
-  than Java parity.
+- The temporary LOCAL restore refusal was removed and independently verified in Task 5a; valid LOCAL records now serve identity invocations after restart.
 - Replica routes, the asynchronous queue and CLI PATCH completion remain
   separate work; CLI update behavior is not emulated with delete/create.
 - Broader `NANOFAAS_*`/Spring configuration compatibility is Task 5.

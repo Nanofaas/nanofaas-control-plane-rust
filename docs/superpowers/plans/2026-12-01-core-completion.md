@@ -153,7 +153,7 @@ Accepting 5a alone does not establish a complete-core memory bound.
 
 **Sources:** pinned `LocalDispatcher` returns the request input directly; it does not load arbitrary Java handlers. Core configuration mapping comes from Task 1.
 
-- [ ] Test and implement LOCAL identity dispatch, preserving raw numeric/input semantics, timeout/ownership rules, metadata and terminal status. Remove only its execution-mode refusal; DEPLOYMENT remains tied to a real provider.
+- [x] Test and implement LOCAL identity dispatch, preserving raw numeric/input semantics, timeout/ownership rules, metadata and terminal status. Remove only its execution-mode refusal; DEPLOYMENT remains tied to a real provider.
 - [ ] Implement documented recognized configuration inputs and precedence with fail-fast validation before binding. Actual configuration dump must reflect them. Keep unsupported runtime/JVM settings explicit.
 - [ ] Exercise large concurrent upstream responses and slow downstream readers before claiming an edge memory bound. M1 caps each upstream body at 16 MiB and connections at 1024, but execution/waiter ownership ends before serialized HTTP bodies finish draining. Measure the combined buffers, serialization and retained outcomes; define an explicit aggregate output/delivery budget for the edge profile, with ownership released on body completion/drop. Include execution-status reads and shared waiters, not only upstream collection. Preserve documented saturation semantics and report any compatibility change before enabling it in `compat`.
 - [ ] Measure early callbacks with held transports and large request metadata/headers. Java logical execution quota releases at settlement; physical input/concurrency remain held. The canonical-input policy charges the input value, while the Rust retained upstream request also contains serialized metadata and headers. Bound actual retained transport bytes and physical task count explicitly in the edge profile; do not present the input policy gauge as full heap accounting or silently change compat quota semantics.
@@ -162,3 +162,9 @@ Accepting 5a alone does not establish a complete-core memory bound.
 - [ ] Run unchanged SDK runtime contracts where their runtimes are available; record unavailable runtimes separately. Verify all tracked SDK hashes remain identical.
 - [ ] Rebuild core and core+metadata independently, validate composed OpenAPI, run CLI/server/upstream integration and repeat artifact-based footprint plus keyed/retry drain workloads. Do not compare unlike module selections or Java runs that were never executed.
 - [ ] Codex updates the compatibility ledger and roadmap from actual evidence. Remaining queue/provider/module/CLI features retain their own milestone gates; M2 completion is not full-port completion.
+
+Task 5a independently accepted: 336 workspace tests including the final LOCAL
+fail-closed regression, real CLI/TLS/unchanged SDK integration and core+metadata
+composition. See [LOCAL evidence](../../testing/local-progress.md). Task 5b is
+split into header/binding/metadata compatibility (5b1), declared text charset
+behavior (5b2), and recognized configuration inputs (5b3). Task 5c remains open.
