@@ -10,7 +10,7 @@
 
 **Spec:** [Design del porting](../specs/2026-12-01-rust-port-design.md).
 
-**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 assegnato a DeepSeek; i task seguenti hanno criteri e confini fissati ma vanno dettagliati con le fixture risultanti prima di assegnarli. Codex procede tra i task senza chiedere approvazioni di routine.
+**Stato:** esecuzione autorizzata nella delega confermata dall'utente. Task 1 completato; registry/bootstrap e superficie HTTP del task 2 verificati. Task 3 verificato con integrazione locale completa; restano lifecycle/capacità del task 2, composizione e misure. Codex procede tra i task senza chiedere approvazioni di routine.
 
 ## Global constraints
 
@@ -61,8 +61,8 @@ Questo formato serve ai casi HTTP singoli. Scenari con più chiamate o riavvii v
 
 **Interfacce da fissare dopo task 1:** modelli derivati dalle fixture; `router(state: AppState) -> axum::Router`; `AppState::new(config: Config) -> Result<AppState, ConfigError>`; bootstrap su indirizzi configurabili, con porte effimere nei test. Nomi interni ulteriori sono lasciati all'implementatore.
 
-- [ ] Scrivere prima test HTTP fallenti per fixture M1: registrazione/list/get/delete EXTERNAL in memoria, invoke, GET execution, enqueue 501, health sulle route compatibili.
-- [ ] Implementare forward verso upstream loopback reale, envelope e header; distinguere 408 del waiter, 504 upstream, 502 trasporto e risposte decise dalla funzione. Nessun canale senza capacità.
+- [x] Scrivere prima test HTTP fallenti per fixture M1: registrazione/list/get/delete EXTERNAL in memoria, invoke, GET execution, enqueue 501, health sulle route compatibili.
+- [x] Implementare forward verso upstream loopback reale, envelope e header; distinguere 408 del waiter, 504 upstream, 502 trasporto e risposte decise dalla funzione. Nessun canale senza capacità.
 - [ ] Implementare limiti minimi su body, esecuzioni e byte trattenuti e testare il rilascio su successo/errore/timeout/disconnessione. Le richieste del benchmark dichiarano `maxRetries: 0`; la slice non viene pubblicizzata come core completo.
 - [ ] Applicare i rifiuti esatti e il flag di avvio della tabella M1 nel design. Aggiungere TTL e limite in byte alla retention minima dei risultati; nessuna mappa senza limite in attesa di M2.
 - [ ] Verificare `cargo test -p nanofaas-control-plane --locked`, `cargo fmt --all -- --check` e `cargo clippy -p nanofaas-control-plane --all-targets --locked -- -D warnings`. Comandi futuri, non ancora eseguibili.
@@ -74,9 +74,9 @@ Questo formato serve ai casi HTTP singoli. Scenari con più chiamate o riavvii v
 
 **Consuma:** il protocollo e il server accettati nel task 2. **Produce:** binario `nanofaas`, sottoinsieme esplicito di comandi `fn apply/list/get/delete`, `invoke`, `exec get`, endpoint configurabile.
 
-- [ ] Fissare prima i test per exit code, stdout/stderr e request body leggendo i corrispondenti comandi Java; una funzione che sceglie un errore HTTP non è automaticamente un errore di trasporto.
-- [ ] Implementare e testare CLI contro processo server locale e upstream reale; evitare dipendenza della CLI dalla crate server.
-- [ ] Verificare test CLI e quelli server toccati. Documentare comandi mancanti, da completare in M5.
+- [x] Fissare prima i test per exit code, stdout/stderr e request body leggendo i corrispondenti comandi Java; una funzione che sceglie un errore HTTP non è automaticamente un errore di trasporto.
+- [x] Implementare e testare CLI contro processo server locale e upstream reale; evitare dipendenza della CLI dalla crate server.
+- [x] Verificare test CLI e quelli server toccati. Documentare comandi mancanti, da completare in M5.
 
 ## Task 4 — Composizione minima verificabile
 

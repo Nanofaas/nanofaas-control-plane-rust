@@ -5,7 +5,7 @@ Status: **partial M1 slice**. Task 2a delivered the first compilable Rust
 server, a bounded in-memory EXTERNAL function registry, and startup/management
 behaviour. Task 2b adds the HTTP invocation surface, EXTERNAL dispatch and
 input/response validation. The execution lifecycle hardening (S1–S7), output
-retention accounting, module composition, CLI integration and footprint
+retention accounting, module composition and footprint
 measurement remain pending; Task 2 is not complete.
 
 ## Workspace
@@ -14,7 +14,7 @@ measurement remain pending; Task 2 is not complete.
   nested resource/scaling/offload types, enums, error bodies).
 - `crates/control-plane` — library plus the `nanofaas-control-plane` binary.
   It now contains the invocation admission/dispatch/retention module
-  (`src/invocation.rs`); no CLI crate, no module composition, no provider
+  (`src/invocation.rs`); a separate CLI crate, no module composition, no provider
   dependency.
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` pinned to Rust 1.100.1
   (minimal profile with rustfmt/clippy).
@@ -223,14 +223,15 @@ child on assertion failure.
   refused with `501`; retries, callback mutation and the full callback
   lifecycle remain M2. Task 2 is not complete.
 - Execution lifecycle hardening (S1–S7), output retention accounting, module
-  composition, CLI integration and footprint measurement remain pending.
+  composition and footprint measurement remain pending.
 - `PATCH /v1/functions/{name}` and replica routes are M2/M4; they are absent,
   not stubbed as success.
 - Catalog persistence, restart recovery and pending removal are not
   implemented; M1 is volatile and refuses persistent configuration.
 - `/actuator/prometheus` and `/openapi.yaml` are deferred; no fake metrics or
   advertised endpoints exist.
-- CLI is Task 3; no CLI crate or commands exist.
+- The M1 CLI subset is verified, including real-server invocation integration;
+  see [CLI progress](cli-progress.md). Full CLI functionality remains M5.
 - No Java runtime comparison was executed locally. Fixture expectations were
   read from the pinned Java sources/tests, not produced by running Java.
 - Jackson coercion and nullable collection-element behaviour are not fully
