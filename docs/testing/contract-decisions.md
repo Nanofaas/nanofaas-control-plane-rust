@@ -906,8 +906,7 @@ restano invariati; nessuna nuova misura di footprint M2 è dichiarata.
 
 ## M2 Task 5b1 — header, binding e cold start
 
-Implementati e verificati localmente; accettazione indipendente Codex ancora
-pendente. I valori degli header sono decodificati come Latin-1 (un carattere per
+Implementati, verificati localmente e accettati dopo revisione indipendente Codex. I valori degli header sono decodificati come Latin-1 (un carattere per
 ottetto, come Netty) nel JSON delle caller header, nelle risposte upstream
 ammesse, nei control header e nelle nomine `Connection`; l'uscita HTTP segue
 `HttpHeadersEncoder` (`c2b`: unità UTF-16 <= U+00FF come byte Latin-1, le
@@ -922,16 +921,21 @@ I metadati cold start sono registrati solo con `coldStart=true`; durata assente 
 non parsabile -> 0; `Outcome.NO_INIT=-1` -> null archiviato, mentre 0 e altri
 negativi restano; i retry esauriti o ritirati non copiano i metadati cold
 dell'attempt fallito. D10 e D11 restano invariati; le fixture congelate non sono
-state modificate. Restano 5b2 (charset), 5b3 (configurazione) e 5c (ownership
-aggregata/misure); nessuna dichiarazione di M2 completa o di footprint.
+state modificate. Task 5b2 (charset) è implementato e accettato dopo verifica
+indipendente; restano 5b3 (configurazione) e 5c (ownership aggregata/misure);
+nessuna dichiarazione di M2 completa o di footprint.
 Evidenza: [HTTP compatibility](http-compatibility-progress.md).
 
 ## D12 — Charset testuali espliciti
 
-Approvato dall’utente il 2026-12-01: il core supporterà UTF-8 (default), US-ASCII,
+Approvato dall’utente il 2026-12-01: il core supporta UTF-8 (default), US-ASCII,
 ISO-8859-1, UTF-16, UTF-16LE, UTF-16BE e windows-1252 con gli alias Java
-pertinenti. Gli altri charset dichiarati per `text/plain` produrranno
+pertinenti. Gli altri charset dichiarati per `text/plain` producono
 `EXTERNAL_ERROR` HTTP 502, senza fallback silenzioso. È una differenza permanente
 rispetto ai charset estesi Java; gli SDK restano invariati.
 [Decisione e prove](../reviews/2026-12-01-text-charset-scope.md).
-Implementazione e accettazione Task 5b2 ancora da completare.
+Implementazione Task 5b2 accettata il 2026-12-01 dopo revisione indipendente
+Codex: il decoder riproduce l’oracolo Netty eseguito da 4.503 casi e un charset
+dichiarato fuori dai sette produce 502 `EXTERNAL_ERROR` anche su risposte
+upstream 429/503; i charset validi conservano status e `Retry-After`.
+Evidenza: [text charset](text-charset-progress.md).

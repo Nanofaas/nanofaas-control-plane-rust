@@ -88,9 +88,9 @@ hex signs, Java non-breaking-space handling in the encoding header, and the
 
 ## Remaining gaps
 
-- Task 5b2 (declared text charset) is untouched: `text/plain` still decodes via
-  `String::from_utf8` with refusal on invalid UTF-8, and response body charset
-  behavior is unchanged.
+- Task 5b2 (declared text charset) is implemented against the executed
+  4,503-case Netty oracle and is independently accepted; see
+  [text charset progress](text-charset-progress.md).
 - Task 5b3 (recognized configuration inputs) is untouched.
 - Task 5c aggregate resource ownership and complete-M2 measurements remain open.
 - Codex also executed the exact Netty buffer-encoding operation used by

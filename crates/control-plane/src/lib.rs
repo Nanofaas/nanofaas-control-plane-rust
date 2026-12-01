@@ -13,6 +13,7 @@ pub mod resolve;
 pub mod retry;
 pub mod server;
 pub mod state;
+pub(crate) mod text_charset;
 
 pub use api::router;
 pub use config::{Config, ConfigError};

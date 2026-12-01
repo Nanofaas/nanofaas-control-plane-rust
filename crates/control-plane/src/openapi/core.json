@@ -45,9 +45,10 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "5a",
-    "scope": "LOCAL identity dispatch over the accepted admission, ownership, idempotency and retention machinery, including durable-catalog restore and PATCH; DEPLOYMENT provider application and the asynchronous queue remain subsequent work",
+    "increment": "5b2",
+    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch and HTTP compatibility increments through D12 text charsets; recognized configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
     "implemented": [
+      "D12: seven declared text/plain charsets with Java/Netty replacement and BOM behavior; unsupported declared plaintext charsets return EXTERNAL_ERROR HTTP 502",
       "LOCAL registration needs no endpoint and reports requested/effective LOCAL",
       "LOCAL invocation returns the canonical raw input lexeme as the output; arbitrary-precision numbers, nested objects/arrays and every scalar survive unchanged",
       "LOCAL ignores endpointUrl/runtimeCommand and performs zero outbound requests, including when an endpoint is registered",
@@ -78,7 +79,23 @@
       "DEPLOYMENT provider application and reconciliation (M4)",
       "replica routes",
       "asynchronous queue"
-    ]
+    ],
+    "d12": {
+      "supportedCharsets": [
+        "UTF-8",
+        "US-ASCII",
+        "ISO-8859-1",
+        "UTF-16",
+        "UTF-16LE",
+        "UTF-16BE",
+        "windows-1252"
+      ],
+      "aliases": "JDK aliases for these seven charsets, case-insensitive",
+      "defaultCharset": "UTF-8",
+      "unsupportedPlaintextCharset": "EXTERNAL_ERROR HTTP 502 under normal retry policy, including empty bodies and upstream error responses",
+      "markedFunctionEnvelope": "Always parsed as JSON bytes, regardless of Content-Type",
+      "compatibility": "Approved permanent difference from the extended Java charset set; existing SDKs are unchanged"
+    }
   },
   "paths": {
     "/v1/functions": {
@@ -324,7 +341,7 @@
     "/v1/functions/{name}:invoke": {
       "post": {
         "summary": "Invoke a function synchronously",
-        "description": "Dispatches one EXTERNAL or LOCAL invocation and waits for the caller's budget. LOCAL returns the canonical input immediately without contacting endpointUrl, while still acquiring admission, ownership, idempotency and retention semantics. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path.",
+        "description": "Dispatches one EXTERNAL or LOCAL invocation and waits for the caller's budget. LOCAL returns the canonical input immediately without contacting endpointUrl, while still acquiring admission, ownership, idempotency and retention semantics. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path. Unmarked EXTERNAL text/plain responses support UTF-8 (default), US-ASCII, ISO-8859-1, UTF-16/LE/BE and windows-1252, including their JDK aliases. Other declared plaintext charsets produce EXTERNAL_ERROR HTTP 502 (D12); marked runtime envelopes retain JSON-byte decoding.",
         "operationId": "invokeFunctionSync",
         "parameters": [
           {
@@ -456,7 +473,7 @@
             }
           },
           "502": {
-            "description": "M1 external dispatch failure. An execution that failed before publishing a result returns ApiError EXTERNAL_ERROR; an upstream failure returns an InvocationResponse envelope.",
+            "description": "M1 external dispatch failure. An execution that failed before publishing a result returns ApiError EXTERNAL_ERROR; an upstream failure returns an InvocationResponse envelope. D12 also returns an InvocationResponse EXTERNAL_ERROR for unsupported declared plaintext charsets, including empty response bodies.",
             "content": {
               "application/json": {
                 "schema": {

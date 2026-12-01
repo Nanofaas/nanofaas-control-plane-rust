@@ -1,6 +1,6 @@
 # D12 — Charset delle risposte testuali
 
-**Stato: approvata dall’utente il 2026-12-01; implementazione Task 5b2 da verificare.** Non modifica D10: i nomi
+**Stato: approvata dall’utente e implementazione Task 5b2 accettata da Codex il 2026-12-01.** Non modifica D10: i nomi
 degli header JSON restano minuscoli e i valori restano invariati. Riguarda solo
 la decodifica del corpo `text/plain` restituito da un endpoint EXTERNAL.
 
@@ -31,7 +31,7 @@ Richiede una scelta di libreria, adattamenti e una matrice differenziale molto
 più ampia prima di chiudere il contratto. Una libreria web standard non è un
 sostituto diretto: [encoding_rs](https://docs.rs/encoding_rs/latest/encoding_rs/)
 segue WHATWG, dove ISO-8859-1 è associato a windows-1252 e UTF-32 non è supportato.
-Non è stato aggiunto alcun decoder o dependency al prodotto.
+Il decoder Rust è implementato senza nuove dipendenze; si veda la [verifica indipendente](../testing/text-charset-progress.md).
 
 ## Prova locale già eseguita
 
@@ -70,7 +70,7 @@ ISO-8859-1 il byte 80 diventa U+0080, non il simbolo euro di windows-1252. Il BO
 UTF-16LE esplicito resta nell'output; quello di UTF-16 automatico viene consumato.
 Sono casi da preservare nell’implementazione approvata.
 
-## Criteri di accettazione successivi
+## Criteri di accettazione
 
 - Corpus differenziale locale con la stessa versione Netty, tutti i byte singoli
   per i charset a un byte e casi di BOM/sequenze Unicode malformate.
@@ -83,4 +83,4 @@ Sono casi da preservare nell’implementazione approvata.
 Il corpus differenziale generato contiene **4.503 casi** ed è versionato in
 `tests/contracts/text-charsets.json`. Generatore e provenienza sono in
 `tools/java-oracles/`; non sono dipendenze del prodotto Rust. Il corpus è un
-oracolo eseguito, non una dichiarazione che il decoder Rust sia già conforme.
+oracolo eseguito, confrontato con il decoder Rust: tutti i 4.503 casi passano nella verifica indipendente.

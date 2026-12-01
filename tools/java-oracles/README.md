@@ -38,3 +38,13 @@ run the class with `java -cp ... HeaderConversionProbe` or `HeaderEncodingProbe`
 Include only binary JARs in the classpath. Source JARs are provenance/reference
 material: putting them on javac's classpath can trigger unwanted implicit
 compilation of their sources.
+
+## Independent truncated UTF-8 prefixes
+
+`CharsetPrefixProbe.java` checks additional prefixes absent from the committed
+4,503-case corpus, using the same actual Netty/JDK decoder and binary classpath.
+Run it with `eda0 edbf f09080 f48f e0a0 e080 f490 f080`. The first five yield one
+U+FFFD each; the last three yield two U+FFFD each. Source and output hashes are
+recorded in `charset-provenance.json`. The two truncated surrogate prefixes
+`eda0` and `edbf` are also covered through real HTTP in `text_charset_review`.
+The original corpus remains unchanged.

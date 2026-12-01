@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::idempotency::{AcquireResult, IdempotencyStore};
 use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
+use crate::text_charset::{TextCharset, parse_content_type};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use nanofaas_protocol::{
@@ -2872,22 +2873,40 @@ fn unmarked_success(
     let (cold_start, init_duration_ms) = cold_start_metadata(cold_start, init_duration_ms);
     answer.cold_start = cold_start;
     answer.init_duration_ms = init_duration_ms;
-    // An absent body is the only "no output" case for an unmarked answer: a
-    // body made of JSON whitespace is still bytes the function chose to send.
+    // Spring's `HttpHeaders.getContentType` treats an empty first value as
+    // absent. A syntactically invalid value, an unsupported text charset, or a
+    // duplicate/empty charset parameter is an explicit decode error (502),
+    // never a silent UTF-8 or base64 fallback.
+    let content_type = header_first(headers, "content-type").filter(|value| !value.is_empty());
+    let parsed = match content_type.as_deref() {
+        None => None,
+        Some(value) => Some(parse_content_type(value)?),
+    };
+    if let Some(parsed) = &parsed
+        && parsed.is_text_plain()
+    {
+        let charset = match parsed.charset() {
+            None => TextCharset::Utf8,
+            Some(label) => TextCharset::from_label(label)
+                .ok_or_else(|| format!("unsupported charset '{label}'"))?,
+        };
+        // An absent body is the only "no output" case: an empty body decodes
+        // to no output, while a non-empty body made of whitespace is retained.
+        if body.is_empty() {
+            return Ok(answer);
+        }
+        let text = charset.decode(body);
+        answer.output = Some(OutputValue::Json(Value::String(text)));
+        return Ok(answer);
+    }
     if body.is_empty() {
         return Ok(answer);
     }
-    let content_type = header_first(headers, "content-type");
-    if let Some(content_type) = &content_type {
-        if is_json_media_type(content_type) {
-            answer.output = Some(OutputValue::Raw(Arc::from(parse_raw_json(body)?)));
-            return Ok(answer);
-        }
-        if is_text_plain_media_type(content_type) {
-            let text = String::from_utf8(body.to_vec()).map_err(|error| error.to_string())?;
-            answer.output = Some(OutputValue::Json(Value::String(text)));
-            return Ok(answer);
-        }
+    if let Some(parsed) = &parsed
+        && parsed.is_json()
+    {
+        answer.output = Some(OutputValue::Raw(Arc::from(parse_raw_json(body)?)));
+        return Ok(answer);
     }
     answer.output = Some(OutputValue::Json(Value::String(base64_encode(body))));
     answer.encoding = Some("base64".to_string());
@@ -2910,11 +2929,32 @@ fn external_failure(
         _ => 502,
     };
     let mut code = "EXTERNAL_ERROR".to_string();
-    let mut message = String::from_utf8_lossy(body).into_owned();
-    if message.is_empty() {
-        message = upstream_status.to_string();
-    }
-    if let Ok(value) = serde_json::from_slice::<Value>(body)
+    // Java reads the error body through the String decoder before parsing its
+    // runtime error JSON, so the declared charset (for any media type) applies.
+    // A charset outside D12 is reported explicitly instead of being decoded
+    // with the wrong table; that explicit error is HTTP 502, not the upstream
+    // status, because the control plane cannot honour the declaration.
+    let mut message = match error_body_text(body, headers, upstream_status) {
+        Ok(message) => message,
+        Err(message) => {
+            let (cold_start, init_duration_ms) = cold_start_metadata(cold_start, init_duration_ms);
+            return TerminalAnswer {
+                state: TerminalState::Error,
+                output: None,
+                error: Some(ErrorInfo {
+                    code: Some(code),
+                    message: Some(message),
+                }),
+                status_code: Some(502),
+                headers: None,
+                encoding: None,
+                cold_start,
+                init_duration_ms,
+                retry_hint: None,
+            };
+        }
+    };
+    if let Ok(value) = serde_json::from_str::<Value>(&message)
         && let Some(error) = value.get("error")
     {
         let runtime_code = error.get("code").and_then(Value::as_str);
@@ -3096,27 +3136,40 @@ fn header_first(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name).map(latin1_header_value)
 }
 
-fn is_json_media_type(content_type: &str) -> bool {
-    let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or(content_type)
-        .trim()
-        .to_ascii_lowercase();
-    let Some((kind, subtype)) = media_type.split_once('/') else {
-        return false;
+/// Java's non-2xx path reads the body as a String with the declared charset
+/// (default UTF-8) before `externalFailure` extracts a runtime error code.
+/// `bodyToMono(String.class)` yields an empty Mono for an absent body, which
+/// Java replaces with the status code.
+///
+/// A syntactically invalid Content-Type keeps the upstream status and retry
+/// hint, as Java's `onErrorResume` does, and reports the parse failure
+/// explicitly. A well-formed but unsupported charset returns `Err`: D12 makes
+/// that an explicit 502 even when the body is empty, so it must not be decoded
+/// with a guessed table.
+fn error_body_text(
+    body: &[u8],
+    headers: &HeaderMap,
+    upstream_status: u16,
+) -> Result<String, String> {
+    let content_type = header_first(headers, "content-type").filter(|value| !value.is_empty());
+    let charset = match content_type.as_deref() {
+        None => TextCharset::Utf8,
+        Some(value) => match parse_content_type(value) {
+            Err(message) => return Ok(message),
+            Ok(parsed) => match parsed.charset() {
+                None => TextCharset::Utf8,
+                Some(label) => match TextCharset::from_label(label) {
+                    Some(charset) => charset,
+                    None => return Err(format!("unsupported charset '{label}'")),
+                },
+            },
+        },
     };
-    (kind == "application" && subtype == "json") || subtype.ends_with("+json")
-}
-
-fn is_text_plain_media_type(content_type: &str) -> bool {
-    let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or(content_type)
-        .trim()
-        .to_ascii_lowercase();
-    matches!(media_type.split_once('/'), Some(("text", "plain")))
+    if body.is_empty() {
+        Ok(upstream_status.to_string())
+    } else {
+        Ok(charset.decode(body))
+    }
 }
 
 fn parse_raw_json(body: &[u8]) -> Result<Box<RawValue>, String> {

@@ -173,4 +173,10 @@ Task 5b1 independently accepted: 353 workspace tests, 11 focused HTTP/metadata
 regressions, real SDK/TLS/CLI and core+metadata verification. Codex corrected
 and verified hex-sign, encoding-blank and conversion-error-body regressions.
 See [HTTP compatibility evidence](../../testing/http-compatibility-progress.md).
-Task 5b2 implements user-approved D12 against the executed 4,503-case Netty oracle.
+
+Task 5b2 independently accepted: native UTF-8 plus the minimal JDK malformed
+surrogate adaptation, borrowed Content-Type parsing, all 4,503 executed Netty
+cases and the independent truncated-prefix probe. Final verification passed
+361 workspace tests, real CLI/TLS/unchanged SDK integration and core+metadata
+OpenAPI composition. See [charset evidence](../../testing/text-charset-progress.md).
+Configuration Task 5b3 and aggregate ownership/measurement Task 5c remain open.
