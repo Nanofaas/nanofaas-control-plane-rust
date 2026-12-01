@@ -56,6 +56,25 @@
 - [ ] Remove only the `retry` and `callback` M1 refusals once tests pass; switch their fixture runner expectations to the preserved Java expectations. Update OpenAPI and capability documentation together.
 - [ ] Run `cargo test -p nanofaas-control-plane --locked`, focused CLI integration, fmt and clippy. Codex reviews cancellation, physical ownership and callback ambiguity before committing.
 
+### Task 2 delivery increments
+
+Keep the architecture shared, but delegate one reviewable increment at a time:
+
+1. **2a — Completion and callback ownership:** one physical attempt, shared
+   terminal state, callback attempt fencing, duplicate/late callback behavior,
+   waiter notification and transport-drain races. Keep retry refusal until 2b.
+2. **2b — Retry scheduling:** deterministic backoff and Retry-After tests first,
+   then bounded retry waits, reacquisition of attempt concurrency and the
+   preserved canonical input. Enable retry defaults only after those checks.
+3. **2c — Integrated acceptance:** expiry, deletion/recreation, shutdown and
+   saturation across callbacks and retries; CLI and unchanged SDK checks,
+   OpenAPI updates, resource drain and independent Codex review.
+
+Use a concise handoff between increments. Run one active DeepSeek inference
+session at a time on the shared inference endpoint; overlapping long contexts
+previously lost cache reuse. Keep explicit xhigh and all application tests local.
+Do not treat an increment's green tests as acceptance of the full Task 2.
+
 ## Task 3 — Idempotency and shared waiter ownership
 
 **Files:** new `crates/control-plane/src/idempotency.rs` if needed; `src/invocation.rs`, `src/api.rs`, `src/config.rs`, `src/state.rs`, `src/management.rs`; tests `tests/idempotency.rs`.
