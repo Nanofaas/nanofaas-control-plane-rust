@@ -1,0 +1,1095 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "nanofaas Control Plane API (Rust M1 subset)",
+    "version": "0.24.0",
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents only the HTTP operations implemented by the Rust M1 slice, plus capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration accepts EXTERNAL functions with maxRetries=0 only; LOCAL, DEPLOYMENT, retries, idempotency, callbacks, the asynchronous queue, PATCH and replica routes are unavailable. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "x-nanofaas-m1": {
+    "milestone": "M1",
+    "subsetOf": "openapi/core.yaml",
+    "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+    "catalog": "volatile in-memory registry; registered functions are lost on restart",
+    "modules": "core only unless an optional module fragment is compiled in; only build-metadata is implemented in M1",
+    "provisionalLimits": {
+      "functions": 1024,
+      "registryBytes": 8388608,
+      "registrationBodyBytes": 1048576,
+      "note": "provisional internal M1 bounds, not Java parity values"
+    },
+    "supportedCapabilities": [
+      "EXTERNAL execution",
+      "maxRetries=0",
+      "GET /openapi.yaml"
+    ],
+    "unavailableCapabilities": [
+      "LOCAL execution",
+      "DEPLOYMENT execution",
+      "retry",
+      "idempotency",
+      "callback mutation",
+      "async-queue",
+      "PATCH /v1/functions/{name}",
+      "replica routes"
+    ],
+    "d10": "Approved permanent delta D10: InvocationResponse.headers and ExecutionStatus.headers map keys are lowercase in Rust; header values are unchanged. Java emitted the handler's original casing.",
+    "selfEndpoint": "GET /openapi.yaml is served as a static document but is intentionally not listed under paths, matching the Java static-resource contract.",
+    "internalRoutes": "Routes under /v1/internal/ are callbacks for function pods and are intentionally excluded from this public contract.",
+    "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
+  },
+  "paths": {
+    "/v1/functions": {
+      "get": {
+        "summary": "List functions",
+        "description": "Lists the volatile M1 in-memory catalog.",
+        "operationId": "listFunctions",
+        "responses": {
+          "200": {
+            "description": "Function list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FunctionResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Register a function",
+        "description": "M1 accepts only EXTERNAL functions with maxRetries=0. Unsupported capabilities are refused with 501 before registry mutation. Image registry validation (Java 422/424) is not implemented.",
+        "operationId": "registerFunction",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Function registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid registration or request validation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Function already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Registration body exceeds the configured limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "M1 capability unavailable: non-EXTERNAL execution mode or effective maxRetries greater than zero.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilityUnavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "M1 registry count or byte capacity exceeded. Unlike the Java contract, this is not an image-registry availability failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/functions/{name}": {
+      "get": {
+        "summary": "Get a function",
+        "operationId": "getFunction",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Function details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a function",
+        "description": "Removes the function from the volatile M1 catalog. Pending-removal handling and managed deployments are not implemented.",
+        "operationId": "deleteFunction",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "x-nanofaas-m1-absent-operations": [
+        "patch"
+      ]
+    },
+    "/v1/functions/{name}:invoke": {
+      "post": {
+        "summary": "Invoke a function synchronously",
+        "description": "Dispatches one EXTERNAL invocation and waits for the caller's budget. The caller's timeout does not cancel the shared execution. Idempotency-key presence is refused with 501 in M1.",
+        "operationId": "invokeFunctionSync",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/TraceId"
+          },
+          {
+            "$ref": "#/components/parameters/TimeoutMs"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvocationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Function result. The body is always the InvocationResponse envelope. A function-selected status replaces this 200 and is signalled by X-NanoFaaS-Function-Status: true.",
+            "headers": {
+              "X-Execution-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-NanoFaaS-Function-Status": {
+                "description": "Marker (value true) that the HTTP status was selected by the function rather than the control plane.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid invocation input, timeout header or request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Function not registered"
+          },
+          "408": {
+            "description": "The caller's wait budget expired. Only this caller's wait concluded; the shared execution may still complete. The body is an InvocationResponse with status timeout.",
+            "headers": {
+              "X-Execution-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Invocation request body exceeded the ingress byte limit; the response body is empty."
+          },
+          "415": {
+            "description": "Content-Type must be application/json or application/*+json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Admission quota exhausted, or direct-dispatch saturation. Quota failures carry Retry-After: 1 and InvocationQuotaError; saturation may return an empty body.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying, when the overload is retryable.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationQuotaError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "M1 capability unavailable: an Idempotency-Key header was supplied; idempotency is not implemented.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilityUnavailable"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "M1 external dispatch failure. An execution that failed before publishing a result returns ApiError EXTERNAL_ERROR; an upstream failure returns an InvocationResponse envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Runtime stopping; the response body is empty."
+          }
+        }
+      }
+    },
+    "/v1/functions/{name}:enqueue": {
+      "post": {
+        "summary": "Enqueue a function invocation asynchronously",
+        "description": "M1 binds and validates the body, then refuses the asynchronous path because no async-queue module is compiled in.",
+        "operationId": "invokeFunctionAsync",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvocationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "description": "Invalid request body or validation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Function not registered"
+          },
+          "413": {
+            "description": "Invocation request body exceeded the ingress byte limit; the response body is empty."
+          },
+          "415": {
+            "description": "Content-Type must be application/json or application/*+json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The async-queue module is not part of this build, so the asynchronous path is unavailable. The response body is empty."
+          }
+        }
+      }
+    },
+    "/v1/executions/{executionId}": {
+      "get": {
+        "summary": "Get execution status/result",
+        "description": "Terminal values are success, error and timeout. A caller's wait timeout does not make the execution terminal.",
+        "operationId": "getExecution",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExecutionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Execution status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "FunctionName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,62}$"
+        },
+        "description": "Function name"
+      },
+      "ExecutionId": {
+        "name": "executionId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "M1 refuses any presence of this header with 501; idempotency is not implemented."
+      },
+      "TraceId": {
+        "name": "X-Trace-Id",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Trace identifier propagated to the function endpoint."
+      },
+      "TimeoutMs": {
+        "name": "X-Timeout-Ms",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300000
+        },
+        "description": "Max time in milliseconds for a synchronous invocation."
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Stable control-plane error code (not an execution result)."
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CapabilityUnavailable": {
+        "type": "object",
+        "required": [
+          "error",
+          "message",
+          "capability"
+        ],
+        "description": "M1-specific refusal body for a capability the experimental slice does not implement.",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "PORTING_CAPABILITY_UNAVAILABLE"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string"
+          }
+        }
+      },
+      "InvocationQuotaError": {
+        "type": "object",
+        "required": [
+          "error",
+          "message",
+          "resource"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "INVOCATION_QUOTA_EXCEEDED"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "enum": [
+              "execution",
+              "input",
+              "waiter"
+            ]
+          }
+        }
+      },
+      "FunctionSpec": {
+        "type": "object",
+        "required": [
+          "name",
+          "image"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Function name"
+          },
+          "image": {
+            "type": "string",
+            "description": "Container image for the function runtime"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceSpec"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300000
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Max concurrent in-flight invocations for this function"
+          },
+          "maxRetries": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 3,
+            "description": "M1 accepts only 0; any effective value greater than zero is refused with 501."
+          },
+          "endpointUrl": {
+            "type": "string",
+            "description": "HTTP endpoint of the function, required for EXTERNAL execution mode"
+          },
+          "executionMode": {
+            "type": "string",
+            "enum": [
+              "LOCAL",
+              "EXTERNAL",
+              "DEPLOYMENT"
+            ],
+            "description": "M1 accepts only EXTERNAL; omitted mode resolves to DEPLOYMENT and is refused with 501."
+          },
+          "runtimeMode": {
+            "type": "string",
+            "enum": [
+              "HTTP",
+              "STDIO",
+              "FILE"
+            ]
+          },
+          "runtimeCommand": {
+            "type": "string"
+          },
+          "imagePullSecrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "queueSize": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "scalingConfig": {
+            "$ref": "#/components/schemas/ScalingConfig"
+          },
+          "offload": {
+            "$ref": "#/components/schemas/OffloadPolicy"
+          }
+        }
+      },
+      "FunctionResponse": {
+        "type": "object",
+        "required": [
+          "name",
+          "image",
+          "requestedExecutionMode",
+          "effectiveExecutionMode"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceSpec"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300000
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxRetries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queueSize": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "endpointUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "requestedExecutionMode": {
+            "type": "string",
+            "enum": [
+              "LOCAL",
+              "EXTERNAL",
+              "DEPLOYMENT"
+            ]
+          },
+          "effectiveExecutionMode": {
+            "type": "string",
+            "enum": [
+              "LOCAL",
+              "EXTERNAL",
+              "DEPLOYMENT"
+            ]
+          },
+          "deploymentBackend": {
+            "type": "string"
+          },
+          "degradationReason": {
+            "type": "string"
+          },
+          "runtimeMode": {
+            "type": "string",
+            "enum": [
+              "HTTP",
+              "STDIO",
+              "FILE"
+            ]
+          },
+          "runtimeCommand": {
+            "type": "string"
+          },
+          "scalingConfig": {
+            "$ref": "#/components/schemas/ScalingConfig"
+          },
+          "imagePullSecrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "offload": {
+            "$ref": "#/components/schemas/OffloadPolicy"
+          },
+          "deploymentObjects": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OffloadPolicy": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "targetUrl": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "pressure",
+              "always"
+            ],
+            "default": "pressure"
+          }
+        }
+      },
+      "ResourceSpec": {
+        "type": "object",
+        "properties": {
+          "requests": {
+            "$ref": "#/components/schemas/ResourceQuantity"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ResourceQuantity"
+          }
+        }
+      },
+      "ResourceQuantity": {
+        "type": "object",
+        "properties": {
+          "cpu": {
+            "type": "number",
+            "format": "decimal",
+            "minimum": 0.001,
+            "multipleOf": 0.001
+          },
+          "memoryMiB": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "ScalingConfig": {
+        "type": "object",
+        "properties": {
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "INTERNAL",
+              "HPA",
+              "NONE"
+            ]
+          },
+          "minReplicas": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxReplicas": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScalingMetric"
+            }
+          },
+          "concurrencyControl": {
+            "$ref": "#/components/schemas/ConcurrencyControlConfig"
+          }
+        }
+      },
+      "ScalingMetric": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "queue_depth",
+              "in_flight",
+              "rps"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          }
+        }
+      },
+      "ConcurrencyControlConfig": {
+        "type": "object",
+        "description": "Per-function concurrency governor. The concurrency-control module is not implemented in M1.",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "FIXED",
+              "STATIC_PER_POD",
+              "ADAPTIVE_PER_POD",
+              "BUDGETED",
+              "SOJOURN"
+            ],
+            "default": "FIXED"
+          },
+          "targetInFlightPerPod": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 2
+          },
+          "minTargetInFlightPerPod": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "maxTargetInFlightPerPod": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 8
+          },
+          "upscaleCooldownMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "default": 30000
+          },
+          "downscaleCooldownMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "default": 60000
+          },
+          "highLoadThreshold": {
+            "type": "number",
+            "format": "double",
+            "default": 0.5
+          },
+          "lowLoadThreshold": {
+            "type": "number",
+            "format": "double",
+            "default": 0.15
+          },
+          "targetLatencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "default": 250
+          },
+          "weight": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "default": 1
+          }
+        }
+      },
+      "InvocationRequest": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "description": "JSON input for the function",
+            "oneOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "array"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "InvocationResponse": {
+        "type": "object",
+        "required": [
+          "executionId",
+          "status"
+        ],
+        "properties": {
+          "executionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "error",
+              "timeout"
+            ]
+          },
+          "output": {
+            "description": "JSON output from the function",
+            "oneOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "array"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "$ref": "#/components/schemas/ErrorInfo"
+          },
+          "statusCode": {
+            "type": "integer",
+            "nullable": true
+          },
+          "headers": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Allowed response metadata, including Retry-After for retryable platform errors. Approved permanent delta D10: map keys are lowercase in Rust; header values are unchanged. Java emitted the handler's original casing."
+          },
+          "encoding": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "ExecutionStatus": {
+        "type": "object",
+        "required": [
+          "executionId",
+          "status"
+        ],
+        "properties": {
+          "executionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "success",
+              "error",
+              "timeout"
+            ],
+            "description": "Terminal states are success, error and timeout. A caller's wait timeout does not make the execution terminal."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "output": {
+            "description": "JSON output retained for asynchronous and idempotency-keyed executions; null for a plain synchronous execution.",
+            "oneOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "array"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "$ref": "#/components/schemas/ErrorInfo"
+          },
+          "coldStart": {
+            "type": "boolean"
+          },
+          "initDurationMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "statusCode": {
+            "type": "integer"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Response headers retained under the same rule as output. Approved permanent delta D10: map keys are lowercase in Rust; header values are unchanged. Java emitted the handler's original casing."
+          },
+          "encoding": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorInfo": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

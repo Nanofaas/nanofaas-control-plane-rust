@@ -1,0 +1,1030 @@
+//! Build-composition driver.
+//!
+//! The module validator in [`modules`] is independent of Cargo features. This
+//! crate only turns an exact module selection into a server-only Cargo build,
+//! records the compiler-artifact facts and writes an artifact manifest. It
+//! never links into the control plane.
+
+pub mod modules;
+
+use ring::digest::{SHA256, digest};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Modules that currently have a real Rust implementation. Everything else in
+/// the pinned descriptor set is architecturally selectable but not buildable.
+pub const IMPLEMENTED_MODULES: &[&str] = &["build-metadata"];
+
+/// Crates that must never enter the core server-only build. Providers and CLI
+/// tooling are separate artifacts; YAML parsing is a CLI concern.
+const FORBIDDEN_CORE_PACKAGES: &[&str] = &[
+    "nanofaas-cli",
+    "serde_yaml",
+    "serde_yml",
+    "kube",
+    "k8s-openapi",
+    "bollard",
+    "containerd-client",
+    "docker-api",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Release,
+    Dev,
+}
+
+impl Profile {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "release" => Ok(Self::Release),
+            "dev" => Ok(Self::Dev),
+            other => Err(format!("unknown profile {other}; expected release or dev")),
+        }
+    }
+
+    pub fn cargo_name(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Dev => "dev",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.cargo_name()
+    }
+}
+
+/// Resolve a CLI selector into the exact, sorted module selection.
+///
+/// `--preset` and `--modules` are mutually exclusive. A preset is not an
+/// implicit feature list: the result is validated with the same descriptor
+/// rules as an explicit list.
+pub fn resolve_selection(
+    preset: Option<&str>,
+    modules: Option<&str>,
+) -> Result<Vec<String>, String> {
+    match (preset, modules) {
+        (Some(_), Some(_)) => Err("--preset and --modules are mutually exclusive".into()),
+        (None, None) => Err("one of --preset or --modules is required".into()),
+        (Some("core"), None) => modules::validate(&[]),
+        (Some("java-default"), None) => modules::java_default(),
+        (Some(other), None) => Err(format!(
+            "unknown preset {other}; expected core or java-default"
+        )),
+        (None, Some(list)) => {
+            let requested: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .collect();
+            if requested.is_empty() {
+                return Err(
+                    "module list is empty; use --preset core for a module-free build".into(),
+                );
+            }
+            modules::validate(&requested)
+        }
+    }
+}
+
+/// Architecture validity and current buildability are separate facts.
+pub fn buildability(requested: &[String]) -> (bool, Vec<String>) {
+    let missing: Vec<String> = requested
+        .iter()
+        .filter(|name| !IMPLEMENTED_MODULES.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    (missing.is_empty(), missing)
+}
+
+pub fn describe_selection(requested: &[String]) -> String {
+    let rendered = if requested.is_empty() {
+        "(none)".to_string()
+    } else {
+        requested.join(",")
+    };
+    let (buildable, missing) = buildability(requested);
+    let buildable_text = if buildable {
+        "yes".to_string()
+    } else {
+        format!("no (unimplemented: {})", missing.join(","))
+    };
+    format!("architecturally valid: {rendered}\nbuildable now: {buildable_text}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactUnit {
+    pub package: String,
+    pub target_name: String,
+    pub kinds: Vec<String>,
+    pub features: Vec<String>,
+    pub executable: Option<PathBuf>,
+}
+
+/// The facts actually reported by Cargo's compiler-artifact messages for the
+/// server-only build. No workspace-wide metadata feature union is consulted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildArtifacts {
+    pub server_binary: PathBuf,
+    pub effective_modules: Vec<String>,
+    pub dependency_features: Vec<String>,
+    pub tls: String,
+}
+
+/// Parse `cargo build --message-format=json-render-diagnostics` stdout. Only
+/// `compiler-artifact` records are retained; diagnostics are rendered to
+/// stderr by Cargo and are not treated as build facts.
+pub fn parse_artifact_json(stdout: &str) -> Result<Vec<ArtifactUnit>, String> {
+    let mut units = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() || !line.starts_with('{') {
+            continue;
+        }
+        let message: Value = serde_json::from_str(line)
+            .map_err(|error| format!("invalid Cargo JSON message: {error}"))?;
+        if message.get("reason").and_then(Value::as_str) != Some("compiler-artifact") {
+            continue;
+        }
+        let package_id = message
+            .get("package_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "compiler-artifact without package_id".to_string())?;
+        let package = package_name(package_id)?;
+        let target = message
+            .get("target")
+            .ok_or_else(|| "compiler-artifact without target".to_string())?;
+        let target_name = target
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let kinds = string_array(target.get("kind"));
+        let features = string_array(message.get("features"));
+        let executable = message
+            .get("executable")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
+        units.push(ArtifactUnit {
+            package,
+            target_name,
+            kinds,
+            features,
+            executable,
+        });
+    }
+    Ok(units)
+}
+
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Cargo package ids end in `#<name>@<version>` for registry and path packages.
+fn package_name(package_id: &str) -> Result<String, String> {
+    let fragment = package_id
+        .rsplit_once('#')
+        .map_or(package_id, |(_, value)| value);
+    let name = fragment
+        .split_once('@')
+        .map_or(fragment, |(value, _)| value);
+    if name.is_empty() {
+        Err(format!("cannot derive package name from {package_id}"))
+    } else {
+        Ok(name.to_string())
+    }
+}
+
+pub fn analyze_artifacts(
+    units: &[ArtifactUnit],
+    requested: &[String],
+) -> Result<BuildArtifacts, String> {
+    let known = modules::known_ids()?;
+    let packages: BTreeSet<String> = units.iter().map(|unit| unit.package.clone()).collect();
+    core_dependency_check(&packages)?;
+
+    let mut server: Option<&ArtifactUnit> = None;
+    for unit in units {
+        if unit.package == "nanofaas-control-plane"
+            && unit.target_name == "nanofaas-control-plane"
+            && unit.kinds.iter().any(|kind| kind == "bin")
+            && server.replace(unit).is_some()
+        {
+            return Err("Cargo reported more than one server binary artifact".into());
+        }
+    }
+    let server = server.ok_or_else(|| {
+        "Cargo did not report a nanofaas-control-plane binary artifact".to_string()
+    })?;
+    let server_binary = server
+        .executable
+        .clone()
+        .ok_or_else(|| "server binary artifact has no executable path".to_string())?;
+
+    let effective_modules: Vec<String> = server
+        .features
+        .iter()
+        .filter(|feature| known.iter().any(|known| known == *feature))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    modules::verify_effective(requested, &effective_modules)?;
+
+    let mut dependency_features = BTreeSet::new();
+    for unit in units {
+        if unit.package == "nanofaas-control-plane" {
+            continue;
+        }
+        for feature in &unit.features {
+            dependency_features.insert(format!("{}/{}", unit.package, feature));
+        }
+    }
+    let dependency_features: Vec<String> = dependency_features.into_iter().collect();
+    let tls = if packages.contains("rustls")
+        || dependency_features
+            .iter()
+            .any(|value| value == "reqwest/rustls")
+    {
+        "rustls".to_string()
+    } else {
+        "none".to_string()
+    };
+
+    Ok(BuildArtifacts {
+        server_binary,
+        effective_modules,
+        dependency_features,
+        tls,
+    })
+}
+
+pub fn core_dependency_check(packages: &BTreeSet<String>) -> Result<(), String> {
+    let found: Vec<&str> = packages
+        .iter()
+        .filter(|package| {
+            FORBIDDEN_CORE_PACKAGES.contains(&package.as_str())
+                || package.starts_with("kube-")
+                || package.starts_with("containerd-")
+        })
+        .map(String::as_str)
+        .collect();
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "core server build must not include CLI/YAML/provider runtime crates: {}",
+            found.join(", ")
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceState {
+    pub commit: String,
+    pub lockfile_sha256: String,
+    pub dirty: bool,
+}
+
+/// Read distribution provenance. Nonignored untracked files can be build inputs
+/// absent from HEAD and therefore make this tree dirty too. Ignored build output
+/// does not invalidate source identity.
+pub fn read_source_state(repo: &Path) -> Result<SourceState, String> {
+    let commit = git_output(repo, &["rev-parse", "HEAD"])?;
+    if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("git HEAD is not a full 40-character SHA: {commit}"));
+    }
+    let status = git_output(repo, &["status", "--porcelain", "--untracked-files=all"])?;
+    let lockfile_sha256 = hash_file(&repo.join("Cargo.lock"))?;
+    Ok(SourceState {
+        commit,
+        lockfile_sha256,
+        dirty: !status.trim().is_empty(),
+    })
+}
+
+pub fn verify_source_unchanged(before: &SourceState, after: &SourceState) -> Result<(), String> {
+    if after.dirty {
+        return Err("source tree became dirty during the build".into());
+    }
+    if before.commit != after.commit {
+        return Err("git HEAD changed during the build".into());
+    }
+    if before.lockfile_sha256 != after.lockfile_sha256 {
+        return Err("Cargo.lock changed during the build".into());
+    }
+    Ok(())
+}
+
+fn git_output(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|error| format!("failed to run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// SHA-256 via `ring`, the existing cryptographic crate already in the
+/// workspace lock. No handwritten digest is used.
+pub fn hash_file(path: &Path) -> Result<String, String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    Ok(hex(digest(&SHA256, &bytes).as_ref()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustcInfo {
+    pub version: String,
+    pub host: String,
+}
+
+pub fn rustc_info() -> Result<RustcInfo, String> {
+    let output = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .map_err(|error| format!("failed to run rustc: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustc -vV failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .map(str::trim)
+        .or_else(|| {
+            text.lines()
+                .next()
+                .and_then(|line| line.strip_prefix("rustc "))
+                .and_then(|line| line.split_whitespace().next())
+        })
+        .ok_or_else(|| "rustc -vV did not report a version".to_string())?
+        .to_string();
+    let host = text
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::trim)
+        .ok_or_else(|| "rustc -vV did not report a host triple".to_string())?
+        .to_string();
+    Ok(RustcInfo { version, host })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildManifest {
+    pub requested_modules: Vec<String>,
+    pub effective_modules: Vec<String>,
+    pub dependency_features: Vec<String>,
+    pub source_commit: String,
+    pub lockfile_sha256: String,
+    pub target: String,
+    pub rustc_version: String,
+    pub profile: String,
+    pub tls: String,
+    pub binary_sha256: String,
+}
+
+impl BuildManifest {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schemaVersion": 1,
+            "requestedModules": self.requested_modules,
+            "effectiveModules": self.effective_modules,
+            "dependencyFeatures": self.dependency_features,
+            "dependencyFeaturesScope": "compiler artifacts, including host/build dependencies; not a linked-runtime inventory",
+            "sourceCommit": self.source_commit,
+            "lockfileSha256": self.lockfile_sha256,
+            "target": self.target,
+            "rustcVersion": self.rustc_version,
+            "profile": self.profile,
+            "tls": self.tls,
+            "binarySha256": self.binary_sha256,
+        })
+    }
+
+    /// Compile-time identity passed to the server build. These values must
+    /// agree with the manifest written for the same build.
+    pub fn identity_environment(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "NANOFAAS_BUILD_REVISION".to_string(),
+                self.source_commit.clone(),
+            ),
+            ("NANOFAAS_BUILD_DIRTY".to_string(), "false".to_string()),
+            (
+                "NANOFAAS_BUILD_MODULES".to_string(),
+                self.effective_modules.join(","),
+            ),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildOutcome {
+    pub manifest_path: PathBuf,
+    pub manifest: BuildManifest,
+}
+
+/// Require a new or empty output directory. Filenames alone do not prove
+/// ownership, and replacing an existing binary before its manifest would leave
+/// a mismatched pair if publishing the manifest fails.
+pub fn preflight_output(output: &Path) -> Result<(), String> {
+    if !output.exists() {
+        return Ok(());
+    }
+    if !output.is_dir() {
+        return Err(format!(
+            "output path {} is not a directory",
+            output.display()
+        ));
+    }
+    if fs::read_dir(output)
+        .map_err(|error| format!("cannot read output directory: {error}"))?
+        .next()
+        .transpose()
+        .map_err(|error| format!("cannot read output entry: {error}"))?
+        .is_some()
+    {
+        return Err(
+            "output directory must be new or empty; refusing to overwrite existing files".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Publish a binary and then its manifest in a new or empty directory. Each
+/// file uses an atomic rename; a failed write leaves no new manifest. Existing
+/// artifact directories are refused rather than partially replaced.
+pub fn write_artifact(
+    output: &Path,
+    mut manifest: BuildManifest,
+    binary_source: &Path,
+) -> Result<BuildOutcome, String> {
+    preflight_output(output)?;
+    fs::create_dir_all(output)
+        .map_err(|error| format!("cannot create output directory: {error}"))?;
+    let binary_destination = output.join("nanofaas-control-plane");
+    let binary_existed = binary_destination.exists();
+    let binary_temp = output.join(format!(
+        ".nanofaas-control-plane.tmp.{}",
+        std::process::id()
+    ));
+    let manifest_path = output.join("artifact-manifest.json");
+    let manifest_temp = output.join(format!(
+        ".artifact-manifest.json.tmp.{}",
+        std::process::id()
+    ));
+
+    let result = (|| -> Result<(), String> {
+        fs::copy(binary_source, &binary_temp).map_err(|error| {
+            format!(
+                "cannot copy binary from {}: {error}",
+                binary_source.display()
+            )
+        })?;
+        fs::rename(&binary_temp, &binary_destination)
+            .map_err(|error| format!("cannot publish binary: {error}"))?;
+        manifest.binary_sha256 = hash_file(&binary_destination)?;
+        let bytes = serde_json::to_vec_pretty(&manifest.to_json())
+            .map_err(|error| format!("cannot serialize manifest: {error}"))?;
+        fs::write(&manifest_temp, bytes)
+            .map_err(|error| format!("cannot write manifest: {error}"))?;
+        fs::rename(&manifest_temp, &manifest_path)
+            .map_err(|error| format!("cannot publish manifest: {error}"))?;
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        let _ = fs::remove_file(&binary_temp);
+        let _ = fs::remove_file(&manifest_temp);
+        if !binary_existed {
+            let _ = fs::remove_file(&binary_destination);
+        }
+        return Err(error);
+    }
+    Ok(BuildOutcome {
+        manifest_path,
+        manifest,
+    })
+}
+
+/// Run the server-only Cargo build with the exact module feature set and write
+/// the artifact manifest. Validation and buildability are checked before any
+/// Cargo invocation; provenance is checked before and after it.
+pub fn run_build(
+    requested: &[String],
+    profile: Profile,
+    output: &Path,
+    repo: &Path,
+) -> Result<BuildOutcome, String> {
+    modules::ensure_buildable(requested, IMPLEMENTED_MODULES)?;
+    preflight_output(output)?;
+
+    let before = read_source_state(repo)?;
+    if before.dirty {
+        return Err(
+            "source tree is dirty; a distribution build requires a clean tree without nonignored untracked files".into(),
+        );
+    }
+    let rustc = rustc_info()?;
+
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(repo)
+        .arg("build")
+        .arg("-p")
+        .arg("nanofaas-control-plane")
+        .arg("--locked")
+        .arg("--no-default-features");
+    if !requested.is_empty() {
+        command.arg("--features").arg(requested.join(","));
+    }
+    command
+        .arg("--target")
+        .arg(&rustc.host)
+        .arg("--profile")
+        .arg(profile.cargo_name())
+        .arg("--message-format=json-render-diagnostics")
+        .env("NANOFAAS_BUILD_REVISION", &before.commit)
+        .env("NANOFAAS_BUILD_DIRTY", "false")
+        .env("NANOFAAS_BUILD_MODULES", requested.join(","));
+
+    let cargo_output = command
+        .output()
+        .map_err(|error| format!("failed to run cargo: {error}"))?;
+    if !cargo_output.status.success() {
+        return Err(format!(
+            "cargo build failed: {}",
+            String::from_utf8_lossy(&cargo_output.stderr).trim()
+        ));
+    }
+
+    let units = parse_artifact_json(&String::from_utf8_lossy(&cargo_output.stdout))?;
+    let artifacts = analyze_artifacts(&units, requested)?;
+
+    let after = read_source_state(repo)?;
+    verify_source_unchanged(&before, &after)?;
+
+    if !artifacts.server_binary.is_file() {
+        return Err(format!(
+            "Cargo reported a server binary that does not exist: {}",
+            artifacts.server_binary.display()
+        ));
+    }
+
+    let manifest = BuildManifest {
+        requested_modules: requested.to_vec(),
+        effective_modules: artifacts.effective_modules,
+        dependency_features: artifacts.dependency_features,
+        source_commit: before.commit,
+        lockfile_sha256: before.lockfile_sha256,
+        target: rustc.host,
+        rustc_version: rustc.version,
+        profile: profile.as_str().to_string(),
+        tls: artifacts.tls,
+        binary_sha256: String::new(),
+    };
+    write_artifact(output, manifest, &artifacts.server_binary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nanofaas-xtask-{label}-{}-{}",
+                std::process::id(),
+                TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+            ));
+            fs::create_dir_all(&path).expect("create temp directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn artifact(
+        package: &str,
+        target_name: &str,
+        kinds: &[&str],
+        features: &[&str],
+        executable: Option<&str>,
+    ) -> String {
+        json!({
+            "reason": "compiler-artifact",
+            "package_id": format!("registry+https://example.invalid#{package}@0.1.0"),
+            "target": {"kind": kinds, "name": target_name},
+            "features": features,
+            "executable": executable,
+        })
+        .to_string()
+    }
+
+    fn server_artifact(features: &[&str]) -> String {
+        artifact(
+            "nanofaas-control-plane",
+            "nanofaas-control-plane",
+            &["bin"],
+            features,
+            Some("/tmp/nanofaas-control-plane"),
+        )
+    }
+
+    #[test]
+    fn selectors_are_exact_and_mutually_exclusive() {
+        assert_eq!(
+            resolve_selection(Some("core"), None).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            resolve_selection(None, Some("build-metadata")).unwrap(),
+            ["build-metadata"]
+        );
+        assert!(resolve_selection(Some("core"), Some("build-metadata")).is_err());
+        assert!(resolve_selection(None, None).is_err());
+        assert!(resolve_selection(None, Some("")).is_err());
+        assert!(resolve_selection(Some("invented"), None).is_err());
+    }
+
+    #[test]
+    fn java_default_is_valid_but_not_buildable() {
+        let modules = resolve_selection(Some("java-default"), None).unwrap();
+        let (buildable, missing) = buildability(&modules);
+        assert!(!buildable);
+        assert_eq!(missing.len(), 7);
+        assert!(describe_selection(&modules).contains("buildable now: no"));
+        let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
+        assert_eq!(async_queue, ["async-queue"]);
+        assert!(!buildability(&async_queue).0);
+        assert!(resolve_selection(None, Some("autoscaler")).is_err());
+        assert!(resolve_selection(None, Some("forecasting-wasm")).is_err());
+        assert!(
+            resolve_selection(
+                None,
+                Some("k8s-deployment-provider,container-deployment-provider")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn known_descriptor_set_has_thirteen_modules() {
+        let ids = modules::known_ids().unwrap();
+        assert_eq!(ids.len(), 13);
+        assert!(ids.contains(&"build-metadata".to_string()));
+    }
+
+    #[test]
+    fn unimplemented_build_is_refused_before_cargo() {
+        let modules = resolve_selection(Some("java-default"), None).unwrap();
+        let output = TempDir::new("refusal");
+        let missing_output = output.path().join("artifact");
+        let error = run_build(
+            &modules,
+            Profile::Release,
+            &missing_output,
+            Path::new("/definitely/not/a/repository"),
+        )
+        .unwrap_err();
+        assert!(error.contains("not implemented"), "{error}");
+        assert!(
+            !missing_output.exists(),
+            "the refusal must happen before Cargo or output creation"
+        );
+    }
+
+    #[test]
+    fn effective_modules_come_from_the_server_artifact_only() {
+        let stdout = [
+            artifact("tokio", "tokio", &["lib"], &["rt", "net"], None),
+            server_artifact(&["build-metadata"]),
+        ]
+        .join("\n");
+        let units = parse_artifact_json(&stdout).unwrap();
+        let artifacts = analyze_artifacts(&units, &["build-metadata".to_string()]).unwrap();
+        assert_eq!(artifacts.effective_modules, ["build-metadata"]);
+        assert_eq!(
+            artifacts.server_binary,
+            PathBuf::from("/tmp/nanofaas-control-plane")
+        );
+        assert_eq!(
+            artifacts.dependency_features,
+            ["tokio/net".to_string(), "tokio/rt".to_string()]
+        );
+    }
+
+    #[test]
+    fn effective_mismatch_is_an_error() {
+        let stdout = server_artifact(&[]);
+        let units = parse_artifact_json(&stdout).unwrap();
+        assert!(analyze_artifacts(&units, &["build-metadata".to_string()]).is_err());
+        let stdout = server_artifact(&["build-metadata"]);
+        let units = parse_artifact_json(&stdout).unwrap();
+        assert!(analyze_artifacts(&units, &[]).is_err());
+    }
+
+    #[test]
+    fn accidental_default_module_is_rejected() {
+        let stdout = server_artifact(&["default", "async-queue"]);
+        let units = parse_artifact_json(&stdout).unwrap();
+        assert!(analyze_artifacts(&units, &[]).is_err());
+        let stdout = server_artifact(&["default"]);
+        let units = parse_artifact_json(&stdout).unwrap();
+        assert_eq!(
+            analyze_artifacts(&units, &[]).unwrap().effective_modules,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn dependency_features_include_build_time_units_and_are_not_modules() {
+        let stdout = [
+            artifact(
+                "proc-macro2",
+                "build-script-build",
+                &["custom-build"],
+                &["default"],
+                None,
+            ),
+            artifact("serde", "serde", &["lib"], &["derive", "std"], None),
+            server_artifact(&["build-metadata"]),
+        ]
+        .join("\n");
+        let units = parse_artifact_json(&stdout).unwrap();
+        let artifacts = analyze_artifacts(&units, &["build-metadata".to_string()]).unwrap();
+        assert!(
+            artifacts
+                .dependency_features
+                .contains(&"proc-macro2/default".to_string())
+        );
+        assert!(
+            artifacts
+                .dependency_features
+                .contains(&"serde/derive".to_string())
+        );
+        assert!(
+            !artifacts
+                .dependency_features
+                .iter()
+                .any(|value| value.starts_with("nanofaas-control-plane/"))
+        );
+        assert_eq!(artifacts.effective_modules, ["build-metadata"]);
+    }
+
+    #[test]
+    fn cli_and_yaml_packages_are_refused_in_the_core_build() {
+        for package in ["nanofaas-cli", "serde_yaml", "kube-client"] {
+            let stdout = [
+                artifact(package, package, &["lib"], &["default"], None),
+                server_artifact(&[]),
+            ]
+            .join("\n");
+            let units = parse_artifact_json(&stdout).unwrap();
+            let error = analyze_artifacts(&units, &[]).unwrap_err();
+            assert!(error.contains("must not include"), "{error}");
+        }
+    }
+
+    #[test]
+    fn tls_is_derived_from_actual_units() {
+        let stdout = [
+            artifact("rustls", "rustls", &["lib"], &["default"], None),
+            server_artifact(&[]),
+        ]
+        .join("\n");
+        let units = parse_artifact_json(&stdout).unwrap();
+        assert_eq!(analyze_artifacts(&units, &[]).unwrap().tls, "rustls");
+
+        let units = parse_artifact_json(&server_artifact(&[])).unwrap();
+        assert_eq!(analyze_artifacts(&units, &[]).unwrap().tls, "none");
+    }
+
+    #[test]
+    fn missing_server_binary_artifact_is_an_error() {
+        let stdout = artifact("serde", "serde", &["lib"], &["std"], None);
+        let units = parse_artifact_json(&stdout).unwrap();
+        assert!(analyze_artifacts(&units, &[]).is_err());
+    }
+
+    #[test]
+    fn sha256_uses_the_existing_crate_and_known_vectors() {
+        let dir = TempDir::new("hash");
+        let file = dir.path().join("hello");
+        fs::write(&file, b"hello").unwrap();
+        assert_eq!(
+            hash_file(&file).unwrap(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
+    fn manifest_identity_environment_agrees_with_manifest_fields() {
+        let manifest = BuildManifest {
+            requested_modules: vec!["build-metadata".into()],
+            effective_modules: vec!["build-metadata".into()],
+            dependency_features: vec!["serde/std".into()],
+            source_commit: "a".repeat(40),
+            lockfile_sha256: "b".repeat(64),
+            target: "x86_64-unknown-linux-gnu".into(),
+            rustc_version: "1.100.1".into(),
+            profile: "release".into(),
+            tls: "rustls".into(),
+            binary_sha256: "c".repeat(64),
+        };
+        let env = manifest.identity_environment();
+        assert_eq!(
+            env,
+            [
+                ("NANOFAAS_BUILD_REVISION".to_string(), "a".repeat(40)),
+                ("NANOFAAS_BUILD_DIRTY".to_string(), "false".to_string()),
+                (
+                    "NANOFAAS_BUILD_MODULES".to_string(),
+                    "build-metadata".to_string()
+                ),
+            ]
+        );
+        let json = manifest.to_json();
+        assert_eq!(json["schemaVersion"], 1);
+        assert_eq!(json["sourceCommit"], "a".repeat(40));
+        assert_eq!(json["effectiveModules"], json!(["build-metadata"]));
+    }
+
+    #[test]
+    fn artifact_manifest_hashes_the_published_binary() {
+        let source_dir = TempDir::new("source");
+        let output = TempDir::new("output");
+        let binary = source_dir.path().join("nanofaas-control-plane");
+        fs::write(&binary, b"built-binary").unwrap();
+        let manifest = BuildManifest {
+            requested_modules: vec![],
+            effective_modules: vec![],
+            dependency_features: vec![],
+            source_commit: "a".repeat(40),
+            lockfile_sha256: "b".repeat(64),
+            target: "x86_64-unknown-linux-gnu".into(),
+            rustc_version: "1.100.1".into(),
+            profile: "release".into(),
+            tls: "rustls".into(),
+            binary_sha256: String::new(),
+        };
+        let outcome = write_artifact(output.path(), manifest, &binary).unwrap();
+        let published = output.path().join("nanofaas-control-plane");
+        let expected = hash_file(&published).unwrap();
+        assert_eq!(outcome.manifest.binary_sha256, expected);
+        let written: Value =
+            serde_json::from_slice(&fs::read(&outcome.manifest_path).unwrap()).unwrap();
+        assert_eq!(written["binarySha256"], expected);
+        assert_eq!(written["requestedModules"], json!([]));
+        assert_eq!(written["effectiveModules"], json!([]));
+    }
+
+    #[test]
+    fn unowned_output_entries_are_not_deleted() {
+        let source_dir = TempDir::new("source-unowned");
+        let output = TempDir::new("output-unowned");
+        let binary = source_dir.path().join("nanofaas-control-plane");
+        fs::write(&binary, b"built").unwrap();
+        let keep = output.path().join("keep.txt");
+        fs::write(&keep, b"unowned").unwrap();
+        let manifest = BuildManifest {
+            requested_modules: vec![],
+            effective_modules: vec![],
+            dependency_features: vec![],
+            source_commit: "a".repeat(40),
+            lockfile_sha256: "b".repeat(64),
+            target: "x86_64-unknown-linux-gnu".into(),
+            rustc_version: "1.100.1".into(),
+            profile: "release".into(),
+            tls: "rustls".into(),
+            binary_sha256: String::new(),
+        };
+        assert!(write_artifact(output.path(), manifest, &binary).is_err());
+        assert_eq!(fs::read(&keep).unwrap(), b"unowned");
+        assert!(!output.path().join("artifact-manifest.json").exists());
+    }
+
+    #[test]
+    fn profile_names_are_explicit() {
+        assert_eq!(Profile::parse("release").unwrap(), Profile::Release);
+        assert_eq!(Profile::parse("dev").unwrap(), Profile::Dev);
+        assert!(Profile::parse("debug").is_err());
+        assert!(Profile::parse("bogus").is_err());
+    }
+
+    fn git_fixture(label: &str) -> TempDir {
+        let dir = TempDir::new(label);
+        run_git(dir.path(), &["init", "-q"]);
+        run_git(
+            dir.path(),
+            &["config", "user.email", "test@example.invalid"],
+        );
+        run_git(dir.path(), &["config", "user.name", "Test"]);
+        fs::write(dir.path().join("Cargo.lock"), b"version = 3\n").unwrap();
+        fs::write(dir.path().join("tracked.txt"), b"clean\n").unwrap();
+        run_git(dir.path(), &["add", "."]);
+        run_git(dir.path(), &["commit", "-q", "-m", "initial"]);
+        dir
+    }
+
+    fn run_git(repo: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn clean_repository_provenance_is_recorded() {
+        let repo = git_fixture("clean-repo");
+        let state = read_source_state(repo.path()).unwrap();
+        assert!(!state.dirty);
+        assert_eq!(state.commit.len(), 40);
+        assert_eq!(state.lockfile_sha256.len(), 64);
+    }
+
+    #[test]
+    fn tracked_modification_is_dirty_and_refused() {
+        let repo = git_fixture("dirty-repo");
+        fs::write(repo.path().join("tracked.txt"), b"modified\n").unwrap();
+        let state = read_source_state(repo.path()).unwrap();
+        assert!(state.dirty);
+        let output = TempDir::new("dirty-output").path().join("artifact");
+        let error = run_build(&[], Profile::Release, &output, repo.path()).unwrap_err();
+        assert!(error.contains("dirty"), "{error}");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn source_changes_during_build_are_detected() {
+        let repo = git_fixture("changed-repo");
+        let before = read_source_state(repo.path()).unwrap();
+        fs::write(repo.path().join("tracked.txt"), b"changed\n").unwrap();
+        let after = read_source_state(repo.path()).unwrap();
+        assert!(verify_source_unchanged(&before, &after).is_err());
+
+        fs::write(repo.path().join("Cargo.lock"), b"version = 4\n").unwrap();
+        let after_lock = read_source_state(repo.path()).unwrap();
+        assert!(verify_source_unchanged(&before, &after_lock).is_err());
+    }
+
+    #[test]
+    fn untracked_files_mark_a_build_dirty() {
+        let repo = git_fixture("untracked-repo");
+        fs::write(repo.path().join("scratch.txt"), b"scratch\n").unwrap();
+        assert!(read_source_state(repo.path()).unwrap().dirty);
+    }
+}

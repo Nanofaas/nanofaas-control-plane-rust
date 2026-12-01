@@ -1,0 +1,161 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn xtask(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(args)
+        .output()
+        .expect("run xtask")
+}
+
+fn stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+fn stderr(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+fn temp_output(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("nanofaas-xtask-cli-{label}-{}", std::process::id()))
+}
+
+#[test]
+fn core_validation_is_architecturally_valid_and_buildable() {
+    let output = xtask(&["modules", "validate", "--preset", "core"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("architecturally valid: (none)"), "{text}");
+    assert!(text.contains("buildable now: yes"), "{text}");
+}
+
+#[test]
+fn java_default_is_valid_but_reports_unimplemented_modules() {
+    let output = xtask(&["modules", "validate", "--preset", "java-default"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("async-queue"), "{text}");
+    assert!(text.contains("buildable now: no"), "{text}");
+    assert!(text.contains("unimplemented:"), "{text}");
+}
+
+#[test]
+fn explicit_module_selection_is_validated() {
+    let output = xtask(&["modules", "validate", "--modules", "build-metadata"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains("architecturally valid: build-metadata"),
+        "{text}"
+    );
+    assert!(text.contains("buildable now: yes"), "{text}");
+}
+
+#[test]
+fn selector_errors_exit_nonzero() {
+    let cases: &[&[&str]] = &[
+        &["modules", "validate"],
+        &[
+            "modules",
+            "validate",
+            "--preset",
+            "core",
+            "--modules",
+            "build-metadata",
+        ],
+        &[
+            "modules",
+            "validate",
+            "--modules",
+            "k8s-deployment-provider,container-deployment-provider",
+        ],
+        &["modules", "validate", "--modules", "autoscaler"],
+        &["modules", "validate", "--modules", "forecasting-wasm"],
+        &["modules", "validate", "--modules", "invented"],
+        &["modules", "validate", "--modules", "offload,offload"],
+        &["modules", "validate", "--modules", ""],
+        &["modules", "validate", "--preset", "invented"],
+        &["modules", "validate", "--unknown"],
+        &["modules", "validate", "--preset", "core", "extra"],
+        &["modules", "bogus"],
+        &["bogus"],
+    ];
+    for args in cases {
+        let output = xtask(args);
+        assert!(
+            !output.status.success(),
+            "expected failure for {args:?}: {}",
+            stdout(&output)
+        );
+    }
+}
+
+#[test]
+fn unimplemented_build_is_refused_before_creating_output() {
+    let output_dir = temp_output("java-default-refusal");
+    let _ = std::fs::remove_dir_all(&output_dir);
+    let output = xtask(&[
+        "build",
+        "--preset",
+        "java-default",
+        "--profile",
+        "release",
+        "--output",
+        output_dir.to_str().expect("UTF-8 path"),
+    ]);
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("not implemented"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        !output_dir.exists(),
+        "refusal must happen before Cargo or output creation"
+    );
+}
+
+#[test]
+fn build_option_errors_exit_nonzero() {
+    let output_dir = temp_output("option-errors");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["build", "--preset", "core"],
+        vec![
+            "build",
+            "--preset",
+            "core",
+            "--modules",
+            "build-metadata",
+            "--output",
+            "x",
+        ],
+        vec![
+            "build",
+            "--preset",
+            "core",
+            "--profile",
+            "bogus",
+            "--output",
+            "x",
+        ],
+        vec!["build", "--modules", "invented", "--output", "x"],
+        vec!["build", "--preset", "core", "--unknown", "--output", "x"],
+        vec!["build", "--preset", "core", "--output"],
+    ];
+    for args in cases {
+        let output = xtask(&args);
+        assert!(
+            !output.status.success(),
+            "expected failure for {args:?}: {}",
+            stdout(&output)
+        );
+    }
+    let _ = output_dir;
+}
+
+#[test]
+fn help_exits_zero() {
+    let output = xtask(&["--help"]);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("xtask build"));
+}

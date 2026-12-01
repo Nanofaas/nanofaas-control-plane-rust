@@ -1,7 +1,10 @@
 pub mod api;
+#[cfg(feature = "build-metadata")]
+pub mod build_metadata;
 pub mod config;
 pub mod invocation;
 pub mod management;
+pub mod openapi;
 pub mod registry;
 pub mod resolve;
 pub mod server;

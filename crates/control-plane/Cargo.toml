@@ -16,6 +16,12 @@ path = "src/main.rs"
 
 [features]
 default = []
+# The only optional module implemented in M1. Other module ids are validated by
+# the composition tooling but intentionally have no Cargo feature yet.
+build-metadata = []
+
+[build-dependencies]
+serde_json.workspace = true
 
 [dependencies]
 nanofaas-protocol = { path = "../protocol" }

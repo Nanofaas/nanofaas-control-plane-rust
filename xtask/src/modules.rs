@@ -94,6 +94,12 @@ fn catalog() -> Result<BTreeMap<String, Module>, String> {
     Ok(modules)
 }
 
+/// All module ids present in the pinned descriptor copy. This is the set used
+/// to map Cargo features back to modules; it is not an implementation claim.
+pub fn known_ids() -> Result<Vec<String>, String> {
+    Ok(catalog()?.into_keys().collect())
+}
+
 pub fn validate(requested: &[&str]) -> Result<Vec<String>, String> {
     let modules = catalog()?;
     let selected: BTreeSet<&str> = requested.iter().copied().collect();
