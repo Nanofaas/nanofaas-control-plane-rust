@@ -44,6 +44,7 @@ compete with the footprint run.
 - [ ] Freeze callback dispatch-attempt parsing: absent, blank, non-positive or unparsable header becomes unspecified in Java; a valid positive attempt fences the completion. Unknown/late/duplicate valid callbacks still return 204. Do not silently tighten this public contract.
 - [ ] Freeze retry semantics: default 3 additional attempts; marked function-selected HTTP failures are successful invocation envelopes and are not retried. Preserve original execution ID and input across attempts.
 - [ ] Freeze 409 pending-key, 410 evicted-outcome, key saturation/replay and admission-failure reclamation behavior from the actual controller/admission tests.
+- [ ] Include dispatch-attempt integer boundaries (`+1`, leading zeros, surrounding whitespace, maximum signed 32-bit value and overflow) from `Integer.parseInt`; positive Rust `u64` parsing alone is not equivalent.
 - [ ] Inventory recognized core configuration keys, environment spellings and precedence before enabling them; retain explicit diagnostics for unsupported Spring/JVM settings.
 - [ ] Run the inventory checker and its Python tests; Codex accepts the new oracles before implementations consume them.
 
@@ -115,6 +116,7 @@ Do not treat an increment's green tests as acceptance of the full Task 2.
 
 - [ ] Test and implement LOCAL identity dispatch, preserving raw numeric/input semantics, timeout/ownership rules, metadata and terminal status. Remove only its execution-mode refusal; DEPLOYMENT remains tied to a real provider.
 - [ ] Implement documented recognized configuration inputs and precedence with fail-fast validation before binding. Actual configuration dump must reflect them. Keep unsupported runtime/JVM settings explicit.
+- [ ] Exercise large concurrent upstream responses and slow downstream readers before claiming an edge memory bound. M1 caps each upstream body at 16 MiB and connections at 1024, but execution/waiter ownership ends before serialized HTTP bodies finish draining. Measure the combined buffers, serialization and retained outcomes; define an explicit aggregate output/delivery budget for the edge profile, with ownership released on body completion/drop. Include execution-status reads and shared waiters, not only upstream collection. Preserve documented saturation semantics and report any compatibility change before enabling it in `compat`.
 - [ ] Close remaining core HTTP gaps recorded during M1 review, including Retry-After date handling and declared text charset behavior; derive expectations from Java before changes.
 - [ ] Run unchanged SDK runtime contracts where their runtimes are available; record unavailable runtimes separately. Verify all tracked SDK hashes remain identical.
 - [ ] Rebuild core and core+metadata independently, validate composed OpenAPI, run CLI/server/upstream integration and repeat artifact-based footprint plus keyed/retry drain workloads. Do not compare unlike module selections or Java runs that were never executed.
