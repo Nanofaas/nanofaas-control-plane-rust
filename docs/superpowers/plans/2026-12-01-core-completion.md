@@ -94,7 +94,7 @@ Task 3 is next. The core milestone remains incomplete.
 
 **Files:** new `crates/control-plane/src/idempotency.rs` if needed; `src/invocation.rs`, `src/api.rs`, `src/config.rs`, `src/state.rs`, `src/management.rs`; tests `tests/idempotency.rs`.
 
-**Interfaces:** existing `Idempotency-Key` invocation header, common completion state from Task 2, bounded waiter admissions, and execution outcomes. Key identity is scoped by function according to the pinned Java composition rule; do not concatenate ambiguously or infer it from Rust convenience.
+**Interfaces:** existing `Idempotency-Key` invocation header, common completion state from Task 2, bounded waiter admissions, and execution outcomes. Key identity is scoped by function using an unambiguous pair; D11 documents the deliberate correction of Java delimiter collisions. Preserve all nonblank key contents.
 
 - [ ] Add failing concurrent tests: same key produces one upstream invocation; distinct keys stop at the exact budget; replay of an existing key works at saturation; per-caller timeout/disconnect releases only that waiter.
 - [ ] Add expiry/eviction tests: live binding lasts the maximum execution lifetime, terminal TTL starts at completion, terminal transition is idempotent, and byte-evicted outcome replay returns 410 with execution ID and no dispatch.
@@ -109,6 +109,11 @@ count: the Java controller has no per-key `@Size` constraint, and a count cap
 alone can retain large header strings. Test long keys and many connections;
 choose explicit edge limits for key/header bytes and total connection buffers.
 Do not silently introduce a stricter public key contract in `compat`.
+
+Task 3a (binding store) is independently accepted: 23 unit tests plus three
+independent transition/expiry tests; see [store evidence](../../testing/idempotency-progress.md).
+Task 3b integrates HTTP, shared waiters, full outcomes, maintenance and metrics;
+its seven independent HTTP regressions currently fail against the explicit 501.
 
 ## Task 4 — Durable catalog and registry mutations
 

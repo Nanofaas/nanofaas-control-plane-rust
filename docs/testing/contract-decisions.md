@@ -570,6 +570,15 @@ abandoned e terminal, con expiry derivata:
 - terminal: `ttl` a partire da `markTerminal`, cioè dalla completion, non dalla
   pubblicazione.
 
+**Decisione architetturale D11 (correzione di isolamento nel port Rust):**
+l'identità è la coppia `(functionName, key)`, senza concatenazione ambigua.
+Il sorgente Java usa `":"` come separatore e non vieta i due punti nei nomi:
+`("a:b", "c")` e `("a", "b:c")` possono quindi collidere. Rust mantiene le
+chiavi distinte, come richiesto dal piano approvato. È una correzione deliberata
+del caso di collisione fra funzioni, non una proprietà già presente nel Java.
+Nessun confronto del payload, normalizzazione della chiave o modifica agli SDK
+viene introdotto. La prova HTTP di questa correzione appartiene al Task 3b.
+
 Comportamenti congelati:
 
 - **Pending key → 409**: un duplicato attende al massimo `spec.timeoutMs`; poi
