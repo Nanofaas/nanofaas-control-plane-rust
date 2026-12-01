@@ -517,7 +517,7 @@ async fn health_is_management_only() {
         (server.api_addr, "/actuator/health"),
         (server.api_addr, "/healthz"),
         (server.management_addr, "/v1/functions"),
-        (server.management_addr, "/actuator/prometheus"),
+        (server.api_addr, "/actuator/prometheus"),
     ] {
         let response = request(addr, "GET", path, &[], &[]).await;
         assert_eq!(response.status, 404, "{path} must not be served here");

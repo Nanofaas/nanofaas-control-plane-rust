@@ -60,7 +60,9 @@
     "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyBudgetTest.java": "a2e62a2ea4aca95fac2c4f980493d41b99f3b8581c313c0abd5b9648e165acbb",
     "platform/libs/execution-runtime/src/test/java/it/unimib/datai/nanofaas/controlplane/execution/IdempotencyKeyLifetimeTest.java": "fa3c1a1884fe61f709318056f29036f68ef6c91c032d7ab59fe05e6d60cf1ddc",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/json/RawJsonReader.java": "b6ff3486ce5a4206711307a73e8a6776988bcdb87f3757cff8edb310f4f3814a",
-    "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/RawJsonDeserializerTest.java": "c0863208b95209ecac606ba30c457c484cf65d2ccd8706277a6ba4a306172f1b"
+    "platform/control-plane/src/test/java/it/unimib/datai/nanofaas/controlplane/api/RawJsonDeserializerTest.java": "c0863208b95209ecac606ba30c457c484cf65d2ccd8706277a6ba4a306172f1b",
+    "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SoakMetricsConfiguration.java": "6b12f47c22dbe6e10071e661d278a123fb289cc28de5b1d0a32d1c747ea6fd54",
+    "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java": "bbebb644c898efc0c254141cc74acd9b3def008b4ac76261663b98268acd6dfe"
   },
   "cases": "core-external.json"
 }

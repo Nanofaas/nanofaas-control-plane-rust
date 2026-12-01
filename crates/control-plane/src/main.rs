@@ -1,8 +1,10 @@
+use nanofaas_control_plane::config::MetricsProfile;
 use nanofaas_control_plane::{AppState, Config, bind_listeners, serve_with_shutdown};
 use std::net::SocketAddr;
 
 struct ParsedArgs {
     config: Config,
+    dump_config: bool,
 }
 
 fn main() {
@@ -22,6 +24,14 @@ fn run(args: &[String]) -> Result<(), String> {
     reject_unsupported_environment()?;
 
     let config = parsed.config;
+    if parsed.dump_config {
+        config.validate().map_err(|error| error.to_string())?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
     let state = AppState::new(config.clone()).map_err(|error| error.to_string())?;
     eprintln!(
         "warning: experimental in-memory registry: functions are volatile and lost on restart"
@@ -43,11 +53,20 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut config = Config::default();
+    let mut dump_config = false;
     let mut index = 0;
     while index < args.len() {
         let argument = &args[index];
         match argument.as_str() {
             "--experimental-in-memory" => config.experimental_in_memory = true,
+            "--dump-config" => dump_config = true,
+            "--metrics-profile" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or("--metrics-profile requires basic or soak")?;
+                config.metrics_profile = parse_metrics_profile(value)?;
+            }
             "--listen" => {
                 index += 1;
                 let value = args
@@ -71,6 +90,10 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
             value if value.starts_with("--listen=") => {
                 config.api_listen =
                     parse_socket_address("--listen", value.trim_start_matches("--listen="))?;
+            }
+            value if value.starts_with("--metrics-profile=") => {
+                config.metrics_profile =
+                    parse_metrics_profile(value.trim_start_matches("--metrics-profile="))?;
             }
             value if value.starts_with("--management-listen=") => {
                 config.management_listen = parse_socket_address(
@@ -96,7 +119,18 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     if !config.experimental_in_memory {
         return Err("missing required flag --experimental-in-memory".to_string());
     }
-    Ok(ParsedArgs { config })
+    Ok(ParsedArgs {
+        config,
+        dump_config,
+    })
+}
+
+fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
+    match value {
+        "basic" => Ok(MetricsProfile::Basic),
+        "soak" => Ok(MetricsProfile::Soak),
+        _ => Err("--metrics-profile requires basic or soak".to_string()),
+    }
 }
 
 fn parse_socket_address(option: &str, value: &str) -> Result<SocketAddr, String> {
@@ -126,6 +160,10 @@ fn print_usage() {
     println!("  --experimental-in-memory   Required. Uses a volatile in-memory function registry.");
     println!("  --listen ADDR              API listen address (default 127.0.0.1:8080).");
     println!("  --management-listen ADDR   Management listen address (default 127.0.0.1:8081).");
+    println!("  --metrics-profile PROFILE basic (default) or soak; adds ownership gauges.");
+    println!(
+        "  --dump-config              Print validated effective configuration without binding ports."
+    );
     println!("  --help                     Show this help.");
     println!();
     println!("--catalog-path and NANOFAAS_* runtime configuration inputs are rejected in M1.");

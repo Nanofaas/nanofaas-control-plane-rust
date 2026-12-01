@@ -15,8 +15,8 @@ Compiled TLS and the HTTP/HTTPS scheme used by the workload are separate facts.
 
 Record the actual server configuration, process arguments, function registration
 response, and measurement configuration. A supplied description of limits alone
-is not proof that the server used those limits. Configuration introspection must
-be connected before treating a run as reproducible.
+is not proof that the server used those limits. Use `--dump-config` with the exact startup arguments before each run; see
+[verified configuration and metrics](observability-progress.md).
 
 The API server, fake upstream and driver have separate PIDs. Sample server RSS,
 kernel VmHWM and CPU from its own `/proc` files. Record CPU affinity, OS, host

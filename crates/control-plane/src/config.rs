@@ -38,7 +38,7 @@ pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 /// The registry limits are internal provisional bounds for the M1 slice, not
 /// Java parity values. The invocation limits mirror the Java `compat` defaults
 /// and are explicit so capacity behaviour is testable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Config {
     pub api_listen: SocketAddr,
     pub management_listen: SocketAddr,
@@ -46,6 +46,7 @@ pub struct Config {
     pub max_registry_bytes: usize,
     pub max_registration_body_bytes: usize,
     pub experimental_in_memory: bool,
+    pub metrics_profile: MetricsProfile,
 
     /// Largest accepted `:invoke`/`:enqueue` body. Checked before parsing.
     pub ingress_body_bytes: usize,
@@ -73,6 +74,14 @@ pub struct Config {
     pub shutdown_drain_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetricsProfile {
+    #[default]
+    Basic,
+    Soak,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -82,6 +91,7 @@ impl Default for Config {
             max_registry_bytes: DEFAULT_MAX_REGISTRY_BYTES,
             max_registration_body_bytes: DEFAULT_MAX_REGISTRATION_BODY_BYTES,
             experimental_in_memory: false,
+            metrics_profile: MetricsProfile::Basic,
             ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
             ingress_drain_bytes: DEFAULT_INGRESS_DRAIN_BYTES,
             executions_global: DEFAULT_EXECUTIONS_GLOBAL,
