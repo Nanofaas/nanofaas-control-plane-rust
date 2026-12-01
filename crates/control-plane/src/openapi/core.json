@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 Task 2a callback-completion increment, and capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration still accepts EXTERNAL functions with maxRetries=0 only; LOCAL, DEPLOYMENT, retry scheduling, idempotency, the asynchronous queue, PATCH and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 Task 2b callback-completion and bounded-retry increments, and capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. LOCAL, DEPLOYMENT, idempotency, the asynchronous queue, PATCH and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -24,14 +24,13 @@
     },
     "supportedCapabilities": [
       "EXTERNAL execution",
-      "maxRetries=0",
+      "EXTERNAL retry scheduling (Java default maxRetries=3; capped exponential backoff with equal jitter and unmarked 429/503 Retry-After hints)",
       "GET /openapi.yaml",
-      "internal callback completion (single attempt, X-Dispatch-Attempt fencing)"
+      "internal callback completion (attempt fencing, retry preparation and terminal selection)"
     ],
     "unavailableCapabilities": [
       "LOCAL execution",
       "DEPLOYMENT execution",
-      "retry scheduling",
       "idempotency",
       "async-queue",
       "PATCH /v1/functions/{name}",
@@ -43,17 +42,20 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "2a",
-    "scope": "single-attempt completion and callback ownership; retry scheduling, idempotency, LOCAL and catalog persistence are not part of this increment",
+    "increment": "2b",
+    "scope": "callback ownership plus bounded retry scheduling; idempotency, LOCAL and catalog persistence are not part of this increment",
     "implemented": [
       "POST /v1/internal/executions/{executionId}:complete",
       "positive X-Dispatch-Attempt fencing against the current attempt",
       "callback-selected statusCode, headers and encoding forwarded to the waiting caller",
       "logical settlement releases the execution admission; physical input and concurrency remain owned until transport drain",
-      "keyless SYNC archived GET keeps statusCode and only X-NanoFaaS-Terminal-Execution-Id, with output null"
+      "keyless SYNC archived GET keeps statusCode and only X-NanoFaaS-Terminal-Execution-Id, with output null",
+      "Java default maxRetries=3 means four total attempts; retries preserve the execution id and raw canonical input",
+      "capped exponential backoff with equal jitter; the later of local eligibility and an unmarked 429/503 Retry-After wins",
+      "one bounded retry wait per admitted execution; physical concurrency is reacquired per attempt and never reused before drain",
+      "an unavailable lease, a changed function generation or the 264-job bound refuses the retry with the triggering failed answer"
     ],
     "notImplemented": [
-      "retry scheduling and Retry-After backoff",
       "idempotency keys",
       "LOCAL execution",
       "catalog persistence"
@@ -83,7 +85,7 @@
       },
       "post": {
         "summary": "Register a function",
-        "description": "M1 accepts only EXTERNAL functions with maxRetries=0. Unsupported capabilities are refused with 501 before registry mutation. Image registry validation (Java 422/424) is not implemented.",
+        "description": "M2 Task 2b accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; timeoutMs x (maxRetries + 1) must fit the execution lifetime. Unsupported capabilities are refused with 501 before registry mutation. Image registry validation (Java 422/424) is not implemented.",
         "operationId": "registerFunction",
         "requestBody": {
           "required": true,
@@ -137,7 +139,7 @@
             }
           },
           "501": {
-            "description": "M1 capability unavailable: non-EXTERNAL execution mode or effective maxRetries greater than zero.",
+            "description": "Capability unavailable: non-EXTERNAL execution mode. Retry scheduling is implemented for EXTERNAL functions.",
             "content": {
               "application/json": {
                 "schema": {

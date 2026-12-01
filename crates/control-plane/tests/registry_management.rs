@@ -300,16 +300,6 @@ async fn experimental_refusals_precede_registration() {
             json!({"name": "fn", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0}),
             "execution-mode",
         ),
-        (
-            "omitted retries",
-            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "endpointUrl": "http://127.0.0.1:1/invoke"}),
-            "retry",
-        ),
-        (
-            "positive retries",
-            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "endpointUrl": "http://127.0.0.1:1/invoke", "maxRetries": 2}),
-            "retry",
-        ),
     ];
 
     for (label, body, capability) in refused {
@@ -319,6 +309,25 @@ async fn experimental_refusals_precede_registration() {
         assert_eq!(body["error"], "PORTING_CAPABILITY_UNAVAILABLE");
         assert_eq!(body["message"], "Capability unavailable in experimental M1");
         assert_eq!(body["capability"], capability, "{label}");
+    }
+
+    // M2 Task 2b implements retry scheduling: the Java default 3 and an
+    // explicit positive value register normally instead of being refused.
+    for (label, body, expected) in [
+        (
+            "omitted retries",
+            json!({"name": "retry-default", "image": "img", "executionMode": "EXTERNAL", "endpointUrl": "http://127.0.0.1:1/invoke"}),
+            3,
+        ),
+        (
+            "positive retries",
+            json!({"name": "retry-positive", "image": "img", "executionMode": "EXTERNAL", "endpointUrl": "http://127.0.0.1:1/invoke", "maxRetries": 2}),
+            2,
+        ),
+    ] {
+        let response = post_function(&server, &body).await;
+        assert_eq!(response.status, 201, "{label}: {}", response.text());
+        assert_eq!(response.json()["maxRetries"], expected, "{label}");
     }
 
     let valid = post_function(&server, &external_body("accepted")).await;
@@ -350,7 +359,9 @@ async fn experimental_refusals_precede_registration() {
     }
 
     let stats = server.state.registry_stats();
-    assert_eq!(stats.functions, 1);
+    // "retry-default", "retry-positive" and "accepted"; refused modes were not
+    // registered.
+    assert_eq!(stats.functions, 3);
     assert!(stats.bytes > 0);
 
     server.shutdown().await;

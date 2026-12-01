@@ -703,11 +703,6 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
             json!({"name":"local","image":"img","executionMode":"LOCAL","maxRetries":0}),
             "execution-mode",
         ),
-        (
-            "retries",
-            json!({"name":"retried","image":"img","executionMode":"EXTERNAL","endpointUrl":upstream.url(),"maxRetries":1}),
-            "retry",
-        ),
     ] {
         let response = request(
             server.api_addr,
@@ -734,6 +729,28 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
             "{label} must not be registered"
         );
     }
+
+    // M2 Task 2b implements retry scheduling: a positive maxRetries registers.
+    let retried = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &serde_json::to_vec(&json!({
+            "name":"retried","image":"img","executionMode":"EXTERNAL",
+            "endpointUrl":upstream.url(),"maxRetries":1
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(retried.status, 201, "{}", retried.text());
+    assert_eq!(retried.json()["maxRetries"], 1);
+    assert_eq!(
+        request(server.api_addr, "GET", "/v1/functions/retried", &[], &[],)
+            .await
+            .status,
+        200
+    );
 
     // M2 Task 2a implements callback completion. A valid request for an unknown
     // execution returns 204 and creates no record.
@@ -762,7 +779,9 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
 
     assert_eq!(upstream.request_count(), 0);
     wait_owners_zero(&server).await;
-    assert_eq!(server.state.registry_stats().functions, 1);
+    // "valid" and the M2 Task 2b "retried" registration are both retained;
+    // the unsupported modes were refused before mutation.
+    assert_eq!(server.state.registry_stats().functions, 2);
 
     server.shutdown().await;
     upstream.shutdown().await;

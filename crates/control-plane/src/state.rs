@@ -1,11 +1,28 @@
 use crate::config::{Config, ConfigError};
-use crate::invocation::{InvocationShared, InvocationSnapshot};
+use crate::invocation::{GenerationGate, InvocationShared, InvocationSnapshot};
 use crate::registry::{DispatchSpec, Registry, RegistryError, RegistryStats};
 use crate::resolve::ResolvedFunctionSpec;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// Retry generation fencing backed by the live registry. Register/remove take
+/// only the registry lock, so checking it under the invocation lock cannot
+/// deadlock against them.
+struct RegistryGate {
+    registry: Arc<Mutex<Registry>>,
+}
+
+impl GenerationGate for RegistryGate {
+    fn is_current(&self, function: &str, generation: u64) -> bool {
+        self.registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation(function)
+            == Some(generation)
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -14,7 +31,7 @@ pub struct AppState {
 
 struct AppStateInner {
     config: Config,
-    registry: Mutex<Registry>,
+    registry: Arc<Mutex<Registry>>,
     invocation: Arc<InvocationShared>,
     background: Mutex<Option<JoinHandle<()>>>,
 }
@@ -22,12 +39,16 @@ struct AppStateInner {
 impl AppState {
     pub fn new(config: Config) -> Result<Self, ConfigError> {
         config.validate()?;
-        let invocation =
-            InvocationShared::new(config.clone()).map_err(|_| ConfigError::ClientBuild)?;
+        let registry = Arc::new(Mutex::new(Registry::new()));
+        let gate = Arc::new(RegistryGate {
+            registry: Arc::clone(&registry),
+        });
+        let invocation = InvocationShared::with_gate(config.clone(), gate)
+            .map_err(|_| ConfigError::ClientBuild)?;
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
-                registry: Mutex::new(Registry::new()),
+                registry,
                 invocation,
                 background: Mutex::new(None),
             }),
@@ -70,7 +91,15 @@ impl AppState {
     }
 
     pub(crate) fn remove_function(&self, name: &str) -> Option<FunctionResponse> {
-        self.with_registry(|registry| registry.remove(name))
+        let removed = self.with_registry(|registry| registry.remove(name));
+        if removed.is_some() {
+            // `ExecutorBackedInvocationEnqueuer.onRemove` retires that
+            // function's waiting retries immediately; the registry generation
+            // is already gone, so a timer-only check would wait for the due
+            // time to discover it.
+            self.inner.invocation.retire_function(name);
+        }
+        removed
     }
 
     pub(crate) fn invocation(&self) -> &Arc<InvocationShared> {

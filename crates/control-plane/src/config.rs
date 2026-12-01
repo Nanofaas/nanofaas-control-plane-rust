@@ -33,6 +33,13 @@ pub const DEFAULT_HTTP_POOL_MAX_HOSTS: usize = 128;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 
+// Retry policy. The Java `RetryProperties` defaults are 100 ms and 2 s; the
+// direct retry scheduler's `maxOutstanding` is
+// `RETRY_POOL_MAX_SIZE + RETRY_POOL_QUEUE_CAPACITY` = 8 + 256 = 264.
+pub const DEFAULT_RETRY_INITIAL_BACKOFF_MS: u64 = 100;
+pub const DEFAULT_RETRY_MAX_BACKOFF_MS: u64 = 2_000;
+pub const DEFAULT_RETRY_MAX_OUTSTANDING: usize = 264;
+
 /// Experimental control-plane configuration.
 ///
 /// The registry limits are internal provisional bounds for the M1 slice, not
@@ -72,6 +79,14 @@ pub struct Config {
     pub http_pool_max_hosts: usize,
     pub max_connections: usize,
     pub shutdown_drain_ms: u64,
+    /// Initial retry delay; the Java `nanofaas.retry.initial-backoff` default.
+    pub retry_initial_backoff_ms: u64,
+    /// Maximum retry delay; the Java `nanofaas.retry.max-backoff` default.
+    pub retry_max_backoff_ms: u64,
+    /// Bound on executions waiting for or dispatching a retry. The Java direct
+    /// scheduler fixes this at 264 (`8 + 256`); it is explicit here so the
+    /// bound is testable and cannot grow without an accepted change.
+    pub retry_max_outstanding: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -113,6 +128,9 @@ impl Default for Config {
             http_pool_max_hosts: DEFAULT_HTTP_POOL_MAX_HOSTS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             shutdown_drain_ms: DEFAULT_SHUTDOWN_DRAIN_MS,
+            retry_initial_backoff_ms: DEFAULT_RETRY_INITIAL_BACKOFF_MS,
+            retry_max_backoff_ms: DEFAULT_RETRY_MAX_BACKOFF_MS,
+            retry_max_outstanding: DEFAULT_RETRY_MAX_OUTSTANDING,
         }
     }
 }
@@ -121,6 +139,7 @@ impl Default for Config {
 pub enum ConfigError {
     MissingExperimentalFlag,
     InvalidLimit(&'static str),
+    InvalidRetryOrdering,
     ClientBuild,
 }
 
@@ -133,6 +152,10 @@ impl fmt::Display for ConfigError {
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
             }
+            Self::InvalidRetryOrdering => write!(
+                formatter,
+                "invalid retry configuration: retry_max_backoff_ms must be greater than or equal to retry_initial_backoff_ms"
+            ),
             Self::ClientBuild => {
                 write!(formatter, "failed to build the upstream HTTP client")
             }
@@ -176,6 +199,7 @@ impl Config {
             ),
             ("http_pool_max_hosts", self.http_pool_max_hosts),
             ("max_connections", self.max_connections),
+            ("retry_max_outstanding", self.retry_max_outstanding),
         ] {
             if value == 0 {
                 return Err(ConfigError::InvalidLimit(name));
@@ -186,10 +210,15 @@ impl Config {
             ("sync_outcome_ttl_ms", self.sync_outcome_ttl_ms),
             ("http_pool_idle_timeout_ms", self.http_pool_idle_timeout_ms),
             ("shutdown_drain_ms", self.shutdown_drain_ms),
+            ("retry_initial_backoff_ms", self.retry_initial_backoff_ms),
+            ("retry_max_backoff_ms", self.retry_max_backoff_ms),
         ] {
             if value == 0 {
                 return Err(ConfigError::InvalidLimit(name));
             }
+        }
+        if self.retry_max_backoff_ms < self.retry_initial_backoff_ms {
+            return Err(ConfigError::InvalidRetryOrdering);
         }
         if self.ingress_drain_bytes < self.ingress_body_bytes {
             return Err(ConfigError::InvalidLimit("ingress_drain_bytes"));

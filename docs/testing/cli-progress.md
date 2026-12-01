@@ -83,8 +83,9 @@ do not produce a false difference. Every supplied field, including
 `requestedExecutionMode` must match and `effectiveExecutionMode` must be
 EXTERNAL. Replacement, rollback and full mutable PATCH remain M5/M2 work.
 
-Note that the current Rust registry refuses an effective `maxRetries > 0`, so a
-successful real-registry apply must supply `maxRetries: 0` in the spec.
+Note that M2 Task 2b implements bounded retry scheduling for EXTERNAL
+functions, so an effective `maxRetries > 0` (including the Java default 3) is
+accepted. Retry/CLI acceptance remains Task 2c.
 
 ## Invocation semantics
 

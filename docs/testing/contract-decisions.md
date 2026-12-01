@@ -549,7 +549,8 @@ Un risultato è retryable se non è `success` e
   binding per la tombstone terminale.
 - Ownership fisica: la completion logica non rilascia il lease; solo il drain
   grezzo del trasporto rilascia lease e input fisico. Un nuovo tentativo non può
-  osservare capacità libera prima del drain precedente. Il deadline del
+  riutilizzare quel lease prima del drain precedente; può acquisire un altro
+  slot libero della stessa generazione. Il deadline del
   tentativo usa un timer wheel dedicato, non il common pool.
 - `FunctionSpecResolver.requireAttemptsFitTheExecutionLifetime` rifiuta una
   funzione se `timeoutMs * (maxRetries + 1) >= max-lifetime`.
@@ -839,3 +840,37 @@ A local allocation probe on the pinned Rust toolchain measured 544 bytes for a
 single BTreeMap<String,String> node, excluding string buffers. Compact terminal
 header retention therefore prices a conservative 1024-byte node allowance plus
 entry/string weights; this is a policy estimate, not an RSS measurement.
+
+### M2 Task 2b direct retry review sources
+
+The direct core scheduler bounds outstanding retry jobs at 264 (8 executor
+workers plus 256 queue slots in `InvocationEnqueuerAutoConfiguration`). Waiting
+jobs hold no dispatch lease. When due, `ExecutorBackedInvocationEnqueuer.run`
+tries capacity once; refusal concludes with the triggering attempt's error via
+`AttemptCompletion.concludeExhaustedRetry`, without indefinite capacity waiting.
+
+A failed callback can prepare the next attempt while the old transport still
+owns its lease. Available additional capacity may permit the next dispatch; the
+old lease cannot be recycled early. Each transport response is fenced by its
+dispatch attempt. The current prepared attempt also accepts callbacks while
+queued, before its HTTP request starts. These are source-derived expectations,
+not evidence that Java tests were run locally.
+
+The scheduler, its auto-configuration, its tests and `AttemptOwnership` are
+additionally pinned (116 sources total). Independent Rust regressions cover held
+transport refusal, two physical attempts with stale completion fencing, queued
+callback after caller timeout, an overflowing Retry-After hint, and the default
+264-job saturation/reclamation/shutdown boundary. The nine HTTP review tests,
+two timing regressions and four private ownership/lifetime regressions now pass
+in independent Codex runs after their initial failures were corrected. The
+264-job test limits simultaneous TCP arrivals to 32 while retaining all 264
+retry jobs: this avoids overflowing the local listener backlog without reducing
+the scheduler saturation being tested.
+
+Two additional independent timing regressions reject dividing seconds and
+nanoseconds separately when computing half a duration. For example, half of
+1 second is 500 milliseconds. Java divides the complete decimal duration;
+see the [OpenJDK implementation of Duration.dividedBy](https://cr.openjdk.org/~naoto/JDK-8272999/webrev.00/src/java.base/share/classes/java/time/Duration.java.html).
+Rust's standard duration division supplies the equivalent operation. The initial
+retry draft failed these regressions; the corrected standard division passes
+both independent tests.

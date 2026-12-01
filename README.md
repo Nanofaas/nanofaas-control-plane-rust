@@ -2,7 +2,7 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; M2 prosegue con retry, idempotenza, catalogo e LOCAL. Gli SDK restano invariati.
+**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è implementato e attende la revisione indipendente. M2 prosegue con idempotenza, catalogo e LOCAL. Gli SDK restano invariati.
 
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)
@@ -26,9 +26,11 @@ cargo run -p nanofaas-control-plane --locked -- --experimental-in-memory
 API su `127.0.0.1:8080`, probe su
 `http://127.0.0.1:8081/actuator/health`. Il flag conferma che il catalogo è
 volatile: le funzioni registrate si perdono al riavvio. La slice attuale gestisce
-registrazione/lista/lettura/cancellazione, invocazioni EXTERNAL senza retry e stato
-delle esecuzioni. Richiede `maxRetries: 0`; le capacità M2 sono rifiutate esplicitamente.
-Vedere [funzionalità e limiti verificati](docs/testing/server-progress.md).
+registrazione/lista/lettura/cancellazione, invocazioni EXTERNAL con retry
+limitati (default Java `maxRetries: 3`), callback e stato delle esecuzioni.
+LOCAL, DEPLOYMENT, idempotenza e coda asincrona sono ancora rifiutati
+esplicitamente. Vedere [funzionalità e limiti verificati](docs/testing/server-progress.md)
+e [retry M2 Task 2b](docs/testing/retry-progress.md).
 
 La CLI minima si esegue con `cargo run -p nanofaas-cli --locked -- --help`.
 Include gestione delle funzioni, invocazione e lettura dello stato; vedere

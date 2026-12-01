@@ -8,6 +8,7 @@
 
 use crate::config::Config;
 use crate::registry::DispatchSpec;
+use crate::retry::{RetryBackoff, RetryHint};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use nanofaas_protocol::{ErrorInfo, ExecutionStatus, InvocationResponse, OutputValue};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -19,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::sync::{Notify, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
 
 /// Headers the control plane binds to dedicated parameters or that belong to
 /// the caller's connection. They never reach the handler as application
@@ -309,6 +310,9 @@ pub struct TerminalAnswer {
     pub encoding: Option<String>,
     pub cold_start: bool,
     pub init_duration_ms: Option<i64>,
+    /// An unmarked 429/503 `Retry-After`, translated once at receipt. Callback
+    /// and administrative answers never carry a hint.
+    pub retry_hint: Option<RetryHint>,
 }
 
 impl TerminalAnswer {
@@ -322,6 +326,7 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            retry_hint: None,
         }
     }
 
@@ -338,6 +343,7 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            retry_hint: None,
         }
     }
 
@@ -399,6 +405,7 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: self.cold_start,
             init_duration_ms: self.init_duration_ms,
+            retry_hint: None,
         }
     }
 
@@ -624,6 +631,10 @@ pub struct InvocationSnapshot {
     /// Entries in the retention order index. Stale ids are compacted once the
     /// index exceeds twice the retained outcomes plus a fixed slack.
     pub outcome_order_len: usize,
+    /// Executions currently waiting for or dispatching a retry. Bounded by the
+    /// accepted direct-scheduler limit; this is a policy counter, not a heap
+    /// measurement.
+    pub retry_waiting: usize,
 }
 
 /// One admitted execution, in either of its two ownership phases.
@@ -634,12 +645,23 @@ pub struct InvocationSnapshot {
 /// and a later transport or callback answer cannot replace it. The task handle
 /// and the waiter sender remain attached for shutdown cancellation and exactly
 /// one caller notification.
+///
+/// A retry is prepared under this record: `attempt` advances, `retry_due` and
+/// `retry_answer` describe the next attempt, and `retry_wake` wakes the
+/// execution's coordinator when a callback changes that state. The triggering
+/// failed answer is retained so a refused retry can conclude with the same
+/// answer instead of inventing a new capacity error.
 #[derive(Debug)]
 struct LiveExecution {
     status: &'static str,
     /// The function the execution was admitted under, for releasing its logical
     /// execution quota at settlement.
     name: String,
+    /// Registration generation captured at admission; retries must not attach
+    /// to a re-registered function.
+    generation: u64,
+    /// Additional attempts allowed after the first.
+    max_retries: i32,
     started_at: SystemTime,
     admitted_at: Instant,
     /// The current dispatch attempt. One physical attempt is number 1.
@@ -654,6 +676,49 @@ struct LiveExecution {
     /// that selects the outcome.
     waiter: Option<oneshot::Sender<TerminalAnswer>>,
     task: Option<JoinHandle<()>>,
+    /// Monotonic eligibility of the next attempt, set when a retry is prepared.
+    retry_due: Option<Instant>,
+    /// The failed answer that triggered the pending retry.
+    retry_answer: Option<TerminalAnswer>,
+    /// Wakes the execution coordinator after a callback prepares, replaces or
+    /// terminates a retry.
+    retry_wake: Arc<Notify>,
+}
+
+/// What one attempt-completion transition decided under the record monitor.
+enum AttemptConclusion {
+    /// Stale, duplicate or already terminal: nothing changed.
+    Ignored,
+    /// The next attempt is prepared and must be published by the coordinator.
+    RetryPrepared,
+    /// The invocation's terminal answer was selected; the waiter (if any) must
+    /// be notified outside the lock.
+    Terminal {
+        waiter: Option<oneshot::Sender<TerminalAnswer>>,
+        answer: TerminalAnswer,
+    },
+}
+
+enum RetryStart {
+    Started,
+    /// The function generation changed: refuse with the triggering answer.
+    Refused,
+    /// The execution's monotonic lifetime has passed: let maintenance conclude
+    /// it as EXECUTION_EXPIRED rather than converting it to the old failure.
+    Expired,
+    Changed,
+}
+
+/// Java `AttemptCompletion.startsBeforeExpiry`: a retry due at or after the
+/// execution's administrative expiry is never scheduled (equality loses).
+fn retry_fits_lifetime(due: Option<Instant>, admitted_at: Instant, lifetime: Duration) -> bool {
+    let Some(due) = due else {
+        return false;
+    };
+    match admitted_at.checked_add(lifetime) {
+        Some(deadline) => due < deadline,
+        None => true,
+    }
 }
 
 #[derive(Debug)]
@@ -680,6 +745,9 @@ struct InvocationInner {
     waiters_by_name: HashMap<String, usize>,
     concurrency_by_generation: HashMap<u64, usize>,
     next_outcome_sequence: u64,
+    /// Executions waiting for or dispatching a retry, bounded by
+    /// `Config::retry_max_outstanding`.
+    retry_jobs: usize,
 }
 
 struct ClientPool {
@@ -687,8 +755,27 @@ struct ClientPool {
     hosts: BTreeSet<String>,
 }
 
+/// A retry may only attach to the function generation it was admitted under.
+/// The control plane supplies a registry-backed gate; unit fixtures use the
+/// permissive default.
+pub trait GenerationGate: Send + Sync {
+    fn is_current(&self, function: &str, generation: u64) -> bool;
+}
+
+/// Default gate for fixtures that do not model function deletion/recreation.
+#[derive(Debug, Default)]
+pub struct AllowAllGenerations;
+
+impl GenerationGate for AllowAllGenerations {
+    fn is_current(&self, _function: &str, _generation: u64) -> bool {
+        true
+    }
+}
+
 pub struct InvocationShared {
     config: Config,
+    backoff: RetryBackoff,
+    gate: Arc<dyn GenerationGate>,
     inner: Mutex<InvocationInner>,
     pool: Mutex<ClientPool>,
     next_execution_id: AtomicU64,
@@ -709,9 +796,23 @@ pub struct ClientBuildError;
 
 impl InvocationShared {
     pub fn new(config: Config) -> Result<Arc<Self>, ClientBuildError> {
+        Self::with_gate(config, Arc::new(AllowAllGenerations))
+    }
+
+    pub fn with_gate(
+        config: Config,
+        gate: Arc<dyn GenerationGate>,
+    ) -> Result<Arc<Self>, ClientBuildError> {
         let client = build_client(&config).map_err(|_| ClientBuildError)?;
+        let backoff = RetryBackoff::new(
+            Duration::from_millis(config.retry_initial_backoff_ms),
+            Duration::from_millis(config.retry_max_backoff_ms),
+        )
+        .expect("retry backoff configuration must be validated before construction");
         Ok(Arc::new(Self {
             config,
+            backoff,
+            gate,
             inner: Mutex::new(InvocationInner::default()),
             pool: Mutex::new(ClientPool {
                 client,
@@ -794,7 +895,7 @@ impl InvocationShared {
     pub fn admit_execution(
         self: &Arc<Self>,
         name: &str,
-        generation: u64,
+        _generation: u64,
         input_bytes: usize,
     ) -> Result<ExecutionOwnership, AdmissionError> {
         let mut inner = self.lock_inner();
@@ -828,23 +929,25 @@ impl InvocationShared {
         Ok(ExecutionOwnership {
             shared: Arc::clone(self),
             name: name.to_string(),
-            generation,
             input_bytes,
-            concurrency: false,
             logical_released: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Publishes a live record before the detached dispatch is spawned. The
+    /// Publishes a live record before the detached execution is spawned. The
     /// caller's waiter sender is installed here so a callback that arrives
     /// before the task attaches can still select the outcome and wake the
-    /// caller.
+    /// caller. The retry wake handle is shared with the coordinator.
+    #[allow(clippy::too_many_arguments)]
     fn publish_live(
         &self,
         execution_id: &str,
         name: &str,
+        generation: u64,
+        max_retries: i32,
         started_at: SystemTime,
         logical_released: Arc<AtomicBool>,
+        retry_wake: Arc<Notify>,
         waiter: oneshot::Sender<TerminalAnswer>,
     ) -> bool {
         let mut inner = self.lock_inner();
@@ -856,6 +959,8 @@ impl InvocationShared {
             LiveExecution {
                 status: "queued",
                 name: name.to_string(),
+                generation,
+                max_retries,
                 started_at,
                 admitted_at: Instant::now(),
                 attempt: 1,
@@ -863,6 +968,9 @@ impl InvocationShared {
                 logical_released,
                 waiter: Some(waiter),
                 task: None,
+                retry_due: None,
+                retry_answer: None,
+                retry_wake,
             },
         );
         true
@@ -886,116 +994,422 @@ impl InvocationShared {
         false
     }
 
-    /// Marks the record running. A callback may have selected the logical
-    /// outcome before this runs; in that case no physical transport is started
-    /// and the caller's reservation is returned by the caller of this method.
-    fn mark_running(&self, execution_id: &str) -> bool {
+    /// Starts one attempt only if it is still the record's current attempt and
+    /// the invocation has not settled. A callback that arrived while the
+    /// attempt was queued can therefore suppress the physical dispatch.
+    fn begin_attempt(&self, execution_id: &str, attempt: i32) -> bool {
         let mut inner = self.lock_inner();
-        if let Some(record) = inner.live.get_mut(execution_id)
-            && !record.completed
-            && !self.closed.load(Ordering::SeqCst)
-        {
-            record.status = "running";
-            return true;
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
         }
-        false
+        let Some(record) = inner.live.get_mut(execution_id) else {
+            return false;
+        };
+        if record.completed || record.attempt != attempt {
+            return false;
+        }
+        // A submission delayed past the administrative lifetime must not start
+        // upstream I/O, even before the maintenance sweep removes the record.
+        if Instant::now().saturating_duration_since(record.admitted_at)
+            >= Duration::from_millis(self.config.max_lifetime_ms)
+        {
+            return false;
+        }
+        record.status = "running";
+        true
     }
 
-    /// Removes a record whose dispatch never started. A callback that settled
-    /// the execution before `mark_running` has already archived its outcome;
-    /// only the live physical record is left to drop.
-    fn abandon_unstarted(&self, execution_id: &str) {
+    /// Removes a completed record once its coordinator has drained every
+    /// physical transport. A callback-settled record stays for bookkeeping
+    /// until then.
+    fn remove_completed(&self, execution_id: &str) {
         let mut inner = self.lock_inner();
-        inner.live.remove(execution_id);
+        if inner
+            .live
+            .get(execution_id)
+            .is_some_and(|record| record.completed)
+        {
+            inner.live.remove(execution_id);
+        }
     }
 
-    /// The single guarded logical-completion transition.
+    /// The single guarded attempt-completion transition.
     ///
-    /// `expected_attempt` is the positive dispatch attempt from a callback;
-    /// `None` is Java's unspecified legacy path. `retain_live` keeps the record
-    /// for physical-drain bookkeeping when a callback wins; an HTTP completion
-    /// has already drained and removes it. The archived outcome is the compact
-    /// keyless form, so a `GET` never exposes the callback payload.
-    fn select_outcome(
+    /// `expected_attempt` is the positive dispatch attempt from a callback or
+    /// the attempt a transport actually ran; `None` is Java's unspecified
+    /// legacy callback path. A successful or non-retryable answer selects the
+    /// terminal outcome; a retryable answer whose due time fits the remaining
+    /// lifetime prepares the next attempt and does not wake the caller.
+    ///
+    /// The live record stays after terminal selection until the execution
+    /// coordinator has drained every transport, so shutdown can still abort a
+    /// logically settled but physically undrained attempt. The coordinator
+    /// removes it at exit. The archived outcome is the compact keyless form.
+    fn conclude_attempt(
         &self,
         execution_id: &str,
         expected_attempt: Option<i32>,
         answer: &TerminalAnswer,
-        retain_live: bool,
-    ) -> Option<oneshot::Sender<TerminalAnswer>> {
-        let mut inner = self.lock_inner();
-        let record = inner.live.get_mut(execution_id)?;
-        if let Some(expected) = expected_attempt
-            && record.attempt != expected
-        {
-            return None;
-        }
-        if record.completed {
-            // A late/duplicate callback or the transport's own answer after a
-            // callback win. Never replace the selected outcome. The transport
-            // answer is the physical drain: drop the bookkeeping record.
-            if !retain_live {
-                inner.live.remove(execution_id);
+    ) -> AttemptConclusion {
+        let (conclusion, wake) = {
+            let mut guard = self.lock_inner();
+            let inner = &mut *guard;
+            let Some(record) = inner.live.get_mut(execution_id) else {
+                return AttemptConclusion::Ignored;
+            };
+            if let Some(expected) = expected_attempt
+                && record.attempt != expected
+            {
+                return AttemptConclusion::Ignored;
             }
-            return None;
-        }
-        record.completed = true;
-        let name = record.name.clone();
-        let logical_released = Arc::clone(&record.logical_released);
-        let started_at = record.started_at;
-        let waiter = record.waiter.take();
-        // Logical settlement releases the execution admission reservation now.
-        // The canonical input bytes and the concurrency slot stay charged until
-        // the physical transport drains.
-        release_logical_execution(&mut inner, &name, &logical_released);
-        let finished_at = SystemTime::now();
-        let compact = answer.compact_for_keyless();
-        let weight = outcome_weight(execution_id, &compact);
-        if weight <= self.config.outcome_bytes {
-            let sequence = inner.next_outcome_sequence;
-            inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
-            insert_outcome(
-                &mut inner,
-                &self.config,
-                execution_id.to_string(),
-                RetainedOutcome {
-                    answer: compact,
-                    started_at,
-                    finished_at,
-                    weight,
-                    expires_at: Instant::now()
-                        + Duration::from_millis(self.config.sync_outcome_ttl_ms),
-                    sequence,
-                },
-            );
-        }
-        if !retain_live {
-            inner.live.remove(execution_id);
-        }
-        waiter
+            if record.completed {
+                // A late/duplicate callback or the transport's own answer after
+                // a callback win. Never replace the selected outcome.
+                return AttemptConclusion::Ignored;
+            }
+
+            let retryable =
+                answer.state != TerminalState::Success && record.attempt <= record.max_retries;
+            let prepare_retry = if retryable {
+                let now = Instant::now();
+                let due = self
+                    .backoff
+                    .not_before_random(record.attempt, now, answer.retry_hint);
+                let fits_lifetime = retry_fits_lifetime(
+                    due,
+                    record.admitted_at,
+                    Duration::from_millis(self.config.max_lifetime_ms),
+                );
+                // The generation gate and outstanding bound are checked while
+                // the record monitor is held, exactly where Java's enqueue
+                // refuses.
+                let generation_current = self.gate.is_current(&record.name, record.generation);
+                // A callback can conclude the queued next attempt and prepare
+                // yet another one. That replaces this execution's pending retry
+                // in place, so it does not consume a second outstanding slot.
+                let replaces_pending = record.retry_due.is_some();
+                let has_retry_slot =
+                    replaces_pending || inner.retry_jobs < self.config.retry_max_outstanding;
+                if fits_lifetime && generation_current && has_retry_slot {
+                    record.attempt = record.attempt.saturating_add(1);
+                    record.retry_due = due;
+                    record.retry_answer = Some(answer.clone());
+                    record.status = "queued";
+                    if !replaces_pending {
+                        inner.retry_jobs += 1;
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if prepare_retry {
+                (
+                    AttemptConclusion::RetryPrepared,
+                    Arc::clone(&record.retry_wake),
+                )
+            } else {
+                // Terminal: the retry could never start before expiry, the
+                // function generation changed, the direct scheduler is
+                // saturated, or the answer was successful/non-retryable. The
+                // invocation concludes with this answer.
+                record.completed = true;
+                let retry_was_pending = record.retry_due.take().is_some();
+                record.retry_answer = None;
+                let name = record.name.clone();
+                let logical_released = Arc::clone(&record.logical_released);
+                let started_at = record.started_at;
+                let waiter = record.waiter.take();
+                let wake = Arc::clone(&record.retry_wake);
+                if retry_was_pending {
+                    inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+                }
+                // Logical settlement releases the execution admission
+                // reservation now. The canonical input bytes and the
+                // concurrency slots stay charged until every physical
+                // transport drains.
+                release_logical_execution(inner, &name, &logical_released);
+                let finished_at = SystemTime::now();
+                let compact = answer.compact_for_keyless();
+                let weight = outcome_weight(execution_id, &compact);
+                if weight <= self.config.outcome_bytes {
+                    let sequence = inner.next_outcome_sequence;
+                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+                    insert_outcome(
+                        inner,
+                        &self.config,
+                        execution_id.to_string(),
+                        RetainedOutcome {
+                            answer: compact,
+                            started_at,
+                            finished_at,
+                            weight,
+                            expires_at: Instant::now()
+                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
+                            sequence,
+                        },
+                    );
+                }
+                (
+                    AttemptConclusion::Terminal {
+                        waiter,
+                        answer: answer.clone(),
+                    },
+                    wake,
+                )
+            }
+        };
+        wake.notify_one();
+        conclusion
     }
 
     /// Completes the logical outcome from a runtime callback. The caller of
     /// this method sends the returned waiter outside the lock. The live record
-    /// remains until the physical transport drains.
+    /// remains until the physical transport drains. A retryable failure
+    /// prepares the next attempt and returns no waiter.
     pub(crate) fn complete_callback(
         &self,
         execution_id: &str,
         expected_attempt: Option<i32>,
         answer: &TerminalAnswer,
     ) -> Option<oneshot::Sender<TerminalAnswer>> {
-        self.select_outcome(execution_id, expected_attempt, answer, true)
+        match self.conclude_attempt(execution_id, expected_attempt, answer) {
+            AttemptConclusion::Terminal { waiter, .. } => waiter,
+            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => None,
+        }
     }
 
-    /// Completes the logical outcome from the transport's own answer. The
-    /// physical drain is over, so the live record is removed. Returns the
-    /// waiter to notify after the caller has released physical ownership.
+    /// Completes an attempt from its own transport. The physical drain is over,
+    /// so the live record is removed on terminal selection. Returns the waiter
+    /// to notify after the caller has released physical ownership. Kept for the
+    /// private-store regressions; the coordinator calls `conclude_attempt`.
+    #[cfg(test)]
     fn complete_task(
         &self,
         execution_id: &str,
+        expected_attempt: Option<i32>,
         answer: &TerminalAnswer,
     ) -> Option<oneshot::Sender<TerminalAnswer>> {
-        self.select_outcome(execution_id, None, answer, false)
+        match self.conclude_attempt(execution_id, expected_attempt, answer) {
+            AttemptConclusion::Terminal { waiter, .. } => waiter,
+            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => None,
+        }
+    }
+
+    /// The pending retry's attempt and monotonic due time, if the invocation
+    /// has not settled.
+    fn pending_retry(&self, execution_id: &str) -> Option<(i32, Instant)> {
+        let inner = self.lock_inner();
+        let record = inner.live.get(execution_id)?;
+        if record.completed {
+            return None;
+        }
+        record.retry_due.map(|due| (record.attempt, due))
+    }
+
+    /// Whether the live invocation has reached its monotonic lifetime boundary.
+    fn lifetime_expired(&self, execution_id: &str) -> bool {
+        let inner = self.lock_inner();
+        inner.live.get(execution_id).is_some_and(|record| {
+            !record.completed
+                && Instant::now().saturating_duration_since(record.admitted_at)
+                    >= Duration::from_millis(self.config.max_lifetime_ms)
+        })
+    }
+
+    /// The generation a live invocation was admitted under, if it has not
+    /// settled. The coordinator checks this before acquiring a retry lease.
+    fn current_generation(&self, execution_id: &str) -> Option<(String, u64)> {
+        let inner = self.lock_inner();
+        let record = inner.live.get(execution_id)?;
+        if record.completed {
+            return None;
+        }
+        Some((record.name.clone(), record.generation))
+    }
+
+    fn generation_is_current(&self, name: &str, generation: u64) -> bool {
+        self.gate.is_current(name, generation)
+    }
+
+    /// Transitions a due retry into a physical attempt. Returns `Started` only
+    /// when the record still expects this attempt; `Refused` when the function
+    /// generation no longer matches; `Changed` when another path (callback or
+    /// terminal selection) won the record.
+    fn begin_retry(&self, execution_id: &str, expected_attempt: i32) -> RetryStart {
+        let mut guard = self.lock_inner();
+        let inner = &mut *guard;
+        let Some(record) = inner.live.get_mut(execution_id) else {
+            return RetryStart::Changed;
+        };
+        if record.completed || record.attempt != expected_attempt || record.retry_due.is_none() {
+            return RetryStart::Changed;
+        }
+        // Preparation-time eligibility does not authorize dispatch after the
+        // execution's lifetime: a late timer must not start I/O. It also must
+        // not become the previous attempt's failure; maintenance owns the
+        // EXECUTION_EXPIRED conclusion.
+        if Instant::now().saturating_duration_since(record.admitted_at)
+            >= Duration::from_millis(self.config.max_lifetime_ms)
+        {
+            return RetryStart::Expired;
+        }
+        if !self.gate.is_current(&record.name, record.generation) {
+            return RetryStart::Refused;
+        }
+        record.retry_due = None;
+        record.retry_answer = None;
+        record.status = "running";
+        inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+        RetryStart::Started
+    }
+
+    /// Concludes a retry that could not acquire physical capacity or whose
+    /// function generation changed, with the failed answer that triggered it.
+    /// This mirrors `AttemptCompletion.concludeExhaustedRetry`: the original
+    /// error/status/headers are preserved, no new capacity error is invented.
+    fn refuse_retry(
+        &self,
+        execution_id: &str,
+        expected_attempt: i32,
+    ) -> Option<(TerminalAnswer, Option<oneshot::Sender<TerminalAnswer>>)> {
+        let (answer, waiter, wake) = {
+            let mut guard = self.lock_inner();
+            let inner = &mut *guard;
+            let record = inner.live.get_mut(execution_id)?;
+            if record.completed || record.attempt != expected_attempt {
+                return None;
+            }
+            // An expired execution is concluded by maintenance as
+            // EXECUTION_EXPIRED, never with the previous attempt's answer.
+            if Instant::now().saturating_duration_since(record.admitted_at)
+                >= Duration::from_millis(self.config.max_lifetime_ms)
+            {
+                return None;
+            }
+            let answer = record.retry_answer.take()?;
+            record.retry_due.take()?;
+            record.completed = true;
+            let name = record.name.clone();
+            let logical_released = Arc::clone(&record.logical_released);
+            let started_at = record.started_at;
+            let waiter = record.waiter.take();
+            let wake = Arc::clone(&record.retry_wake);
+            inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+            release_logical_execution(inner, &name, &logical_released);
+            let finished_at = SystemTime::now();
+            let compact = answer.compact_for_keyless();
+            let weight = outcome_weight(execution_id, &compact);
+            if weight <= self.config.outcome_bytes {
+                let sequence = inner.next_outcome_sequence;
+                inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+                insert_outcome(
+                    inner,
+                    &self.config,
+                    execution_id.to_string(),
+                    RetainedOutcome {
+                        answer: compact,
+                        started_at,
+                        finished_at,
+                        weight,
+                        expires_at: Instant::now()
+                            + Duration::from_millis(self.config.sync_outcome_ttl_ms),
+                        sequence,
+                    },
+                );
+            }
+            // Keep the completed record until the coordinator drains every
+            // transport; shutdown uses its task handle to abort an undrained
+            // attempt after a logical settlement.
+            (answer, waiter, wake)
+        };
+        wake.notify_one();
+        Some((answer, waiter))
+    }
+
+    /// Retires every waiting retry admitted under `function`, mirroring
+    /// `ExecutorBackedInvocationEnqueuer.onRemove`: the job is cancelled now,
+    /// not when its timer eventually fires. The invocation concludes with the
+    /// failed answer that triggered the retry. A retry already dispatched is
+    /// not in the waiting set and is left to its transport.
+    pub fn retire_function(&self, function: &str) {
+        let mut notifications = Vec::new();
+        let mut wakes = Vec::new();
+        {
+            let mut guard = self.lock_inner();
+            let inner = &mut *guard;
+            let ids: Vec<String> = inner
+                .live
+                .iter()
+                .filter(|(_, record)| {
+                    !record.completed
+                        && record.name == function
+                        && record.retry_due.is_some()
+                        && !self.gate.is_current(&record.name, record.generation)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                let Some(record) = inner.live.get_mut(&id) else {
+                    continue;
+                };
+                // A registration may have completed between the registry
+                // removal and this notification; only retries whose generation
+                // is no longer current are retired.
+                if record.completed
+                    || record.retry_due.is_none()
+                    || self.gate.is_current(&record.name, record.generation)
+                {
+                    continue;
+                }
+                let Some(answer) = record.retry_answer.take() else {
+                    continue;
+                };
+                record.retry_due = None;
+                record.completed = true;
+                let name = record.name.clone();
+                let logical_released = Arc::clone(&record.logical_released);
+                let started_at = record.started_at;
+                let waiter = record.waiter.take();
+                let wake = Arc::clone(&record.retry_wake);
+                inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+                release_logical_execution(inner, &name, &logical_released);
+                let finished_at = SystemTime::now();
+                let compact = answer.compact_for_keyless();
+                let weight = outcome_weight(&id, &compact);
+                if weight <= self.config.outcome_bytes {
+                    let sequence = inner.next_outcome_sequence;
+                    inner.next_outcome_sequence = inner.next_outcome_sequence.wrapping_add(1);
+                    insert_outcome(
+                        inner,
+                        &self.config,
+                        id,
+                        RetainedOutcome {
+                            answer: compact,
+                            started_at,
+                            finished_at,
+                            weight,
+                            expires_at: Instant::now()
+                                + Duration::from_millis(self.config.sync_outcome_ttl_ms),
+                            sequence,
+                        },
+                    );
+                }
+                if let Some(waiter) = waiter {
+                    notifications.push((waiter, answer));
+                }
+                wakes.push(wake);
+            }
+        }
+        for wake in wakes {
+            wake.notify_one();
+        }
+        for (waiter, answer) in notifications {
+            let _ = waiter.send(answer);
+        }
     }
 
     /// Removes expired outcomes and administratively expires stuck live records.
@@ -1035,6 +1449,11 @@ impl InvocationShared {
                 // Administrative expiry is a logical settlement too: the
                 // execution admission is released now; the physical input and
                 // concurrency follow the aborted transport's ownership drop.
+                // A waiting retry job is retired with the record.
+                if record.retry_due.take().is_some() {
+                    inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+                }
+                record.retry_answer = None;
                 release_logical_execution(&mut inner, &record.name, &record.logical_released);
                 if let Some(task) = record.task.take() {
                     task.abort();
@@ -1051,6 +1470,7 @@ impl InvocationShared {
                     encoding: None,
                     cold_start: false,
                     init_duration_ms: None,
+                    retry_hint: None,
                 };
                 let weight = outcome_weight(&id, &answer);
                 if weight <= self.config.outcome_bytes {
@@ -1186,60 +1606,60 @@ impl InvocationShared {
             outcomes: inner.outcomes.len(),
             outcome_bytes: inner.outcome_bytes,
             outcome_order_len: inner.outcome_order.len(),
+            retry_waiting: inner.retry_jobs,
         }
     }
 
-    /// Spawns the detached execution. The ownership guard is moved into the task
-    /// so the admission permits and input bytes live until dispatch finishes.
+    /// Spawns the detached execution coordinator. The ownership guard is moved
+    /// into the task so the logical admission and canonical input bytes live
+    /// until every physical attempt has drained.
     pub(crate) fn spawn_execution(
         self: &Arc<Self>,
         context: ExecutionContext,
-        mut ownership: ExecutionOwnership,
+        ownership: ExecutionOwnership,
         waiter: oneshot::Sender<TerminalAnswer>,
     ) -> Result<(), AdmissionError> {
         let execution_id = context.execution_id.clone();
         let generation = context.generation;
         let started_at = context.started_at;
         let concurrency = context.dispatch.concurrency;
+        let max_retries = context.dispatch.max_retries;
+        let wake = Arc::new(Notify::new());
         if !self.publish_live(
             &execution_id,
             &ownership.name,
+            generation,
+            max_retries,
             started_at,
             ownership.logical_released(),
+            Arc::clone(&wake),
             waiter,
         ) {
             return Err(AdmissionError::Closed);
         }
-        match self.try_concurrency(generation, concurrency) {
-            Ok(()) => ownership.concurrency = true,
+        let first_slot = match self.try_concurrency(generation, concurrency) {
+            Ok(slot) => slot,
             Err(error) => {
                 let mut inner = self.lock_inner();
                 inner.live.remove(&execution_id);
                 return Err(error);
             }
-        }
+        };
         let shared = Arc::clone(self);
-        let task_execution_id = execution_id.clone();
+        // The canonical input ownership is shared by the coordinator and every
+        // physical transport, so cancellation cannot free it before the
+        // transport future is dropped.
+        let ownership = Arc::new(ownership);
         // Attach ownership before allowing any upstream I/O. Otherwise expiry
         // can remove a record before its cancellation handle has been installed.
         let (start_tx, start_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
-            if start_rx.await.is_err() || !shared.mark_running(&task_execution_id) {
-                // The callback may have selected the outcome before this task
-                // started; Java does not submit a physical transport for an
-                // execution that is already terminal at dispatch time.
-                shared.abandon_unstarted(&task_execution_id);
+            if start_rx.await.is_err() {
+                drop(first_slot);
+                drop(ownership);
                 return;
             }
-            let answer = dispatch(&shared, context).await;
-            // The logical outcome is selected under the lock; the waiter is
-            // notified only after physical ownership is released, as in the
-            // accepted M1 HTTP-first path.
-            let waiter = shared.complete_task(&task_execution_id, &answer);
-            drop(ownership);
-            if let Some(waiter) = waiter {
-                let _ = waiter.send(answer);
-            }
+            run_execution(shared, context, ownership, first_slot, wake).await;
         });
         if !self.attach_task(&execution_id, task) {
             return Err(AdmissionError::Closed);
@@ -1247,8 +1667,17 @@ impl InvocationShared {
         start_tx.send(()).map_err(|_| AdmissionError::Closed)
     }
 
-    fn try_concurrency(&self, generation: u64, concurrency: i32) -> Result<(), AdmissionError> {
+    /// Acquires one physical attempt slot. The returned guard releases the slot
+    /// when the transport drains (or is dropped on a failed submission).
+    fn try_concurrency(
+        self: &Arc<Self>,
+        generation: u64,
+        concurrency: i32,
+    ) -> Result<ConcurrencySlot, AdmissionError> {
         let mut inner = self.lock_inner();
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(AdmissionError::Closed);
+        }
         let in_flight = inner
             .concurrency_by_generation
             .get(&generation)
@@ -1260,7 +1689,10 @@ impl InvocationShared {
         inner
             .concurrency_by_generation
             .insert(generation, in_flight + 1);
-        Ok(())
+        Ok(ConcurrencySlot {
+            shared: Arc::clone(self),
+            generation,
+        })
     }
 
     /// Cancels every owned execution and drops retained state. Callers waiting
@@ -1273,7 +1705,11 @@ impl InvocationShared {
         for mut record in live {
             // Shutdown concludes the logical execution for records that had not
             // settled; physical input/concurrency are released by the aborted
-            // task's ownership drop.
+            // coordinator's ownership drop, which also aborts its transports.
+            if record.retry_due.take().is_some() {
+                inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+            }
+            record.retry_answer = None;
             release_logical_execution(&mut inner, &record.name, &record.logical_released);
             if let Some(task) = record.task.take() {
                 task.abort();
@@ -1331,9 +1767,7 @@ pub struct ExecutionContext {
 pub struct ExecutionOwnership {
     shared: Arc<InvocationShared>,
     name: String,
-    generation: u64,
     input_bytes: usize,
-    concurrency: bool,
     logical_released: Arc<AtomicBool>,
 }
 
@@ -1351,12 +1785,203 @@ impl Drop for ExecutionOwnership {
             inner.executions_global = inner.executions_global.saturating_sub(1);
             subtract_or_remove(&mut inner.executions_by_name, &self.name, 1);
         }
+        // The last owner is a physical transport (or the coordinator when no
+        // transport exists), so input is released only after the actual drain.
         inner.input_bytes_global = inner.input_bytes_global.saturating_sub(self.input_bytes);
         subtract_or_remove(&mut inner.input_bytes_by_name, &self.name, self.input_bytes);
-        if self.concurrency {
-            subtract_or_remove(&mut inner.concurrency_by_generation, &self.generation, 1);
+    }
+}
+
+/// One physical attempt's concurrency lease. Dropped when that transport drains
+/// (or when a failed submission releases it), never when a callback selects the
+/// logical outcome.
+#[derive(Debug)]
+pub struct ConcurrencySlot {
+    shared: Arc<InvocationShared>,
+    generation: u64,
+}
+
+impl Drop for ConcurrencySlot {
+    fn drop(&mut self) {
+        let mut inner = self.shared.lock_inner();
+        subtract_or_remove(&mut inner.concurrency_by_generation, &self.generation, 1);
+    }
+}
+
+/// One transport's completion, delivered to its execution coordinator.
+struct AttemptOutcome {
+    attempt: i32,
+    /// `None` when the attempt was suppressed before dispatch (a callback won
+    /// while it was queued).
+    answer: Option<TerminalAnswer>,
+}
+
+/// The execution coordinator. It owns the canonical input and the logical
+/// admission for the whole invocation, dispatches one transport per attempt,
+/// and waits for a prepared retry without holding physical capacity. It never
+/// performs a second public admission.
+async fn run_execution(
+    shared: Arc<InvocationShared>,
+    context: ExecutionContext,
+    ownership: Arc<ExecutionOwnership>,
+    first_slot: ConcurrencySlot,
+    wake: Arc<Notify>,
+) {
+    let execution_id = context.execution_id.clone();
+    let mut in_flight: JoinSet<AttemptOutcome> = JoinSet::new();
+    let mut first_slot = Some(first_slot);
+
+    loop {
+        // The first attempt's lease was acquired at admission. A callback may
+        // already have settled or advanced the record, in which case the
+        // transport task suppresses the dispatch and releases the lease.
+        if let Some(slot) = first_slot.take() {
+            spawn_attempt(
+                &mut in_flight,
+                &shared,
+                &context,
+                1,
+                slot,
+                Arc::clone(&ownership),
+            );
+        }
+
+        // A due retry tries the lease once. An unavailable lease, a changed
+        // function generation or an exhausted retry bound concludes with the
+        // failed answer that triggered it; it never waits for another
+        // execution's transport to drain.
+        if let Some((attempt, due)) = shared.pending_retry(&execution_id)
+            && Instant::now() >= due
+        {
+            if shared.lifetime_expired(&execution_id) {
+                // Maintenance concludes EXECUTION_EXPIRED; never dispatch and
+                // never convert the delayed retry into the previous failure.
+                shared.sweep_now();
+                continue;
+            }
+            let current = shared.current_generation(&execution_id);
+            let generation_ok = current
+                .as_ref()
+                .is_some_and(|(name, generation)| shared.generation_is_current(name, *generation));
+            if !generation_ok {
+                if let Some((answer, waiter)) = shared.refuse_retry(&execution_id, attempt)
+                    && let Some(waiter) = waiter
+                {
+                    let _ = waiter.send(answer);
+                }
+            } else {
+                let generation = current.expect("checked generation").1;
+                match shared.try_concurrency(generation, context.dispatch.concurrency) {
+                    Ok(slot) => match shared.begin_retry(&execution_id, attempt) {
+                        RetryStart::Started => spawn_attempt(
+                            &mut in_flight,
+                            &shared,
+                            &context,
+                            attempt,
+                            slot,
+                            Arc::clone(&ownership),
+                        ),
+                        RetryStart::Refused => {
+                            drop(slot);
+                            if let Some((answer, waiter)) =
+                                shared.refuse_retry(&execution_id, attempt)
+                                && let Some(waiter) = waiter
+                            {
+                                let _ = waiter.send(answer);
+                            }
+                        }
+                        RetryStart::Expired => {
+                            drop(slot);
+                            // Maintenance owns the EXECUTION_EXPIRED
+                            // conclusion; do not convert the delayed retry into
+                            // the previous attempt's failure.
+                            shared.sweep_now();
+                        }
+                        RetryStart::Changed => drop(slot),
+                    },
+                    Err(_) => {
+                        if let Some((answer, waiter)) = shared.refuse_retry(&execution_id, attempt)
+                            && let Some(waiter) = waiter
+                        {
+                            let _ = waiter.send(answer);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let retry_due = shared.pending_retry(&execution_id).map(|(_, due)| due);
+        if in_flight.is_empty() && retry_due.is_none() {
+            break;
+        }
+
+        tokio::select! {
+            biased;
+            joined = in_flight.join_next(), if !in_flight.is_empty() => {
+                let Some(Ok(outcome)) = joined else { continue };
+                let Some(answer) = outcome.answer else { continue };
+                if let AttemptConclusion::Terminal { waiter: Some(waiter), answer } =
+                    shared.conclude_attempt(&execution_id, Some(outcome.attempt), &answer)
+                {
+                    let _ = waiter.send(answer);
+                }
+            }
+            _ = async {
+                if let Some(due) = retry_due {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if retry_due.is_some() => {}
+            _ = wake.notified() => {}
         }
     }
+
+    // A callback-settled record stays until every transport has drained; the
+    // coordinator is the last owner and removes it here.
+    shared.remove_completed(&execution_id);
+    drop(ownership);
+}
+
+fn spawn_attempt(
+    in_flight: &mut JoinSet<AttemptOutcome>,
+    shared: &Arc<InvocationShared>,
+    context: &ExecutionContext,
+    attempt: i32,
+    slot: ConcurrencySlot,
+    ownership: Arc<ExecutionOwnership>,
+) {
+    let attempt_context = AttemptContext {
+        execution_id: context.execution_id.clone(),
+        attempt,
+        spec: context.dispatch.clone(),
+        body: context.body.clone(),
+        trace_id: context.trace_id.clone(),
+    };
+    let shared = Arc::clone(shared);
+    in_flight.spawn(async move {
+        // This transport keeps the canonical input charged until its future is
+        // dropped, even if the coordinator has already been cancelled.
+        let _ownership = ownership;
+        // The second terminal check, after the lease: a callback may have
+        // settled or advanced the record between preparation and submission.
+        if !shared.begin_attempt(&attempt_context.execution_id, attempt) {
+            drop(slot);
+            return AttemptOutcome {
+                attempt,
+                answer: None,
+            };
+        }
+        let answer = dispatch(&shared, attempt_context).await;
+        // The transport has drained; release its physical lease before the
+        // coordinator applies the attempt outcome.
+        drop(slot);
+        AttemptOutcome {
+            attempt,
+            answer: Some(answer),
+        }
+    });
 }
 
 /// Releases the logical execution reservation once. The physical input and
@@ -1473,25 +2098,21 @@ fn host_key(endpoint: &str) -> String {
     authority.to_ascii_lowercase()
 }
 
-/// The owned dispatch input. Taking it by value lets the request body move into
-/// reqwest instead of being cloned out of the execution context.
-struct DispatchRequest {
+/// One physical attempt's owned dispatch input. Taking it by value lets the
+/// request body move into reqwest; the canonical body stays owned by the
+/// execution coordinator and is cloned for each attempt.
+struct AttemptContext {
     execution_id: String,
+    attempt: i32,
     spec: DispatchSpec,
     body: Vec<u8>,
     trace_id: Option<String>,
 }
 
-async fn dispatch(shared: &Arc<InvocationShared>, context: ExecutionContext) -> TerminalAnswer {
-    let timeout_ms = context.dispatch.timeout_ms.max(1);
+async fn dispatch(shared: &Arc<InvocationShared>, context: AttemptContext) -> TerminalAnswer {
+    let timeout_ms = context.spec.timeout_ms.max(1);
     let timeout = Duration::from_millis(timeout_ms as u64);
-    let request = DispatchRequest {
-        execution_id: context.execution_id,
-        spec: context.dispatch,
-        body: context.body,
-        trace_id: context.trace_id,
-    };
-    match tokio::time::timeout(timeout, dispatch_attempt(shared, request)).await {
+    match tokio::time::timeout(timeout, dispatch_attempt(shared, context)).await {
         Err(_) => TerminalAnswer::error(
             "EXTERNAL_TIMEOUT",
             format!("External request timed out after {timeout_ms}ms"),
@@ -1504,14 +2125,15 @@ async fn dispatch(shared: &Arc<InvocationShared>, context: ExecutionContext) -> 
 
 async fn dispatch_attempt(
     shared: &Arc<InvocationShared>,
-    request: DispatchRequest,
+    context: AttemptContext,
 ) -> Result<TerminalAnswer, String> {
-    let DispatchRequest {
+    let AttemptContext {
         execution_id,
+        attempt,
         spec,
         body,
         trace_id,
-    } = request;
+    } = context;
     let Some(endpoint) = spec
         .endpoint_url
         .as_deref()
@@ -1528,7 +2150,7 @@ async fn dispatch_attempt(
     let mut builder = client
         .post(endpoint)
         .header("x-execution-id", execution_id.as_str())
-        .header("x-dispatch-attempt", "1")
+        .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
     if let Some(trace_id) = trace_id {
         builder = builder.header("x-trace-id", trace_id);
@@ -1539,6 +2161,11 @@ async fn dispatch_attempt(
         .send()
         .await
         .map_err(|error| error.to_string())?;
+    // A Retry-After HTTP date is a wire wall time. Anchor it to the monotonic
+    // clock at header receipt, before collecting the body: a slow body must not
+    // shorten the upstream hint.
+    let received_wall = SystemTime::now();
+    let received_mono = Instant::now();
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let cold_start = header_first(&headers, "x-cold-start")
@@ -1562,6 +2189,8 @@ async fn dispatch_attempt(
             &headers,
             cold_start,
             init_duration_ms,
+            received_wall,
+            received_mono,
         ));
     }
     if (200..=299).contains(&status) {
@@ -1573,6 +2202,8 @@ async fn dispatch_attempt(
         &headers,
         cold_start,
         init_duration_ms,
+        received_wall,
+        received_mono,
     ))
 }
 
@@ -1620,6 +2251,7 @@ fn marked_answer(
         encoding,
         cold_start,
         init_duration_ms,
+        retry_hint: None,
     })
 }
 
@@ -1662,6 +2294,8 @@ fn external_failure(
     headers: &HeaderMap,
     cold_start: bool,
     init_duration_ms: Option<i64>,
+    received_wall: SystemTime,
+    received_mono: Instant,
 ) -> TerminalAnswer {
     let status = match upstream_status {
         429 | 503 | 504 => upstream_status,
@@ -1690,11 +2324,15 @@ fn external_failure(
             message = runtime_message.to_string();
         }
     }
-    let retry_headers = if matches!(upstream_status, 429 | 503) {
-        retry_after_headers(headers)
+    // Only an unmarked 429/503 carries a retry hint, exactly as
+    // `ExternalDispatcher` parses `Retry-After`. The same parse decides whether
+    // the wire header is retained in the outward envelope.
+    let retry_hint = if matches!(upstream_status, 429 | 503) {
+        parse_retry_after(headers, received_wall, received_mono)
     } else {
         None
     };
+    let retry_headers = retry_hint.and_then(|_| retry_after_header(headers));
     TerminalAnswer {
         state: TerminalState::Error,
         output: None,
@@ -1707,24 +2345,89 @@ fn external_failure(
         encoding: None,
         cold_start,
         init_duration_ms,
+        retry_hint,
     }
 }
 
-fn retry_after_headers(headers: &HeaderMap) -> Option<BTreeMap<String, String>> {
-    let values: Vec<&str> = headers
+/// Java `String.trim` on the header's bytes: only bytes at or below U+0020 are
+/// removed. Comparing bytes keeps an obs-text occurrence visible, so it cannot
+/// be discarded to make conflicting values look identical.
+fn java_trim_bytes(value: &[u8]) -> &[u8] {
+    let start = value
+        .iter()
+        .position(|byte| *byte > b' ')
+        .unwrap_or(value.len());
+    let end = value
+        .iter()
+        .rposition(|byte| *byte > b' ')
+        .map_or(start, |index| index + 1);
+    &value[start..end]
+}
+
+/// `ExternalDispatcher.parseRetryAfter`: delta-seconds or an HTTP date,
+/// duplicate values must be identical after trimming, and any overflow means
+/// the hint is effectively never. The wire wall time is translated to the
+/// monotonic clock once, here at receipt.
+fn parse_retry_after(
+    headers: &HeaderMap,
+    received_wall: SystemTime,
+    received_mono: Instant,
+) -> Option<RetryHint> {
+    let values: Vec<&[u8]> = headers
         .get_all("retry-after")
         .iter()
-        .filter_map(|value| value.to_str().ok())
+        .map(axum::http::HeaderValue::as_bytes)
         .collect();
-    let first = values.first()?.trim();
-    if first.is_empty() || values.iter().any(|value| value.trim() != first) {
+    let first = java_trim_bytes(values.first()?);
+    if first.is_empty() || values.iter().any(|value| java_trim_bytes(value) != first) {
         return None;
     }
-    if !first.chars().all(|character| character.is_ascii_digit()) {
-        // HTTP-date retry hints are not needed by the frozen fixtures; an
-        // unparseable value is ignored rather than emitted as a wrong hint.
+    let first = std::str::from_utf8(first).ok()?;
+    if first.chars().all(|character| character.is_ascii_digit()) {
+        let Ok(seconds) = first.parse::<i64>() else {
+            // `Long.parseLong` overflow -> Instant.MAX in Java.
+            return Some(RetryHint::Never);
+        };
+        let Some(wall) = received_wall.checked_add(Duration::from_secs(seconds as u64)) else {
+            return Some(RetryHint::Never);
+        };
+        return Some(translate_retry_wall(wall, received_wall, received_mono));
+    }
+    let Ok(wall) = httpdate::parse_http_date(first) else {
+        return None;
+    };
+    if wall < UNIX_EPOCH {
         return None;
     }
+    Some(translate_retry_wall(wall, received_wall, received_mono))
+}
+
+/// Translates a wire wall time to monotonic eligibility. A date already in the
+/// past cannot lengthen (and therefore cannot shorten) the local backoff; a
+/// date too far ahead to represent is effectively never.
+fn translate_retry_wall(
+    wall: SystemTime,
+    received_wall: SystemTime,
+    received_mono: Instant,
+) -> RetryHint {
+    match wall.duration_since(received_wall) {
+        Ok(ahead) => match received_mono.checked_add(ahead) {
+            Some(at) => RetryHint::At(at),
+            None => RetryHint::Never,
+        },
+        Err(_) => RetryHint::At(received_mono),
+    }
+}
+
+/// The outward `Retry-After` header: only present when the hint parsed, and the
+/// first wire value trimmed, exactly as `ExternalDispatcher.externalFailure`.
+fn retry_after_header(headers: &HeaderMap) -> Option<BTreeMap<String, String>> {
+    let first = headers
+        .get_all("retry-after")
+        .iter()
+        .map(axum::http::HeaderValue::as_bytes)
+        .next()?;
+    let first = std::str::from_utf8(java_trim_bytes(first)).ok()?;
     Some(BTreeMap::from([(
         "retry-after".to_string(),
         first.to_string(),
@@ -1933,11 +2636,14 @@ mod tests {
         assert!(shared.publish_live(
             "race",
             "fn",
+            1,
+            0,
             started,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
             waiter,
         ));
-        shared.complete_task("race", &TerminalAnswer::success());
+        shared.complete_task("race", None, &TerminalAnswer::success());
 
         let (done_tx, done_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -1964,8 +2670,11 @@ mod tests {
         assert!(shared.publish_live(
             "closed",
             "fn",
+            1,
+            0,
             SystemTime::now(),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
             waiter,
         ));
         shared.begin_shutdown();
@@ -1999,6 +2708,7 @@ mod tests {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            retry_hint: None,
         };
         let success_weight = outcome_weight("success-id", &success_answer);
         let timeout_weight = outcome_weight("expired-id", &timeout_answer);
@@ -2033,6 +2743,8 @@ mod tests {
                 LiveExecution {
                     status: "running",
                     name: "fn".to_string(),
+                    generation: 1,
+                    max_retries: 0,
                     started_at: now - Duration::from_secs(1),
                     admitted_at: Instant::now() - Duration::from_secs(1),
                     attempt: 1,
@@ -2040,6 +2752,9 @@ mod tests {
                     logical_released: Arc::new(AtomicBool::new(false)),
                     waiter: None,
                     task: None,
+                    retry_due: None,
+                    retry_answer: None,
+                    retry_wake: Arc::new(Notify::new()),
                 },
             );
         }
@@ -2099,11 +2814,14 @@ mod tests {
         assert!(shared.publish_live(
             "cb",
             "fn",
+            1,
+            0,
             SystemTime::now(),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
             waiter,
         ));
-        shared.mark_running("cb");
+        assert!(shared.begin_attempt("cb", 1));
 
         let callback = TerminalAnswer {
             state: TerminalState::Success,
@@ -2114,6 +2832,7 @@ mod tests {
             encoding: Some("base64".to_string()),
             cold_start: false,
             init_duration_ms: None,
+            retry_hint: None,
         };
         let selected = shared
             .complete_callback("cb", Some(1), &callback)
@@ -2149,7 +2868,7 @@ mod tests {
         // without replacing the callback outcome.
         assert!(
             shared
-                .complete_task("cb", &TerminalAnswer::success())
+                .complete_task("cb", None, &TerminalAnswer::success())
                 .is_none()
         );
         assert_eq!(shared.status("cb").unwrap().status, "success");
@@ -2166,18 +2885,20 @@ mod tests {
             ..Config::default()
         })
         .expect("client");
-        let mut ownership = shared
+        let ownership = shared
             .admit_execution("fn", 1, 65)
             .expect("execution admitted");
-        shared.try_concurrency(1, 4).expect("concurrency");
-        ownership.concurrency = true;
+        let slot = shared.try_concurrency(1, 4).expect("concurrency");
 
         let (waiter, receiver) = oneshot::channel();
         assert!(shared.publish_live(
             "prestart",
             "fn",
+            1,
+            0,
             SystemTime::now(),
             ownership.logical_released(),
+            Arc::new(Notify::new()),
             waiter,
         ));
         let answer = TerminalAnswer::success();
@@ -2197,11 +2918,18 @@ mod tests {
         );
         assert_eq!(settled.live, 0);
 
-        shared.abandon_unstarted("prestart");
+        shared.remove_completed("prestart");
         drop(ownership);
+        let input_released = shared.snapshot();
+        assert_eq!(input_released.executions_global, 0);
+        assert_eq!(input_released.input_bytes_global, 0);
+        assert_eq!(
+            input_released.concurrency_by_generation.get(&1u64).copied(),
+            Some(1),
+            "the physical lease is released only by its attempt guard"
+        );
+        drop(slot);
         let drained = shared.snapshot();
-        assert_eq!(drained.executions_global, 0);
-        assert_eq!(drained.input_bytes_global, 0);
         assert!(drained.concurrency_by_generation.is_empty());
     }
 
@@ -2216,18 +2944,20 @@ mod tests {
             ..Config::default()
         })
         .expect("client");
-        let mut ownership = shared
+        let ownership = shared
             .admit_execution("fn", 1, 65)
             .expect("execution admitted");
-        shared.try_concurrency(1, 4).expect("concurrency");
-        ownership.concurrency = true;
+        let slot = shared.try_concurrency(1, 4).expect("concurrency");
 
         let (waiter, receiver) = oneshot::channel();
         assert!(shared.publish_live(
             "expired",
             "fn",
+            1,
+            0,
             SystemTime::now(),
             ownership.logical_released(),
+            Arc::new(Notify::new()),
             waiter,
         ));
         shared
@@ -2254,10 +2984,96 @@ mod tests {
         );
 
         drop(ownership);
+        let input_released = shared.snapshot();
+        assert_eq!(input_released.executions_global, 0);
+        assert_eq!(input_released.input_bytes_global, 0);
+        assert_eq!(
+            input_released.concurrency_by_generation.get(&1u64).copied(),
+            Some(1),
+            "the expired attempt's physical lease is released by its own guard"
+        );
+        drop(slot);
         let drained = shared.snapshot();
-        assert_eq!(drained.executions_global, 0);
-        assert_eq!(drained.input_bytes_global, 0);
         assert!(drained.concurrency_by_generation.is_empty());
+    }
+
+    /// `AttemptCompletion.startsBeforeExpiry` is strict: a due time equal to
+    /// the monotonic lifetime boundary does not start a new attempt.
+    #[test]
+    fn retry_due_at_the_lifetime_boundary_is_not_scheduled() {
+        let admitted_at = Instant::now();
+        let lifetime = Duration::from_secs(60);
+        assert!(retry_fits_lifetime(
+            Some(admitted_at + lifetime - Duration::from_nanos(1)),
+            admitted_at,
+            lifetime
+        ));
+        assert!(
+            !retry_fits_lifetime(Some(admitted_at + lifetime), admitted_at, lifetime),
+            "due == lifetime must not schedule an attempt"
+        );
+        assert!(!retry_fits_lifetime(None, admitted_at, lifetime));
+    }
+
+    /// Administrative expiry retires a waiting retry: the logical execution is
+    /// released, the retry job is reclaimed and the caller receives
+    /// EXECUTION_EXPIRED instead of a stale failed attempt.
+    #[tokio::test]
+    async fn administrative_expiry_retires_a_waiting_retry() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            max_lifetime_ms: 50,
+            retry_initial_backoff_ms: 60_000,
+            retry_max_backoff_ms: 60_000,
+            ..Config::default()
+        })
+        .expect("client");
+        let (waiter, receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "retry-expired",
+            "fn",
+            1,
+            1,
+            SystemTime::now(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            waiter,
+        ));
+        {
+            let mut inner = shared.lock_inner();
+            let record = inner.live.get_mut("retry-expired").unwrap();
+            record.attempt = 2;
+            record.retry_due = Some(Instant::now() + Duration::from_secs(30));
+            record.retry_answer = Some(TerminalAnswer::error(
+                "RETRY_ME",
+                "first".to_string(),
+                Some(503),
+            ));
+            record.admitted_at = Instant::now() - Duration::from_secs(1);
+            inner.retry_jobs = 1;
+        }
+        shared.sweep();
+
+        {
+            let inner = shared.lock_inner();
+            assert!(inner.live.is_empty());
+            assert_eq!(
+                inner.retry_jobs, 0,
+                "the waiting retry slot was not reclaimed"
+            );
+            assert_eq!(
+                inner.outcomes["retry-expired"]
+                    .answer
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .code
+                    .as_deref(),
+                Some("EXECUTION_EXPIRED")
+            );
+        }
+        let answer = receiver.await.expect("expiry must notify the caller");
+        assert_eq!(answer.state, TerminalState::Timeout);
     }
 }
 

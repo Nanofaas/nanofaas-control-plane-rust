@@ -1,6 +1,9 @@
 //! Private-store regressions for independent clock and terminal-state review.
 use super::*;
 
+#[path = "retry_review.rs"]
+mod retry_review;
+
 fn shared() -> Arc<InvocationShared> {
     InvocationShared::new(Config {
         experimental_in_memory: true,
@@ -14,8 +17,11 @@ fn publish(shared: &Arc<InvocationShared>, execution_id: &str, started_at: Syste
     shared.publish_live(
         execution_id,
         "fn",
+        1,
+        0,
         started_at,
         Arc::new(AtomicBool::new(false)),
+        Arc::new(Notify::new()),
         waiter,
     )
 }
@@ -43,6 +49,7 @@ async fn a_late_terminal_publication_cannot_replace_the_first_outcome() {
         shared
             .complete_task(
                 "once",
+                None,
                 &TerminalAnswer::error("FIRST", "first outcome".into(), None)
             )
             .is_some()
@@ -50,7 +57,7 @@ async fn a_late_terminal_publication_cannot_replace_the_first_outcome() {
     let first_weight = shared.snapshot().outcome_bytes;
     assert!(
         shared
-            .complete_task("once", &TerminalAnswer::success())
+            .complete_task("once", None, &TerminalAnswer::success())
             .is_none(),
         "the live record was removed by the first completion"
     );
@@ -86,7 +93,7 @@ async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_ans
     shared.sweep();
     assert!(
         shared
-            .complete_task("expired", &TerminalAnswer::success())
+            .complete_task("expired", None, &TerminalAnswer::success())
             .is_none(),
         "the expired record was removed before the late answer"
     );

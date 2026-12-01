@@ -362,6 +362,10 @@ fn callback_answer(callback: CallbackBody<'_>) -> Result<TerminalAnswer, ()> {
             encoding: callback.encoding,
             cold_start: false,
             init_duration_ms: None,
+            // `ExecutionCompletionHandler` wraps callback results as
+            // `DispatchResult.warm`: callback response headers are not the
+            // transport's Retry-After hint.
+            retry_hint: None,
         })
     } else {
         let error = match callback.error {
@@ -385,6 +389,7 @@ fn callback_answer(callback: CallbackBody<'_>) -> Result<TerminalAnswer, ()> {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            retry_hint: None,
         })
     }
 }

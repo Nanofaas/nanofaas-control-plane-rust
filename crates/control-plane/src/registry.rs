@@ -33,6 +33,8 @@ struct RegisteredFunction {
 pub struct DispatchSpec {
     pub timeout_ms: i32,
     pub concurrency: i32,
+    /// Additional attempts after the first, from the resolved function spec.
+    pub max_retries: i32,
     pub endpoint_url: Option<String>,
 }
 
@@ -109,11 +111,17 @@ impl Registry {
                 DispatchSpec {
                     timeout_ms: function.response.timeout_ms,
                     concurrency: function.response.concurrency,
+                    max_retries: function.response.max_retries,
                     endpoint_url: function.response.endpoint_url.clone(),
                 },
                 function.generation,
             )
         })
+    }
+
+    /// The active registration generation for `name`, if registered.
+    pub fn generation(&self, name: &str) -> Option<u64> {
+        self.functions.get(name).map(|function| function.generation)
     }
 
     pub fn list(&self) -> Vec<FunctionResponse> {

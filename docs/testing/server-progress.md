@@ -1,13 +1,16 @@
 # Rust control-plane progress — Tasks 2a/2b/2c
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **M1 accepted; M2 Task 2a callback increment accepted**.
+Status: **M1 accepted; M2 Task 2a accepted; Task 2b implemented, independent
+review pending**.
 M1 delivered the bounded EXTERNAL registry, HTTP dispatch, lifecycle and CLI.
 [Composition](composition-progress.md) and the [absolute footprint baseline](footprint-m1-baseline.md)
 are accepted; the strict nominal-rate limitation remains documented. M2 Task 2a
-adds single-attempt callback completion, with logical execution quota released
-at settlement and physical input/concurrency retained until transport drain.
-Retry scheduling, idempotency, durable catalog and LOCAL remain subsequent work.
+adds callback completion, with logical execution quota released at settlement
+and physical input/concurrency retained until transport drain. M2 Task 2b adds
+bounded retry scheduling (Java default four attempts, capped jittered backoff,
+Retry-After hints and a 264-job bound); see [retry progress](retry-progress.md).
+Idempotency, durable catalog and LOCAL remain subsequent work.
 
 ## Workspace
 
@@ -107,12 +110,12 @@ Registration semantics:
   `concurrency=4`, `queueSize=100`, `maxRetries=3`, omitted
   `executionMode=DEPLOYMENT`. EXTERNAL keeps a nullable `scalingConfig` exactly
   as supplied (omitted stays omitted).
-- Valid requests requiring unimplemented M1 capabilities are refused before
+- Valid requests requiring unimplemented capabilities are refused before
   registry mutation with `501` and
   `{"error":"PORTING_CAPABILITY_UNAVAILABLE","message":"Capability unavailable in experimental M1","capability":"..."}`:
-  non-EXTERNAL (including omitted mode) → `execution-mode`; effective
-  `maxRetries > 0` (including the Java default 3) → `retry`.
-  Malformed input is validated first.
+  non-EXTERNAL (including omitted mode) → `execution-mode`. Effective
+  `maxRetries` (including the Java default 3) is implemented for EXTERNAL
+  functions in M2 Task 2b. Malformed input is validated first.
 - Duplicate registration → `409 FUNCTION_ALREADY_EXISTS`, checked and inserted
   atomically under the registry lock.
 - Registry count or byte capacity exhaustion → `503 SERVICE_UNAVAILABLE`.
@@ -257,6 +260,18 @@ processes):
 - `crates/control-plane/tests/callback_ownership_review.rs` is Codex-owned and
   independently pins physical drain after callback, shutdown ownership,
   out-of-range status preservation, and nullable `ErrorInfo` fields.
+- `crates/control-plane/tests/retry_scheduling.rs` covers Task 2b: four attempts
+  at the Java default, recovery on attempt 2, raw input/trace/execution-id
+  preservation with increasing `X-Dispatch-Attempt`, marked 429/500 no-retry,
+  retry-eligible callback failure not notified, stale and queued callback
+  fencing, terminal callback cancellation, capacity refusal preserving the
+  failed answer, waiting ownership without capacity, late HTTP after callback
+  preparation, lifetime equality and shutdown cancellation.
+- `crates/control-plane/tests/retry_ownership_review.rs` and
+  `tests/retry_timing_review.rs` are Codex-owned independent regressions for the
+  held-lease refusal, two concurrent transports with stale fencing, queued
+  callback, overflowing/conflicting `Retry-After`, the 264-job bound, generation
+  retirement and the corrected half-duration arithmetic.
 - `crates/control-plane/tests/shutdown_review.rs` pins that shutdown closes an
   incomplete request connection before returning.
 - `crates/control-plane/tests/registry_management.rs` covers defaults/omissions,
@@ -326,10 +341,12 @@ child on assertion failure.
 
 ## Known gaps (explicit)
 
-- `:invoke` dispatch, execution status, `:enqueue` refusal, idempotency refusal
-  and single-attempt callback completion are implemented. Idempotency-key
-  presence is still refused with `501`; retry scheduling and the keyed
-  callback/idempotency lifecycle remain M2 Task 2b/3. Task 2 is not complete.
+- `:invoke` dispatch, execution status, `:enqueue` refusal, idempotency refusal,
+  callback completion and bounded retry scheduling are implemented.
+  Idempotency-key presence is still refused with `501`; the keyed
+  callback/idempotency lifecycle remains M2 Task 3, and Task 2c still owns
+  integrated expiry/deletion/shutdown/saturation and SDK/CLI acceptance. Task 2
+  is not complete.
 - S2 (keyed late-callback/idempotency lifecycle) remains M2 and is not
   implemented. M2 Task 2 is not complete.
 - The callback binding limit currently reuses `max_registration_body_bytes`

@@ -79,9 +79,13 @@ const MUST_NOT_DISPATCH: [&str; 7] = [
 
 /// Deviations whose capability is implemented in the current increment. Their
 /// original Java oracle expectation is selected instead of the M1 refusal.
-/// Task 2a supports callback completion only; retry and idempotency deviations
-/// stay on their `expectedForM1` path.
-const SUPPORTED_DEVIATION_CASES: [&str; 1] = ["callback-internal-complete"];
+/// Task 2b adds retry scheduling, so the maxRetries registration cases use
+/// their Java expectations; idempotency deviations stay on `expectedForM1`.
+const SUPPORTED_DEVIATION_CASES: [&str; 3] = [
+    "callback-internal-complete",
+    "register-external-maxretries-omitted",
+    "register-external-maxretries-positive",
+];
 
 #[tokio::test]
 async fn m1_fixture_cases_pass() {

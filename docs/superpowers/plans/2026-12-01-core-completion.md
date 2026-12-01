@@ -59,13 +59,13 @@ per-variant physical drain sequencing after independent semantic review.
 
 **Interfaces:** existing invoke and execution-status endpoints; `POST /v1/internal/executions/{executionId}:complete`; existing `Config` validation and effective dump. Public enqueue remains unavailable without its module. One invocation owns one immutable canonical input shared by attempts and waiters.
 
-- [ ] Add failing tests for default retries, four persistent failures with `maxRetries: 3`, recovery on attempt 2, unchanged execution ID/raw input, and one attempt for marked 429/500.
-- [ ] Add deterministic timing tests against `RetryBackoff`: defaults initial 100 ms and maximum 2 s; exponential capped base, equal jitter in the upper half of the base, and the later of local eligibility and upstream `Retry-After`. Support delta-seconds and HTTP dates. Test overflow, past hints, and due time equal to maximum lifetime: no new attempt at equality.
-- [ ] Add race tests: callback versus HTTP, duplicate callback, stale positive attempt header, timeout versus completion, administrative expiry while waiting for retry, shutdown while transport drains. Assert one outcome and exactly-once owner release.
-- [ ] Implement a single guarded completion transition with attempt/generation checks. Notify waiters outside locks. Capacity follows physical drain, even when a callback has already selected the logical outcome.
-- [ ] Implement bounded retry waiting owned by already admitted executions. Reacquire physical concurrency for each attempt; preserve retained-input/execution ownership across waits. Never allocate an unbounded retry queue or spawn a second admission per retry.
-- [ ] Remove only the `retry` and `callback` M1 refusals once tests pass; switch their fixture runner expectations to the preserved Java expectations. Update OpenAPI and capability documentation together.
-- [ ] Run `cargo test -p nanofaas-control-plane --locked`, focused CLI integration, fmt and clippy. Codex reviews cancellation, physical ownership and callback ambiguity before committing.
+- [x] Add failing tests for default retries, four persistent failures with `maxRetries: 3`, recovery on attempt 2, unchanged execution ID/raw input, and one attempt for marked 429/500.
+- [x] Add deterministic timing tests against `RetryBackoff`: defaults initial 100 ms and maximum 2 s; exponential capped base, equal jitter in the upper half of the base, and the later of local eligibility and upstream `Retry-After`. Support delta-seconds and HTTP dates. Test overflow, past hints, and due time equal to maximum lifetime: no new attempt at equality.
+- [x] Add race tests: callback versus HTTP, duplicate callback, stale positive attempt header, timeout versus completion, administrative expiry while waiting for retry, shutdown while transport drains. Assert one outcome and exactly-once owner release.
+- [x] Implement a single guarded completion transition with attempt/generation checks. Notify waiters outside locks. Capacity follows physical drain, even when a callback has already selected the logical outcome.
+- [x] Implement bounded retry waiting owned by already admitted executions. Reacquire physical concurrency for each attempt; preserve retained-input/execution ownership across waits. Never allocate an unbounded retry queue or spawn a second admission per retry.
+- [x] Remove only the `retry` and `callback` M1 refusals once tests pass; switch their fixture runner expectations to the preserved Java expectations. Update OpenAPI and capability documentation together.
+- [x] Run `cargo test -p nanofaas-control-plane --locked`, focused CLI integration, fmt and clippy. Codex reviews cancellation, physical ownership and callback ambiguity before committing.
 
 ### Task 2 delivery increments
 
@@ -87,7 +87,8 @@ previously lost cache reuse. Keep explicit xhigh and all application tests local
 Do not treat an increment's green tests as acceptance of the full Task 2.
 
 Task 2a is independently accepted; see [callback evidence](../../testing/callback-progress.md).
-Task 2b is next. This does not complete Task 2 or the core milestone.
+Tasks 2b/2c are independently accepted; see [retry evidence](../../testing/retry-progress.md).
+Task 3 is next. The core milestone remains incomplete.
 
 ## Task 3 — Idempotency and shared waiter ownership
 
@@ -132,6 +133,7 @@ Do not silently introduce a stricter public key contract in `compat`.
 - [ ] Implement documented recognized configuration inputs and precedence with fail-fast validation before binding. Actual configuration dump must reflect them. Keep unsupported runtime/JVM settings explicit.
 - [ ] Exercise large concurrent upstream responses and slow downstream readers before claiming an edge memory bound. M1 caps each upstream body at 16 MiB and connections at 1024, but execution/waiter ownership ends before serialized HTTP bodies finish draining. Measure the combined buffers, serialization and retained outcomes; define an explicit aggregate output/delivery budget for the edge profile, with ownership released on body completion/drop. Include execution-status reads and shared waiters, not only upstream collection. Preserve documented saturation semantics and report any compatibility change before enabling it in `compat`.
 - [ ] Measure early callbacks with held transports and large request metadata/headers. Java logical execution quota releases at settlement; physical input/concurrency remain held. The canonical-input policy charges the input value, while the Rust retained upstream request also contains serialized metadata and headers. Bound actual retained transport bytes and physical task count explicitly in the edge profile; do not present the input policy gauge as full heap accounting or silently change compat quota semantics.
+- [ ] Include failed answers retained during retry backoff in the aggregate retained-byte budget. A bound on 264 pending jobs alone can retain hundreds of MiB of error bodies or callback headers at the per-message limits. Measure large failures with long Retry-After hints, terminal callbacks and shutdown; release retained failure bytes when a retry starts, is replaced, is refused or settles. Keep the original error available for Java-compatible retry refusal.
 - [ ] Close remaining core HTTP gaps recorded during M1 review, including Retry-After date handling and declared text charset behavior; derive expectations from Java before changes.
 - [ ] Run unchanged SDK runtime contracts where their runtimes are available; record unavailable runtimes separately. Verify all tracked SDK hashes remain identical.
 - [ ] Rebuild core and core+metadata independently, validate composed OpenAPI, run CLI/server/upstream integration and repeat artifact-based footprint plus keyed/retry drain workloads. Do not compare unlike module selections or Java runs that were never executed.

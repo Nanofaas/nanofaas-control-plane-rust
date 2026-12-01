@@ -81,6 +81,29 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                     .ok_or_else(|| "--management-listen requires a socket address".to_string())?;
                 config.management_listen = parse_socket_address("--management-listen", value)?;
             }
+            "--retry-initial-backoff-ms" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    "--retry-initial-backoff-ms requires milliseconds".to_string()
+                })?;
+                config.retry_initial_backoff_ms =
+                    parse_positive_u64("--retry-initial-backoff-ms", value)?;
+            }
+            "--retry-max-backoff-ms" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--retry-max-backoff-ms requires milliseconds".to_string())?;
+                config.retry_max_backoff_ms = parse_positive_u64("--retry-max-backoff-ms", value)?;
+            }
+            "--retry-max-outstanding" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    "--retry-max-outstanding requires a positive count".to_string()
+                })?;
+                config.retry_max_outstanding =
+                    parse_positive_usize("--retry-max-outstanding", value)?;
+            }
             "--catalog-path" => {
                 return Err(
                     "unsupported option --catalog-path: persistent catalog is not available in experimental M1"
@@ -99,6 +122,24 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                 config.management_listen = parse_socket_address(
                     "--management-listen",
                     value.trim_start_matches("--management-listen="),
+                )?;
+            }
+            value if value.starts_with("--retry-initial-backoff-ms=") => {
+                config.retry_initial_backoff_ms = parse_positive_u64(
+                    "--retry-initial-backoff-ms",
+                    value.trim_start_matches("--retry-initial-backoff-ms="),
+                )?;
+            }
+            value if value.starts_with("--retry-max-backoff-ms=") => {
+                config.retry_max_backoff_ms = parse_positive_u64(
+                    "--retry-max-backoff-ms",
+                    value.trim_start_matches("--retry-max-backoff-ms="),
+                )?;
+            }
+            value if value.starts_with("--retry-max-outstanding=") => {
+                config.retry_max_outstanding = parse_positive_usize(
+                    "--retry-max-outstanding",
+                    value.trim_start_matches("--retry-max-outstanding="),
                 )?;
             }
             value if value.starts_with("--catalog-path=") => {
@@ -139,6 +180,20 @@ fn parse_socket_address(option: &str, value: &str) -> Result<SocketAddr, String>
         .map_err(|_| format!("{option} requires a socket address, got {value}"))
 }
 
+fn parse_positive_u64(option: &str, value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(parsed) if parsed > 0 => Ok(parsed),
+        _ => Err(format!("{option} requires a positive integer, got {value}")),
+    }
+}
+
+fn parse_positive_usize(option: &str, value: &str) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(parsed) if parsed > 0 => Ok(parsed),
+        _ => Err(format!("{option} requires a positive integer, got {value}")),
+    }
+}
+
 fn reject_unsupported_environment() -> Result<(), String> {
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();
@@ -161,6 +216,11 @@ fn print_usage() {
     println!("  --listen ADDR              API listen address (default 127.0.0.1:8080).");
     println!("  --management-listen ADDR   Management listen address (default 127.0.0.1:8081).");
     println!("  --metrics-profile PROFILE basic (default) or soak; adds ownership gauges.");
+    println!("  --retry-initial-backoff-ms MS  Initial retry delay (default 100).");
+    println!("  --retry-max-backoff-ms MS      Maximum retry delay (default 2000).");
+    println!(
+        "  --retry-max-outstanding N      Bound on retries waiting/dispatching (default 264)."
+    );
     println!(
         "  --dump-config              Print validated effective configuration without binding ports."
     );

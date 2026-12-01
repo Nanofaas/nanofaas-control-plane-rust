@@ -270,19 +270,17 @@ fn validate_deployment_scaling(scaling: Option<&ScalingConfig>) -> Result<(), Re
     Ok(())
 }
 
-/// Returns the M1 experimental refusal for a valid request that needs an
-/// unimplemented capability. Validation and resolver checks run first.
+/// Returns the experimental refusal for a valid request that needs an
+/// unimplemented capability. Validation and resolver checks run first. Retry
+/// scheduling is implemented in M2 Task 2b, so only non-EXTERNAL execution
+/// modes are refused here.
 pub fn capability_refusal(spec: &ResolvedFunctionSpec) -> Option<CapabilityUnavailable> {
-    let capability = if spec.execution_mode != ExecutionMode::External {
-        "execution-mode"
-    } else if spec.max_retries > 0 {
-        "retry"
-    } else {
+    if spec.execution_mode == ExecutionMode::External {
         return None;
-    };
+    }
     Some(CapabilityUnavailable {
         error: "PORTING_CAPABILITY_UNAVAILABLE".to_string(),
         message: "Capability unavailable in experimental M1".to_string(),
-        capability: capability.to_string(),
+        capability: "execution-mode".to_string(),
     })
 }

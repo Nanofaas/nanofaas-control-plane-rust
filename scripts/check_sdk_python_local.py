@@ -66,7 +66,76 @@ def callback_observer(api_port):
         thread.join(timeout=5)
 
 
-def verify(server_binary, python, sdk_root, *, callbacks=False):
+@contextmanager
+def retry_proxy(function_port):
+    """Fail each execution's first dispatch, then forward to the unchanged SDK."""
+    records = []
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.connection.settimeout(5)
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 1024 * 1024:
+                self.send_error(413)
+                return
+            body = self.rfile.read(length)
+            execution = self.headers.get('X-Execution-Id')
+            with lock:
+                if len(records) >= 32:
+                    self.send_error(503)
+                    return
+                first = not any(item['executionId'] == execution for item in records)
+                records.append({
+                    'executionId': execution, 'attempt': self.headers.get('X-Dispatch-Attempt'),
+                    'trace': self.headers.get('X-Trace-Id'), 'body': body,
+                })
+            if first:
+                status = 503
+                response_body = b'{"error":{"code":"RUNTIME_STOPPING","message":"retry probe"}}'
+                response_headers = [('Content-Type', 'application/json'), ('Retry-After', '0')]
+            else:
+                upstream = http.client.HTTPConnection('127.0.0.1', function_port, timeout=5)
+                try:
+                    upstream.request('POST', self.path, body, {
+                        name: value for name, value in self.headers.items()
+                        if name.lower() not in ('host', 'connection', 'content-length')
+                    })
+                    response = upstream.getresponse()
+                    status = response.status
+                    response_body = response.read(1024 * 1024 + 1)
+                    if len(response_body) > 1024 * 1024:
+                        raise OSError('SDK response exceeded probe limit')
+                    response_headers = [
+                        (name, value) for name, value in response.getheaders()
+                        if name.lower() not in ('connection', 'content-length', 'transfer-encoding')
+                    ]
+                except (OSError, http.client.HTTPException):
+                    status, response_body, response_headers = 502, b'proxy failure', []
+                finally:
+                    upstream.close()
+            self.send_response(status)
+            for name, value in response_headers:
+                self.send_header(name, value)
+            self.send_header('Content-Length', str(len(response_body)))
+            self.end_headers()
+            self.wfile.write(response_body)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, records, lock
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False):
     fixture_directory = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
     with ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
@@ -100,9 +169,12 @@ def verify(server_binary, python, sdk_root, *, callbacks=False):
             [str(server_binary), '--experimental-in-memory', '--listen', f'127.0.0.1:{api}',
              '--management-listen', f'127.0.0.1:{management}'],
             environment, management, '/actuator/health'))
+        endpoint_port = function
+        if retries:
+            endpoint_port, dispatch_records, dispatch_lock = stack.enter_context(retry_proxy(function))
         status, response = request(api, 'POST', '/v1/functions', {
             'name': 'python-sdk-probe', 'image': 'unused', 'executionMode': 'EXTERNAL',
-            'maxRetries': 0, 'endpointUrl': f'http://127.0.0.1:{function}/invoke'})
+            'maxRetries': int(retries), 'endpointUrl': f'http://127.0.0.1:{endpoint_port}/invoke'})
         if status != 201:
             raise AssertionError((status, response))
         results = []
@@ -131,6 +203,15 @@ def verify(server_binary, python, sdk_root, *, callbacks=False):
             if status != 200 or stored['status'] != 'success':
                 raise AssertionError((status, stored))
             result = {'functionStatus': selected_status, 'terminalStatus': stored['status']}
+            if retries:
+                with dispatch_lock:
+                    attempts = [item for item in dispatch_records
+                                if item['executionId'] == response['executionId']]
+                if ([item['attempt'] for item in attempts] != ['1', '2']
+                        or any(item['trace'] != 'python-sdk-trace' for item in attempts)
+                        or attempts[0]['body'] != attempts[1]['body']):
+                    raise AssertionError(attempts)
+                result['physicalDispatches'] = len(attempts)
             if callbacks:
                 path = f"/v1/internal/executions/{response['executionId']}:complete"
                 with callback_changed:
@@ -139,7 +220,7 @@ def verify(server_binary, python, sdk_root, *, callbacks=False):
                     ):
                         raise AssertionError(f'No actual SDK callback received for {path}')
                     record = next(record for record in callback_records if record['path'] == path)
-                if (record['status'] != 204 or record['attempt'] != '1'
+                if (record['status'] != 204 or record['attempt'] != ('2' if retries else '1')
                         or record['trace'] != 'python-sdk-trace'
                         or record['body'].get('success') is not True
                         or record['body'].get('output') != output
@@ -158,10 +239,13 @@ if __name__ == '__main__':
     parser.add_argument('--sdk-root', required=True, type=Path)
     parser.add_argument('--callbacks', action='store_true',
                         help='Require real SDK callback delivery, acknowledgment and attempt identity')
+    parser.add_argument('--retries', action='store_true',
+                        help='Fail the first dispatch locally and verify retry identity with the real SDK')
     args = parser.parse_args()
     # Keep the venv interpreter path: resolving its symlink would bypass its dependencies.
     python = args.python.absolute()
     if not python.is_file():
         parser.error('Python interpreter does not exist')
     print(json.dumps(verify(args.server_binary.resolve(strict=True), python,
-                            args.sdk_root.resolve(strict=True), callbacks=args.callbacks), indent=2))
+                            args.sdk_root.resolve(strict=True), callbacks=args.callbacks,
+                            retries=args.retries), indent=2))

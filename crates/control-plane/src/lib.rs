@@ -7,6 +7,7 @@ pub mod management;
 pub mod openapi;
 pub mod registry;
 pub mod resolve;
+pub mod retry;
 pub mod server;
 pub mod state;
 
