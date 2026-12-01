@@ -1,0 +1,65 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-beans/7.1.0/spring-beans-7.1.0.jar",
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a",
+      "bytes": 951681
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-context/7.1.0/spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33",
+      "bytes": 1409159
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-expression/7.1.0/spring-expression-7.1.0.jar",
+      "sha256": "8f17a06baf7087911469dbcccc723ba4744cf4e5a0af0dc55af5dcb713a9d20e",
+      "bytes": 332838
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0.jar",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661",
+      "bytes": 1395854
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.1.0/spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a",
+      "bytes": 2076285
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/commons-logging/commons-logging/1.3.5/commons-logging-1.3.5.jar",
+      "sha256": "6d7a744e4027649fbb50895df9497d109f98c766a637062fe8d2eabbb3140ba4",
+      "bytes": 73737
+    }
+  ],
+  "probes": [
+    {
+      "source": "EmptyBindingProbe.java",
+      "sourceSha256": "0c2c886cf4bfb0138b12ed1f8d9442d7c6a8f3b3ce39f37ce863c7876378147a",
+      "output": "empty-binding-results.tsv",
+      "outputSha256": "5a5f0c1e16f9a3bb62b29e34a4adfead46f3030cf7b1cf716f76fc9ccadaf70c",
+      "cases": 25
+    },
+    {
+      "source": "MetricsProfileProbe.java",
+      "sourceSha256": "8c9b7834a07a1676c13339948487d9229f73002056367b89b63d1655803ddb28",
+      "output": "metrics-profile-results.tsv",
+      "outputSha256": "b347392b5e2c8e1f57524c6b0923e154fe4e80e8c6d2b47dcdbab07718c1747d",
+      "cases": 6
+    }
+  ],
+  "scope": "Actual Binder with MapConfigurationPropertySource and three pinned Java property classes; metric profile String.trim/Locale.ROOT operations. Not full Java server startup or environment property-source integration.",
+  "referenceSourceArtifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-web/7.1.0/spring-web-7.1.0-sources.jar",
+      "sha256": "280e672bf9cefd0308b60b24e823a55f53505a39a6ab8f7835157d0bcf81a35b",
+      "bytes": 1543024
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-webflux/7.1.0/spring-webflux-7.1.0-sources.jar",
+      "sha256": "48d6a3f71d487760b97d0cb08c6a63060f124eb311bf21a342a9bbb6ebfd387c",
+      "bytes": 569635
+    }
+  ]
+}

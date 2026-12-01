@@ -180,3 +180,46 @@ cases and the independent truncated-prefix probe. Final verification passed
 361 workspace tests, real CLI/TLS/unchanged SDK integration and core+metadata
 OpenAPI composition. See [charset evidence](../../testing/text-charset-progress.md).
 Configuration Task 5b3 and aggregate ownership/measurement Task 5c remain open.
+Task 5b3a (startup inputs for the twenty existing mechanisms) is delivered
+pending independent acceptance; see
+[configuration progress](../../testing/configuration-progress.md).
+
+### Task 5b3 delivery order
+
+Start with **5b3a: startup inputs for existing numeric mechanisms**. Read the
+canonical property/environment inventory and preserve flag > environment >
+default precedence, validating effective values before bind/catalog access.
+Implement the two listener ports, registry path, existing basic/soak metrics
+profiles, execution-store max-keys/max-outcomes/max-outcome-bytes, all eleven
+already-enforced invocation-capacity limits (excluding max-input-references),
+and HTTP response-body size/idle timeout. Canonical CLI property names and the
+existing Rust flags share the effective settings. No configured value may be
+accepted without taking effect. Keep historical rustM1 inventory fields intact
+and publish a separate current mapping table.
+
+The next deliveries cover duration inputs with their actual precision and
+normalization, configurable function defaults/global rate limiting, and the
+outbound pool policy. Physical-reader limits are coordinated with Task 5c.
+Until those mechanisms exist, their explicit inputs remain diagnosed as
+unsupported; accepting 5b3a alone does not close configuration or M2. Provider
+reconciliation and optional-module settings retain their own milestone gates.
+
+Independent 5b3a review checks cover effective ports/quotas, derived outcome
+bytes (not an outcome count cap), nonpositive normalization, explicit byte
+budget precedence, arithmetic overflow, invalid lower-priority environment
+values overridden by CLI, dump without catalog I/O, and real process ingress
+limits. Review the global JSON codec limit as well as the invocation filter:
+Java configures both, so registration/callback must not be assumed exempt.
+
+5b3a independently accepted: 17 startup-input and 2 shared
+numeric-conversion unit tests, 9 independent real-process/dump tests, the full
+workspace suite, clippy, fmt and the 72-key inventory check. The canonical
+startup maps ingress onto the existing Rust-only registration bound, so the
+global JSON readers are bounded; a programmatic `Config` keeps that field as its
+documented historical override. Task 5b3 and 5c remain open; no footprint claim
+is made.
+
+Final independent acceptance passed 388 workspace tests, real CLI/TLS/unchanged
+SDK integration, metadata composition, fmt/clippy and inventory validation.
+See [configuration evidence](../../testing/configuration-progress.md).
+Next: 5b3b duration inputs with exact precision; Task 5c remains open.

@@ -12,6 +12,7 @@
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/IngressBodyLimitWebFilter.java": "951383fb46dabe0fa978af2bf064fc781cdfaf6eee5cc4938c185b646b11ccdd",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/IngressInvocationRequest.java": "cb0aa9ab20bd5f0bb98cf39fa3be6a5188055a12da0819d5ef00c8182edd19e9",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java": "faeabf649d3fa9224bdb3facfcc3cd2268a0e44ce7d999719020d30fa84ee22c",
+    "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityConfiguration.java": "d34aec18444aac6b4f3aab5040478dc2ae9a092ab5fa0d658ec5a37f6860677c",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java": "107bfbeab4176af5251faa9e9db7bfe89bb48ae0112df8231b032d686a673f29",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/MetricsProfileConfiguration.java": "a71461ac2d5b6cdb47a15f29b9b41f4de1001fa5f76688b11bd9b7c6e343564c",
     "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/RetryProperties.java": "efe9593fdb1b6479061f0d795621b78950590ed146e84dd73f3fc234b85ebb57",

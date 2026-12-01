@@ -84,8 +84,8 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 5b2 is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "5b2");
+    // M2 Task 5b3a is distinguished from the remaining M2 work.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "5b3a");
     let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
         .as_array()
         .expect("supportedCapabilities");

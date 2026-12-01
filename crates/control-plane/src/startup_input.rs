@@ -1,0 +1,1523 @@
+//! Recognized startup inputs and effective-value selection for M2 Task 5b3a.
+//!
+//! The Java control plane binds canonical properties from command-line
+//! arguments, the environment, `application.yml` and property-class defaults,
+//! in that order. This build has no `application.yml`: the defaults live in
+//! [`Config`]. The twenty canonical keys mapped here are the inputs whose
+//! mechanisms already exist in the Rust core. Every other inventory key stays
+//! explicitly unsupported and is diagnosed by name; none is silently accepted.
+//!
+//! The layer only selects and maps values. Normalization follows the Java
+//! property classes: the execution-store counts and the HTTP codec/idle values
+//! fall back to their defaults when nonpositive, while the invocation-capacity
+//! limits stay strict and are validated by [`Config::validate`].
+
+use crate::config::{Config, DEFAULT_MAX_KEYS, MetricsProfile};
+use crate::spring_number::{spring_integer, spring_long};
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+/// Java `ExecutionStoreProperties.DEFAULT_MAX_OUTCOMES`; only used to derive
+/// the default outcome byte budget when `max-outcome-bytes` is nonpositive.
+const DEFAULT_MAX_OUTCOMES: i64 = 100_000;
+/// Java `ExecutionStoreProperties.COMPACT_OUTCOME_BYTES`.
+const COMPACT_OUTCOME_BYTES: i64 = 116;
+/// Java `HttpClientProperties.DEFAULT_MAX_IN_MEMORY_MB`.
+const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
+/// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
+const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
+
+/// The twenty canonical properties whose mechanisms exist in this build.
+/// Each row is `(canonical property, canonical environment spelling)`.
+const SUPPORTED_INPUTS: &[(&str, &str)] = &[
+    ("server.port", "SERVER_PORT"),
+    ("management.server.port", "MANAGEMENT_SERVER_PORT"),
+    ("nanofaas.registry.path", "NANOFAAS_REGISTRY_PATH"),
+    ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
+    (
+        "nanofaas.execution-store.max-keys",
+        "NANOFAAS_EXECUTIONSTORE_MAXKEYS",
+    ),
+    (
+        "nanofaas.execution-store.max-outcomes",
+        "NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES",
+    ),
+    (
+        "nanofaas.execution-store.max-outcome-bytes",
+        "NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES",
+    ),
+    (
+        "nanofaas.invocation-capacity.ingress-body-bytes",
+        "NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES",
+    ),
+    (
+        "nanofaas.invocation-capacity.executions-global",
+        "NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL",
+    ),
+    (
+        "nanofaas.invocation-capacity.executions-per-function",
+        "NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION",
+    ),
+    (
+        "nanofaas.invocation-capacity.canonical-input-bytes-global",
+        "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESGLOBAL",
+    ),
+    (
+        "nanofaas.invocation-capacity.canonical-input-bytes-per-function",
+        "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION",
+    ),
+    (
+        "nanofaas.invocation-capacity.waiters-global",
+        "NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL",
+    ),
+    (
+        "nanofaas.invocation-capacity.waiters-per-function",
+        "NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION",
+    ),
+    (
+        "nanofaas.invocation-capacity.retained-input-max-depth",
+        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH",
+    ),
+    (
+        "nanofaas.invocation-capacity.retained-input-max-container-entries",
+        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES",
+    ),
+    (
+        "nanofaas.invocation-capacity.retained-input-max-visited-nodes",
+        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXVISITEDNODES",
+    ),
+    (
+        "nanofaas.invocation-capacity.retained-input-max-bytes-per-execution",
+        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXBYTESPEREXECUTION",
+    ),
+    (
+        "nanofaas.http-client.max-in-memory-size-mb",
+        "NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB",
+    ),
+    (
+        "nanofaas.http-client.max-idle-time-ms",
+        "NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS",
+    ),
+];
+
+/// Inventory keys recognized but not implemented in this increment. They fail
+/// closed with the property name and the next area that owns them.
+struct UnsupportedInput {
+    property: &'static str,
+    env: &'static str,
+    area: &'static str,
+}
+
+const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
+    UnsupportedInput {
+        property: "management.endpoints.web.exposure.include",
+        env: "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+        area: "the fixed management router (health, liveness, readiness, prometheus)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.retry.initial-backoff",
+        env: "NANOFAAS_RETRY_INITIALBACKOFF",
+        area: "duration inputs (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.retry.max-backoff",
+        env: "NANOFAAS_RETRY_MAXBACKOFF",
+        area: "duration inputs (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.registry.restore-retry-interval",
+        env: "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
+        area: "provider reconciliation (M4)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.execution-store.ttl",
+        env: "NANOFAAS_EXECUTIONSTORE_TTL",
+        area: "duration inputs (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.execution-store.sync-ttl",
+        env: "NANOFAAS_EXECUTIONSTORE_SYNCTTL",
+        area: "duration inputs (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.execution-store.max-lifetime",
+        env: "NANOFAAS_EXECUTIONSTORE_MAXLIFETIME",
+        area: "duration inputs (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.invocation-capacity.max-input-references",
+        env: "NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES",
+        area: "physical input-reader ownership (Task 5c)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.defaults.timeout-ms",
+        env: "NANOFAAS_DEFAULTS_TIMEOUTMS",
+        area: "configurable function defaults (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.defaults.concurrency",
+        env: "NANOFAAS_DEFAULTS_CONCURRENCY",
+        area: "configurable function defaults (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.defaults.queue-size",
+        env: "NANOFAAS_DEFAULTS_QUEUESIZE",
+        area: "configurable function defaults (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.defaults.max-retries",
+        env: "NANOFAAS_DEFAULTS_MAXRETRIES",
+        area: "configurable function defaults (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.rate.max-per-second",
+        env: "NANOFAAS_RATE_MAXPERSECOND",
+        area: "global rate limiting (M2/M3)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.connect-timeout-ms",
+        env: "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.max-connections",
+        env: "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.pending-acquire-max-count",
+        env: "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.pending-acquire-timeout-ms",
+        env: "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.max-life-time-ms",
+        env: "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.eviction-interval-ms",
+        env: "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.inactive-pool-dispose-interval-ms",
+        env: "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.http-client.pool-inactivity-ms",
+        env: "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
+        area: "outbound connect-timeout/pool policy (next configuration delivery)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.scheduler.strategy",
+        env: "NANOFAAS_SCHEDULER_STRATEGY",
+        area: "scheduler modules (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.deployment.default-backend",
+        env: "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
+        area: "deployment provider modules (M4)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.deployment.wakeup.timeout",
+        env: "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
+        area: "deployment provider modules (M4)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.deployment.wakeup.poll-interval",
+        env: "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
+        area: "deployment provider modules (M4)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.deployment.wakeup.ready-observation-max-age",
+        env: "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
+        area: "deployment provider modules (M4)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.admin.runtime-config.enabled",
+        env: "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
+        area: "the runtime-config module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.share-functions",
+        env: "NANOFAAS_P2P_SHAREFUNCTIONS",
+        area: "the p2p-discovery module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.share-images",
+        env: "NANOFAAS_P2P_SHAREIMAGES",
+        area: "the p2p-discovery module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.share-resources",
+        env: "NANOFAAS_P2P_SHARERESOURCES",
+        area: "the p2p-discovery module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.k8s.namespace",
+        env: "NANOFAAS_K8S_NAMESPACE",
+        area: "the k8s-deployment-provider module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.k8s.callback-url",
+        env: "NANOFAAS_K8S_CALLBACKURL",
+        area: "the k8s-deployment-provider module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.scaling.poll-interval-ms",
+        env: "NANOFAAS_SCALING_POLLINTERVALMS",
+        area: "the autoscaler module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.scaling.default-min-replicas",
+        env: "NANOFAAS_SCALING_DEFAULTMINREPLICAS",
+        area: "the autoscaler module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.scaling.default-max-replicas",
+        env: "NANOFAAS_SCALING_DEFAULTMAXREPLICAS",
+        area: "the autoscaler module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.enabled",
+        env: "SYNCQUEUE_ENABLED",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.admission-enabled",
+        env: "SYNCQUEUE_ADMISSIONENABLED",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.max-depth",
+        env: "SYNCQUEUE_MAXDEPTH",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.max-estimated-wait",
+        env: "SYNCQUEUE_MAXESTIMATEDWAIT",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.max-queue-wait",
+        env: "SYNCQUEUE_MAXQUEUEWAIT",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.retry-after-seconds",
+        env: "SYNCQUEUE_RETRYAFTERSECONDS",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.throughput-window",
+        env: "SYNCQUEUE_THROUGHPUTWINDOW",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "sync-queue.per-function-min-samples",
+        env: "SYNCQUEUE_PERFUNCTIONMINSAMPLES",
+        area: "the sync-queue module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "spring.jackson.deserialization.fail-on-unknown-properties",
+        env: "SPRING_JACKSON_DESERIALIZATION_FAILONUNKNOWNPROPERTIES",
+        area: "Spring configuration is not read; this build always rejects unknown JSON fields",
+    },
+    UnsupportedInput {
+        property: "spring.autoconfigure.exclude",
+        env: "SPRING_AUTOCONFIGURE_EXCLUDE",
+        area: "Spring auto-configuration is not emulated",
+    },
+    UnsupportedInput {
+        property: "spring.profiles.active",
+        env: "SPRING_PROFILES_ACTIVE",
+        area: "Spring profiles are not emulated",
+    },
+    UnsupportedInput {
+        property: "spring.config.location",
+        env: "SPRING_CONFIG_LOCATION",
+        area: "Spring external configuration locations are not read",
+    },
+    UnsupportedInput {
+        property: "server.ssl.enabled",
+        env: "SERVER_SSL_ENABLED",
+        area: "server-side TLS is not implemented",
+    },
+    UnsupportedInput {
+        property: "logging.config",
+        env: "LOGGING_CONFIG",
+        area: "Spring logging configuration is not read",
+    },
+    UnsupportedInput {
+        property: "logging.level",
+        env: "LOGGING_LEVEL",
+        area: "Spring logging levels are not read",
+    },
+    UnsupportedInput {
+        property: "java.tool.options",
+        env: "JAVA_TOOL_OPTIONS",
+        area: "JVM options have no Rust equivalent",
+    },
+    UnsupportedInput {
+        property: "jdk.java.options",
+        env: "JDK_JAVA_OPTIONS",
+        area: "JVM options have no Rust equivalent",
+    },
+];
+
+/// Process environment, captured once so CLI overrides can suppress a
+/// malformed lower-priority value without parsing it.
+pub struct Environment {
+    entries: Vec<(String, String)>,
+}
+
+impl Environment {
+    pub fn current() -> Self {
+        let entries = std::env::vars_os()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        Self { entries }
+    }
+
+    #[cfg(test)]
+    fn from_pairs(pairs: &[(&str, &str)]) -> Self {
+        Self {
+            entries: pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+}
+
+/// Validated startup inputs. `Config::normalized` and `Config::validate` still
+/// run in the startup path, exactly as before this layer existed.
+pub struct StartupInputs {
+    pub config: Config,
+    pub dump_config: bool,
+}
+
+enum KeyBudget {
+    Default,
+    /// A canonical property or environment value; Java normalizes nonpositive
+    /// counts to the default.
+    Canonical(i64),
+    /// The pre-existing Rust `--max-keys` flag; it stays strictly positive and
+    /// is never normalized.
+    RustStrict(usize),
+}
+
+struct ParseState {
+    config: Config,
+    dump_config: bool,
+    explicit_catalog_path: bool,
+    explicit: BTreeSet<&'static str>,
+    max_keys: KeyBudget,
+    max_outcomes: i64,
+    max_outcome_bytes: i64,
+    http_max_in_memory_mb: i32,
+    http_max_idle_ms: i32,
+}
+
+impl ParseState {
+    fn new() -> Self {
+        Self {
+            config: Config::default(),
+            dump_config: false,
+            explicit_catalog_path: false,
+            explicit: BTreeSet::new(),
+            max_keys: KeyBudget::Default,
+            max_outcomes: DEFAULT_MAX_OUTCOMES,
+            max_outcome_bytes: 0,
+            http_max_in_memory_mb: DEFAULT_HTTP_MAX_IN_MEMORY_MB,
+            http_max_idle_ms: DEFAULT_HTTP_MAX_IDLE_MS,
+        }
+    }
+}
+
+/// Parses command-line arguments and the environment into an effective
+/// configuration. Precedence is command line (last occurrence wins, including
+/// the pre-existing Rust aliases) over environment over defaults. A malformed
+/// environment value for a property the command line set is never parsed.
+pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs, String> {
+    let mut state = ParseState::new();
+    let mut index = 0;
+    while index < args.len() {
+        let argument = &args[index];
+        let Some(body) = argument.strip_prefix("--") else {
+            return if argument.starts_with('-') {
+                Err(format!("unsupported option {argument}"))
+            } else {
+                Err(format!("unexpected argument {argument}"))
+            };
+        };
+        let (name, inline) = match body.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (body, None),
+        };
+        if let Some(property) = supported_property(name) {
+            let value = required_value(args, &mut index, inline, name)?;
+            apply_canonical_value(property, value, &format!("--{name}"), &mut state)?;
+        } else if let Some(input) = unsupported_property(name) {
+            return Err(format!(
+                "--{} is not implemented in this build: {}",
+                input.property, input.area
+            ));
+        } else {
+            match name {
+                "experimental-in-memory" => {
+                    reject_inline(argument, inline)?;
+                    state.config.experimental_in_memory = true;
+                }
+                "dump-config" => {
+                    reject_inline(argument, inline)?;
+                    state.dump_config = true;
+                }
+                "metrics-profile" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.metrics_profile = parse_metrics_profile(value)?;
+                    state.explicit.insert("nanofaas.metrics.profile");
+                }
+                "listen" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.api_listen = parse_socket_address("--listen", value)?;
+                    state.explicit.insert("server.port");
+                }
+                "management-listen" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.management_listen =
+                        parse_socket_address("--management-listen", value)?;
+                    state.explicit.insert("management.server.port");
+                }
+                "retry-initial-backoff-ms" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.retry_initial_backoff_ms =
+                        parse_positive_u64("--retry-initial-backoff-ms", value)?;
+                }
+                "retry-max-backoff-ms" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.retry_max_backoff_ms =
+                        parse_positive_u64("--retry-max-backoff-ms", value)?;
+                }
+                "retry-max-outstanding" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.retry_max_outstanding =
+                        parse_positive_usize("--retry-max-outstanding", value)?;
+                }
+                "ttl-ms" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.ttl_ms = parse_positive_u64("--ttl-ms", value)?;
+                }
+                "max-keys" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.max_keys =
+                        KeyBudget::RustStrict(parse_positive_usize("--max-keys", value)?);
+                    state.explicit.insert("nanofaas.execution-store.max-keys");
+                }
+                "catalog-path" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.catalog_path = PathBuf::from(value);
+                    state.explicit_catalog_path = true;
+                    state.explicit.insert("nanofaas.registry.path");
+                }
+                "catalog-max-bytes" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.catalog_max_bytes =
+                        parse_positive_usize("--catalog-max-bytes", value)?;
+                }
+                _ => return Err(format!("unsupported option --{name}")),
+            }
+        }
+        index += 1;
+    }
+
+    reject_unsupported_environment(environment)?;
+    apply_environment(&mut state, environment)?;
+    finalize(&mut state)?;
+    Ok(StartupInputs {
+        config: state.config,
+        dump_config: state.dump_config,
+    })
+}
+
+fn supported_property(name: &str) -> Option<&'static str> {
+    SUPPORTED_INPUTS
+        .iter()
+        .find(|(property, _)| *property == name)
+        .map(|(property, _)| *property)
+}
+
+fn unsupported_property(name: &str) -> Option<&'static UnsupportedInput> {
+    UNSUPPORTED_INPUTS
+        .iter()
+        .find(|input| input.property == name)
+}
+
+fn required_value<'a>(
+    args: &'a [String],
+    index: &mut usize,
+    inline: Option<&'a str>,
+    name: &str,
+) -> Result<&'a str, String> {
+    if let Some(value) = inline {
+        return Ok(value);
+    }
+    *index += 1;
+    args.get(*index)
+        .map(String::as_str)
+        .ok_or_else(|| format!("--{name} requires a value"))
+}
+
+fn reject_inline(argument: &str, inline: Option<&str>) -> Result<(), String> {
+    if inline.is_some() {
+        return Err(format!("unsupported option {argument}"));
+    }
+    Ok(())
+}
+
+fn apply_canonical_value(
+    property: &'static str,
+    value: &str,
+    source: &str,
+    state: &mut ParseState,
+) -> Result<(), String> {
+    match property {
+        "server.port" => {
+            state.config.api_listen.set_port(parse_port(source, value)?);
+        }
+        "management.server.port" => {
+            state
+                .config
+                .management_listen
+                .set_port(parse_port(source, value)?);
+        }
+        "nanofaas.registry.path" => {
+            state.config.catalog_path = PathBuf::from(value);
+            state.explicit_catalog_path = true;
+        }
+        "nanofaas.metrics.profile" => {
+            state.config.metrics_profile = parse_configured_metrics(source, value)?;
+        }
+        "nanofaas.execution-store.max-keys" => {
+            state.max_keys = KeyBudget::Canonical(parse_long(source, value)?);
+        }
+        "nanofaas.execution-store.max-outcomes" => {
+            state.max_outcomes = parse_long(source, value)?;
+        }
+        "nanofaas.execution-store.max-outcome-bytes" => {
+            state.max_outcome_bytes = parse_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.ingress-body-bytes" => {
+            state.config.ingress_body_bytes = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.executions-global" => {
+            state.config.executions_global = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.executions-per-function" => {
+            state.config.executions_per_function = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.canonical-input-bytes-global" => {
+            state.config.input_bytes_global = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.canonical-input-bytes-per-function" => {
+            state.config.input_bytes_per_function = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.waiters-global" => {
+            state.config.waiters_global = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.waiters-per-function" => {
+            state.config.waiters_per_function = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.invocation-capacity.retained-input-max-depth" => {
+            state.config.retained_input_max_depth = parse_usize_from_int(source, value)?;
+        }
+        "nanofaas.invocation-capacity.retained-input-max-container-entries" => {
+            state.config.retained_input_max_entries = parse_usize_from_int(source, value)?;
+        }
+        "nanofaas.invocation-capacity.retained-input-max-visited-nodes" => {
+            state.config.retained_input_max_nodes = parse_usize_from_int(source, value)?;
+        }
+        "nanofaas.invocation-capacity.retained-input-max-bytes-per-execution" => {
+            state.config.retained_input_max_bytes = parse_usize_from_long(source, value)?;
+        }
+        "nanofaas.http-client.max-in-memory-size-mb" => {
+            state.http_max_in_memory_mb =
+                parse_nullable_int(source, value, DEFAULT_HTTP_MAX_IN_MEMORY_MB)?;
+        }
+        "nanofaas.http-client.max-idle-time-ms" => {
+            state.http_max_idle_ms = parse_nullable_int(source, value, DEFAULT_HTTP_MAX_IDLE_MS)?;
+        }
+        _ => {
+            return Err(format!(
+                "internal error: unrecognized supported property {property}"
+            ));
+        }
+    }
+    state.explicit.insert(property);
+    Ok(())
+}
+
+fn apply_environment(state: &mut ParseState, environment: &Environment) -> Result<(), String> {
+    apply_catalog_path(state, environment)?;
+    for (property, env_name) in SUPPORTED_INPUTS {
+        if *property == "nanofaas.registry.path" || state.explicit.contains(*property) {
+            continue;
+        }
+        if let Some(value) = environment.get(env_name) {
+            apply_canonical_value(property, value, env_name, state)?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_catalog_path(state: &mut ParseState, environment: &Environment) -> Result<(), String> {
+    let environment_path = environment.get("NANOFAAS_REGISTRY_PATH");
+    let explicit = state.explicit_catalog_path || environment_path.is_some();
+    if state.config.experimental_in_memory && explicit {
+        return Err(
+            "--experimental-in-memory is volatile and cannot be combined with an explicit catalog path (--catalog-path, --nanofaas.registry.path or NANOFAAS_REGISTRY_PATH)"
+                .to_string(),
+        );
+    }
+    if !state.explicit_catalog_path
+        && let Some(path) = environment_path
+    {
+        state.config.catalog_path = PathBuf::from(path);
+        state.explicit.insert("nanofaas.registry.path");
+    }
+    Ok(())
+}
+
+fn finalize(state: &mut ParseState) -> Result<(), String> {
+    state.config.max_keys = match state.max_keys {
+        KeyBudget::Default => DEFAULT_MAX_KEYS,
+        KeyBudget::Canonical(raw) => normalize_max_keys(raw)?,
+        KeyBudget::RustStrict(value) => value,
+    };
+    state.config.outcome_bytes = derive_outcome_bytes(state.max_outcomes, state.max_outcome_bytes)?;
+    state.config.max_response_body_bytes = http_in_memory_bytes(state.http_max_in_memory_mb)?;
+    state.config.http_pool_idle_timeout_ms = http_max_idle_ms(state.http_max_idle_ms);
+    // Java applies the canonical ingress limit to the global JSON codecs, not
+    // only to invocation bodies. The existing Rust-only registration override
+    // is the field that gates those other JSON readers, so the canonical
+    // startup maps the ingress limit onto it. A programmatic `Config` that
+    // never passes through this layer keeps its historical registration bound.
+    state.config.max_registration_body_bytes = state.config.ingress_body_bytes;
+    // The drain ceiling is a Rust-only total-read bound with no canonical
+    // input. Raise the derived default so a canonical ingress limit above the
+    // 16 MiB provisional default is still readable; an explicitly constructed
+    // incompatible drain remains rejected by `Config::validate`.
+    if state.config.ingress_drain_bytes < state.config.ingress_body_bytes {
+        state.config.ingress_drain_bytes = state.config.ingress_body_bytes;
+    }
+    Ok(())
+}
+
+/// Java `ExecutionStoreProperties`: a nonpositive `max-keys` is the default.
+fn normalize_max_keys(raw: i64) -> Result<usize, String> {
+    if raw <= 0 {
+        return Ok(DEFAULT_MAX_KEYS);
+    }
+    usize::try_from(raw)
+        .map_err(|_| "nanofaas.execution-store.max-keys exceeds the platform usize".to_string())
+}
+
+/// Java `ExecutionStoreProperties`: a nonpositive `max-outcome-bytes` derives
+/// `max-outcomes x 116`; an explicit positive budget ignores `max-outcomes`.
+/// There is no separate outcome count cap.
+fn derive_outcome_bytes(max_outcomes: i64, max_outcome_bytes: i64) -> Result<usize, String> {
+    let bytes = if max_outcome_bytes <= 0 {
+        let normalized_max_outcomes = if max_outcomes <= 0 {
+            DEFAULT_MAX_OUTCOMES
+        } else {
+            max_outcomes
+        };
+        normalized_max_outcomes
+            .checked_mul(COMPACT_OUTCOME_BYTES)
+            .ok_or_else(|| {
+                "nanofaas.execution-store.max-outcomes overflows the derived outcome byte budget"
+                    .to_string()
+            })?
+    } else {
+        max_outcome_bytes
+    };
+    usize::try_from(bytes).map_err(|_| {
+        "nanofaas.execution-store.max-outcome-bytes exceeds the platform usize".to_string()
+    })
+}
+
+/// Java `HttpClientProperties`: a nonpositive `max-in-memory-size-mb` is 16.
+fn http_in_memory_bytes(mb: i32) -> Result<usize, String> {
+    let normalized = if mb <= 0 {
+        DEFAULT_HTTP_MAX_IN_MEMORY_MB
+    } else {
+        mb
+    };
+    let bytes = i64::from(normalized)
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| {
+            "nanofaas.http-client.max-in-memory-size-mb overflows the byte conversion".to_string()
+        })?;
+    usize::try_from(bytes).map_err(|_| {
+        "nanofaas.http-client.max-in-memory-size-mb exceeds the platform usize".to_string()
+    })
+}
+
+/// Java `HttpClientProperties`: a nonpositive `max-idle-time-ms` is 30 s.
+fn http_max_idle_ms(value: i32) -> u64 {
+    let normalized = if value <= 0 {
+        DEFAULT_HTTP_MAX_IDLE_MS
+    } else {
+        value
+    };
+    u64::try_from(normalized).expect("nonnegative max-idle value")
+}
+
+fn reject_unsupported_environment(environment: &Environment) -> Result<(), String> {
+    for (key, _) in environment.iter() {
+        if let Some(input) = UNSUPPORTED_INPUTS.iter().find(|input| input.env == key) {
+            return Err(format!(
+                "unsupported environment input {key} ({}): {} is not implemented in this build",
+                input.property, input.area
+            ));
+        }
+        if key.starts_with("NANOFAAS_")
+            && key != "NANOFAAS_JAVA_ROOT"
+            && !SUPPORTED_INPUTS.iter().any(|(_, env)| *env == key)
+        {
+            return Err(format!(
+                "unsupported environment input {key}: this build reads only the recognized configuration inputs listed by --help"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
+    match value {
+        "basic" => Ok(MetricsProfile::Basic),
+        "soak" => Ok(MetricsProfile::Soak),
+        _ => Err("--metrics-profile requires basic or soak".to_string()),
+    }
+}
+
+/// `MetricsProfileConfiguration`: trim and case-fold the configured value.
+/// `advanced` is a valid Java profile but this build has no advanced metrics,
+/// so it is refused explicitly instead of being downgraded to `basic`.
+fn parse_configured_metrics(source: &str, value: &str) -> Result<MetricsProfile, String> {
+    // Java `String.trim` removes only characters at or below U+0020; Unicode
+    // spaces such as NBSP and U+2003 survive and fail `MetricsProfile.valueOf`.
+    // `Locale.ROOT` uppercase maps U+017F (long s) to S and U+0131 (dotless i)
+    // to I, so the match runs on the Unicode uppercase form.
+    let trimmed = value.trim_matches(|character: char| character <= '\u{0020}');
+    let normalized = trimmed.to_uppercase();
+    match normalized.as_str() {
+        "BASIC" => Ok(MetricsProfile::Basic),
+        "SOAK" => Ok(MetricsProfile::Soak),
+        "ADVANCED" => Err(format!(
+            "{source}=advanced is not available in this build: the advanced metrics profile is not implemented"
+        )),
+        _ => Err(format!("{source} requires basic or soak, got {value}")),
+    }
+}
+
+fn parse_socket_address(option: &str, value: &str) -> Result<SocketAddr, String> {
+    value
+        .parse::<SocketAddr>()
+        .map_err(|_| format!("{option} requires a socket address, got {value}"))
+}
+
+fn parse_port(source: &str, value: &str) -> Result<u16, String> {
+    let parsed = parse_int(source, value)?;
+    if !(0..=65535).contains(&parsed) {
+        return Err(format!(
+            "{source} requires a port in 0..=65535, got {value}"
+        ));
+    }
+    u16::try_from(parsed).map_err(|_| format!("{source} requires a port in 0..=65535, got {value}"))
+}
+
+fn parse_int(source: &str, value: &str) -> Result<i32, String> {
+    match spring_integer(value) {
+        Ok(Some(parsed)) => Ok(parsed),
+        _ => Err(format!("{source} requires a Java integer, got {value}")),
+    }
+}
+
+/// Java `HttpClientProperties` fields are nullable `Integer`s: an empty source
+/// converts to null and the constructor applies its default. A whitespace-only
+/// source is not empty to Spring's converter; it trims to an empty decimal and
+/// fails. Primitive execution-store and invocation-capacity fields keep the
+/// strict [`parse_int`]/[`parse_long`] path.
+fn parse_nullable_int(source: &str, value: &str, fallback: i32) -> Result<i32, String> {
+    match spring_integer(value) {
+        Ok(None) => Ok(fallback),
+        Ok(Some(parsed)) => Ok(parsed),
+        Err(()) => Err(format!("{source} requires a Java integer, got {value}")),
+    }
+}
+
+fn parse_long(source: &str, value: &str) -> Result<i64, String> {
+    match spring_long(value) {
+        Ok(Some(parsed)) => Ok(parsed),
+        _ => Err(format!(
+            "{source} requires a Java long integer, got {value}"
+        )),
+    }
+}
+
+fn parse_usize_from_int(source: &str, value: &str) -> Result<usize, String> {
+    let parsed = parse_int(source, value)?;
+    usize::try_from(parsed).map_err(|_| format!("{source} must not be negative, got {value}"))
+}
+
+fn parse_usize_from_long(source: &str, value: &str) -> Result<usize, String> {
+    let parsed = parse_long(source, value)?;
+    usize::try_from(parsed).map_err(|_| format!("{source} must not be negative, got {value}"))
+}
+
+fn parse_positive_u64(option: &str, value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(parsed) if parsed > 0 => Ok(parsed),
+        _ => Err(format!("{option} requires a positive integer, got {value}")),
+    }
+}
+
+fn parse_positive_usize(option: &str, value: &str) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(parsed) if parsed > 0 => Ok(parsed),
+        _ => Err(format!("{option} requires a positive integer, got {value}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT_CATALOG_PATH;
+
+    fn parse_ok(args: &[&str], env: &[(&str, &str)]) -> Config {
+        let args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
+        let inputs = parse(&args, &Environment::from_pairs(env)).expect("valid startup inputs");
+        let config = inputs.config.normalized();
+        config.validate().expect("valid effective configuration");
+        config
+    }
+
+    fn parse_err(args: &[&str], env: &[(&str, &str)]) -> String {
+        let args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
+        match parse(&args, &Environment::from_pairs(env)) {
+            Ok(inputs) => inputs
+                .config
+                .normalized()
+                .validate()
+                .expect_err("configuration must be rejected")
+                .to_string(),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn defaults_match_the_twenty_canonical_properties() {
+        let config = parse_ok(&[], &[]);
+        assert_eq!(config.api_listen, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(config.management_listen, "127.0.0.1:8081".parse().unwrap());
+        assert_eq!(config.catalog_path, PathBuf::from(DEFAULT_CATALOG_PATH));
+        assert_eq!(config.metrics_profile, MetricsProfile::Basic);
+        assert_eq!(config.max_keys, 100_000);
+        assert_eq!(config.outcome_bytes, 11_600_000);
+        assert_eq!(config.ingress_body_bytes, 1_048_576);
+        assert_eq!(config.executions_global, 4_096);
+        assert_eq!(config.executions_per_function, 512);
+        assert_eq!(config.input_bytes_global, 134_217_728);
+        assert_eq!(config.input_bytes_per_function, 33_554_432);
+        assert_eq!(config.waiters_global, 8_192);
+        assert_eq!(config.waiters_per_function, 1_024);
+        assert_eq!(config.retained_input_max_depth, 32);
+        assert_eq!(config.retained_input_max_entries, 16_384);
+        assert_eq!(config.retained_input_max_nodes, 65_536);
+        assert_eq!(config.retained_input_max_bytes, 1_048_576);
+        assert_eq!(config.max_response_body_bytes, 16 * 1024 * 1024);
+        assert_eq!(
+            config.http_pool_idle_timeout_ms,
+            crate::config::DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS
+        );
+    }
+
+    #[test]
+    fn every_canonical_environment_key_overrides_its_mechanism() {
+        let config = parse_ok(
+            &[],
+            &[
+                ("SERVER_PORT", "18090"),
+                ("MANAGEMENT_SERVER_PORT", "18091"),
+                (
+                    "NANOFAAS_REGISTRY_PATH",
+                    "/tmp/nanofaas-config/catalog.json",
+                ),
+                ("NANOFAAS_METRICS_PROFILE", " SoAk "),
+                ("NANOFAAS_EXECUTIONSTORE_MAXKEYS", "7"),
+                ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "3"),
+                ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES", "1000"),
+                ("NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES", "4096"),
+                ("NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL", "17"),
+                ("NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION", "7"),
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESGLOBAL",
+                    "8192",
+                ),
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION",
+                    "4096",
+                ),
+                ("NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL", "9"),
+                ("NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION", "3"),
+                ("NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH", "8"),
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES",
+                    "100",
+                ),
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXVISITEDNODES",
+                    "200",
+                ),
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXBYTESPEREXECUTION",
+                    "1024",
+                ),
+                ("NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB", "2"),
+                ("NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS", "1234"),
+            ],
+        );
+        assert_eq!(config.api_listen, "127.0.0.1:18090".parse().unwrap());
+        assert_eq!(config.management_listen, "127.0.0.1:18091".parse().unwrap());
+        assert_eq!(
+            config.catalog_path,
+            PathBuf::from("/tmp/nanofaas-config/catalog.json")
+        );
+        assert_eq!(config.metrics_profile, MetricsProfile::Soak);
+        assert_eq!(config.max_keys, 7);
+        assert_eq!(config.outcome_bytes, 1000);
+        assert_eq!(config.ingress_body_bytes, 4096);
+        assert_eq!(config.executions_global, 17);
+        assert_eq!(config.executions_per_function, 7);
+        assert_eq!(config.input_bytes_global, 8192);
+        assert_eq!(config.input_bytes_per_function, 4096);
+        assert_eq!(config.waiters_global, 9);
+        assert_eq!(config.waiters_per_function, 3);
+        assert_eq!(config.retained_input_max_depth, 8);
+        assert_eq!(config.retained_input_max_entries, 100);
+        assert_eq!(config.retained_input_max_nodes, 200);
+        assert_eq!(config.retained_input_max_bytes, 1024);
+        assert_eq!(config.max_response_body_bytes, 2 * 1024 * 1024);
+        assert_eq!(config.http_pool_idle_timeout_ms, 1234);
+    }
+
+    #[test]
+    fn every_canonical_cli_property_overrides_defaults() {
+        let config = parse_ok(
+            &[
+                "--server.port",
+                "18090",
+                "--management.server.port=18091",
+                "--nanofaas.registry.path",
+                "/tmp/nanofaas-config/catalog.json",
+                "--nanofaas.metrics.profile= SoAk ",
+                "--nanofaas.execution-store.max-keys",
+                "7",
+                "--nanofaas.execution-store.max-outcomes=3",
+                "--nanofaas.execution-store.max-outcome-bytes",
+                "1000",
+                "--nanofaas.invocation-capacity.ingress-body-bytes=4096",
+                "--nanofaas.invocation-capacity.executions-global",
+                "17",
+                "--nanofaas.invocation-capacity.executions-per-function=7",
+                "--nanofaas.invocation-capacity.canonical-input-bytes-global",
+                "8192",
+                "--nanofaas.invocation-capacity.canonical-input-bytes-per-function=4096",
+                "--nanofaas.invocation-capacity.waiters-global",
+                "9",
+                "--nanofaas.invocation-capacity.waiters-per-function=3",
+                "--nanofaas.invocation-capacity.retained-input-max-depth",
+                "8",
+                "--nanofaas.invocation-capacity.retained-input-max-container-entries=100",
+                "--nanofaas.invocation-capacity.retained-input-max-visited-nodes",
+                "200",
+                "--nanofaas.invocation-capacity.retained-input-max-bytes-per-execution=1024",
+                "--nanofaas.http-client.max-in-memory-size-mb",
+                "2",
+                "--nanofaas.http-client.max-idle-time-ms=1234",
+            ],
+            &[],
+        );
+        assert_eq!(config.api_listen, "127.0.0.1:18090".parse().unwrap());
+        assert_eq!(config.management_listen, "127.0.0.1:18091".parse().unwrap());
+        assert_eq!(
+            config.catalog_path,
+            PathBuf::from("/tmp/nanofaas-config/catalog.json")
+        );
+        assert_eq!(config.metrics_profile, MetricsProfile::Soak);
+        assert_eq!(config.max_keys, 7);
+        assert_eq!(config.outcome_bytes, 1000);
+        assert_eq!(config.ingress_body_bytes, 4096);
+        assert_eq!(config.executions_global, 17);
+        assert_eq!(config.executions_per_function, 7);
+        assert_eq!(config.input_bytes_global, 8192);
+        assert_eq!(config.input_bytes_per_function, 4096);
+        assert_eq!(config.waiters_global, 9);
+        assert_eq!(config.waiters_per_function, 3);
+        assert_eq!(config.retained_input_max_depth, 8);
+        assert_eq!(config.retained_input_max_entries, 100);
+        assert_eq!(config.retained_input_max_nodes, 200);
+        assert_eq!(config.retained_input_max_bytes, 1024);
+        assert_eq!(config.max_response_body_bytes, 2 * 1024 * 1024);
+        assert_eq!(config.http_pool_idle_timeout_ms, 1234);
+    }
+
+    #[test]
+    fn cli_overrides_malformed_environment_and_last_cli_occurrence_wins() {
+        let config = parse_ok(
+            &[
+                "--nanofaas.execution-store.max-keys=9",
+                "--max-keys",
+                "7",
+                "--listen",
+                "127.0.0.1:0",
+                "--metrics-profile",
+                "basic",
+            ],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_MAXKEYS", "invalid"),
+                ("SERVER_PORT", "invalid"),
+                ("NANOFAAS_METRICS_PROFILE", "advanced"),
+            ],
+        );
+        assert_eq!(config.max_keys, 7);
+        assert_eq!(config.api_listen, "127.0.0.1:0".parse().unwrap());
+        assert_eq!(config.metrics_profile, MetricsProfile::Basic);
+
+        let canonical_last = parse_ok(
+            &["--max-keys", "7", "--nanofaas.execution-store.max-keys=0"],
+            &[],
+        );
+        assert_eq!(canonical_last.max_keys, 100_000);
+    }
+
+    #[test]
+    fn canonical_normalization_matches_java() {
+        let defaults = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_MAXKEYS", "0"),
+                ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "-2"),
+                ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES", "-1"),
+                ("NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB", "0"),
+                ("NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS", "-5"),
+            ],
+        );
+        assert_eq!(defaults.max_keys, 100_000);
+        assert_eq!(defaults.outcome_bytes, 11_600_000);
+        assert_eq!(defaults.max_response_body_bytes, 16 * 1024 * 1024);
+        assert_eq!(defaults.http_pool_idle_timeout_ms, 30_000);
+
+        let derived = parse_ok(&[], &[("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "3")]);
+        assert_eq!(derived.outcome_bytes, 3 * 116);
+
+        let explicit_budget = parse_ok(
+            &["--nanofaas.execution-store.max-outcome-bytes=1000"],
+            &[("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "3")],
+        );
+        assert_eq!(explicit_budget.outcome_bytes, 1000);
+
+        let canonical_cli = parse_ok(
+            &[
+                "--nanofaas.execution-store.max-keys=0",
+                "--nanofaas.execution-store.max-outcomes=0",
+            ],
+            &[],
+        );
+        assert_eq!(canonical_cli.max_keys, 100_000);
+        assert_eq!(canonical_cli.outcome_bytes, 11_600_000);
+    }
+
+    #[test]
+    fn canonical_overflow_and_strict_rust_flags_are_rejected() {
+        let overflow = parse_err(
+            &[],
+            &[("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "9223372036854775807")],
+        );
+        assert!(overflow.contains("overflow"), "{overflow}");
+
+        let strict_rust_flag = parse_err(&["--max-keys", "0"], &[]);
+        assert!(
+            strict_rust_flag.contains("--max-keys"),
+            "{strict_rust_flag}"
+        );
+
+        let negative_port = parse_err(&[], &[("SERVER_PORT", "-1")]);
+        assert!(negative_port.contains("SERVER_PORT"), "{negative_port}");
+
+        let oversized_port = parse_err(&[], &[("SERVER_PORT", "65536")]);
+        assert!(oversized_port.contains("SERVER_PORT"), "{oversized_port}");
+
+        let invalid_port = parse_err(&[], &[("SERVER_PORT", "not-a-port")]);
+        assert!(invalid_port.contains("SERVER_PORT"), "{invalid_port}");
+    }
+
+    #[test]
+    fn ports_keep_the_listen_address_and_zero_is_valid() {
+        let environment_port = parse_ok(&[], &[("SERVER_PORT", "18090")]);
+        assert_eq!(
+            environment_port.api_listen,
+            "127.0.0.1:18090".parse().unwrap()
+        );
+
+        let management_environment_port = parse_ok(&[], &[("MANAGEMENT_SERVER_PORT", "18091")]);
+        assert_eq!(
+            management_environment_port.management_listen,
+            "127.0.0.1:18091".parse().unwrap()
+        );
+
+        let port_after_listen =
+            parse_ok(&["--listen", "0.0.0.0:9000", "--server.port", "8081"], &[]);
+        assert_eq!(
+            port_after_listen.api_listen,
+            "0.0.0.0:8081".parse().unwrap()
+        );
+
+        let listen_after_port =
+            parse_ok(&["--server.port", "8081", "--listen", "0.0.0.0:9000"], &[]);
+        assert_eq!(
+            listen_after_port.api_listen,
+            "0.0.0.0:9000".parse().unwrap()
+        );
+
+        let ephemeral = parse_ok(&["--server.port=0"], &[]);
+        assert_eq!(ephemeral.api_listen, "127.0.0.1:0".parse().unwrap());
+
+        let environment_ephemeral = parse_ok(&[], &[("SERVER_PORT", "0")]);
+        assert_eq!(
+            environment_ephemeral.api_listen,
+            "127.0.0.1:0".parse().unwrap()
+        );
+
+        let listen_overrides_environment =
+            parse_ok(&["--listen", "127.0.0.1:0"], &[("SERVER_PORT", "18090")]);
+        assert_eq!(
+            listen_overrides_environment.api_listen,
+            "127.0.0.1:0".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn capacity_limits_stay_strict_and_pairs_are_validated() {
+        for (environment, expected) in [
+            (
+                ("NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL", "0"),
+                "executions_global",
+            ),
+            (
+                ("NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL", "7"),
+                "executions_per_function",
+            ),
+            (
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION",
+                    "999999999",
+                ),
+                "input_bytes_per_function",
+            ),
+            (
+                ("NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL", "0"),
+                "waiters_global",
+            ),
+            (
+                ("NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL", "3"),
+                "waiters_per_function",
+            ),
+            (
+                ("NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH", "0"),
+                "retained_input_max_depth",
+            ),
+            (
+                ("NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES", "2147483648"),
+                "ingress_body_bytes",
+            ),
+            (
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXBYTESPEREXECUTION",
+                    "999999999",
+                ),
+                "retained_input_max_bytes",
+            ),
+        ] {
+            let error = parse_err(&[], &[environment]);
+            assert!(error.contains(expected), "{environment:?}: {error}");
+        }
+
+        // A per-function budget above its global pair is rejected even when the
+        // global value is the Java default.
+        let error = parse_err(
+            &["--nanofaas.invocation-capacity.executions-global=7"],
+            &[("NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION", "8")],
+        );
+        assert!(error.contains("executions_per_function"), "{error}");
+    }
+
+    #[test]
+    fn java_numeric_conversion_accepts_whitespace_and_hex() {
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_MAXKEYS", " 0x10 "),
+                ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "#3"),
+                (
+                    "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH",
+                    " 0x20 ",
+                ),
+                ("NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB", " 2 "),
+                ("SERVER_PORT", " 0x1F90 "),
+            ],
+        );
+        assert_eq!(config.max_keys, 16);
+        assert_eq!(config.outcome_bytes, 3 * 116);
+        assert_eq!(config.retained_input_max_depth, 32);
+        assert_eq!(config.max_response_body_bytes, 2 * 1024 * 1024);
+        assert_eq!(config.api_listen, "127.0.0.1:8080".parse().unwrap());
+
+        let port = parse_ok(&[], &[("SERVER_PORT", " 0x1F90 ")]);
+        assert_eq!(port.api_listen, "127.0.0.1:8080".parse().unwrap());
+    }
+
+    #[test]
+    fn configured_metrics_profile_trims_casefolds_and_refuses_advanced() {
+        let soak = parse_ok(&[], &[("NANOFAAS_METRICS_PROFILE", " SoAk ")]);
+        assert_eq!(soak.metrics_profile, MetricsProfile::Soak);
+
+        let control_trimmed =
+            parse_ok(&[], &[("NANOFAAS_METRICS_PROFILE", "\u{0001}SoAk\u{001F}")]);
+        assert_eq!(control_trimmed.metrics_profile, MetricsProfile::Soak);
+
+        // Java `Locale.ROOT` uppercase folds these characters to ASCII.
+        for (input, expected) in [
+            ("ſoak", MetricsProfile::Soak),
+            ("basıc", MetricsProfile::Basic),
+        ] {
+            let config = parse_ok(&[], &[("NANOFAAS_METRICS_PROFILE", input)]);
+            assert_eq!(config.metrics_profile, expected, "{input:?}");
+        }
+
+        // Unicode spaces are not removed by Java `String.trim`.
+        for input in ["\u{00A0}soak", "soak\u{2003}"] {
+            assert!(
+                parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", input)]).contains("basic or soak"),
+                "{input:?}"
+            );
+        }
+
+        let basic = parse_ok(&["--nanofaas.metrics.profile", "BASIC"], &[]);
+        assert_eq!(basic.metrics_profile, MetricsProfile::Basic);
+
+        let advanced = parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", "advanced")]);
+        assert!(advanced.contains("advanced"), "{advanced}");
+        assert!(advanced.contains("not implemented"), "{advanced}");
+
+        let unknown = parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", "verbose")]);
+        assert!(unknown.contains("basic or soak"), "{unknown}");
+
+        let strict_flag = parse_err(&["--metrics-profile", " SoAk "], &[]);
+        assert!(strict_flag.contains("--metrics-profile"), "{strict_flag}");
+    }
+
+    #[test]
+    fn canonical_ingress_raises_the_derived_drain_ceiling() {
+        let large = parse_ok(
+            &[],
+            &[("NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES", "33554432")],
+        );
+        assert_eq!(large.ingress_body_bytes, 33_554_432);
+        assert!(large.ingress_drain_bytes >= large.ingress_body_bytes);
+
+        let default = parse_ok(&[], &[]);
+        assert_eq!(default.ingress_drain_bytes, 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn registry_path_precedence_and_volatile_conflict() {
+        let environment_path = parse_ok(&[], &[("NANOFAAS_REGISTRY_PATH", "/tmp/env.json")]);
+        assert_eq!(
+            environment_path.catalog_path,
+            PathBuf::from("/tmp/env.json")
+        );
+
+        let cli_wins = parse_ok(
+            &["--catalog-path", "/tmp/cli.json"],
+            &[("NANOFAAS_REGISTRY_PATH", "/tmp/env.json")],
+        );
+        assert_eq!(cli_wins.catalog_path, PathBuf::from("/tmp/cli.json"));
+
+        let canonical = parse_ok(
+            &["--nanofaas.registry.path", "/tmp/canonical.json"],
+            &[("NANOFAAS_REGISTRY_PATH", "/tmp/env.json")],
+        );
+        assert_eq!(canonical.catalog_path, PathBuf::from("/tmp/canonical.json"));
+
+        let cli_volatile = parse_err(
+            &[
+                "--experimental-in-memory",
+                "--catalog-path",
+                "/tmp/cli.json",
+            ],
+            &[],
+        );
+        assert!(cli_volatile.contains("volatile"), "{cli_volatile}");
+
+        let environment_volatile = parse_err(
+            &["--experimental-in-memory"],
+            &[("NANOFAAS_REGISTRY_PATH", "/tmp/env.json")],
+        );
+        assert!(
+            environment_volatile.contains("volatile"),
+            "{environment_volatile}"
+        );
+
+        let volatile_default = parse_ok(&["--experimental-in-memory"], &[]);
+        assert!(volatile_default.experimental_in_memory);
+        assert_eq!(
+            volatile_default.catalog_path,
+            PathBuf::from(DEFAULT_CATALOG_PATH)
+        );
+    }
+
+    #[test]
+    fn unsupported_inputs_are_diagnosed_and_generic_tool_environment_is_ignored() {
+        let unknown = parse_err(&[], &[("NANOFAAS_UNKNOWN_SETTING", "1")]);
+        assert!(unknown.contains("NANOFAAS_UNKNOWN_SETTING"), "{unknown}");
+
+        let ttl = parse_err(&[], &[("NANOFAAS_EXECUTIONSTORE_TTL", "1s")]);
+        assert!(ttl.contains("NANOFAAS_EXECUTIONSTORE_TTL"), "{ttl}");
+        assert!(ttl.contains("nanofaas.execution-store.ttl"), "{ttl}");
+        assert!(ttl.contains("duration"), "{ttl}");
+
+        let pool = parse_err(&[], &[("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "500")]);
+        assert!(
+            pool.contains("nanofaas.http-client.max-connections"),
+            "{pool}"
+        );
+        assert!(pool.contains("outbound"), "{pool}");
+
+        let spring = parse_err(&[], &[("SPRING_PROFILES_ACTIVE", "prod")]);
+        assert!(spring.contains("SPRING_PROFILES_ACTIVE"), "{spring}");
+        assert!(spring.contains("spring.profiles.active"), "{spring}");
+
+        let jvm = parse_err(&[], &[("JAVA_TOOL_OPTIONS", "-Xmx1g")]);
+        assert!(jvm.contains("JAVA_TOOL_OPTIONS"), "{jvm}");
+
+        let tool_environment = parse_ok(
+            &[],
+            &[
+                ("JAVA_HOME", "/usr/lib/jvm/example"),
+                ("PATH", "/usr/bin:/bin"),
+            ],
+        );
+        assert_eq!(
+            tool_environment.api_listen,
+            "127.0.0.1:8080".parse().unwrap()
+        );
+
+        let java_root = parse_ok(&[], &[("NANOFAAS_JAVA_ROOT", "/home/example/nanofaas")]);
+        assert_eq!(java_root.api_listen, "127.0.0.1:8080".parse().unwrap());
+    }
+
+    #[test]
+    fn unsupported_canonical_cli_properties_are_diagnosed() {
+        let ttl = parse_err(&["--nanofaas.execution-store.ttl=5m"], &[]);
+        assert!(ttl.contains("nanofaas.execution-store.ttl"), "{ttl}");
+        assert!(ttl.contains("duration"), "{ttl}");
+
+        let references = parse_err(
+            &["--nanofaas.invocation-capacity.max-input-references", "64"],
+            &[],
+        );
+        assert!(references.contains("max-input-references"), "{references}");
+        assert!(references.contains("Task 5c"), "{references}");
+
+        let spring = parse_err(&["--spring.profiles.active=prod"], &[]);
+        assert!(spring.contains("spring.profiles.active"), "{spring}");
+    }
+
+    #[test]
+    fn existing_rust_flags_remain_functional_and_strict() {
+        let config = parse_ok(
+            &[
+                "--experimental-in-memory",
+                "--catalog-max-bytes",
+                "100",
+                "--retry-initial-backoff-ms",
+                "5",
+                "--retry-max-backoff-ms=10",
+                "--retry-max-outstanding",
+                "3",
+                "--ttl-ms",
+                "1234",
+            ],
+            &[],
+        );
+        assert!(config.experimental_in_memory);
+        assert_eq!(config.catalog_max_bytes, 100);
+        assert_eq!(config.retry_initial_backoff_ms, 5);
+        assert_eq!(config.retry_max_backoff_ms, 10);
+        assert_eq!(config.retry_max_outstanding, 3);
+        assert_eq!(config.ttl_ms, 1234);
+
+        assert!(parse_err(&["--max-keys=0"], &[]).contains("--max-keys"));
+        assert!(parse_err(&["--ttl-ms", "0"], &[]).contains("--ttl-ms"));
+        assert!(
+            parse_err(&["--retry-max-outstanding", "0"], &[]).contains("--retry-max-outstanding")
+        );
+    }
+
+    #[test]
+    fn dump_flag_is_returned_without_touching_a_catalog() {
+        let args = vec!["--dump-config".to_string()];
+        let inputs = parse(&args, &Environment::from_pairs(&[])).expect("valid dump inputs");
+        assert!(inputs.dump_config);
+        assert_eq!(
+            inputs.config.catalog_path,
+            PathBuf::from(DEFAULT_CATALOG_PATH)
+        );
+    }
+
+    #[test]
+    fn max_keys_default_is_the_java_value() {
+        assert_eq!(DEFAULT_MAX_KEYS, 100_000);
+        assert_eq!(
+            crate::config::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+            16 * 1024 * 1024
+        );
+    }
+}

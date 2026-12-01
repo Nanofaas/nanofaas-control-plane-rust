@@ -45,9 +45,10 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "5b2",
-    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch and HTTP compatibility increments through D12 text charsets; recognized configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
+    "increment": "5b3a",
+    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch, D12 text charsets and twenty canonical startup inputs; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
     "implemented": [
+      "Twenty canonical startup properties/environment inputs with CLI precedence, checked normalization and a shared JSON body limit for registration, PATCH and callback; remaining settings are explicitly unsupported",
       "D12: seven declared text/plain charsets with Java/Netty replacement and BOM behavior; unsupported declared plaintext charsets return EXTERNAL_ERROR HTTP 502",
       "LOCAL registration needs no endpoint and reports requested/effective LOCAL",
       "LOCAL invocation returns the canonical raw input lexeme as the output; arbitrary-precision numbers, nested objects/arrays and every scalar survive unchanged",
@@ -165,7 +166,7 @@
             }
           },
           "413": {
-            "description": "Registration body exceeds the configured limit",
+            "description": "JSON request body exceeds the configured global codec limit; error CONTENT_TOO_LARGE with message Request error",
             "content": {
               "application/json": {
                 "schema": {
@@ -317,6 +318,16 @@
           },
           "409": {
             "description": "FUNCTION_APPLICATION_PENDING when the function is an unavailable managed recovery record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "JSON request body exceeds the configured global codec limit; error CONTENT_TOO_LARGE with message Request error",
             "content": {
               "application/json": {
                 "schema": {

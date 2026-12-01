@@ -1,7 +1,7 @@
 # Rust control-plane progress
 
-Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **M1 accepted; M2 Tasks 2–4, LOCAL Task 5a and HTTP Task 5b1 independently accepted**.
+Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+Status: **M1 accepted; M2 Tasks 2–4, LOCAL Task 5a, HTTP Task 5b1 and text charset Task 5b2 independently accepted. Task 5b3a is independently accepted; Task 5b3 and 5c remain open.**
 M1 delivered the bounded EXTERNAL registry, HTTP dispatch, lifecycle and CLI.
 [Composition](composition-progress.md) and the [absolute footprint baseline](footprint-m1-baseline.md)
 are accepted; the strict nominal-rate limitation remains documented. M2 Task 2a
@@ -63,22 +63,40 @@ Startup:
   `NANOFAAS_REGISTRY_PATH`. With it, startup writes a stderr warning that the
   registry is volatile and lost on restart.
 - `--listen ADDR` and `--management-listen ADDR` accept socket addresses
-  (defaults above); `--listen=ADDR` forms are accepted too.
+  (defaults above); `--listen=ADDR` forms are accepted too. The canonical
+  `--server.port` and `--management.server.port` forms change only the port of
+  the existing loopback default; a full `--listen` overrides the environment
+  port. Port `0` is valid; invalid or out-of-range ports fail before bind.
 - `--dump-config` prints the validated effective configuration, including the
   effective catalog path and bound, without binding ports or reading the
   catalog.
-- `--help` prints usage and exits zero.
+- `--help` prints usage and exits zero, listing the canonical inputs this build
+  actually supports and the categories that remain unsupported.
 - Unknown flags and positional arguments are rejected before binding.
-- Only `NANOFAAS_REGISTRY_PATH` (catalog path) and the development-only
-  `NANOFAAS_JAVA_ROOT` are accepted environment inputs. Other `NANOFAAS_*`
-  runtime inputs remain rejected; broader configuration compatibility is Task 5.
+- Task 5b3a (independently accepted) maps twenty canonical Java
+  properties/environment spellings for mechanisms that already exist: the two
+  ports, the registry path, `basic`/`soak` metrics, execution-store
+  max-keys/max-outcomes/max-outcome-bytes, the eleven invocation-capacity
+  limits excluding `max-input-references`, and the HTTP response-body/idle
+  limits. Command line (last occurrence, aliases included) wins over the
+  environment, which wins over defaults; a malformed environment value is not
+  parsed when the command line sets the same property. The canonical ingress
+  limit also gates registration, PATCH and callback JSON readers; invocation
+  and enqueue keep their distinct empty `413`. See
+  [configuration progress](configuration-progress.md).
+- Other `NANOFAAS_*` runtime inputs, the remaining duration/retry/ttl keys,
+  function defaults, rate limiting, outbound pool policy, provider/queue/module
+  settings and explicitly configured Spring/JVM inputs remain rejected with an
+  explicit property/next-area diagnostic. `NANOFAAS_JAVA_ROOT` remains the
+  development-only reference path.
 - Both listeners are bound before either serves. If either bind fails, no
   server starts.
 - SIGTERM/SIGINT trigger graceful shutdown of both servers and a zero exit.
   Accepted catalog mutations are joined before exit; the drain deadline bounds
   the wait.
 
-No Spring runtime configuration beyond the catalog path is emulated.
+No Spring runtime configuration is emulated; explicitly configured Spring/JVM
+inputs are diagnosed instead of silently ignored.
 
 ## HTTP surface implemented
 
@@ -411,10 +429,10 @@ child on assertion failure.
   [retry evidence](retry-progress.md).
 - The keyed lifecycle is exercised by the new HTTP tests and the independent
   Codex regressions. The full M2 core still needs catalog persistence and LOCAL.
-- The callback binding limit currently reuses `max_registration_body_bytes`
-  (1 MiB by default). Java derives the invocation codec limit from
-  `ingressBodyBytes`; both defaults coincide, but a custom Rust configuration
-  must split these limits when configuration mapping is implemented.
+- Canonical startup maps `ingress-body-bytes` to the global JSON body limit,
+  including callback binding. Programmatic `Config` can still override the
+  separate `max_registration_body_bytes` field; see Task 5b3a configuration
+  evidence above.
 - `PATCH /v1/functions/{name}` and replica routes are M2/M4; they are absent,
   not stubbed as success.
 - Catalog persistence, restart recovery and pending removal are not

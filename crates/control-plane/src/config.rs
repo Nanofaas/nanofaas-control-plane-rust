@@ -241,6 +241,7 @@ impl Config {
             ("input_bytes_per_function", self.input_bytes_per_function),
             ("waiters_global", self.waiters_global),
             ("waiters_per_function", self.waiters_per_function),
+            ("retained_input_max_depth", self.retained_input_max_depth),
             (
                 "retained_input_max_entries",
                 self.retained_input_max_entries,
@@ -277,6 +278,15 @@ impl Config {
         }
         if self.retry_max_backoff_ms < self.retry_initial_backoff_ms {
             return Err(ConfigError::InvalidRetryOrdering);
+        }
+        // Java `InvocationCapacityProperties.validate`: the WebFlux codec limit
+        // is a signed 32-bit integer, and a retained input must fit inside the
+        // per-function canonical-input budget.
+        if self.ingress_body_bytes > i32::MAX as usize {
+            return Err(ConfigError::InvalidLimit("ingress_body_bytes"));
+        }
+        if self.retained_input_max_bytes > self.input_bytes_per_function {
+            return Err(ConfigError::InvalidLimit("retained_input_max_bytes"));
         }
         if self.ingress_drain_bytes < self.ingress_body_bytes {
             return Err(ConfigError::InvalidLimit("ingress_drain_bytes"));

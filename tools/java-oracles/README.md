@@ -48,3 +48,44 @@ U+FFFD each; the last three yield two U+FFFD each. Source and output hashes are
 recorded in `charset-provenance.json`. The two truncated surrogate prefixes
 `eda0` and `edbf` are also covered through real HTTP in `text_charset_review`.
 The original corpus remains unchanged.
+
+## Configuration binding and metric profiles
+
+`EmptyBindingProbe.java` runs the actual Spring Boot 4.2.0 `Binder` against
+three property classes from the pinned NanoFaaS checkout. Its 25 cases distinguish
+empty, whitespace-only, zero, negative and positive values. Empty primitive
+`long` inputs fail binding; the two nullable HTTP integer inputs normalize to
+their defaults. The HTTP probe includes the `max-connections: 500` property
+present in `application.yml`, so that the record is bound even when the tested
+field is absent. Duration rows prepare the next configuration increment and do
+not mean that canonical duration inputs are implemented in Rust.
+
+`MetricsProfileProbe.java` checks the exact `String.trim()` and
+`toUpperCase(Locale.ROOT)` operations used by Java before enum lookup. The six
+cases cover ordinary whitespace, C0 controls, non-breaking/Unicode spaces and
+Unicode uppercase mappings. Both probes' outputs and hashes are committed;
+`configuration-provenance.json` identifies the official binary artifacts.
+
+Place those six binary JARs in `/tmp/nanofaas-config-oracle`, then run with the
+recorded JDK and the Java checkout at the pinned commit:
+
+```sh
+oracle_dir=/tmp/nanofaas-config-oracle
+java_source=../nanofaas
+oracle_cp="$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/spring-beans-7.1.0.jar:$oracle_dir/spring-context-7.1.0.jar:$oracle_dir/spring-expression-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar:$oracle_dir"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  "$java_source/platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java" \
+  "$java_source/platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacityProperties.java" \
+  "$java_source/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java" \
+  tools/java-oracles/EmptyBindingProbe.java tools/java-oracles/MetricsProfileProbe.java
+java -Xmx32m -cp "$oracle_cp" EmptyBindingProbe > "$oracle_dir/empty-binding-results.tsv"
+java -Xmx32m -cp "$oracle_cp" MetricsProfileProbe > "$oracle_dir/metrics-profile-results.tsv"
+cmp tools/java-oracles/empty-binding-results.tsv "$oracle_dir/empty-binding-results.tsv"
+cmp tools/java-oracles/metrics-profile-results.tsv "$oracle_dir/metrics-profile-results.tsv"
+```
+
+This is binding through `MapConfigurationPropertySource`, not a full Java
+server or a test of environment-property precedence. Rust process tests verify
+its own environment and CLI precedence separately. The Java classes are compiled
+only into the temporary oracle directory; the reference checkout and SDKs are
+unchanged.

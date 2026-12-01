@@ -1,0 +1,25 @@
+max-keys=	ERROR BindException
+max-in-memory-size-mb=	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+max-idle-time-ms=	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+executions-global=	ERROR BindException
+ttl=	ABSENT
+max-keys= 	ERROR BindException
+max-in-memory-size-mb= 	ERROR BindException
+max-idle-time-ms= 	ERROR BindException
+executions-global= 	ERROR BindException
+ttl= 	ERROR BindException
+max-keys=0	ExecutionStoreProperties[ttl=PT5M, maxLifetime=PT30M, syncTtl=PT30S, maxOutcomes=100000, maxKeys=100000, maxOutcomeBytes=11600000]
+max-in-memory-size-mb=0	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+max-idle-time-ms=0	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+executions-global=0	ERROR IllegalArgumentException
+ttl=0	ExecutionStoreProperties[ttl=PT5M, maxLifetime=PT30M, syncTtl=PT30S, maxOutcomes=100000, maxKeys=100000, maxOutcomeBytes=11600000]
+max-keys=-1	ExecutionStoreProperties[ttl=PT5M, maxLifetime=PT30M, syncTtl=PT30S, maxOutcomes=100000, maxKeys=100000, maxOutcomeBytes=11600000]
+max-in-memory-size-mb=-1	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+max-idle-time-ms=-1	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+executions-global=-1	ERROR IllegalArgumentException
+ttl=-1	ExecutionStoreProperties[ttl=PT5M, maxLifetime=PT30M, syncTtl=PT30S, maxOutcomes=100000, maxKeys=100000, maxOutcomeBytes=11600000]
+max-keys=1	ExecutionStoreProperties[ttl=PT5M, maxLifetime=PT30M, syncTtl=PT30S, maxOutcomes=100000, maxKeys=1, maxOutcomeBytes=11600000]
+max-in-memory-size-mb=1	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=1, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=30000, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+max-idle-time-ms=1	HttpClientProperties[connectTimeoutMs=5000, maxInMemorySizeMb=16, maxConnections=500, pendingAcquireMaxCount=1000, pendingAcquireTimeoutMs=45000, maxIdleTimeMs=1, maxLifeTimeMs=0, evictionIntervalMs=5000, inactivePoolDisposeIntervalMs=5000, poolInactivityMs=30000]
+executions-global=1	ERROR IllegalArgumentException
+ttl=1	ExecutionStoreProperties[ttl=PT0.001S, maxLifetime=PT30M, syncTtl=PT0.001S, maxOutcomes=100000, maxKeys=100000, maxOutcomeBytes=11600000]

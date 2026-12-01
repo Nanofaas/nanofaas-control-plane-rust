@@ -2,11 +2,12 @@ use crate::catalog_coordinator::MutationError;
 use crate::invocation::{
     AdmissionError, DispatchInput, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
     TimeoutHeaderError, archived_status_code, caller_timeout_ms, filtered_caller_headers,
-    header_name, header_value, java_is_whitespace, parse_dispatch_attempt, spring_string_header,
-    trace_id, upstream_body, validate_input, waiter_timeout_response,
+    header_name, header_value, parse_dispatch_attempt, spring_string_header, trace_id,
+    upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
+use crate::spring_number::java_is_whitespace;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -30,8 +31,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::oneshot;
 
+/// The global JSON codec limit. Java `InvocationCapacityConfiguration` applies
+/// the canonical ingress limit to every JSON reader, not only to invocation
+/// bodies. The canonical startup layer maps the ingress limit onto the existing
+/// Rust-only `max_registration_body_bytes` override, so a programmatic `Config`
+/// keeps its historical registration bound while a canonical startup applies
+/// the ingress limit to registration, PATCH and callback bodies too.
+fn json_body_limit(config: &crate::config::Config) -> usize {
+    config.max_registration_body_bytes
+}
+
 pub fn router(state: AppState) -> Router {
-    let body_limit = state.config().max_registration_body_bytes;
+    let body_limit = json_body_limit(state.config());
     let router = Router::new()
         .route(
             "/v1/functions",
@@ -44,7 +55,8 @@ pub fn router(state: AppState) -> Router {
             get(get_function)
                 .delete(delete_function)
                 .patch(update_function)
-                .post(function_post),
+                .post(function_post)
+                .layer(DefaultBodyLimit::max(body_limit)),
         )
         .route("/v1/executions/{execution_id}", get(get_execution))
         .route(
@@ -703,15 +715,11 @@ async fn complete_execution(
     };
     let headers = request.headers().clone();
     let config = state.config();
-    let body = match read_limited_body(
-        request,
-        config.max_registration_body_bytes,
-        config.max_registration_body_bytes,
-    )
-    .await
+    let body = match read_limited_body(request, json_body_limit(config), config.ingress_drain_bytes)
+        .await
     {
         Ok(body) => body,
-        Err(BodyReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(BodyReadError::TooLarge) => return content_too_large(),
         Err(BodyReadError::Malformed) => return bad_request(),
     };
     if !supported_json_content_type(&headers) {
@@ -1094,14 +1102,22 @@ fn api_error(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
+/// Spring 7.1 `AbstractMessageReaderArgumentResolver.handleReadError` maps a
+/// `DataBufferLimitException` to `ContentTooLargeException`, whose controller
+/// advice body is this JSON. Invocation and enqueue keep their distinct empty
+/// 413 from the invocation filter.
+fn content_too_large() -> Response {
+    api_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "CONTENT_TOO_LARGE",
+        "Request error",
+    )
+}
+
 fn rejection_response(rejection: JsonRejection) -> Response {
     let status = rejection.status();
     if status == StatusCode::PAYLOAD_TOO_LARGE {
-        return api_error(
-            status,
-            "PAYLOAD_TOO_LARGE",
-            "Request body exceeds the configured limit",
-        );
+        return content_too_large();
     }
     if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
         return api_error(

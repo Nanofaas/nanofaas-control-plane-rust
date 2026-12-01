@@ -950,6 +950,7 @@ async fn input_quota_is_exact_globally_and_per_function() {
     let global = TestServer::start(Config {
         input_bytes_global: 100,
         input_bytes_per_function: 100,
+        retained_input_max_bytes: 100,
         waiters_global: 100,
         waiters_per_function: 100,
         ..experimental()
@@ -990,6 +991,7 @@ async fn input_quota_is_exact_globally_and_per_function() {
     let per_function = TestServer::start(Config {
         input_bytes_global: 1000,
         input_bytes_per_function: 100,
+        retained_input_max_bytes: 100,
         waiters_global: 100,
         waiters_per_function: 100,
         ..experimental()

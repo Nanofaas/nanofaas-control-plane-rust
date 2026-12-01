@@ -14,19 +14,6 @@ use tokio::time::sleep;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_nanofaas-control-plane");
 
-/// Runtime configuration inputs this build intentionally rejects. They are
-/// removed from every child so a developer's shell cannot change a test.
-pub const CONFIG_ENV: &[&str] = &[
-    "NANOFAAS_REGISTRY_PATH",
-    "NANOFAAS_P2P_SHAREFUNCTIONS",
-    "NANOFAAS_P2P_SHAREIMAGES",
-    "NANOFAAS_P2P_SHARERESOURCES",
-    "NANOFAAS_SCHEDULER_STRATEGY",
-    "NANOFAAS_CONFIG",
-    "NANOFAAS_CONFIG_FILE",
-    "NANOFAAS_EXECUTION_STORE_TTL",
-];
-
 pub struct ServerProcess {
     child: Option<Child>,
 }
@@ -38,9 +25,9 @@ impl ServerProcess {
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for key in CONFIG_ENV {
-            command.env_remove(key);
-        }
+        // A server test must only read the configuration explicitly supplied
+        // by that test, including keys added by future increments.
+        command.env_clear();
         for (key, value) in envs {
             command.env(key, value);
         }

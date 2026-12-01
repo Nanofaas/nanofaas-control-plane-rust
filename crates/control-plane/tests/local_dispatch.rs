@@ -11,6 +11,7 @@ use common::{FakeUpstream, FakeUpstreamConfig, HttpResponse, TestServer, request
 use nanofaas_control_plane::Config;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 fn in_memory_config() -> Config {
     Config {
@@ -324,21 +325,77 @@ async fn local_validation_and_quota_admission_are_not_bypassed() {
     );
     limited.shutdown().await;
 
-    // Admission quotas still run: the retained input estimate includes the
-    // Java holder overhead, so a one-byte input exceeds a 64-byte budget.
+    // Admission quotas still run: the retained-input estimate includes the
+    // Java holder overhead, so a one-byte input accounts for 65 bytes. Java
+    // requires the retained per-execution limit to fit inside the per-function
+    // canonical-input budget, so a single execution can never exceed its own
+    // budget; the quota is observed with two live executions against a gated
+    // upstream.
+    let (release_tx, release_rx) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        status: 200,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: br#"{"ok":true}"#.to_vec(),
+        release: Some(release_rx),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
     let quota = TestServer::start(Config {
-        input_bytes_global: 64,
-        input_bytes_per_function: 64,
+        input_bytes_global: 100,
+        input_bytes_per_function: 100,
+        retained_input_max_bytes: 100,
         ..in_memory_config()
     })
     .await;
+    let registration = post_function(
+        &quota,
+        &json!({
+            "name": "quota",
+            "image": "img:latest",
+            "executionMode": "EXTERNAL",
+            "endpointUrl": upstream.url(),
+            "maxRetries": 0
+        }),
+    )
+    .await;
+    assert_eq!(registration.status, 201, "{}", registration.text());
+    let addr = quota.api_addr;
+    let first = tokio::spawn(async move {
+        let headers = json_headers();
+        request(
+            addr,
+            "POST",
+            "/v1/functions/quota:invoke",
+            &headers,
+            br#"{"input":1}"#,
+        )
+        .await
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while upstream.request_count() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "first invocation never reached the gated upstream"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        quota.state.invocation_snapshot().input_bytes_global,
+        65,
+        "a one-byte structured input accounts for the 64-byte holder overhead"
+    );
+    // Keep this a LOCAL admission regression: the EXTERNAL call only holds
+    // the shared input budget while the identity function tries to enter.
     assert_eq!(register_local(&quota, "identity").await.status, 201);
     let rejected = invoke(&quota, "identity", None, br#"{"input":1}"#).await;
     assert_eq!(rejected.status, 429, "{}", rejected.text());
     let body = rejected.json();
     assert_eq!(body["error"], "INVOCATION_QUOTA_EXCEEDED");
     assert_eq!(body["resource"], "input");
+    release_tx.send(true).expect("release upstream gate");
+    assert_eq!(first.await.unwrap().status, 200);
     quota.shutdown().await;
+    upstream.shutdown().await;
 }
 
 #[tokio::test]

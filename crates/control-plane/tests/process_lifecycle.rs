@@ -11,15 +11,6 @@ use tokio::net::TcpStream;
 use tokio::time::sleep;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_nanofaas-control-plane");
-const CONFIG_ENV: &[&str] = &[
-    "NANOFAAS_REGISTRY_PATH",
-    "NANOFAAS_P2P_SHAREFUNCTIONS",
-    "NANOFAAS_P2P_SHAREIMAGES",
-    "NANOFAAS_P2P_SHARERESOURCES",
-    "NANOFAAS_SCHEDULER_STRATEGY",
-    "NANOFAAS_CONFIG",
-    "NANOFAAS_CONFIG_FILE",
-];
 
 struct ServerProcess {
     child: Option<Child>,
@@ -32,9 +23,7 @@ impl ServerProcess {
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for key in CONFIG_ENV {
-            command.env_remove(key);
-        }
+        command.env_clear();
         for (key, value) in envs {
             command.env(key, value);
         }
