@@ -1,0 +1,104 @@
+use crate::resolve::ResolvedFunctionSpec;
+use nanofaas_protocol::FunctionResponse;
+use std::collections::BTreeMap;
+
+/// Accounting overhead for one retained registry entry.
+///
+/// The byte budget is an internal experimental bound. It counts the serialized
+/// response plus a fixed per-entry overhead; it is not an allocator measurement.
+pub const ENTRY_OVERHEAD_BYTES: usize = 64;
+
+pub fn retained_bytes(response: &FunctionResponse) -> usize {
+    serde_json::to_vec(response)
+        .map(|bytes| bytes.len().saturating_add(ENTRY_OVERHEAD_BYTES))
+        .unwrap_or(usize::MAX)
+}
+
+#[derive(Debug, Clone)]
+struct RegisteredFunction {
+    response: FunctionResponse,
+    bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistryStats {
+    pub functions: usize,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryError {
+    Duplicate,
+    CountCapacity,
+    ByteCapacity,
+}
+
+#[derive(Debug, Default)]
+pub struct Registry {
+    functions: BTreeMap<String, RegisteredFunction>,
+    bytes: usize,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(
+        &mut self,
+        spec: ResolvedFunctionSpec,
+        max_functions: usize,
+        max_registry_bytes: usize,
+    ) -> Result<FunctionResponse, RegistryError> {
+        if self.functions.contains_key(&spec.name) {
+            return Err(RegistryError::Duplicate);
+        }
+        let response = spec.to_response();
+        let entry_bytes = retained_bytes(&response);
+        if self.functions.len() >= max_functions {
+            return Err(RegistryError::CountCapacity);
+        }
+        let total_bytes = self
+            .bytes
+            .checked_add(entry_bytes)
+            .ok_or(RegistryError::ByteCapacity)?;
+        if total_bytes > max_registry_bytes {
+            return Err(RegistryError::ByteCapacity);
+        }
+        self.functions.insert(
+            spec.name.clone(),
+            RegisteredFunction {
+                response: response.clone(),
+                bytes: entry_bytes,
+            },
+        );
+        self.bytes = total_bytes;
+        Ok(response)
+    }
+
+    pub fn get(&self, name: &str) -> Option<FunctionResponse> {
+        self.functions
+            .get(name)
+            .map(|function| function.response.clone())
+    }
+
+    pub fn list(&self) -> Vec<FunctionResponse> {
+        self.functions
+            .values()
+            .map(|function| function.response.clone())
+            .collect()
+    }
+
+    pub fn remove(&mut self, name: &str) -> Option<FunctionResponse> {
+        let function = self.functions.remove(name)?;
+        self.bytes = self.bytes.saturating_sub(function.bytes);
+        Some(function.response)
+    }
+
+    pub fn stats(&self) -> RegistryStats {
+        RegistryStats {
+            functions: self.functions.len(),
+            bytes: self.bytes,
+        }
+    }
+}

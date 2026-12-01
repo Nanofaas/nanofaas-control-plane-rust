@@ -1,0 +1,574 @@
+mod common;
+
+use common::{HttpResponse, TestServer, request};
+use nanofaas_control_plane::Config;
+use serde_json::{Value, json};
+
+fn experimental_config() -> Config {
+    Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    }
+}
+
+fn json_headers() -> Vec<(String, String)> {
+    vec![("Content-Type".to_string(), "application/json".to_string())]
+}
+
+async fn post_function(server: &TestServer, body: &Value) -> HttpResponse {
+    let body = serde_json::to_vec(body).expect("JSON body");
+    request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &body,
+    )
+    .await
+}
+
+fn external_body(name: &str) -> Value {
+    json!({
+        "name": name,
+        "image": "img:latest",
+        "executionMode": "EXTERNAL",
+        "endpointUrl": format!("http://127.0.0.1:1/{name}"),
+        "maxRetries": 0
+    })
+}
+
+#[tokio::test]
+async fn register_defaults_omissions_and_delete() {
+    let server = TestServer::start(experimental_config()).await;
+
+    let response = post_function(&server, &external_body("echo")).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    let function = response.json();
+    assert_eq!(function["name"], "echo");
+    assert_eq!(function["image"], "img:latest");
+    assert_eq!(function["command"], json!([]));
+    assert_eq!(function["env"], json!({}));
+    assert_eq!(function["timeoutMs"], 30000);
+    assert_eq!(function["concurrency"], 4);
+    assert_eq!(function["queueSize"], 100);
+    assert_eq!(function["maxRetries"], 0);
+    assert_eq!(function["requestedExecutionMode"], "EXTERNAL");
+    assert_eq!(function["effectiveExecutionMode"], "EXTERNAL");
+    assert_eq!(function["endpointUrl"], "http://127.0.0.1:1/echo");
+    assert!(function.get("executionMode").is_none());
+    for field in [
+        "resources",
+        "runtimeMode",
+        "runtimeCommand",
+        "scalingConfig",
+        "imagePullSecrets",
+        "offload",
+        "deploymentBackend",
+        "degradationReason",
+        "deploymentObjects",
+    ] {
+        assert!(
+            function.get(field).is_none(),
+            "null field {field} must be omitted: {function}"
+        );
+    }
+
+    let get = request(server.api_addr, "GET", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(get.status, 200);
+    assert_eq!(get.json()["name"], "echo");
+
+    let list = request(server.api_addr, "GET", "/v1/functions", &[], &[]).await;
+    assert_eq!(list.status, 200);
+    assert_eq!(list.json().as_array().expect("list array").len(), 1);
+
+    let stats = server.state.registry_stats();
+    assert_eq!(stats.functions, 1);
+    assert!(stats.bytes > 0);
+
+    let delete = request(server.api_addr, "DELETE", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(delete.status, 204);
+    assert!(delete.body.is_empty());
+
+    let missing = request(server.api_addr, "GET", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.json()["error"], "FUNCTION_NOT_FOUND");
+    assert_eq!(missing.json()["message"], "Function not found");
+
+    let stats = server.state.registry_stats();
+    assert_eq!(stats.functions, 0);
+    assert_eq!(stats.bytes, 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn external_scaling_config_is_kept_as_supplied() {
+    let server = TestServer::start(experimental_config()).await;
+
+    let mut body = external_body("scaled");
+    body["scalingConfig"] = json!({
+        "strategy": "HPA",
+        "minReplicas": 2,
+        "maxReplicas": 20,
+        "metrics": []
+    });
+    let response = post_function(&server, &body).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    let function = response.json();
+    assert_eq!(function["scalingConfig"]["strategy"], "HPA");
+    assert_eq!(function["scalingConfig"]["minReplicas"], 2);
+    assert_eq!(function["scalingConfig"]["maxReplicas"], 20);
+    assert_eq!(function["scalingConfig"]["metrics"], json!([]));
+
+    let response = post_function(&server, &external_body("unscaled")).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    assert!(
+        response.json().get("scalingConfig").is_none(),
+        "omitted EXTERNAL scalingConfig must stay null and be omitted"
+    );
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn resources_are_echoed_with_source_numeric_shape() {
+    let server = TestServer::start(experimental_config()).await;
+
+    let mut body = external_body("resources");
+    body["resources"] = json!({
+        "requests": {"cpu": 1, "memoryMiB": 64},
+        "limits": {"cpu": 2, "memoryMiB": 128}
+    });
+    let response = post_function(&server, &body).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    let function = response.json();
+    assert_eq!(function["resources"]["requests"]["cpu"], json!(1));
+    assert_eq!(function["resources"]["limits"]["cpu"], json!(2));
+    assert_eq!(function["resources"]["requests"]["memoryMiB"], 64);
+    assert_eq!(function["resources"]["limits"]["memoryMiB"], 128);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn validation_rejects_malformed_inputs() {
+    let server = TestServer::start(experimental_config()).await;
+
+    let cases: Vec<(&str, Value, u16, &str)> = vec![
+        (
+            "null name",
+            json!({"name": null, "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "null image",
+            json!({"name": "fn", "image": null, "executionMode": "EXTERNAL", "maxRetries": 0}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "zero concurrency",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "concurrency": 0}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "negative maxRetries",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": -1}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "invalid execution mode",
+            json!({"name": "fn", "image": "img", "executionMode": "SIDECAR", "maxRetries": 0}),
+            400,
+            "BAD_REQUEST",
+        ),
+        (
+            "wrong timeout type",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "timeoutMs": "soon"}),
+            400,
+            "BAD_REQUEST",
+        ),
+        (
+            "zero resource cpu",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"limits": {"cpu": 0}}}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "too many cpu fraction digits",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"limits": {"cpu": 0.0001}}}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "request above limit",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"requests": {"cpu": 1, "memoryMiB": 513}, "limits": {"cpu": 0.5, "memoryMiB": 512}}}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "legacy resource shape",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"cpu": "250m", "memory": "256Mi"}}),
+            400,
+            "BAD_REQUEST",
+        ),
+        (
+            "negative scaling min",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "scalingConfig": {"minReplicas": -1}}),
+            400,
+            "VALIDATION_ERROR",
+        ),
+        (
+            "unknown top-level field",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "bogus": true}),
+            400,
+            "BAD_REQUEST",
+        ),
+        (
+            "unknown nested field",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "scalingConfig": {"bogus": 1}}),
+            400,
+            "BAD_REQUEST",
+        ),
+    ];
+
+    for (label, body, expected_status, expected_error) in cases {
+        let response = post_function(&server, &body).await;
+        assert_eq!(
+            response.status,
+            expected_status,
+            "{label}: unexpected status, body={}",
+            response.text()
+        );
+        assert_eq!(
+            response.json()["error"],
+            expected_error,
+            "{label}: unexpected error body {}",
+            response.text()
+        );
+    }
+
+    let malformed = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        br#"{"name":"#,
+    )
+    .await;
+    assert_eq!(malformed.status, 400);
+    assert_eq!(malformed.json()["error"], "BAD_REQUEST");
+
+    let empty = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(empty.status, 400);
+    assert_eq!(empty.json()["error"], "BAD_REQUEST");
+
+    let stats = server.state.registry_stats();
+    assert_eq!(stats.functions, 0);
+    assert_eq!(stats.bytes, 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn experimental_refusals_precede_registration() {
+    let server = TestServer::start(experimental_config()).await;
+
+    let refused: Vec<(&str, Value, &str)> = vec![
+        (
+            "omitted execution mode",
+            json!({"name": "fn", "image": "img", "endpointUrl": "http://127.0.0.1:1/invoke", "maxRetries": 0}),
+            "execution-mode",
+        ),
+        (
+            "LOCAL",
+            json!({"name": "fn", "image": "img", "executionMode": "LOCAL", "maxRetries": 0}),
+            "execution-mode",
+        ),
+        (
+            "DEPLOYMENT",
+            json!({"name": "fn", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0}),
+            "execution-mode",
+        ),
+        (
+            "omitted retries",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "endpointUrl": "http://127.0.0.1:1/invoke"}),
+            "retry",
+        ),
+        (
+            "positive retries",
+            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "endpointUrl": "http://127.0.0.1:1/invoke", "maxRetries": 2}),
+            "retry",
+        ),
+    ];
+
+    for (label, body, capability) in refused {
+        let response = post_function(&server, &body).await;
+        assert_eq!(response.status, 501, "{label}: {}", response.text());
+        let body = response.json();
+        assert_eq!(body["error"], "PORTING_CAPABILITY_UNAVAILABLE");
+        assert_eq!(body["message"], "Capability unavailable in experimental M1");
+        assert_eq!(body["capability"], capability, "{label}");
+    }
+
+    let valid = post_function(&server, &external_body("accepted")).await;
+    assert_eq!(valid.status, 201, "{}", valid.text());
+
+    let malformed_before_refusal = post_function(
+        &server,
+        &json!({"name": "", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0}),
+    )
+    .await;
+    assert_eq!(malformed_before_refusal.status, 400);
+    assert_eq!(malformed_before_refusal.json()["error"], "VALIDATION_ERROR");
+
+    for (label, scaling) in [
+        ("maxReplicas below one", json!({"maxReplicas": 0})),
+        ("min above max", json!({"minReplicas": 6, "maxReplicas": 5})),
+        (
+            "unsupported internal metric",
+            json!({"strategy": "INTERNAL", "metrics": [{"type": "cpu", "target": "80"}]}),
+        ),
+    ] {
+        let response = post_function(
+            &server,
+            &json!({"name": "fn", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0, "scalingConfig": scaling}),
+        )
+        .await;
+        assert_eq!(response.status, 400, "{label}: {}", response.text());
+        assert_eq!(response.json()["error"], "BAD_REQUEST", "{label}");
+    }
+
+    let stats = server.state.registry_stats();
+    assert_eq!(stats.functions, 1);
+    assert!(stats.bytes > 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn duplicate_registration_is_atomic_under_concurrency() {
+    let server = TestServer::start(experimental_config()).await;
+    let body = serde_json::to_vec(&external_body("echo")).expect("JSON body");
+
+    let mut tasks = Vec::new();
+    for _ in 0..16 {
+        let addr = server.api_addr;
+        let body = body.clone();
+        tasks.push(tokio::spawn(async move {
+            request(addr, "POST", "/v1/functions", &json_headers(), &body).await
+        }));
+    }
+
+    let mut created = 0;
+    let mut conflicts = 0;
+    for task in tasks {
+        let response = task.await.expect("registration task");
+        match response.status {
+            201 => created += 1,
+            409 => {
+                assert_eq!(response.json()["error"], "FUNCTION_ALREADY_EXISTS");
+                conflicts += 1;
+            }
+            status => panic!("unexpected concurrent registration status {status}"),
+        }
+    }
+    assert_eq!(created, 1);
+    assert_eq!(conflicts, 15);
+
+    let stats = server.state.registry_stats();
+    assert_eq!(stats.functions, 1);
+    assert!(stats.bytes > 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn function_count_capacity_is_released_on_delete() {
+    let server = TestServer::start(Config {
+        max_functions: 1,
+        ..experimental_config()
+    })
+    .await;
+
+    let first = post_function(&server, &external_body("first")).await;
+    assert_eq!(first.status, 201, "{}", first.text());
+
+    let second = post_function(&server, &external_body("second")).await;
+    assert_eq!(second.status, 503, "{}", second.text());
+    assert_eq!(second.json()["error"], "SERVICE_UNAVAILABLE");
+
+    let delete = request(server.api_addr, "DELETE", "/v1/functions/first", &[], &[]).await;
+    assert_eq!(delete.status, 204);
+    assert_eq!(server.state.registry_stats().functions, 0);
+
+    let second = post_function(&server, &external_body("second")).await;
+    assert_eq!(second.status, 201, "{}", second.text());
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn registry_byte_capacity_is_rejected_and_released() {
+    let body_a = external_body("alpha");
+    let body_b = external_body("beta");
+
+    let probe_a = TestServer::start(Config {
+        max_functions: 10,
+        max_registry_bytes: usize::MAX,
+        ..experimental_config()
+    })
+    .await;
+    let response = post_function(&probe_a, &body_a).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    let bytes_a = probe_a.state.registry_stats().bytes;
+    probe_a.shutdown().await;
+
+    let probe_b = TestServer::start(Config {
+        max_functions: 10,
+        max_registry_bytes: usize::MAX,
+        ..experimental_config()
+    })
+    .await;
+    let response = post_function(&probe_b, &body_b).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    let bytes_b = probe_b.state.registry_stats().bytes;
+    probe_b.shutdown().await;
+
+    assert!(bytes_a > 0 && bytes_b > 0);
+
+    let server = TestServer::start(Config {
+        max_functions: 10,
+        max_registry_bytes: bytes_a + bytes_b - 1,
+        ..experimental_config()
+    })
+    .await;
+
+    let first = post_function(&server, &body_a).await;
+    assert_eq!(first.status, 201, "{}", first.text());
+    assert_eq!(server.state.registry_stats().bytes, bytes_a);
+
+    let second = post_function(&server, &body_b).await;
+    assert_eq!(second.status, 503, "{}", second.text());
+    assert_eq!(second.json()["error"], "SERVICE_UNAVAILABLE");
+    assert_eq!(server.state.registry_stats().bytes, bytes_a);
+
+    let delete = request(server.api_addr, "DELETE", "/v1/functions/alpha", &[], &[]).await;
+    assert_eq!(delete.status, 204);
+    assert_eq!(server.state.registry_stats().bytes, 0);
+
+    let second = post_function(&server, &body_b).await;
+    assert_eq!(second.status, 201, "{}", second.text());
+    assert_eq!(server.state.registry_stats().bytes, bytes_b);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn registration_body_limit_is_enforced() {
+    let server = TestServer::start(Config {
+        max_registration_body_bytes: 64,
+        ..experimental_config()
+    })
+    .await;
+
+    let body = serde_json::to_vec(&external_body("oversized")).expect("JSON body");
+    assert!(body.len() > 64);
+    let response = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &body,
+    )
+    .await;
+    assert_eq!(response.status, 413, "{}", response.text());
+    assert_eq!(server.state.registry_stats().functions, 0);
+    assert_eq!(server.state.registry_stats().bytes, 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn health_is_management_only() {
+    let server = TestServer::start(experimental_config()).await;
+
+    for path in [
+        "/actuator/health",
+        "/actuator/health/liveness",
+        "/actuator/health/readiness",
+    ] {
+        let response = request(server.management_addr, "GET", path, &[], &[]).await;
+        assert_eq!(response.status, 200, "{path}: {}", response.text());
+        assert_eq!(response.json(), json!({"status": "UP"}));
+    }
+
+    for (addr, path) in [
+        (server.api_addr, "/actuator/health"),
+        (server.api_addr, "/healthz"),
+        (server.management_addr, "/v1/functions"),
+        (server.management_addr, "/actuator/prometheus"),
+    ] {
+        let response = request(addr, "GET", path, &[], &[]).await;
+        assert_eq!(response.status, 404, "{path} must not be served here");
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn review_cpu_precision_is_validated_before_rounding() {
+    let server = TestServer::start(experimental_config()).await;
+    for number in [
+        "1.000000000000000000001",
+        "0.1000",
+        "999999999.999999999999",
+    ] {
+        let body = format!(
+            r#"{{"name":"precision","image":"img","executionMode":"EXTERNAL","maxRetries":0,"resources":{{"limits":{{"cpu":{number}}}}}}}"#
+        );
+        let response = request(
+            server.api_addr,
+            "POST",
+            "/v1/functions",
+            &json_headers(),
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(response.status, 400, "CPU {number}: {}", response.text());
+        assert_eq!(response.json()["error"], "VALIDATION_ERROR");
+    }
+    let response = post_function(&server, &json!({"name":"valid-cpu","image":"img","executionMode":"EXTERNAL","maxRetries":0,"resources":{"limits":{"cpu":0.125,"memoryMiB":512}}})).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    assert_eq!(response.json()["resources"]["limits"]["memoryMiB"], 512);
+    assert_eq!(response.json()["resources"]["limits"]["cpu"], 0.125);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn review_attempt_budget_is_validated_before_capability_refusal() {
+    let server = TestServer::start(experimental_config()).await;
+    for (timeout_ms, retries) in [(1_800_000, 0), (450_000, 3)] {
+        let response = post_function(&server, &json!({"name":"lifetime","image":"img","executionMode":"EXTERNAL","maxRetries":retries,"timeoutMs":timeout_ms})).await;
+        assert_eq!(response.status, 400, "{}", response.text());
+        assert_eq!(response.json()["error"], "BAD_REQUEST");
+        assert!(
+            response.json()["message"]
+                .as_str()
+                .unwrap()
+                .contains("must be shorter")
+        );
+    }
+    assert_eq!(server.state.registry_stats().functions, 0);
+    server.shutdown().await;
+}

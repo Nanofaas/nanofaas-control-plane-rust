@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/protocol", "crates/control-plane"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "signal", "macros", "io-util"] }

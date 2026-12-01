@@ -1,0 +1,189 @@
+//! Wire types shared by the control plane and its future clients.
+//!
+//! These types mirror the public JSON shapes of the Java control plane. They
+//! carry no validation or storage logic; the control plane owns both.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExecutionMode {
+    Local,
+    External,
+    Deployment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RuntimeMode {
+    Http,
+    Stdio,
+    File,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScalingStrategy {
+    Hpa,
+    Internal,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ConcurrencyControlMode {
+    Fixed,
+    StaticPerPod,
+    AdaptivePerPod,
+    Budgeted,
+    Sojourn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResourceQuantity {
+    /// A JSON number, kept as a number rather than an untyped `Value` so the
+    /// integer/decimal shape of the Java `BigDecimal` echo is not flattened.
+    pub cpu: Option<serde_json::Number>,
+    #[serde(rename = "memoryMiB")]
+    pub memory_mib: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResourceSpec {
+    pub requests: Option<ResourceQuantity>,
+    pub limits: Option<ResourceQuantity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScalingMetric {
+    pub r#type: Option<String>,
+    pub target: Option<String>,
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ConcurrencyControlConfig {
+    pub mode: Option<ConcurrencyControlMode>,
+    pub target_in_flight_per_pod: Option<i32>,
+    pub min_target_in_flight_per_pod: Option<i32>,
+    pub max_target_in_flight_per_pod: Option<i32>,
+    pub upscale_cooldown_ms: Option<i64>,
+    pub downscale_cooldown_ms: Option<i64>,
+    pub high_load_threshold: Option<f64>,
+    pub low_load_threshold: Option<f64>,
+    pub target_latency_ms: Option<i64>,
+    pub weight: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScalingConfig {
+    pub strategy: Option<ScalingStrategy>,
+    pub min_replicas: Option<i32>,
+    pub max_replicas: Option<i32>,
+    pub metrics: Option<Vec<ScalingMetric>>,
+    pub concurrency_control: Option<ConcurrencyControlConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OffloadPolicy {
+    pub enabled: Option<bool>,
+    pub target_url: Option<String>,
+    pub mode: Option<String>,
+}
+
+/// A registration request body.
+///
+/// Nullable fields are optional because the Java model accepts explicit nulls
+/// and resolves defaults for them. Unknown fields are rejected, matching
+/// `fail-on-unknown-properties`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FunctionSpec {
+    pub name: Option<String>,
+    pub image: Option<String>,
+    pub command: Option<Vec<String>>,
+    pub env: Option<BTreeMap<String, String>>,
+    pub resources: Option<ResourceSpec>,
+    pub timeout_ms: Option<i32>,
+    pub concurrency: Option<i32>,
+    pub queue_size: Option<i32>,
+    pub max_retries: Option<i32>,
+    pub endpoint_url: Option<String>,
+    pub execution_mode: Option<ExecutionMode>,
+    pub runtime_mode: Option<RuntimeMode>,
+    pub runtime_command: Option<String>,
+    pub scaling_config: Option<ScalingConfig>,
+    pub image_pull_secrets: Option<Vec<String>>,
+    pub offload: Option<OffloadPolicy>,
+}
+
+/// The management API response for one registered function.
+///
+/// Mirrors `FunctionResponse` with `@JsonInclude(NON_NULL)`: absent optional
+/// values are omitted, while resolved `command` and `env` are always present.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionResponse {
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ResourceSpec>,
+    pub timeout_ms: i32,
+    pub concurrency: i32,
+    pub queue_size: i32,
+    pub max_retries: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    pub requested_execution_mode: ExecutionMode,
+    pub effective_execution_mode: ExecutionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployment_backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degradation_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_mode: Option<RuntimeMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scaling_config: Option<ScalingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_pull_secrets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offload: Option<OffloadPolicy>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub deployment_objects: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HealthResponse {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ApiError {
+    pub error: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ValidationError {
+    pub error: String,
+    pub message: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CapabilityUnavailable {
+    pub error: String,
+    pub message: String,
+    pub capability: String,
+}

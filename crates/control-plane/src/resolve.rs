@@ -1,0 +1,285 @@
+use nanofaas_protocol::{
+    CapabilityUnavailable, ExecutionMode, FunctionResponse, FunctionSpec, ResourceQuantity,
+    ResourceSpec, ScalingConfig, ScalingStrategy,
+};
+use std::collections::BTreeMap;
+
+pub const DEFAULT_TIMEOUT_MS: i32 = 30_000;
+pub const DEFAULT_CONCURRENCY: i32 = 4;
+pub const DEFAULT_QUEUE_SIZE: i32 = 100;
+pub const DEFAULT_MAX_RETRIES: i32 = 3;
+
+const SUPPORTED_INTERNAL_SCALING_METRICS: [&str; 3] = ["queue_depth", "in_flight", "rps"];
+
+#[derive(Debug, Clone)]
+pub struct ResolvedFunctionSpec {
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub resources: Option<ResourceSpec>,
+    pub timeout_ms: i32,
+    pub concurrency: i32,
+    pub queue_size: i32,
+    pub max_retries: i32,
+    pub endpoint_url: Option<String>,
+    pub execution_mode: ExecutionMode,
+    pub runtime_mode: Option<nanofaas_protocol::RuntimeMode>,
+    pub runtime_command: Option<String>,
+    pub scaling_config: Option<ScalingConfig>,
+    pub image_pull_secrets: Option<Vec<String>>,
+    pub offload: Option<nanofaas_protocol::OffloadPolicy>,
+}
+
+impl ResolvedFunctionSpec {
+    pub fn to_response(&self) -> FunctionResponse {
+        FunctionResponse {
+            name: self.name.clone(),
+            image: self.image.clone(),
+            command: self.command.clone(),
+            env: self.env.clone(),
+            resources: self.resources.clone(),
+            timeout_ms: self.timeout_ms,
+            concurrency: self.concurrency,
+            queue_size: self.queue_size,
+            max_retries: self.max_retries,
+            endpoint_url: self.endpoint_url.clone(),
+            requested_execution_mode: self.execution_mode,
+            effective_execution_mode: self.execution_mode,
+            deployment_backend: None,
+            degradation_reason: None,
+            runtime_mode: self.runtime_mode,
+            runtime_command: self.runtime_command.clone(),
+            scaling_config: self.scaling_config.clone(),
+            image_pull_secrets: self.image_pull_secrets.clone(),
+            offload: self.offload.clone(),
+            deployment_objects: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolveError {
+    pub message: String,
+}
+
+/// Bean Validation defaults mirrored from the Java `FunctionSpec`.
+///
+/// This covers the constraints used by the management API; it deliberately
+/// does not emulate Spring's binding or the whole validation framework.
+pub fn validate_spec(spec: &FunctionSpec) -> Vec<String> {
+    let mut details = Vec::new();
+    if spec
+        .name
+        .as_deref()
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        details.push("name: must not be blank".to_string());
+    }
+    if spec
+        .image
+        .as_deref()
+        .is_none_or(|image| image.trim().is_empty())
+    {
+        details.push("image: must not be blank".to_string());
+    }
+    if let Some(resources) = &spec.resources {
+        validate_resources(resources, &mut details);
+    }
+    validate_min(spec.timeout_ms, 1, "timeoutMs", &mut details);
+    validate_min(spec.concurrency, 1, "concurrency", &mut details);
+    validate_min(spec.queue_size, 1, "queueSize", &mut details);
+    validate_min(spec.max_retries, 0, "maxRetries", &mut details);
+    if let Some(scaling) = &spec.scaling_config {
+        validate_min(
+            scaling.min_replicas,
+            0,
+            "scalingConfig.minReplicas",
+            &mut details,
+        );
+        validate_min(
+            scaling.max_replicas,
+            0,
+            "scalingConfig.maxReplicas",
+            &mut details,
+        );
+    }
+    details
+}
+
+fn validate_min(value: Option<i32>, minimum: i32, field: &str, details: &mut Vec<String>) {
+    if value.is_some_and(|value| value < minimum) {
+        details.push(format!(
+            "{field}: must be greater than or equal to {minimum}"
+        ));
+    }
+}
+
+fn validate_resources(resources: &ResourceSpec, details: &mut Vec<String>) {
+    if let Some(quantity) = &resources.requests {
+        validate_quantity(quantity, "resources.requests", details);
+    }
+    if let Some(quantity) = &resources.limits {
+        validate_quantity(quantity, "resources.limits", details);
+    }
+    if let (Some(requests), Some(limits)) = (&resources.requests, &resources.limits) {
+        let cpu_exceeds = matches!(
+            (requests.cpu.as_ref().and_then(serde_json::Number::as_f64), limits.cpu.as_ref().and_then(serde_json::Number::as_f64)),
+            (Some(request), Some(limit)) if request > limit
+        );
+        let memory_exceeds = matches!(
+            (requests.memory_mib, limits.memory_mib),
+            (Some(request), Some(limit)) if request > limit
+        );
+        if cpu_exceeds || memory_exceeds {
+            details.push("resources: resource request must not exceed limit".to_string());
+        }
+    }
+}
+
+fn validate_quantity(quantity: &ResourceQuantity, path: &str, details: &mut Vec<String>) {
+    if let Some(cpu) = &quantity.cpu {
+        if !cpu
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value > 0.0)
+        {
+            details.push(format!("{path}.cpu: must be greater than 0"));
+        } else if !cpu_fits_digits(cpu) {
+            details.push(format!(
+                "{path}.cpu: numeric value out of bounds (<9 digits>.<3 digits> expected)"
+            ));
+        }
+    }
+    if quantity.memory_mib.is_some_and(|memory| memory <= 0) {
+        details.push(format!("{path}.memoryMiB: must be greater than 0"));
+    }
+}
+
+fn cpu_fits_digits(value: &serde_json::Number) -> bool {
+    // Match BigDecimal's precision/scale before any floating-point conversion.
+    // Trailing fractional zeroes count toward Java's @Digits constraint too.
+    let text = value.as_str().trim_start_matches('-');
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let Ok(exponent) = exponent.parse::<i64>() else {
+        return false;
+    };
+    let fraction = mantissa.split_once('.').map_or(0, |(_, tail)| tail.len()) as i64;
+    let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
+    let precision = digits.trim_start_matches('0').len() as i64;
+    let Some(scale) = fraction.checked_sub(exponent) else {
+        return false;
+    };
+    let Some(integer_digits) = precision.checked_sub(scale) else {
+        return false;
+    };
+    integer_digits <= 9 && scale <= 3
+}
+
+/// Applies the Java `FunctionSpecResolver` defaults relevant to this slice.
+///
+/// EXTERNAL keeps a nullable `scalingConfig` exactly as supplied. DEPLOYMENT
+/// scaling is validated because an invalid DEPLOYMENT request is malformed
+/// before the experimental capability refusal.
+pub fn resolve(spec: FunctionSpec) -> Result<ResolvedFunctionSpec, ResolveError> {
+    let name = spec.name.ok_or_else(|| ResolveError {
+        message: "name is required".to_string(),
+    })?;
+    let image = spec.image.ok_or_else(|| ResolveError {
+        message: "image is required".to_string(),
+    })?;
+    let execution_mode = spec.execution_mode.unwrap_or(ExecutionMode::Deployment);
+    if execution_mode == ExecutionMode::Deployment {
+        validate_deployment_scaling(spec.scaling_config.as_ref())?;
+    }
+    let timeout_ms = spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    let max_retries = spec.max_retries.unwrap_or(DEFAULT_MAX_RETRIES);
+    let budget_ms = i64::from(timeout_ms) * (i64::from(max_retries) + 1);
+    const MAX_LIFETIME_MS: i64 = 30 * 60 * 1000;
+    if budget_ms >= MAX_LIFETIME_MS {
+        return Err(ResolveError {
+            message: format!(
+                "timeoutMs x (maxRetries + 1) = {budget_ms} ms must be shorter than nanofaas.execution-store.max-lifetime ({MAX_LIFETIME_MS} ms): the execution would expire before its attempts could finish"
+            ),
+        });
+    }
+    Ok(ResolvedFunctionSpec {
+        name,
+        image,
+        command: spec.command.unwrap_or_default(),
+        env: spec.env.unwrap_or_default(),
+        resources: spec.resources,
+        timeout_ms,
+        concurrency: spec.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
+        queue_size: spec.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
+        max_retries,
+        endpoint_url: spec.endpoint_url,
+        execution_mode,
+        runtime_mode: spec.runtime_mode,
+        runtime_command: spec.runtime_command,
+        scaling_config: spec.scaling_config,
+        image_pull_secrets: spec.image_pull_secrets,
+        offload: spec.offload,
+    })
+}
+
+fn validate_deployment_scaling(scaling: Option<&ScalingConfig>) -> Result<(), ResolveError> {
+    let Some(scaling) = scaling else {
+        return Ok(());
+    };
+    let strategy = scaling.strategy.unwrap_or(ScalingStrategy::Internal);
+    let metrics = scaling
+        .metrics
+        .as_ref()
+        .filter(|metrics| !metrics.is_empty());
+    if strategy == ScalingStrategy::Internal
+        && let Some(metrics) = metrics
+    {
+        for metric in metrics {
+            let metric_type = metric.r#type.as_deref();
+            if !metric_type.is_some_and(|value| SUPPORTED_INTERNAL_SCALING_METRICS.contains(&value))
+            {
+                return Err(ResolveError {
+                    message: format!(
+                        "Unsupported INTERNAL scaling metric: {}",
+                        metric_type.unwrap_or("null")
+                    ),
+                });
+            }
+        }
+    }
+    let min_replicas = scaling.min_replicas.unwrap_or(1);
+    let max_replicas = scaling.max_replicas.unwrap_or(10);
+    if min_replicas < 0 {
+        return Err(ResolveError {
+            message: "minReplicas must be >= 0".to_string(),
+        });
+    }
+    if max_replicas < 1 {
+        return Err(ResolveError {
+            message: "maxReplicas must be >= 1".to_string(),
+        });
+    }
+    if min_replicas > max_replicas {
+        return Err(ResolveError {
+            message: "minReplicas must be <= maxReplicas".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Returns the M1 experimental refusal for a valid request that needs an
+/// unimplemented capability. Validation and resolver checks run first.
+pub fn capability_refusal(spec: &ResolvedFunctionSpec) -> Option<CapabilityUnavailable> {
+    let capability = if spec.execution_mode != ExecutionMode::External {
+        "execution-mode"
+    } else if spec.max_retries > 0 {
+        "retry"
+    } else {
+        return None;
+    };
+    Some(CapabilityUnavailable {
+        error: "PORTING_CAPABILITY_UNAVAILABLE".to_string(),
+        message: "Capability unavailable in experimental M1".to_string(),
+        capability: capability.to_string(),
+    })
+}
