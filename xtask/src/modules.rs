@@ -1,0 +1,251 @@
+//! Exact module selection, independent of Cargo dependency features.
+use std::collections::{BTreeMap, BTreeSet};
+
+const DESCRIPTORS: &[&str] = &[
+    include_str!("../../tests/composition/descriptors/async-queue/module.properties"),
+    include_str!("../../tests/composition/descriptors/autoscaler/module.properties"),
+    include_str!("../../tests/composition/descriptors/build-metadata/module.properties"),
+    include_str!("../../tests/composition/descriptors/concurrency-control/module.properties"),
+    include_str!(
+        "../../tests/composition/descriptors/container-deployment-provider/module.properties"
+    ),
+    include_str!(
+        "../../tests/composition/descriptors/containerd-deployment-provider/module.properties"
+    ),
+    include_str!("../../tests/composition/descriptors/forecasting/module.properties"),
+    include_str!("../../tests/composition/descriptors/forecasting-wasm/module.properties"),
+    include_str!("../../tests/composition/descriptors/k8s-deployment-provider/module.properties"),
+    include_str!("../../tests/composition/descriptors/offload/module.properties"),
+    include_str!("../../tests/composition/descriptors/p2p-discovery/module.properties"),
+    include_str!("../../tests/composition/descriptors/runtime-config/module.properties"),
+    include_str!("../../tests/composition/descriptors/sync-queue/module.properties"),
+];
+
+struct Module {
+    default_enabled: bool,
+    strong: Vec<String>,
+    one_of: Vec<String>,
+    weak: Vec<String>,
+    conflicts: Vec<String>,
+}
+
+fn catalog() -> Result<BTreeMap<String, Module>, String> {
+    let mut modules = BTreeMap::new();
+    let fields = [
+        "schemaVersion",
+        "id",
+        "defaultEnabled",
+        "requires.strong",
+        "requires.oneOf",
+        "requires.weak",
+        "conflicts",
+    ];
+    for descriptor in DESCRIPTORS {
+        let mut properties = BTreeMap::new();
+        for line in descriptor
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let (key, value) = line.split_once('=').ok_or("Malformed module descriptor")?;
+            if !fields.contains(&key) || properties.insert(key, value).is_some() {
+                return Err(format!("Unknown or duplicate descriptor property: {key}"));
+            }
+        }
+        if properties.len() != fields.len() || properties.get("schemaVersion") != Some(&"1") {
+            return Err("Incomplete or unsupported module descriptor".into());
+        }
+        let csv = |key| {
+            properties[key]
+                .split(',')
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let module = Module {
+            default_enabled: properties["defaultEnabled"]
+                .parse()
+                .map_err(|_| "Invalid defaultEnabled")?,
+            strong: csv("requires.strong"),
+            one_of: csv("requires.oneOf"),
+            weak: csv("requires.weak"),
+            conflicts: csv("conflicts"),
+        };
+        let id = properties["id"];
+        if id.is_empty() || modules.insert(id.to_owned(), module).is_some() {
+            return Err(format!("Empty or duplicate module id: {id}"));
+        }
+    }
+    for (id, module) in &modules {
+        for dependency in module
+            .strong
+            .iter()
+            .chain(&module.one_of)
+            .chain(&module.weak)
+            .chain(&module.conflicts)
+        {
+            if !modules.contains_key(dependency) {
+                return Err(format!(
+                    "Descriptor {id} references unknown module {dependency}"
+                ));
+            }
+        }
+    }
+    Ok(modules)
+}
+
+pub fn validate(requested: &[&str]) -> Result<Vec<String>, String> {
+    let modules = catalog()?;
+    let selected: BTreeSet<&str> = requested.iter().copied().collect();
+    if selected.len() != requested.len() {
+        return Err("Duplicate requested module".into());
+    }
+    for name in &selected {
+        let module = modules
+            .get(*name)
+            .ok_or_else(|| format!("Unknown module: {name}"))?;
+        for dependency in &module.strong {
+            if !selected.contains(dependency.as_str()) {
+                return Err(format!(
+                    "{name} requires {dependency}; dependencies are not enabled automatically"
+                ));
+            }
+        }
+        if !module.one_of.is_empty()
+            && !module
+                .one_of
+                .iter()
+                .any(|name| selected.contains(name.as_str()))
+        {
+            return Err(format!(
+                "{name} requires at least one of {}",
+                module.one_of.join(", ")
+            ));
+        }
+        for conflict in &module.conflicts {
+            if selected.contains(conflict.as_str()) {
+                return Err(format!("{name} conflicts with {conflict}"));
+            }
+        }
+    }
+    Ok(selected.into_iter().map(str::to_owned).collect())
+}
+
+pub fn java_default() -> Result<Vec<String>, String> {
+    let modules = catalog()?;
+    let names: Vec<_> = modules
+        .iter()
+        .filter(|(_, module)| module.default_enabled)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    validate(&names)
+}
+
+pub fn ensure_buildable(requested: &[String], implemented: &[&str]) -> Result<(), String> {
+    let missing: Vec<_> = requested
+        .iter()
+        .filter(|name| !implemented.contains(&name.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("Modules not implemented: {}", missing.join(", ")));
+    }
+    Ok(())
+}
+
+pub fn verify_effective(requested: &[String], effective: &[String]) -> Result<(), String> {
+    let wanted: BTreeSet<_> = requested.iter().collect();
+    let actual: BTreeSet<_> = effective.iter().collect();
+    if wanted != actual || wanted.len() != requested.len() || actual.len() != effective.len() {
+        return Err(format!(
+            "Effective modules {effective:?} differ from exact selection {requested:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_has_no_optional_modules() {
+        assert_eq!(validate(&[]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn java_default_is_the_eight_module_reference_preset() {
+        assert_eq!(
+            java_default().unwrap(),
+            [
+                "async-queue",
+                "autoscaler",
+                "build-metadata",
+                "concurrency-control",
+                "k8s-deployment-provider",
+                "offload",
+                "runtime-config",
+                "sync-queue"
+            ]
+        );
+    }
+
+    #[test]
+    fn strong_and_one_of_requirements_never_enable_modules_implicitly() {
+        for names in [
+            &["autoscaler"][..],
+            &["concurrency-control"],
+            &["forecasting-wasm"],
+        ] {
+            assert!(validate(names).is_err(), "must reject {names:?}");
+        }
+        assert_eq!(
+            validate(&["autoscaler", "async-queue"]).unwrap(),
+            ["async-queue", "autoscaler"]
+        );
+        assert!(validate(&["forecasting-wasm", "forecasting"]).is_ok());
+        assert!(
+            validate(&["forecasting"]).is_ok(),
+            "weak runtime-config dependency is optional"
+        );
+    }
+
+    #[test]
+    fn providers_are_mutually_exclusive_but_zero_or_one_is_valid() {
+        let providers = [
+            "k8s-deployment-provider",
+            "container-deployment-provider",
+            "containerd-deployment-provider",
+        ];
+        for (index, provider) in providers.iter().enumerate() {
+            assert!(validate(&[provider]).is_ok());
+            for other in &providers[index + 1..] {
+                assert!(validate(&[provider, other]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_and_duplicate_module_requests_are_rejected() {
+        assert!(validate(&["invented"]).is_err());
+        assert!(validate(&["offload", "offload"]).is_err());
+    }
+
+    #[test]
+    fn architectural_validity_does_not_claim_implementation() {
+        let wanted = validate(&["async-queue"]).unwrap();
+        assert!(ensure_buildable(&wanted, &[]).is_err());
+        assert!(ensure_buildable(&[], &[]).is_ok());
+        let metadata = validate(&["build-metadata"]).unwrap();
+        assert!(ensure_buildable(&metadata, &["build-metadata"]).is_ok());
+    }
+
+    #[test]
+    fn effective_modules_must_match_exact_selection() {
+        let wanted = validate(&["build-metadata"]).unwrap();
+        assert!(verify_effective(&wanted, &[]).is_err());
+        assert!(verify_effective(&[], &wanted).is_err());
+        assert!(verify_effective(&wanted, &wanted).is_ok());
+        assert!(verify_effective(&[], &["tokio/rt".into()]).is_err());
+    }
+}
