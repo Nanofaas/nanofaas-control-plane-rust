@@ -4,19 +4,19 @@ Stato aggiornato al 2026-12-01. Questa roadmap descrive il lavoro futuro; non ce
 
 ## Stato e responsabilità
 
-Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Registry/bootstrap, dispatch HTTP e lifecycle Rust verificati con 65 test, incluso il runner dei 40 contratti. CLI minima integrata e verificata con 56 test, inclusa la catena CLI/server/upstream. Composizione e manifest verificati; restano le misure di memoria.
+Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Registry/bootstrap, dispatch HTTP e lifecycle Rust verificati con 65 test, incluso il runner dei 40 contratti. CLI minima integrata e verificata con 56 test, inclusa la catena CLI/server/upstream. Composizione e manifest verificati. M1 accettata sulla [baseline assoluta](testing/footprint-m1-baseline.md): core 6,97 MiB, picco RSS mediano 9,10 MiB, otto drain a zero; confronto nominale inconclusivo per uno slot perso dal driver.
 
 | Milestone | Stato | Consegna | Evidenza necessaria per chiuderla |
 |---|---|---|---|
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
-| M1 — Fattibilità e prima slice | in corso | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, misure da completare |
-| M2 — Core completo | pianificata | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
+| M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
+| M2 — Core completo | preparazione contratti in corso | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
 | M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
 
-Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; la sua esecuzione resta subordinata all’accettazione di M1.
+Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; M1 è accettata; i nuovi contratti richiedono revisione prima degli incrementi runtime.
 
 M1 dipende da M0. M2 completa la base prima delle integrazioni M3–M5; i provider possono essere affrontati separatamente una volta stabile il lifecycle. M6 consolida tooling e misura avviati da M1, non li introduce alla fine. Ogni provider e modulo ha un'accettazione autonoma dentro la sua milestone.
 

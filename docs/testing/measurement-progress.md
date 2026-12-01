@@ -1,7 +1,8 @@
 # Local measurement orchestrator progress
 
-Status: the harness and independent real Rust smoke are accepted. The nominal
-three-trial protocol remains pending; smoke numbers are not nominal results.
+Status: harness, smoke and M1 absolute feasibility baseline accepted. The full
+duration run completed with one missed driver slot: strict nominal comparison
+remains inconclusive. See [results and acceptance](footprint-m1-baseline.md).
 
 The exploratory numeric budgets in the design remain references, not gates.
 
@@ -101,7 +102,7 @@ zero-gauge drain, and non-zero/malformed gauge handling. The five existing
 helper tests remain green. These are fixture/mocked contracts; they do not prove
 the Rust binary's footprint.
 
-## Real Rust acceptance (not run here)
+## Real Rust reproduction
 
 After the Task 4 artifact builder is accepted, run a smoke first:
 

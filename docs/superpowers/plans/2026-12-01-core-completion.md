@@ -95,6 +95,12 @@ Do not treat an increment's green tests as acceptance of the full Task 2.
 - [ ] Expose real aggregate key occupancy/rejection metrics with Java-compatible names; no key/execution-ID metric labels. Remove the idempotency refusal and update fixture selection/OpenAPI only after tests pass.
 - [ ] Run server suite, HTTP races on a multithread test runtime where useful, and repeated load/drain with repeated and unique keys. Codex reviews all ownership transitions before committing.
 
+Before edge-profile acceptance, account for retained key bytes as well as key
+count: the Java controller has no per-key `@Size` constraint, and a count cap
+alone can retain large header strings. Test long keys and many connections;
+choose explicit edge limits for key/header bytes and total connection buffers.
+Do not silently introduce a stricter public key contract in `compat`.
+
 ## Task 4 — Durable catalog and registry mutations
 
 **Files:** new `crates/control-plane/src/catalog.rs`; `src/registry.rs`, `src/state.rs`, `src/api.rs`, `src/config.rs`, `src/main.rs`; tests `tests/catalog_recovery.rs` and registry mutation contracts. CLI update behavior is completed against these endpoints separately, not simulated by delete/create.

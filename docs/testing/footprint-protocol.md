@@ -1,7 +1,8 @@
 # Local footprint protocol
 
-Status: measurement helpers tested; the benchmark orchestrator and artifact
-manifest integration are still pending. No Rust footprint result is claimed here.
+Status: helpers, orchestrator and artifact integration accepted. See the
+[M1 absolute baseline](footprint-m1-baseline.md), including the explicit
+inconclusive nominal-rate result.
 See the [design](../superpowers/specs/2026-12-01-rust-port-design.md) for the
 acceptance criteria and exploratory nature of numeric budgets.
 
