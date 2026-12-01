@@ -46,7 +46,35 @@ The probe's own Cargo.lock is created under `.local/sdk-probe`; retain it and ad
 outside the production workspace and SDK source tree.
 
 This is M1 EXTERNAL dispatch compatibility, with callbacks unset and retry zero;
-it does not establish full SDK lifecycle/callback compatibility. Python SDK
-execution was not tested: this host has Python 3.11.2, whereas that SDK requires
-Python ≥3.12 and its runtime dependencies are not installed. Other SDK language
-runtimes remain separate acceptance checks.
+it does not establish full SDK lifecycle/callback compatibility. The Python SDK check below covers the same EXTERNAL slice. Other SDK language
+runtimes and callback/retry behavior remain separate acceptance checks.
+
+## Unchanged Python SDK runtime
+
+The release core also passed the real Python SDK chain for handler-selected
+200, 404 and 500, execution and trace identity, input, transport-header filtering,
+D10 lowercase keys with unchanged ETag value and terminal status. The SDK's
+Python context does not expose Rust's metadata accessor, so the probe does not
+invent one. No SDK code was edited; all 262 tracked SDK hashes remained unchanged.
+
+Python 3.12 and dependencies from the SDK's own `uv.lock` were installed only
+inside the workspace. A copied manifest/lock resolves dependencies; the actual
+runtime imports the original SDK source with bytecode writes disabled.
+
+```sh
+mkdir -p .local/sdk-python-probe
+cp ../nanofaas/sdks/python/{pyproject.toml,uv.lock} .local/sdk-python-probe/
+UV_CACHE_DIR="$PWD/../.toolchains/uv-cache" \
+UV_PYTHON_INSTALL_DIR="$PWD/../.toolchains/python" \
+uv sync --frozen --extra test --no-install-project \
+  --project .local/sdk-python-probe --python 3.12
+python3 scripts/check_sdk_python_local.py \
+  --server-binary artifacts/m1-core/nanofaas-control-plane \
+  --python .local/sdk-python-probe/.venv/bin/python \
+  --sdk-root ../nanofaas/sdks/python
+```
+
+The handler fixture belongs to the Rust test repository. The interpreter path
+must retain its virtual-environment location; dereferencing that symlink before
+launch would bypass its installed dependencies. Local results are recorded in
+`.local/core-artifact-python-sdk.txt`.

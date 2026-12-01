@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Check real dispatch to the original Python SDK, imported without writing its tree."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import socket
+from check_sdk_rust_local import child, request
+
+
+def verify(server_binary, python, sdk_root):
+    fixture_directory = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
+        for item in sockets:
+            item.bind(('127.0.0.1', 0))
+        api, management, function = [item.getsockname()[1] for item in sockets]
+    environment = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith('NANOFAAS_') and key not in
+        ('CALLBACK_URL', 'EXECUTION_ID', 'TRACE_ID', 'FUNCTION_HANDLER', 'HANDLER_MODULE',
+         'FUNCTION_NAME', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONPYCACHEPREFIX')
+        and key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
+    }
+    function_environment = {
+        **environment,
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'PYTHONPATH': os.pathsep.join((str(fixture_directory), str(sdk_root / 'src'))),
+        'HANDLER_MODULE': 'sdk_function_python',
+    }
+    with ExitStack() as stack:
+        stack.enter_context(child(
+            [str(python), '-B', '-m', 'uvicorn', 'nanofaas.runtime.app:app',
+             '--host', '127.0.0.1', '--port', str(function), '--no-access-log'],
+            function_environment, function, '/health'))
+        stack.enter_context(child(
+            [str(server_binary), '--experimental-in-memory', '--listen', f'127.0.0.1:{api}',
+             '--management-listen', f'127.0.0.1:{management}'],
+            environment, management, '/actuator/health'))
+        status, response = request(api, 'POST', '/v1/functions', {
+            'name': 'python-sdk-probe', 'image': 'unused', 'executionMode': 'EXTERNAL',
+            'maxRetries': 0, 'endpointUrl': f'http://127.0.0.1:{function}/invoke'})
+        if status != 201:
+            raise AssertionError((status, response))
+        results = []
+        for selected_status in (200, 404, 500):
+            input_value = {'status': selected_status, 'MixedCase': 'kept'}
+            status, response = request(api, 'POST', '/v1/functions/python-sdk-probe:invoke', {
+                'input': input_value, 'metadata': {'source': 'SDK unchanged'},
+                'headers': {'x-check': 'forged', 'x-execution-id': 'forged'}},
+                {'X-Check': 'transport', 'X-Trace-Id': 'python-sdk-trace'})
+            if status != selected_status or response['status'] != 'success':
+                raise AssertionError((status, response))
+            output = response['output']
+            for key, expected in (
+                ('input', input_value), ('executionId', response['executionId']),
+                ('traceId', 'python-sdk-trace'),
+            ):
+                if output.get(key) != expected:
+                    raise AssertionError(output)
+            if output['headers'].get('x-check') != 'transport' or 'x-execution-id' in output['headers']:
+                raise AssertionError(output['headers'])
+            if response['headers'].get('etag') != 'SDK-Unchanged' or any(
+                key != key.lower() for key in response['headers']
+            ):
+                raise AssertionError(response['headers'])
+            status, stored = request(api, 'GET', f"/v1/executions/{response['executionId']}")
+            if status != 200 or stored['status'] != 'success':
+                raise AssertionError((status, stored))
+            results.append({'functionStatus': selected_status, 'terminalStatus': stored['status']})
+        return results
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--server-binary', required=True, type=Path)
+    parser.add_argument('--python', required=True, type=Path)
+    parser.add_argument('--sdk-root', required=True, type=Path)
+    args = parser.parse_args()
+    # Keep the venv interpreter path: resolving its symlink would bypass its dependencies.
+    python = args.python.absolute()
+    if not python.is_file():
+        parser.error('Python interpreter does not exist')
+    print(json.dumps(verify(args.server_binary.resolve(strict=True), python,
+                            args.sdk_root.resolve(strict=True)), indent=2))
