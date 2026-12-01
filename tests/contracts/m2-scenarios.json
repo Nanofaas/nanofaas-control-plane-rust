@@ -3614,7 +3614,7 @@
       "rustM1": "not-read",
       "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java",
       "module": null,
-      "diagnostic": "Rust M1 has no count cap on outcomes (byte-capped only); NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES is rejected by the NANOFAAS_* guard. Task 3 implements it."
+      "diagnostic": "Java has no separate outcome count cap: max-outcomes only derives the byte budget (max-outcomes x 116) when max-outcome-bytes is nonpositive. Rust M1 uses the resulting fixed 11,600,000-byte default; Task 5 maps configuration and preserves this derivation, without adding a count cap."
     },
     {
       "property": "nanofaas.execution-store.max-keys",
