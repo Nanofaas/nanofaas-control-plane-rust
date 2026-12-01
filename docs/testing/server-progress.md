@@ -1,8 +1,7 @@
 # Rust control-plane progress — Tasks 2a/2b/2c
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **M1 accepted; M2 Task 2a accepted; Task 2b implemented, independent
-review pending**.
+Status: **M1 accepted; M2 Tasks 2a/2b/2c independently accepted**.
 M1 delivered the bounded EXTERNAL registry, HTTP dispatch, lifecycle and CLI.
 [Composition](composition-progress.md) and the [absolute footprint baseline](footprint-m1-baseline.md)
 are accepted; the strict nominal-rate limitation remains documented. M2 Task 2a
@@ -94,7 +93,8 @@ Management listener only:
 All three answer `200` with `{"status":"UP"}`. The API listener does not expose
 them, and `/healthz` is not served. `/actuator/prometheus` is management-only;
 see [configuration and ownership metrics](observability-progress.md).
-`/openapi.yaml` remains pending Task 4 integration.
+`/openapi.yaml` serves the composed core contract on the API listener; its
+retry subset and metadata composition are verified.
 
 Registration semantics:
 
@@ -344,11 +344,11 @@ child on assertion failure.
 - `:invoke` dispatch, execution status, `:enqueue` refusal, idempotency refusal,
   callback completion and bounded retry scheduling are implemented.
   Idempotency-key presence is still refused with `501`; the keyed
-  callback/idempotency lifecycle remains M2 Task 3, and Task 2c still owns
-  integrated expiry/deletion/shutdown/saturation and SDK/CLI acceptance. Task 2
-  is not complete.
+  callback/idempotency lifecycle remains M2 Task 3. Task 2c integrated
+  expiry/deletion/shutdown/saturation and SDK/CLI checks are accepted; see
+  [retry evidence](retry-progress.md).
 - S2 (keyed late-callback/idempotency lifecycle) remains M2 and is not
-  implemented. M2 Task 2 is not complete.
+  implemented. Task 3 remains incomplete.
 - The callback binding limit currently reuses `max_registration_body_bytes`
   (1 MiB by default). Java derives the invocation codec limit from
   `ingressBodyBytes`; both defaults coincide, but a custom Rust configuration

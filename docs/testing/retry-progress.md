@@ -1,7 +1,7 @@
 # M2 Task 2b bounded retry scheduling
 
-Status: implemented and locally verified on 2026-12-01; independent Codex
-review is pending. This is **not** acceptance of Task 2 or of M2. Idempotency,
+Status: M2 Tasks 2b/2c independently accepted by Codex on 2026-12-01.
+This does **not** complete M2. Idempotency,
 LOCAL, durable catalog, the asynchronous queue and the remaining modules are
 still unimplemented.
 

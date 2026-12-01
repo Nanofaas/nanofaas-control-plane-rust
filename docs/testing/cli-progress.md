@@ -85,7 +85,8 @@ EXTERNAL. Replacement, rollback and full mutable PATCH remain M5/M2 work.
 
 Note that M2 Task 2b implements bounded retry scheduling for EXTERNAL
 functions, so an effective `maxRetries > 0` (including the Java default 3) is
-accepted. Retry/CLI acceptance remains Task 2c.
+accepted. Task 2c real CLI process checks passed; retry-specific SDK evidence
+comes from the Python callback/retry probe, not the ordinary CLI cases.
 
 ## Invocation semantics
 
@@ -169,8 +170,9 @@ and `.local/cli-merge-checks.txt` (integrated workspace), all uncommitted logs.
 
 ## Known gaps (explicit)
 
-- Full execution lifecycle and saturation tests remain server Task 2c; the CLI
-  integration does not claim that broader server milestone is complete.
+- Callback/retry lifecycle and saturation acceptance is recorded in
+  [server retry evidence](retry-progress.md). The full core milestone still
+  requires idempotency, catalog and LOCAL.
 - `exec get` prints the server's JSON body rather than re-serializing a typed
   `ExecutionStatus`; pretty-printed or unknown-field bodies can therefore differ
   from Java CLI output.

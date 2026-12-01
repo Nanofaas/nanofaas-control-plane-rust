@@ -10,13 +10,13 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 |---|---|---|---|
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
-| M2 — Core completo | callback accettate; retry Task 2b implementato, in revisione indipendente | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
+| M2 — Core completo | callback e retry Tasks 2a–2c accettati; idempotenza in corso | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
 | M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
 
-Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; M1 e i nuovi contratti sono accettati. [M2 Task 2a](testing/callback-progress.md) è verificata; [Task 2b](testing/retry-progress.md) è implementato e attende la revisione indipendente. Idempotenza, LOCAL e persistenza restano da completare.
+Il [piano operativo M2](superpowers/plans/2026-12-01-core-completion.md) prepara le consegne successive; M1 e i nuovi contratti sono accettati. [M2 Task 2a](testing/callback-progress.md) è verificata; [Task 2b](testing/retry-progress.md) è accettato insieme alle verifiche integrate Task 2c. Idempotenza, LOCAL e persistenza restano da completare.
 
 M1 dipende da M0. M2 completa la base prima delle integrazioni M3–M5; i provider possono essere affrontati separatamente una volta stabile il lifecycle. M6 consolida tooling e misura avviati da M1, non li introduce alla fine. Ogni provider e modulo ha un'accettazione autonoma dentro la sua milestone.
 
@@ -69,7 +69,3 @@ L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono
 | D10 | Nomi degli header nel JSON di risposta in minuscolo | Approvato dall'utente il 2026-12-01: client HTTP standard, valori invariati; differenza esplicita rispetto al casing originale Java, SDK invariati |
 
 Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.
-
-M2 Tasks 2b/2c accepted after independent retry ownership, expiry, generation,
-saturation, real SDK/CLI and TLS checks; see [retry evidence](testing/retry-progress.md).
-Next: Task 3 idempotency. Full M2 and the full port remain incomplete.
