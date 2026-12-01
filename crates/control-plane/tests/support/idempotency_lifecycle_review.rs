@@ -54,6 +54,7 @@ async fn scraping_an_expired_key_does_not_run_the_maintenance_it_observes() {
         max_keys: 1,
         ..Config::default()
     })
+    .await
     .unwrap();
     let shared = state.invocation();
     let old = Instant::now() - Duration::from_secs(20);
@@ -157,6 +158,7 @@ async fn pending_claim_uses_function_deadline_before_reserving_a_result_waiter()
         waiters_per_function: 1,
         ..Config::default()
     })
+    .await
     .unwrap();
     let router = crate::api::router(state.clone());
     let response = router.clone().oneshot(axum::http::Request::builder()

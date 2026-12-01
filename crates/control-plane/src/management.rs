@@ -1,7 +1,7 @@
 use crate::config::MetricsProfile;
 use crate::state::AppState;
 use axum::extract::State;
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -10,9 +10,9 @@ use std::fmt::Write;
 
 pub fn management_router(state: AppState) -> Router {
     Router::new()
-        .route("/actuator/health", get(health))
-        .route("/actuator/health/liveness", get(health))
-        .route("/actuator/health/readiness", get(health))
+        .route("/actuator/health", get(readiness))
+        .route("/actuator/health/liveness", get(liveness))
+        .route("/actuator/health/readiness", get(readiness))
         .route("/actuator/prometheus", get(prometheus))
         .with_state(state)
 }
@@ -89,7 +89,27 @@ fn counter(output: &mut String, name: &str, help: &str, value: u64) {
     .expect("writing to a String cannot fail");
 }
 
-async fn health() -> Json<HealthResponse> {
+/// Readiness is DOWN after a post-rename catalog commit failure. The process
+/// stops admitting mutations and invocations; restart is required.
+async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
+    if state.is_ready() {
+        (
+            StatusCode::OK,
+            Json(HealthResponse {
+                status: "UP".to_string(),
+            }),
+        )
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(HealthResponse {
+                status: "DOWN".to_string(),
+            }),
+        )
+    }
+}
+
+async fn liveness() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "UP".to_string(),
     })

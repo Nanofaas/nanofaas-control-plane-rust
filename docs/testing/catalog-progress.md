@@ -1,11 +1,15 @@
-# M2 Task 4a — bounded durable catalog format and atomic storage
+# M2 Task 4 — bounded durable catalog, registry/API/startup integration
 
-Status: **Task 4a accepted after independent review (2026-12-01). Task 4b (transactional
-registry/API/startup integration) is not started.** This delivery adds a
-standalone store only. Startup defaults, configuration wiring, registry
-mutation, API/PATCH behavior, provider reconciliation and LOCAL execution are
-unchanged, so the existing experimental in-memory server still runs exactly as
-before. M2 is not complete and no footprint or aggregate-memory claim is made.
+Status: **Tasks 4a and 4b accepted after independent Codex review (2026-12-01).** M2 is not complete and no footprint or aggregate-memory claim is
+made. Provider application/reconciliation (M4), LOCAL execution (Task 5), the
+replica routes and the asynchronous queue remain unimplemented and explicitly
+refused.
+
+Task 4a delivered the standalone bounded storage format. Task 4b wires it to
+the registry, mutation API (including PATCH), configuration and process
+startup/shutdown. The process now restores the durable catalog before binding
+either listener; `--experimental-in-memory` remains an explicit volatile test
+mode that never opens or writes a catalog file.
 
 ## Source oracles
 
@@ -18,13 +22,22 @@ for this task: `FunctionCatalog.java`, `FunctionCatalogSnapshot.java`,
 `FunctionRegistryPersistenceTest.java`, `FunctionCatalogRestorerTest.java`,
 `FunctionService.java` and `application.yml`.
 
-The contract manifest already includes the three new oracles added by Codex
-(`ResourceSpec.java`, `RegisteredFunction.java`, `DeploymentMetadata.java`) and
-the Java-produced p19 schema-1 `catalog.json` fixture. The inventory checker
-still verifies all pinned sources against the baseline.
-`FunctionRegistryPersistenceTest.java` is **not yet pinned**; Task 4b should add
-it because restart/replacement/removal and detached-recovery semantics come from
-that test.
+The contract manifest includes the three oracles added by Codex
+(`ResourceSpec.java`, `RegisteredFunction.java`, `DeploymentMetadata.java`), the
+Java-produced p19 schema-1 `catalog.json` fixture, and the Task 4b oracles
+(`FunctionRegistryPersistenceTest.java`, `FunctionCatalogRestorerTest.java`,
+`FunctionCatalogMutationContractTest.java`, `FunctionServiceTest.java`,
+`FunctionGenerationTest.java`, `GenerationLifecycleTest.java`,
+`FunctionControllerTest.java`, `GlobalExceptionHandlerTest.java` and the other
+recovery/controller sources). The inventory checker verifies all pinned sources
+against the baseline.
+
+The final independent review also froze:
+`FunctionRemovalPendingException.java`, `FunctionRestoreGate.java`,
+`FunctionOperationLocks.java`, `FunctionApplicationPendingRecoveryTest.java`,
+`FunctionRestoreRetryTest.java` and
+`platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlConfig.java`
+(the PATCH control-block normalization source). All are pinned in the manifest.
 
 ## Format and recovery semantics
 
@@ -178,21 +191,161 @@ at the pinned baseline, not a fresh execution of that Java revision. Its exact
 source path and SHA-256 are frozen in `tests/contracts/manifest.json`; its use
 as a format oracle makes no claim about the experiment's performance result.
 
-## Remaining Task 4b work
+## Task 4b integration — independently accepted
 
-- Transactional registry/state integration: serialize snapshot construction,
-  blocking `Catalog::load`/`save` in `spawn_blocking`, disk publication and
-  visible commit as one owned transaction that outlives a dropped HTTP request;
-  shutdown must join pending mutation.
-- Startup restore: load with configured limits, make unavailable provider
-  records explicitly unavailable (no silent EXTERNAL conversion), preserve
-  pending-removal/recovery metadata, and fail closed on `CommitUncertain`.
-- API/PATCH/delete reconciliation with generation isolation, no-op current PATCH
-  values without write/notification, pending-operation persistence, and
-  concurrent distinct registrations surviving restart.
-- Real child-process restart, forced pre-rename failure, concurrent updates,
-  cancellation, delete during held invocation, and repeated mutation bounded
-  memory.
-- Decide and document the catalog path/configuration mapping before changing
-  startup defaults; the Java default is `build/nanofaas/functions.json`.
-- Pin `FunctionRegistryPersistenceTest.java` in the contract manifest.
+### Configuration and path mapping
+
+- Default path is the Java `nanofaas.registry.path` value,
+  `build/nanofaas/functions.json`, resolved relative to the process working
+  directory.
+- `NANOFAAS_REGISTRY_PATH` maps to the same setting when `--catalog-path` is
+  absent; the command-line flag wins over the environment (Spring command-line
+  precedence). Both are catalog configuration, not general Spring emulation.
+- `--catalog-max-bytes` is a positive provisional bound (default 8 MiB) on the
+  serialized JSON document. It is separate from `max_registry_bytes` because the
+  snapshot carries explicit nulls and recovery metadata and serialized bytes are
+  not a heap/allocator measurement.
+- `--experimental-in-memory` is an explicit volatile test mode. It never loads
+  or writes the catalog file and rejects an explicit `--catalog-path` or
+  `NANOFAAS_REGISTRY_PATH`. Existing in-memory tests keep explicit mode, so no
+  test implicitly populates the repository's default catalog.
+- `--dump-config` validates and prints the effective configuration, including
+  `catalog_path` and `catalog_max_bytes`, without binding ports or reading the
+  catalog. Other `NANOFAAS_*` runtime inputs remain rejected; broader
+  environment/property compatibility remains Task 5.
+- The mandatory volatile startup gate was removed only after the real
+  child-process restart and failure tests below passed. Persistent mode is now
+  the default.
+
+### Startup restore
+
+- The catalog loads in `spawn_blocking` before either listener binds. Missing
+  files are an empty catalog; malformed, unknown-schema, over-count and
+  over-byte catalogs fail startup with no listener served.
+- EXTERNAL records restore as available. A managed DEPLOYMENT record stays an
+  unavailable recovery record with the Java missing-provider message; a
+  DEPLOYMENT record without a backend is also unavailable. LOCAL and
+  unspecified-mode records are kept but explicitly unavailable until Task 5.
+  No managed endpoint is rewritten as EXTERNAL.
+- Unavailable records are hidden from public get/list, reserve their names and
+  answer invoke/register/PATCH with `409 FUNCTION_APPLICATION_PENDING`. The
+  reason is bounded to 512 characters like Java `FunctionApplicationState`,
+  while the complete backend id and deployment objects stay in the durable
+  record.
+- Unavailable recovery records count toward `max_functions` and
+  `max_registry_bytes`; startup fails if the restored registry exceeds either
+  budget. DELETE of a managed recovery record whose provider is unavailable
+  returns 503 and retains the record so cleanup can be retried; it is never
+  forgotten. Non-managed unavailable records (LOCAL/unspecified) can be deleted
+  because they own no provider resource.
+
+### Owned mutation transaction
+
+- `CatalogCoordinator` accepts a bounded number of mutations (8). Each accepted
+  mutation is an owned Tokio task holding one boxed parsed command. The task
+  clones the registry snapshot under the registry lock, releases the lock,
+  performs `Catalog::save` on `spawn_blocking`, and only then swaps the clone
+  into the visible registry. The HTTP caller awaits a oneshot result; dropping
+  the caller does not cancel the owned task.
+- Mutations are serialized by an async mutex. Completed task handles are reaped
+  on the production mutation path, so sequential churn does not retain a task
+  backlog. Shutdown closes admission and joins every accepted task; a task panic
+  is reported.
+- `Rejected`/`NotCommitted` leave the old durable catalog and visible registry
+  intact and answer 503. `CommitUncertain` (rename succeeded, parent sync failed)
+  marks the coordinator failed: the visible registry is not swapped, readiness
+  is DOWN, and later mutations, function reads and invocations (including a
+  request that started reading its body before the failure) answer 503. No
+  rollback is reported.
+- DELETE retirement of waiting retries is part of the owned delete transaction,
+  after the durable and visible commit, so a cancelled DELETE caller cannot leave
+  a retry waiting. A no-op PATCH returns without a save or notification.
+
+### PATCH
+
+Only `concurrency` (>=1), `timeoutMs` (>=1), `maxRetries` (>=0) and
+`concurrencyControl` are accepted; unknown/immutable fields are rejected with
+400. Nulls preserve the current values. `concurrencyControl` replaces the whole
+block while retaining the other scaling fields. The patched spec is resolved and
+validated as the Java resolver does. An equal record with no pending application
+does not write or notify. PATCH preserves the registration incarnation; DELETE
+followed by re-register creates a new generation, so old physical work cannot
+debit the replacement's counters.
+
+### Checks actually run (local, no VM)
+
+- RED before implementation: `.local/m2-task4b-persistence-red.txt` records 10
+  failing child-process persistence tests and the pre-existing PATCH review RED
+  (all three PATCH cases returned 405). The generation regression already
+  passed.
+- `cargo test -p nanofaas-control-plane --lib --locked --offline`: **91 passed**
+  (including the 24 catalog storage tests, the Codex coordinator reviews for
+  task retention, fail-closed body admission, post-rename panic and shutdown
+  ownership, the delete-retirement reviews and six new state
+  transaction/fail-closed tests).
+- New child-process tests: `catalog_restart` **10 passed** (register/restart/
+  invoke, delete/restart absent, simultaneous distinct registrations, PATCH
+  restart plus no-op byte equality, malformed/unknown/over-count/over-byte
+  startup failure before listeners, unavailable managed record preservation and
+  409 dispatch, real pre-rename permission failure, SIGKILL after acknowledgement,
+  environment path mapping, volatile+explicit-path rejection).
+- `catalog_generation` **1 passed** (delete during a held invocation, recreated
+  generation isolation). Codex's `catalog_patch_review` **3 passed** (nulls,
+  whole-block replacement, immutable/invalid rejection, capacity PATCH
+  incarnation isolation).
+- `cargo test --workspace --locked --offline`: **324 passed, 0 failed, 2 ignored**
+  (the pre-existing CLI ignores).
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`:
+  clean. `cargo fmt --all -- --check`: clean.
+- `python3 -I scripts/check_contract_inventory.py --source
+  /home/michele/projects/nanofaas`: **40 fixtures, 15 scenarios, 72 keys**.
+- SDK hashes: **262 checked, 0 changed** against `.local/sdk-before.json`.
+- `python3 -I scripts/check_catalog_process_local.py`: **PASS** for 16 concurrent
+  registrations surviving abrupt restart, a no-op PATCH while storage is
+  unavailable, failed-save isolation of disk/memory, deletion surviving restart,
+  and the bounded unavailable reason preserving full recovery metadata.
+
+The SIGKILL-after-acknowledgement test proves the acknowledged write reached the
+filesystem; it is not a physical power-loss durability claim. The Task 4a
+`strace` syscall evidence remains the storage-path proof; Task 4b did not rerun
+it.
+
+### Final independent acceptance
+
+Codex reran the complete workspace (324 passed, two ordinary CLI ignores),
+formatting, clippy, the real-process catalog probe, and composition with
+build-metadata (four tests). Both normally ignored real CLI tests passed when
+explicitly enabled. Real TLS verification and the unchanged Rust/Python SDK
+probes passed; the Python probe includes callbacks, retry and keyed replay.
+All 262 SDK file hashes remained unchanged; the contract manifest now freezes
+134 Java sources, with the original 40 fixture expectations preserved.
+
+Independent regressions first reproduced slow-body admission after an uncertain
+commit, missed retry retirement after a cancelled DELETE caller, a blocking-task
+panic after rename incorrectly classified as an uncommitted save, shutdown
+abandoning an accepted save at the transport deadline, retries starting after an
+uncertain DELETE, and an unbounded reported provider reason. All now pass.
+The task-handle retention issue was found by source review and corrected before
+its independent read-only measurement ran; it is not claimed as a runtime RED.
+
+Final cleanup uses one coordinator constructor with mandatory invocation state.
+The old process “dropped caller” check was removed: it half-closed the connection
+and kept reading, so it did not prove cancellation before commit. Gated unit
+regressions abort the caller while the blocking save is paused and check the
+committed state and retry retirement before shutdown can mask missing cleanup.
+Pause guards release their gates even if a test assertion fails. The independent
+process probe verifies no-op PATCH with unavailable storage, which is stronger
+than comparing identical serialized bytes.
+
+### Remaining work and temporary incompatibilities
+
+- Provider application/reconciliation for managed DEPLOYMENT records is M4; this
+  build has no provider and no stub poller.
+- LOCAL execution is Task 5. A restored LOCAL record is kept but explicitly
+  unavailable in this build (409 pending), a temporary incompatibility rather
+  than Java parity.
+- Replica routes, the asynchronous queue and CLI PATCH completion remain
+  separate work; CLI update behavior is not emulated with delete/create.
+- Broader `NANOFAAS_*`/Spring configuration compatibility is Task 5.
+- No footprint or aggregate-memory claim is made for Task 4b. Complete M2
+  acceptance still requires Task 5 and a new artifact measurement.

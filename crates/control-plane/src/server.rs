@@ -55,25 +55,41 @@ pub async fn serve_with_shutdown(
     tokio::pin!(api);
     tokio::pin!(management);
 
+    let drain = Duration::from_millis(state.config().shutdown_drain_ms);
     tokio::select! {
         result = async { tokio::try_join!(&mut api, &mut management).map(|_| ()) } => {
             state.begin_shutdown();
-            result
+            let catalog = join_catalog(&state).await;
+            match (result, catalog) {
+                (Err(error), _) => Err(error),
+                (Ok(()), Err(error)) => Err(error),
+                (Ok(()), Ok(())) => Ok(()),
+            }
         },
         _ = shutdown => {
             // Cancel owned executions and stop the retention sweep. Each server
             // loop then stops accepting and aborts its connection tasks, which
-            // closes the sockets; the deadline is a safety bound.
+            // closes the sockets; the transport drain deadline is a safety
+            // bound only for sockets, never for an accepted catalog write.
             state.begin_shutdown();
             let _ = shutdown_tx.send(true);
-            let drain = Duration::from_millis(state.config().shutdown_drain_ms);
             let _ = tokio::time::timeout(drain, async {
                 let _ = tokio::join!(&mut api, &mut management);
             })
             .await;
-            Ok(())
+            // Accepted catalog mutations are owned tasks. Shutdown joins them
+            // without a transport-drain deadline: abandoning an acknowledged
+            // write would leave disk and memory divergent.
+            join_catalog(&state).await
         }
     }
+}
+
+async fn join_catalog(state: &AppState) -> io::Result<()> {
+    state
+        .join_catalog_mutations()
+        .await
+        .map_err(io::Error::other)
 }
 
 async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {

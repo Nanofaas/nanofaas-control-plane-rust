@@ -83,16 +83,36 @@ fn dump_config_reports_idempotency_limits() {
 
 #[test]
 fn dump_config_keeps_startup_validation() {
+    // Persistent mode is the default now: a dump must succeed without the
+    // volatile flag and report the effective Java catalog path mapping.
+    let result = configuration_command(&["--dump-config"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["experimental_in_memory"], false);
+    assert_eq!(value["catalog_path"], "build/nanofaas/functions.json");
+    assert_eq!(value["catalog_max_bytes"], 8 * 1024 * 1024);
+
     for args in [
-        vec!["--dump-config"],
+        vec![
+            "--experimental-in-memory",
+            "--catalog-path",
+            "/tmp/nanofaas-ambiguous.json",
+            "--dump-config",
+        ],
         vec![
             "--experimental-in-memory",
             "--metrics-profile=unknown",
             "--dump-config",
         ],
+        vec!["--catalog-max-bytes", "0", "--dump-config"],
+        vec!["--catalog-path", "", "--dump-config"],
     ] {
         let result = configuration_command(&args);
-        assert!(!result.status.success());
+        assert!(!result.status.success(), "{args:?}");
         assert!(result.stdout.is_empty());
     }
 }
@@ -269,6 +289,7 @@ async fn scraping_metrics_does_not_perform_retention_maintenance() {
         sync_outcome_ttl_ms: 10,
         ..Config::default()
     })
+    .await
     .unwrap();
     let api = router(state.clone());
     let registration = api.clone().oneshot(Request::builder()

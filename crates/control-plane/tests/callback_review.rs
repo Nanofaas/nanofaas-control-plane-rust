@@ -15,6 +15,7 @@ async fn malformed_callback_body_is_rejected_and_a_valid_unknown_execution_retur
         experimental_in_memory: true,
         ..Config::default()
     })
+    .await
     .unwrap();
     let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = api.local_addr().unwrap();

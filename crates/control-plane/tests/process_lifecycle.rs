@@ -145,38 +145,43 @@ fn stdout(output: &Output) -> String {
 }
 
 #[tokio::test]
-async fn missing_experimental_flag_exits_before_binding() {
+async fn persistent_mode_starts_without_the_experimental_flag() {
+    let directory = std::env::temp_dir().join(format!(
+        "nanofaas-process-persistent-{}",
+        std::process::id()
+    ));
+    let catalog_path = directory.join("functions.json");
     let (api, management) = free_addr_pair();
     let args = vec![
         "--listen".to_string(),
         api.to_string(),
         "--management-listen".to_string(),
         management.to_string(),
+        "--catalog-path".to_string(),
+        catalog_path.to_string_lossy().into_owned(),
     ];
     let mut process = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    process.sigterm();
     let output = process.wait(Duration::from_secs(5)).await;
-
     assert!(
-        !output.status.success(),
-        "process must reject a missing flag"
-    );
-    assert!(
-        stderr(&output).contains("experimental-in-memory"),
-        "diagnostic must name the missing flag: {}",
+        output.status.success(),
+        "persistent mode must start without the volatile flag; stderr={}",
         stderr(&output)
     );
-    assert_port_closed(api).await;
-    assert_port_closed(management).await;
+    assert!(
+        stderr(&output).contains("persistent function catalog"),
+        "startup must report the effective catalog path: {}",
+        stderr(&output)
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[tokio::test]
-async fn catalog_path_is_rejected_before_binding() {
+async fn catalog_path_without_a_value_is_rejected_before_binding() {
     let (api, management) = free_addr_pair();
     let mut args = flag_args(api, management);
-    args.extend([
-        "--catalog-path".to_string(),
-        "/tmp/nanofaas-m1-catalog.json".to_string(),
-    ]);
+    args.push("--catalog-path".to_string());
     let mut process = ServerProcess::spawn(&args, &[]);
     let output = process.wait(Duration::from_secs(5)).await;
 
@@ -191,18 +196,20 @@ async fn catalog_path_is_rejected_before_binding() {
 }
 
 #[tokio::test]
-async fn registry_environment_is_rejected_before_binding() {
+async fn volatile_mode_rejects_an_explicit_catalog_path_before_binding() {
     let (api, management) = free_addr_pair();
-    let mut process = ServerProcess::spawn(
-        &flag_args(api, management),
-        &[("NANOFAAS_REGISTRY_PATH", "/tmp/nanofaas-m1-catalog.json")],
-    );
+    let mut args = flag_args(api, management);
+    args.extend([
+        "--catalog-path".to_string(),
+        "/tmp/nanofaas-m1-catalog.json".to_string(),
+    ]);
+    let mut process = ServerProcess::spawn(&args, &[]);
     let output = process.wait(Duration::from_secs(5)).await;
 
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("NANOFAAS_REGISTRY_PATH"),
-        "diagnostic must name the unsupported environment input: {}",
+        stderr(&output).contains("catalog-path"),
+        "diagnostic must name the ambiguous input: {}",
         stderr(&output)
     );
     assert_port_closed(api).await;
@@ -217,6 +224,8 @@ async fn help_exits_zero_without_binding() {
     assert!(output.status.success());
     let usage = stdout(&output);
     assert!(usage.contains("--experimental-in-memory"), "{usage}");
+    assert!(usage.contains("--catalog-path"), "{usage}");
+    assert!(usage.contains("--catalog-max-bytes"), "{usage}");
     assert!(usage.contains("--listen"), "{usage}");
     assert!(usage.contains("--management-listen"), "{usage}");
 }

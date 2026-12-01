@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry and idempotency increments, and capabilities explicitly refused with 501. The catalog is volatile in memory and is lost on restart. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. LOCAL, DEPLOYMENT, the asynchronous queue, PATCH and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency and durable-catalog increments, and capabilities explicitly refused with 501. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. LOCAL, DEPLOYMENT, the asynchronous queue and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -14,7 +14,7 @@
     "milestone": "M1",
     "subsetOf": "openapi/core.yaml",
     "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
-    "catalog": "volatile in-memory registry; registered functions are lost on restart",
+    "catalog": "durable Java schema-1 snapshot at build/nanofaas/functions.json by default; --catalog-path and NANOFAAS_REGISTRY_PATH override the path; --experimental-in-memory is an explicit volatile mode that never touches disk",
     "modules": "core only unless an optional module fragment is compiled in; only build-metadata is implemented in M1",
     "provisionalLimits": {
       "functions": 1024,
@@ -27,14 +27,17 @@
       "EXTERNAL retry scheduling (Java default maxRetries=3; capped exponential backoff with equal jitter and unmarked 429/503 Retry-After hints)",
       "GET /openapi.yaml",
       "internal callback completion (attempt fencing, retry preparation and terminal selection)",
-      "idempotency keys scoped by (function name, key)"
+      "idempotency keys scoped by (function name, key)",
+      "durable function catalog with atomic publication and startup restore",
+      "PATCH /v1/functions/{name} for concurrency, timeoutMs, maxRetries and concurrencyControl",
+      "unavailable managed recovery records hidden from public get/list and refused with 409 FUNCTION_APPLICATION_PENDING"
     ],
     "unavailableCapabilities": [
       "LOCAL execution",
       "DEPLOYMENT execution",
       "async-queue",
-      "PATCH /v1/functions/{name}",
-      "replica routes"
+      "replica routes",
+      "managed provider application/reconciliation (M4)"
     ],
     "d10": "Approved permanent delta D10: InvocationResponse.headers and ExecutionStatus.headers map keys are lowercase in Rust; header values are unchanged. Java emitted the handler's original casing.",
     "selfEndpoint": "GET /openapi.yaml is served as a static document but is intentionally not listed under paths, matching the Java static-resource contract.",
@@ -42,8 +45,8 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "3b",
-    "scope": "callback ownership, bounded retry scheduling and idempotency-key ownership; LOCAL and catalog persistence are not part of this increment",
+    "increment": "4b",
+    "scope": "durable catalog registry/API/startup integration, PATCH and unavailable managed recovery records; LOCAL, DEPLOYMENT provider application and the asynchronous queue remain subsequent work",
     "implemented": [
       "POST /v1/internal/executions/{executionId}:complete",
       "positive X-Dispatch-Attempt fencing against the current attempt",
@@ -57,18 +60,27 @@
       "Idempotency-Key claims are pending/published/abandoned/terminal with bounded maxKeys slots; existing lookup precedes fresh input admission",
       "a duplicate pending claim waits at most the function timeout, then returns 409 IDEMPOTENCY_KEY_IN_USE",
       "keyed terminal outcomes retain the full output, status, headers and encoding for the terminal ttl; byte eviction leaves a tombstone replayed as 410",
-      "blank keys are unkeyed (Java isBlank); nonblank key bytes are preserved and scoped by the (function, key) pair"
+      "blank keys are unkeyed (Java isBlank); nonblank key bytes are preserved and scoped by the (function, key) pair",
+      "the catalog is a Java schema-1 snapshot restored before listeners bind; malformed, unknown-schema or over-limit catalogs fail startup",
+      "register/delete/PATCH save the whole recovery map atomically before the visible registry commit; a pre-rename failure preserves the previous catalog and visible state",
+      "a post-rename parent-sync failure fails closed: readiness is DOWN and mutations/invocations are refused until restart",
+      "PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected",
+      "an equal PATCH without a pending application neither saves nor notifies",
+      "PATCH preserves the registration incarnation; DELETE followed by re-register creates a new generation",
+      "a managed recovery record without a provider stays hidden, reserves its name and returns 409 FUNCTION_APPLICATION_PENDING; DELETE does not forget it while its backend is unavailable"
     ],
     "notImplemented": [
       "LOCAL execution",
-      "catalog persistence"
+      "DEPLOYMENT provider application and reconciliation (M4)",
+      "replica routes",
+      "asynchronous queue"
     ]
   },
   "paths": {
     "/v1/functions": {
       "get": {
         "summary": "List functions",
-        "description": "Lists the volatile M1 in-memory catalog.",
+        "description": "Lists the available functions in the durable catalog. Unavailable managed recovery records are retained in the catalog but hidden here, matching Java FunctionService.listRegistered.",
         "operationId": "listFunctions",
         "responses": {
           "200": {
@@ -88,7 +100,7 @@
       },
       "post": {
         "summary": "Register a function",
-        "description": "M2 Task 2b accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; timeoutMs x (maxRetries + 1) must fit the execution lifetime. Unsupported capabilities are refused with 501 before registry mutation. Image registry validation (Java 422/424) is not implemented.",
+        "description": "Accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; timeoutMs x (maxRetries + 1) must fit the execution lifetime. Unsupported capabilities are refused with 501 before registry mutation. An acknowledged registration is persisted atomically before the visible commit; a pre-rename failure leaves the previous catalog and registry intact. A name reserved by an unavailable managed recovery record returns 409 FUNCTION_APPLICATION_PENDING. Image registry validation (Java 422/424) is not implemented.",
         "operationId": "registerFunction",
         "requestBody": {
           "required": true,
@@ -122,7 +134,7 @@
             }
           },
           "409": {
-            "description": "Function already exists",
+            "description": "FUNCTION_ALREADY_EXISTS for an available function, or FUNCTION_APPLICATION_PENDING when an unavailable managed recovery record reserves the name.",
             "content": {
               "application/json": {
                 "schema": {
@@ -152,7 +164,7 @@
             }
           },
           "503": {
-            "description": "M1 registry count or byte capacity exceeded. Unlike the Java contract, this is not an image-registry availability failure.",
+            "description": "Registry count/byte capacity exceeded, the catalog could not be written before the atomic rename, the bounded mutation queue is saturated, or a post-rename commit uncertainty has failed the process closed. Unlike the Java contract, this is not an image-registry availability failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -167,6 +179,7 @@
     "/v1/functions/{name}": {
       "get": {
         "summary": "Get a function",
+        "description": "Returns an available function. An unavailable managed recovery record is hidden and answers 404, matching Java FunctionService.getRegistered.",
         "operationId": "getFunction",
         "parameters": [
           {
@@ -198,7 +211,7 @@
       },
       "delete": {
         "summary": "Delete a function",
-        "description": "Removes the function from the volatile M1 catalog. Pending-removal handling and managed deployments are not implemented.",
+        "description": "Removes an available function and persists the remaining recovery map before acknowledging. An unavailable managed recovery record is not forgotten while its provider is unavailable: DELETE answers 503 and keeps the durable record so a retry can resume cleanup. Pending-removal partial-deprovision handling remains M4 work.",
         "operationId": "deleteFunction",
         "parameters": [
           {
@@ -207,7 +220,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Deleted"
+            "description": "Deleted and durably committed"
           },
           "404": {
             "description": "Not found",
@@ -218,12 +231,91 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "A managed recovery record whose provider is unavailable, the catalog could not be written before the atomic rename, the mutation queue is saturated, or the process has failed closed after a post-rename commit uncertainty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       },
-      "x-nanofaas-m1-absent-operations": [
-        "patch"
-      ]
+      "patch": {
+        "summary": "Partially update a registered function",
+        "description": "Java FunctionUpdateRequest contract: only concurrency (>=1), timeoutMs (>=1), maxRetries (>=0) and a concurrencyControl block are mutable. Unknown or immutable fields are rejected with 400. Null fields preserve the current value. concurrencyControl replaces the whole block without merging and retains the other scaling fields. An equal record with no pending application neither saves nor notifies. The registration incarnation is preserved. An unavailable managed recovery record answers 409 FUNCTION_APPLICATION_PENDING.",
+        "operationId": "updateFunction",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated function",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid field, unknown/immutable field or validation failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "FUNCTION_APPLICATION_PENDING when the function is an unavailable managed recovery record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalog could not be written before the atomic rename, the mutation queue is saturated, or the process has failed closed after a post-rename commit uncertainty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "/v1/functions/{name}:invoke": {
       "post": {
@@ -292,7 +384,7 @@
             "description": "Function not registered"
           },
           "409": {
-            "description": "The idempotency key is still claimed by another request after the function timeout. This is distinct from FUNCTION_REMOVAL_PENDING.",
+            "description": "IDEMPOTENCY_KEY_IN_USE when the key is still claimed by another request after the function timeout, or FUNCTION_APPLICATION_PENDING when the function is an unavailable managed recovery record. The latter is distinct from FUNCTION_REMOVAL_PENDING.",
             "content": {
               "application/json": {
                 "schema": {
@@ -630,7 +722,7 @@
             "type": "integer",
             "minimum": 0,
             "default": 3,
-            "description": "M1 accepts only 0; any effective value greater than zero is refused with 501."
+            "description": "Java default 3; any validated non-negative value is accepted for EXTERNAL. timeoutMs x (maxRetries + 1) must fit the execution lifetime."
           },
           "endpointUrl": {
             "type": "string",
@@ -643,7 +735,7 @@
               "EXTERNAL",
               "DEPLOYMENT"
             ],
-            "description": "M1 accepts only EXTERNAL; omitted mode resolves to DEPLOYMENT and is refused with 501."
+            "description": "Only EXTERNAL is implemented. Omitted mode resolves to DEPLOYMENT and is refused with 501; LOCAL remains Task 5 and DEPLOYMENT provider application remains M4."
           },
           "runtimeMode": {
             "type": "string",
@@ -671,6 +763,31 @@
           },
           "offload": {
             "$ref": "#/components/schemas/OffloadPolicy"
+          }
+        }
+      },
+      "FunctionUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Java FunctionUpdateRequest. Only these control-plane knobs are mutable; immutable/unknown fields are rejected. Null preserves the current value; concurrencyControl replaces the whole block and retains the other scaling fields.",
+        "properties": {
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "maxRetries": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "concurrencyControl": {
+            "$ref": "#/components/schemas/ConcurrencyControlConfig"
           }
         }
       },

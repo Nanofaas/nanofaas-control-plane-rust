@@ -32,6 +32,33 @@ pub struct ResolvedFunctionSpec {
 }
 
 impl ResolvedFunctionSpec {
+    /// The durable Java `FunctionSpec` shape after resolver defaults.
+    ///
+    /// Catalog publication stores the resolved spec, not the public response:
+    /// recovery needs command/env/resource/scaling fields that the response
+    /// omits when null. The field order matches the Java record so a loaded
+    /// snapshot is rewritten deterministically.
+    pub fn to_function_spec(&self) -> FunctionSpec {
+        FunctionSpec {
+            name: Some(self.name.clone()),
+            image: Some(self.image.clone()),
+            command: Some(self.command.clone()),
+            env: Some(self.env.clone()),
+            resources: self.resources.clone(),
+            timeout_ms: Some(self.timeout_ms),
+            concurrency: Some(self.concurrency),
+            queue_size: Some(self.queue_size),
+            max_retries: Some(self.max_retries),
+            endpoint_url: self.endpoint_url.clone(),
+            execution_mode: Some(self.execution_mode),
+            runtime_mode: self.runtime_mode,
+            runtime_command: self.runtime_command.clone(),
+            scaling_config: self.scaling_config.clone(),
+            image_pull_secrets: self.image_pull_secrets.clone(),
+            offload: self.offload.clone(),
+        }
+    }
+
     pub fn to_response(&self) -> FunctionResponse {
         FunctionResponse {
             name: self.name.clone(),

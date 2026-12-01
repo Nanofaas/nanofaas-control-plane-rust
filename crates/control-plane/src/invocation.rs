@@ -1511,6 +1511,11 @@ impl InvocationShared {
     /// generation no longer matches; `Changed` when another path (callback or
     /// terminal selection) won the record.
     fn begin_retry(&self, execution_id: &str, expected_attempt: i32) -> RetryStart {
+        if self.closed.load(Ordering::SeqCst) {
+            // A failed-closed catalog or shutdown must not admit a retry from
+            // the old registry.
+            return RetryStart::Refused;
+        }
         let mut guard = self.lock_inner();
         let inner = &mut *guard;
         let Some(record) = inner.live.get_mut(execution_id) else {

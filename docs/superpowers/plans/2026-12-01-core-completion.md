@@ -122,7 +122,8 @@ No completed-M2 footprint or aggregate delivery-memory bound is claimed.
 Delivery is split into **4a storage/schema** and **4b registry/API/startup**.
 **4a accepted 2026-12-01** after independent review: 24 focused catalog tests,
 4 resource regressions, 298 workspace tests passing, syscall tracing of file/
-ancestor/parent syncs. See `docs/testing/catalog-progress.md`. 4b remains open.
+ancestor/parent syncs. See `docs/testing/catalog-progress.md`. 4b accepted after independent review: 324 workspace tests, real restart/failure,
+CLI/SDK/TLS and metadata composition checks. Full M2 remains open.
 4a implements and independently verifies bounded load, source-compatible recovery
 records and atomic publication, without changing startup defaults. 4b owns the
 transaction across disk and visible registry state, including caller cancellation,
@@ -131,18 +132,22 @@ intact; a post-rename directory-sync failure is explicitly uncertain and must no
 be reported as rollback. The integration must fail closed instead of serving a
 silently divergent in-memory registry.
 
-**Files:** new `crates/control-plane/src/catalog.rs`; `src/registry.rs`, `src/state.rs`, `src/api.rs`, `src/config.rs`, `src/main.rs`; tests `tests/catalog_recovery.rs` and registry mutation contracts. CLI update behavior is completed against these endpoints separately, not simulated by delete/create.
+**Files:** new `crates/control-plane/src/catalog.rs`; `src/registry.rs`, `src/state.rs`, `src/api.rs`, `src/config.rs`, `src/main.rs`; tests `tests/catalog_restart.rs`, `tests/catalog_generation.rs` and registry mutation contracts. CLI update behavior is completed against these endpoints separately, not simulated by delete/create.
 
 **Interfaces:** pinned `FunctionCatalogSnapshot` representation and function mutation endpoints from `FunctionController`; existing EXTERNAL registrations plus explicit unsupported-provider handling. Java default catalog path is `build/nanofaas/functions.json`; migration/configuration mapping is documented before changing startup defaults.
 
-- [ ] Read and pin `FunctionCatalog`, `FunctionCatalogRestorer`, `FunctionService` and mutation tests. Inventory snapshot schema, pending removal and recovery metadata; do not persist just the public function response if recovery needs more.
-- [ ] Add failing restart, malformed/unknown-schema, duplicate-entry and interrupted-write tests; forced save failure must leave the previous durable and visible state intact.
-- [ ] Implement bounded load/validation and write-temp, flush, atomic replacement and parent-directory durability. Run blocking filesystem operations outside the async reactor. Serialise catalog mutations without holding an async request lock across unrelated I/O.
-- [ ] Implement applicable PATCH/delete reconciliation semantics with generation isolation. Persist pending operations before acknowledging the corresponding transition; provider-specific reconciliation stays in M4 and must be explicitly unavailable here.
-- [ ] Verify restart recovery, deletion during held invocation, shutdown during save, and repeated mutation bounded memory. Remove mandatory experimental startup only after durable startup and failures are verified; retain an explicit volatile test mode.
-- [ ] Run real child-process restart tests and the whole server suite. Codex accepts crash/failure evidence, not merely a successful JSON round trip.
+- [x] Read and pin `FunctionCatalog`, `FunctionCatalogRestorer`, `FunctionService` and mutation tests. Inventory snapshot schema, pending removal and recovery metadata; do not persist just the public function response if recovery needs more.
+- [x] Add failing restart, malformed/unknown-schema, duplicate-entry and interrupted-write tests; forced save failure must leave the previous durable and visible state intact.
+- [x] Implement bounded load/validation and write-temp, flush, atomic replacement and parent-directory durability. Run blocking filesystem operations outside the async reactor. Serialise catalog mutations without holding an async request lock across unrelated I/O.
+- [x] Implement applicable PATCH/delete reconciliation semantics with generation isolation. Persist pending operations before acknowledging the corresponding transition; provider-specific reconciliation stays in M4 and must be explicitly unavailable here.
+- [x] Verify restart recovery, deletion during held invocation, shutdown during save, and repeated mutation bounded memory. Remove mandatory experimental startup only after durable startup and failures are verified; retain an explicit volatile test mode.
+- [x] Run real child-process restart tests and the whole server suite. Codex accepts crash/failure evidence, not merely a successful JSON round trip.
 
 ## Task 5 — LOCAL, configuration and core acceptance
+
+Bounded deliveries: **5a LOCAL identity dispatch**, **5b configuration and remaining
+HTTP compatibility**, **5c aggregate resource ownership and complete-M2 measurements**.
+Accepting 5a alone does not establish a complete-core memory bound.
 
 **Files:** dispatch path in `src/invocation.rs` or a small dedicated `src/dispatch.rs`, `src/config.rs`, `src/main.rs`, `src/api.rs`, OpenAPI files introduced by M1; tests `tests/local_dispatch.rs`, process/config tests, untouched SDK compatibility harness outside SDK directories.
 

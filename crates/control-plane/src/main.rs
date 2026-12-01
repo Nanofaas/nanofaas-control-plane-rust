@@ -1,10 +1,12 @@
 use nanofaas_control_plane::config::MetricsProfile;
 use nanofaas_control_plane::{AppState, Config, bind_listeners, serve_with_shutdown};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 struct ParsedArgs {
     config: Config,
     dump_config: bool,
+    explicit_catalog_path: bool,
 }
 
 fn main() {
@@ -20,28 +22,40 @@ fn main() {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let parsed = parse_args(args)?;
+    let mut parsed = parse_args(args)?;
     reject_unsupported_environment()?;
+    apply_catalog_environment(&mut parsed)?;
 
     let config = parsed.config.normalized();
+    config.validate().map_err(|error| error.to_string())?;
     if parsed.dump_config {
-        config.validate().map_err(|error| error.to_string())?;
         println!(
             "{}",
             serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?
         );
         return Ok(());
     }
-    let state = AppState::new(config.clone()).map_err(|error| error.to_string())?;
-    eprintln!(
-        "warning: experimental in-memory registry: functions are volatile and lost on restart"
-    );
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("failed to create Tokio runtime: {error}"))?;
     runtime.block_on(async move {
+        // Restore the catalog before binding either listener. A malformed,
+        // unknown-schema or over-limit catalog fails startup here.
+        let state = AppState::new(config.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        if config.experimental_in_memory {
+            eprintln!(
+                "warning: experimental in-memory registry: functions are volatile and lost on restart"
+            );
+        } else {
+            eprintln!(
+                "persistent function catalog: {}",
+                config.catalog_path.display()
+            );
+        }
         let (api_listener, management_listener) = bind_listeners(&config)
             .await
             .map_err(|error| format!("failed to bind listeners: {error}"))?;
@@ -54,6 +68,7 @@ fn run(args: &[String]) -> Result<(), String> {
 fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut config = Config::default();
     let mut dump_config = false;
+    let mut explicit_catalog_path = false;
     let mut index = 0;
     while index < args.len() {
         let argument = &args[index];
@@ -119,10 +134,19 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                 config.max_keys = parse_positive_usize("--max-keys", value)?;
             }
             "--catalog-path" => {
-                return Err(
-                    "unsupported option --catalog-path: persistent catalog is not available in experimental M1"
-                        .to_string(),
-                );
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--catalog-path requires a file path".to_string())?;
+                config.catalog_path = PathBuf::from(value);
+                explicit_catalog_path = true;
+            }
+            "--catalog-max-bytes" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--catalog-max-bytes requires a positive count".to_string())?;
+                config.catalog_max_bytes = parse_positive_usize("--catalog-max-bytes", value)?;
             }
             value if value.starts_with("--listen=") => {
                 config.api_listen =
@@ -165,10 +189,14 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                     parse_positive_usize("--max-keys", value.trim_start_matches("--max-keys="))?;
             }
             value if value.starts_with("--catalog-path=") => {
-                return Err(
-                    "unsupported option --catalog-path: persistent catalog is not available in experimental M1"
-                        .to_string(),
-                );
+                config.catalog_path = PathBuf::from(value.trim_start_matches("--catalog-path="));
+                explicit_catalog_path = true;
+            }
+            value if value.starts_with("--catalog-max-bytes=") => {
+                config.catalog_max_bytes = parse_positive_usize(
+                    "--catalog-max-bytes",
+                    value.trim_start_matches("--catalog-max-bytes="),
+                )?;
             }
             value if value.starts_with('-') => {
                 return Err(format!("unsupported option {value}"));
@@ -179,13 +207,32 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
         }
         index += 1;
     }
-    if !config.experimental_in_memory {
-        return Err("missing required flag --experimental-in-memory".to_string());
-    }
     Ok(ParsedArgs {
         config,
         dump_config,
+        explicit_catalog_path,
     })
+}
+
+/// Java `application.yml` maps `NANOFAAS_REGISTRY_PATH` to
+/// `nanofaas.registry.path` with a `build/nanofaas/functions.json` default.
+/// A command-line `--catalog-path` wins over the environment. Volatile mode
+/// rejects either explicit source because it must never touch a catalog file.
+fn apply_catalog_environment(parsed: &mut ParsedArgs) -> Result<(), String> {
+    let environment_path = std::env::var_os("NANOFAAS_REGISTRY_PATH").map(PathBuf::from);
+    let explicit = parsed.explicit_catalog_path || environment_path.is_some();
+    if parsed.config.experimental_in_memory && explicit {
+        return Err(
+            "--experimental-in-memory is volatile and cannot be combined with an explicit catalog path (--catalog-path or NANOFAAS_REGISTRY_PATH)"
+                .to_string(),
+        );
+    }
+    if !parsed.explicit_catalog_path
+        && let Some(path) = environment_path
+    {
+        parsed.config.catalog_path = path;
+    }
+    Ok(())
 }
 
 fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
@@ -219,10 +266,15 @@ fn parse_positive_usize(option: &str, value: &str) -> Result<usize, String> {
 fn reject_unsupported_environment() -> Result<(), String> {
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();
-        // This is a development-only reference path, never runtime configuration.
-        if key.starts_with("NANOFAAS_") && key != "NANOFAAS_JAVA_ROOT" {
+        // The catalog path is the one relevant Spring input implemented here.
+        // `NANOFAAS_JAVA_ROOT` is a development-only reference path, never
+        // runtime configuration.
+        if key.starts_with("NANOFAAS_")
+            && key != "NANOFAAS_JAVA_ROOT"
+            && key != "NANOFAAS_REGISTRY_PATH"
+        {
             return Err(format!(
-                "unsupported environment input {key}: experimental M1 does not read Spring configuration"
+                "unsupported environment input {key}: this build reads only NANOFAAS_REGISTRY_PATH"
             ));
         }
     }
@@ -231,10 +283,16 @@ fn reject_unsupported_environment() -> Result<(), String> {
 
 fn print_usage() {
     println!(
-        "Usage: nanofaas-control-plane --experimental-in-memory [--listen ADDR] [--management-listen ADDR]"
+        "Usage: nanofaas-control-plane [--listen ADDR] [--management-listen ADDR] [--catalog-path PATH]"
     );
     println!();
-    println!("  --experimental-in-memory   Required. Uses a volatile in-memory function registry.");
+    println!(
+        "  --experimental-in-memory   Optional volatile test mode; never loads or writes a catalog."
+    );
+    println!(
+        "  --catalog-path PATH        Catalog file (default build/nanofaas/functions.json, or NANOFAAS_REGISTRY_PATH)."
+    );
+    println!("  --catalog-max-bytes N      Serialized catalog document bound (default 8388608).");
     println!("  --listen ADDR              API listen address (default 127.0.0.1:8080).");
     println!("  --management-listen ADDR   Management listen address (default 127.0.0.1:8081).");
     println!("  --metrics-profile PROFILE basic (default) or soak; adds ownership gauges.");
@@ -250,11 +308,11 @@ fn print_usage() {
         "  --max-keys N                   Bound on idempotency-key bindings (default 100000)."
     );
     println!(
-        "  --dump-config              Print validated effective configuration without binding ports."
+        "  --dump-config              Print validated effective configuration without binding ports or reading the catalog."
     );
     println!("  --help                     Show this help.");
     println!();
-    println!("--catalog-path and NANOFAAS_* runtime configuration inputs are rejected in M1.");
+    println!("Only NANOFAAS_REGISTRY_PATH is read; other NANOFAAS_* runtime inputs are rejected.");
 }
 
 async fn shutdown_signal() {

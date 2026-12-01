@@ -1,0 +1,167 @@
+//! Child-process helpers shared by the local process-level tests.
+//!
+//! These helpers spawn the real `nanofaas-control-plane` binary. They are
+//! intentionally independent of the in-process `TestServer`: persistence and
+//! startup ordering are only meaningful across a real process boundary.
+
+#![allow(dead_code)]
+
+use std::net::SocketAddr;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
+use tokio::time::sleep;
+
+pub const BINARY: &str = env!("CARGO_BIN_EXE_nanofaas-control-plane");
+
+/// Runtime configuration inputs this build intentionally rejects. They are
+/// removed from every child so a developer's shell cannot change a test.
+pub const CONFIG_ENV: &[&str] = &[
+    "NANOFAAS_REGISTRY_PATH",
+    "NANOFAAS_P2P_SHAREFUNCTIONS",
+    "NANOFAAS_P2P_SHAREIMAGES",
+    "NANOFAAS_P2P_SHARERESOURCES",
+    "NANOFAAS_SCHEDULER_STRATEGY",
+    "NANOFAAS_CONFIG",
+    "NANOFAAS_CONFIG_FILE",
+    "NANOFAAS_EXECUTION_STORE_TTL",
+];
+
+pub struct ServerProcess {
+    child: Option<Child>,
+}
+
+impl ServerProcess {
+    pub fn spawn(args: &[String], envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(BINARY);
+        command
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in CONFIG_ENV {
+            command.env_remove(key);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        Self {
+            child: Some(command.spawn().expect("spawn server process")),
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().expect("child is running").id()
+    }
+
+    pub fn sigterm(&self) {
+        let result = unsafe { libc::kill(self.pid() as libc::pid_t, libc::SIGTERM) };
+        assert_eq!(result, 0, "SIGTERM must be delivered");
+    }
+
+    pub fn sigkill(&self) {
+        let result = unsafe { libc::kill(self.pid() as libc::pid_t, libc::SIGKILL) };
+        assert_eq!(result, 0, "SIGKILL must be delivered");
+    }
+
+    pub async fn wait(&mut self, limit: Duration) -> Output {
+        let deadline = Instant::now() + limit;
+        loop {
+            let child = self.child.as_mut().expect("child is running");
+            match child.try_wait().expect("poll child") {
+                Some(_) => {
+                    let child = self.child.take().expect("child is running");
+                    return child.wait_with_output().expect("collect process output");
+                }
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let child = self.child.take().expect("child is running");
+                    let output = child.wait_with_output().expect("collect process output");
+                    panic!(
+                        "server process did not exit in time; stdout={}, stderr={}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                None => sleep(Duration::from_millis(25)).await,
+            }
+        }
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub fn free_addr() -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("ephemeral address");
+    drop(listener);
+    addr
+}
+
+pub fn free_addr_pair() -> (SocketAddr, SocketAddr) {
+    loop {
+        let first = free_addr();
+        let second = free_addr();
+        if first != second {
+            return (first, second);
+        }
+    }
+}
+
+/// Volatile test mode: no catalog path is supplied and no disk is touched.
+pub fn volatile_args(api: SocketAddr, management: SocketAddr) -> Vec<String> {
+    vec![
+        "--experimental-in-memory".to_string(),
+        "--listen".to_string(),
+        api.to_string(),
+        "--management-listen".to_string(),
+        management.to_string(),
+    ]
+}
+
+/// Persistent mode with an explicit catalog path. The default path is never
+/// used by tests so no repository artifact is created implicitly.
+pub fn persistent_args(
+    api: SocketAddr,
+    management: SocketAddr,
+    catalog_path: impl AsRef<std::path::Path>,
+) -> Vec<String> {
+    vec![
+        "--listen".to_string(),
+        api.to_string(),
+        "--management-listen".to_string(),
+        management.to_string(),
+        "--catalog-path".to_string(),
+        catalog_path.as_ref().to_string_lossy().into_owned(),
+    ]
+}
+
+pub async fn wait_until_ready(addr: SocketAddr) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(response) =
+            crate::common::try_request(addr, "GET", "/actuator/health", &[], &[]).await
+            && response.status == 200
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "management endpoint {addr} did not become ready"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+pub async fn assert_port_closed(addr: SocketAddr) {
+    assert!(
+        TcpStream::connect(addr).await.is_err(),
+        "port {addr} must not accept connections"
+    );
+}

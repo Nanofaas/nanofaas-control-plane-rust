@@ -2,7 +2,7 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente; Lo [storage del catalogo](docs/testing/catalog-progress.md) Task 4a è accettato; integrazione persistente e LOCAL restano da completare. Gli SDK restano invariati.
+**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). LOCAL, provider DEPLOYMENT, coda e route repliche restano da completare. Gli SDK restano invariati.
 
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)
@@ -20,20 +20,40 @@ Sulla macchina di sviluppo, la toolchain locale si attiva con
 `source .local/toolchain-env.sh` (file locale non versionato).
 
 ```bash
-cargo run -p nanofaas-control-plane --locked -- --experimental-in-memory
+cargo run -p nanofaas-control-plane --locked
 ```
 
 API su `127.0.0.1:8080`, probe su
-`http://127.0.0.1:8081/actuator/health`. Il flag conferma che il catalogo è
-volatile: le funzioni registrate si perdono al riavvio. La slice attuale gestisce
-registrazione/lista/lettura/cancellazione, invocazioni EXTERNAL con retry
-limitati (default Java `maxRetries: 3`), callback, stato delle esecuzioni e
-binding idempotente per `Idempotency-Key` non blank (replay condiviso, 409
-pending, 410 su outcome evitto, 429 sul budget chiavi). LOCAL, DEPLOYMENT e
-coda asincrona sono ancora rifiutati esplicitamente. Vedere
+`http://127.0.0.1:8081/actuator/health`. Il catalogo è persistente per default
+nel percorso Java `build/nanofaas/functions.json`, relativo alla directory di
+lavoro del processo; `--catalog-path PATH` lo sostituisce e
+`NANOFAAS_REGISTRY_PATH` fornisce lo stesso default quando il flag è assente
+(il flag vince). `--catalog-max-bytes N` limita il documento serializzato
+(default provvisorio 8 MiB). Il catalogo viene caricato prima di aprire le
+porte; un catalogo malformato, con schema sconosciuto o oltre i limiti blocca
+l'avvio senza servire porte. La slice attuale gestisce
+registrazione/lista/lettura/cancellazione, PATCH secondo il contratto Java,
+invocazioni EXTERNAL con retry limitati (default Java `maxRetries: 3`), callback,
+stato delle esecuzioni e binding idempotente per `Idempotency-Key` non blank
+(replay condiviso, 409 pending, 410 su outcome evitto, 429 sul budget chiavi).
+Le registrazioni gestite con provider non disponibile restano record di
+recupero nascosti, riservano il nome e rispondono 409
+`FUNCTION_APPLICATION_PENDING`; un DELETE non le dimentica finché il backend non
+è disponibile. LOCAL, provider DEPLOYMENT, coda asincrona e route repliche sono
+ancora rifiutati esplicitamente. Vedere
 [funzionalità e limiti verificati](docs/testing/server-progress.md),
+[catalogo M2 Task 4](docs/testing/catalog-progress.md),
 [retry M2 Task 2b](docs/testing/retry-progress.md) e
 [idempotenza M2 Task 3b](docs/testing/idempotency-progress.md).
+
+Per la modalità volatile esplicita (test, nessun accesso al disco):
+
+```bash
+cargo run -p nanofaas-control-plane --locked -- --experimental-in-memory
+```
+
+Il flag rifiuta `--catalog-path` e `NANOFAAS_REGISTRY_PATH`; le funzioni
+registrate si perdono al riavvio.
 
 La CLI minima si esegue con `cargo run -p nanofaas-cli --locked -- --help`.
 Include gestione delle funzioni, invocazione e lettura dello stato; vedere

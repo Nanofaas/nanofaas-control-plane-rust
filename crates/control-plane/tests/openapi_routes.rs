@@ -22,6 +22,7 @@ fn base_public_operations() -> BTreeSet<String> {
         "post /v1/functions",
         "get /v1/functions/{name}",
         "delete /v1/functions/{name}",
+        "patch /v1/functions/{name}",
         "post /v1/functions/{name}:invoke",
         "post /v1/functions/{name}:enqueue",
         "get /v1/executions/{executionId}",
@@ -69,11 +70,13 @@ async fn served_document_is_the_versioned_m1_subset() {
 
     assert_eq!(document["openapi"], "3.0.3");
     assert_eq!(document["info"]["version"], "0.24.0");
+    let description = document["info"]["description"]
+        .as_str()
+        .expect("description");
+    assert!(description.contains("durable"), "{description}");
     assert!(
-        document["info"]["description"]
-            .as_str()
-            .expect("description")
-            .contains("volatile")
+        description.contains("--experimental-in-memory"),
+        "{description}"
     );
     assert!(document["x-nanofaas-m1"].is_object());
     assert_eq!(
@@ -81,8 +84,8 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 3b is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "3b");
+    // M2 Task 4b is distinguished from the remaining M2 work.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "4b");
     let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
         .as_array()
         .expect("supportedCapabilities");
@@ -125,6 +128,18 @@ async fn served_document_is_the_versioned_m1_subset() {
             .any(|value| value.as_str() == Some("idempotency")),
         "the idempotency refusal must no longer be advertised"
     );
+    assert!(
+        !unavailable
+            .iter()
+            .any(|value| value.as_str() == Some("PATCH /v1/functions/{name}")),
+        "the PATCH refusal must no longer be advertised"
+    );
+    assert!(
+        supported.iter().any(|value| value
+            .as_str()
+            .is_some_and(|text| text.contains("durable function catalog"))),
+        "durable catalog integration must be listed as supported"
+    );
 
     #[cfg(feature = "build-metadata")]
     let expected = {
@@ -153,8 +168,8 @@ async fn served_document_is_the_versioned_m1_subset() {
     assert!(
         document["paths"]["/v1/functions/{name}"]
             .get("patch")
-            .is_none(),
-        "PATCH must not be documented"
+            .is_some(),
+        "PATCH must be documented"
     );
 
     let headers_description = document["components"]["schemas"]["InvocationResponse"]["properties"]
@@ -177,6 +192,7 @@ async fn served_document_is_the_versioned_m1_subset() {
         "CapabilityUnavailable",
         "InvocationQuotaError",
         "FunctionSpec",
+        "FunctionUpdateRequest",
         "FunctionResponse",
         "InvocationRequest",
         "InvocationResponse",
@@ -298,13 +314,17 @@ async fn real_route_presence_and_absence_match_the_document() {
     .await;
     assert_eq!(internal.status, 400);
 
-    // Absent methods and routes are not served.
-    assert_eq!(
-        request(server.api_addr, "PATCH", "/v1/functions/echo", &[], &[])
-            .await
-            .status,
-        405
-    );
+    // Documented PATCH is served; absent routes are not.
+    let patched = request(
+        server.api_addr,
+        "PATCH",
+        "/v1/functions/echo",
+        &json_headers(),
+        br#"{"concurrency":5}"#,
+    )
+    .await;
+    assert_eq!(patched.status, 200, "{}", patched.text());
+    assert_eq!(patched.json()["concurrency"], 5);
     assert_eq!(
         request(
             server.api_addr,

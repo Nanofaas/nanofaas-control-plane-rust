@@ -1,5 +1,6 @@
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_API_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8080);
@@ -8,6 +9,13 @@ pub const DEFAULT_MANAGEMENT_LISTEN: SocketAddr =
 pub const DEFAULT_MAX_FUNCTIONS: usize = 1024;
 pub const DEFAULT_MAX_REGISTRY_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_REGISTRATION_BODY_BYTES: usize = 1024 * 1024;
+/// The Java `nanofaas.registry.path` default (`application.yml`), resolved
+/// relative to the process working directory.
+pub const DEFAULT_CATALOG_PATH: &str = "build/nanofaas/functions.json";
+/// Provisional bound on the serialized catalog document. This is deliberately
+/// separate from `max_registry_bytes`: the snapshot carries explicit nulls and
+/// recovery metadata, and serialized bytes are not a heap/allocator measurement.
+pub const DEFAULT_CATALOG_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 // Invocation admission limits. The values are the Java `compat` defaults from
 // `application.yml`; the per-function shares may not exceed their global quota.
@@ -59,6 +67,17 @@ pub struct Config {
     pub max_functions: usize,
     pub max_registry_bytes: usize,
     pub max_registration_body_bytes: usize,
+    /// Where the durable function catalog lives. Defaults to the Java
+    /// `nanofaas.registry.path` value, relative to the process working
+    /// directory. `NANOFAAS_REGISTRY_PATH` supplies the same default when the
+    /// command-line override is absent; `--catalog-path` wins over the
+    /// environment.
+    pub catalog_path: PathBuf,
+    /// Bound on the serialized catalog document, distinct from the in-memory
+    /// registry byte gauge.
+    pub catalog_max_bytes: usize,
+    /// Explicit volatile test mode. It never loads or writes the catalog file
+    /// and is rejected when combined with an explicit catalog path.
     pub experimental_in_memory: bool,
     pub metrics_profile: MetricsProfile,
 
@@ -117,6 +136,8 @@ impl Default for Config {
             max_functions: DEFAULT_MAX_FUNCTIONS,
             max_registry_bytes: DEFAULT_MAX_REGISTRY_BYTES,
             max_registration_body_bytes: DEFAULT_MAX_REGISTRATION_BODY_BYTES,
+            catalog_path: PathBuf::from(DEFAULT_CATALOG_PATH),
+            catalog_max_bytes: DEFAULT_CATALOG_MAX_BYTES,
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
             ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
@@ -151,7 +172,8 @@ impl Default for Config {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    MissingExperimentalFlag,
+    AmbiguousCatalogMode,
+    InvalidCatalogPath,
     InvalidLimit(&'static str),
     InvalidRetryOrdering,
     ClientBuild,
@@ -160,9 +182,11 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingExperimentalFlag => {
-                write!(formatter, "missing required flag --experimental-in-memory")
-            }
+            Self::AmbiguousCatalogMode => write!(
+                formatter,
+                "--experimental-in-memory is volatile and cannot be combined with an explicit catalog path"
+            ),
+            Self::InvalidCatalogPath => formatter.write_str("catalog path must not be empty"),
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
             }
@@ -191,8 +215,15 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if !self.experimental_in_memory {
-            return Err(ConfigError::MissingExperimentalFlag);
+        // Volatile mode must not name a catalog file: an explicit path would be
+        // ambiguous about whether the process persists anything. The Java
+        // default path is tolerated because it is the unmodified default and
+        // volatile mode never opens it.
+        if self.catalog_path.as_os_str().is_empty() {
+            return Err(ConfigError::InvalidCatalogPath);
+        }
+        if self.experimental_in_memory && self.catalog_path != Path::new(DEFAULT_CATALOG_PATH) {
+            return Err(ConfigError::AmbiguousCatalogMode);
         }
         for (name, value) in [
             ("max_functions", self.max_functions),
@@ -201,6 +232,7 @@ impl Config {
                 "max_registration_body_bytes",
                 self.max_registration_body_bytes,
             ),
+            ("catalog_max_bytes", self.catalog_max_bytes),
             ("ingress_body_bytes", self.ingress_body_bytes),
             ("ingress_drain_bytes", self.ingress_drain_bytes),
             ("executions_global", self.executions_global),

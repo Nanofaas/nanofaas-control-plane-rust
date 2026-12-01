@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod process;
+
 use nanofaas_control_plane::{AppState, Config, serve_with_shutdown};
 use std::io;
 use std::net::SocketAddr;
@@ -20,7 +23,9 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start(config: Config) -> Self {
-        let state = AppState::new(config).expect("test configuration must be valid");
+        let state = AppState::new(config)
+            .await
+            .expect("test configuration must be valid");
         let api = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind API listener");

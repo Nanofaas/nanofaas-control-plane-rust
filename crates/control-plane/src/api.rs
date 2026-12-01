@@ -1,9 +1,10 @@
+use crate::catalog_coordinator::MutationError;
 use crate::invocation::{
     AdmissionError, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
     archived_status_code, caller_timeout_ms, filtered_caller_headers, header_name, header_value,
     parse_dispatch_attempt, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
-use crate::registry::RegistryError;
+use crate::registry::{DispatchLookup, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
 use crate::state::AppState;
 use axum::Json;
@@ -17,8 +18,7 @@ use axum::routing::get;
 use axum::{Router, routing::post};
 use http_body_util::BodyExt;
 use nanofaas_protocol::{
-    ApiError, ErrorInfo, FunctionResponse, FunctionSpec, InvocationQuotaError, OutputValue,
-    ValidationError,
+    ApiError, ErrorInfo, FunctionSpec, InvocationQuotaError, OutputValue, ValidationError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -41,6 +41,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/functions/{name}",
             get(get_function)
                 .delete(delete_function)
+                .patch(update_function)
                 .post(function_post),
         )
         .route("/v1/executions/{execution_id}", get(get_execution))
@@ -61,6 +62,9 @@ async fn register(
     State(state): State<AppState>,
     payload: Result<Json<FunctionSpec>, JsonRejection>,
 ) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
     let Json(spec) = match payload {
         Ok(payload) => payload,
         Err(rejection) => return rejection_response(rejection),
@@ -90,31 +94,23 @@ async fn register(
         return (StatusCode::NOT_IMPLEMENTED, Json(refusal)).into_response();
     }
 
-    match state.register_function(resolved) {
+    match state.register_function(resolved).await {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(RegistryError::Duplicate) => api_error(
-            StatusCode::CONFLICT,
-            "FUNCTION_ALREADY_EXISTS",
-            "Function already exists",
-        ),
-        Err(RegistryError::CountCapacity) => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "SERVICE_UNAVAILABLE",
-            "Function registry count capacity exceeded",
-        ),
-        Err(RegistryError::ByteCapacity) => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "SERVICE_UNAVAILABLE",
-            "Function registry byte capacity exceeded",
-        ),
+        Err(error) => mutation_error_response(error),
     }
 }
 
-async fn list_functions(State(state): State<AppState>) -> Json<Vec<FunctionResponse>> {
-    Json(state.list_functions())
+async fn list_functions(State(state): State<AppState>) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    Json(state.list_functions()).into_response()
 }
 
 async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
     match state.get_function(&name) {
         Some(response) => (StatusCode::OK, Json(response)).into_response(),
         None => not_found(),
@@ -122,9 +118,48 @@ async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -
 }
 
 async fn delete_function(State(state): State<AppState>, Path(name): Path<String>) -> Response {
-    match state.remove_function(&name) {
-        Some(_) => StatusCode::NO_CONTENT.into_response(),
-        None => not_found(),
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    match state.remove_function(&name).await {
+        Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => not_found(),
+        Err(error) => mutation_error_response(error),
+    }
+}
+
+/// `PATCH /v1/functions/{name}`: the Java `FunctionUpdateRequest` contract.
+///
+/// Unknown or immutable fields are rejected by deserialization. Bean
+/// Validation bounds run before any mutation; a null field preserves the
+/// current value and `concurrencyControl` replaces the whole block.
+async fn update_function(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    payload: Result<Json<FunctionUpdateRequest>, JsonRejection>,
+) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    let Json(request) = match payload {
+        Ok(payload) => payload,
+        Err(rejection) => return rejection_response(rejection),
+    };
+    let details = request.validation_details();
+    if !details.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ValidationError {
+                error: "VALIDATION_ERROR".to_string(),
+                message: "Request validation failed".to_string(),
+                details,
+            }),
+        )
+            .into_response();
+    }
+    match state.update_function(&name, request).await {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(error) => mutation_error_response(error),
     }
 }
 
@@ -145,6 +180,9 @@ async fn function_post(
 }
 
 async fn invoke(state: AppState, name: String, request: Request) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
     let headers = request.headers().clone();
     let config = state.config();
     let body = match read_limited_body(
@@ -158,6 +196,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Err(BodyReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(BodyReadError::Malformed) => return bad_request(),
     };
+    // The request may have started before a post-rename commit failure while it
+    // was reading its body. Re-check the fail-closed gate before parsing or
+    // admitting anything.
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
     if !supported_json_content_type(&headers) {
         return unsupported_media_type();
     }
@@ -182,8 +226,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         }
     };
 
-    let Some((dispatch, generation)) = state.get_dispatch_with_generation(&name) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (dispatch, generation) = match state.dispatch_lookup(&name) {
+        DispatchLookup::Available(dispatch, generation) => (dispatch, generation),
+        DispatchLookup::Unavailable { name, reason } => {
+            return function_application_pending(&name, &reason);
+        }
+        DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
 
     // Java `isBlank`: an absent or blank header follows the unkeyed path. The
@@ -449,6 +497,9 @@ async fn resolve_keyed_lookup(
 }
 
 async fn enqueue(state: AppState, name: String, request: Request) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
     let headers = request.headers().clone();
     let config = state.config();
     let body = match read_limited_body(
@@ -462,6 +513,12 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         Err(BodyReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(BodyReadError::Malformed) => return bad_request(),
     };
+    // The request may have started before a post-rename commit failure while it
+    // was reading its body. Re-check the fail-closed gate before parsing or
+    // admitting anything.
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
     if !supported_json_content_type(&headers) {
         return unsupported_media_type();
     }
@@ -475,8 +532,12 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
     if ingress.string_maps().is_err() {
         return bad_request();
     }
-    if state.get_function(&name).is_none() {
-        return StatusCode::NOT_FOUND.into_response();
+    match state.dispatch_lookup(&name) {
+        DispatchLookup::Available(..) => {}
+        DispatchLookup::Unavailable { name, reason } => {
+            return function_application_pending(&name, &reason);
+        }
+        DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     }
     // No async-queue module is loaded in the core M1 build: the Java core answers
     // 501 with an empty body.
@@ -925,6 +986,86 @@ fn not_found() -> Response {
         "FUNCTION_NOT_FOUND",
         "Function not found",
     )
+}
+
+/// Java `GlobalExceptionHandler`: a durable record whose provider application
+/// could not be verified is a 409 with `FUNCTION_APPLICATION_PENDING`.
+fn function_application_pending(name: &str, reason: &str) -> Response {
+    api_error(
+        StatusCode::CONFLICT,
+        "FUNCTION_APPLICATION_PENDING",
+        &format!(
+            "Function '{name}' is unavailable while provider application is pending: {reason}"
+        ),
+    )
+}
+
+fn catalog_fail_closed() -> Response {
+    api_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "SERVICE_UNAVAILABLE",
+        "Function catalog commit state is uncertain; readiness is DOWN",
+    )
+}
+
+fn mutation_error_response(error: MutationError) -> Response {
+    match error {
+        MutationError::Registry(RegistryError::Duplicate) => api_error(
+            StatusCode::CONFLICT,
+            "FUNCTION_ALREADY_EXISTS",
+            "Function already exists",
+        ),
+        MutationError::Registry(RegistryError::CountCapacity) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Function registry count capacity exceeded",
+        ),
+        MutationError::Registry(RegistryError::ByteCapacity) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Function registry byte capacity exceeded",
+        ),
+        MutationError::Registry(RegistryError::NotFound) | MutationError::NotFound => not_found(),
+        MutationError::Registry(RegistryError::Pending { name, reason }) => {
+            function_application_pending(&name, &reason)
+        }
+        MutationError::Registry(RegistryError::ManagedUnavailable { reason, .. }) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            &reason,
+        ),
+        MutationError::Registry(RegistryError::InvalidUpdate { message }) => {
+            api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &message)
+        }
+        MutationError::Busy => {
+            let mut response = api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "Function catalog mutation queue is saturated",
+            );
+            if let Some(name) = header_name("retry-after") {
+                response
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_static("1"));
+            }
+            response
+        }
+        MutationError::Closed => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Control plane is shutting down",
+        ),
+        MutationError::SaveFailed(message) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            &format!("Function catalog could not be written: {message}"),
+        ),
+        MutationError::CommitUncertain(message) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            &format!("Function catalog commit state is uncertain; readiness is DOWN: {message}"),
+        ),
+    }
 }
 
 fn api_error(status: StatusCode, code: &str, message: &str) -> Response {

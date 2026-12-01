@@ -11,8 +11,12 @@ bounded retry scheduling (Java default four attempts, capped jittered backoff,
 Retry-After hints and a 264-job bound); see [retry progress](retry-progress.md).
 M2 Task 3b adds the bounded idempotency-key store and its HTTP integration
 (shared keyed waiters, 409 pending, 410 tombstone, 429 key budget); see
-[idempotency progress](idempotency-progress.md). Durable catalog and LOCAL
-remain subsequent work.
+[idempotency progress](idempotency-progress.md). M2 Task 4b is independently accepted: the durable catalog is restored before
+listeners bind, mutations are owned transactions, PATCH follows the Java
+`FunctionUpdateRequest` contract, and unavailable managed recovery records are
+hidden and refused with 409. See [catalog progress](catalog-progress.md).
+Provider application/reconciliation (M4) and LOCAL execution (Task 5) remain
+subsequent work.
 
 ## Workspace
 
@@ -38,40 +42,61 @@ remain subsequent work.
 | `max_functions` | `1024` | **Provisional internal limit**, not Java parity |
 | `max_registry_bytes` | `8 MiB` | **Provisional internal limit**, not Java parity |
 | `max_registration_body_bytes` | `1 MiB` | **Provisional internal limit**, not Java parity |
-| `experimental_in_memory` | `false` | Must be enabled explicitly |
+| `catalog_path` | `build/nanofaas/functions.json` | Java `nanofaas.registry.path`, relative to the process working directory |
+| `catalog_max_bytes` | `8 MiB` | **Provisional** bound on the serialized catalog document, separate from the registry byte gauge |
+| `experimental_in_memory` | `false` | Explicit volatile test mode; never touches disk |
 
-These limits are experimental bounds for M1. They are not asserted as Java
-values and can be revisited after measurement.
+These limits are experimental bounds. They are not asserted as Java values and
+can be revisited after measurement.
 
 Startup:
 
-- `--experimental-in-memory` is required; without it the process exits non-zero
-  before binding either port.
+- Persistent mode is the default. The catalog loads before either listener
+  binds; malformed, unknown-schema, over-count or over-byte catalogs exit
+  non-zero with no port served.
+- `--catalog-path PATH` selects the catalog file. `NANOFAAS_REGISTRY_PATH`
+  supplies the same default when the flag is absent; the flag wins over the
+  environment. The Java default is `build/nanofaas/functions.json`.
+- `--catalog-max-bytes N` sets the positive serialized-document bound
+  (provisional default 8 MiB).
+- `--experimental-in-memory` opts into the volatile test mode. It never loads
+  or writes the catalog and rejects an explicit `--catalog-path` or
+  `NANOFAAS_REGISTRY_PATH`. With it, startup writes a stderr warning that the
+  registry is volatile and lost on restart.
 - `--listen ADDR` and `--management-listen ADDR` accept socket addresses
   (defaults above); `--listen=ADDR` forms are accepted too.
+- `--dump-config` prints the validated effective configuration, including the
+  effective catalog path and bound, without binding ports or reading the
+  catalog.
 - `--help` prints usage and exits zero.
-- `--catalog-path` is rejected explicitly: persistent catalogs are not
-  implemented in M1.
 - Unknown flags and positional arguments are rejected before binding.
-- All `NANOFAAS_*` runtime configuration inputs are rejected before binding:
-  the slice does not implement them yet. The sole exception is
-  `NANOFAAS_JAVA_ROOT`, a development-only reference path that has no runtime effect.
+- Only `NANOFAAS_REGISTRY_PATH` (catalog path) and the development-only
+  `NANOFAAS_JAVA_ROOT` are accepted environment inputs. Other `NANOFAAS_*`
+  runtime inputs remain rejected; broader configuration compatibility is Task 5.
 - Both listeners are bound before either serves. If either bind fails, no
   server starts.
-- With the flag, startup writes a stderr warning that the registry is volatile
-  and lost on restart.
 - SIGTERM/SIGINT trigger graceful shutdown of both servers and a zero exit.
+  Accepted catalog mutations are joined before exit; the drain deadline bounds
+  the wait.
 
-No Spring runtime configuration is emulated.
+No Spring runtime configuration beyond the catalog path is emulated.
 
 ## HTTP surface implemented
 
 API listener:
 
-- `POST /v1/functions` — register an EXTERNAL function.
-- `GET /v1/functions` — list registered functions.
-- `GET /v1/functions/{name}` — get one function.
-- `DELETE /v1/functions/{name}` — delete one function.
+- `POST /v1/functions` — register an EXTERNAL function; an acknowledged
+  registration is durably published before the visible commit.
+- `GET /v1/functions` — list available functions; unavailable managed recovery
+  records are retained but hidden.
+- `GET /v1/functions/{name}` — get one available function (404 when hidden).
+- `PATCH /v1/functions/{name}` — Java `FunctionUpdateRequest`: only
+  `concurrency`, `timeoutMs`, `maxRetries` and `concurrencyControl`; unknown or
+  immutable fields are rejected, nulls preserve, the control block is replaced
+  wholesale, and an equal record does not save. The incarnation is preserved.
+- `DELETE /v1/functions/{name}` — delete and durably commit an available
+  function. A managed recovery record whose provider is unavailable is not
+  forgotten: DELETE answers 503 and keeps it.
 - `POST /v1/functions/{name}:invoke` — admit, dispatch and wait for one EXTERNAL
   invocation; returns the Java-shaped invocation envelope.
 - `POST /v1/functions/{name}:enqueue` — binds the body, then `501` because no
@@ -85,7 +110,8 @@ API listener:
   non-positive values use Java's unspecified legacy completion path. The
   callback selects one logical outcome, wakes the waiting caller and archives
   the compact keyless status; the physical transport keeps its input and
-  concurrency ownership until it drains. Retry scheduling remains unavailable.
+  concurrency ownership until it drains. Bounded retry scheduling and keyed
+  idempotency are implemented; see the retry and idempotency progress notes.
 
 Management listener only:
 
@@ -93,11 +119,15 @@ Management listener only:
 - `GET /actuator/health/liveness`
 - `GET /actuator/health/readiness`
 
-All three answer `200` with `{"status":"UP"}`. The API listener does not expose
-them, and `/healthz` is not served. `/actuator/prometheus` is management-only;
-see [configuration and ownership metrics](observability-progress.md).
+Liveness and normal readiness answer `200` with `{"status":"UP"}`. After a
+post-rename catalog `CommitUncertain` failure the process fails closed:
+readiness answers `503` with `{"status":"DOWN"}` and mutations, function reads
+and invocations are refused until restart; liveness remains UP. The API listener does not expose
+these routes, and `/healthz` is not served. `/actuator/prometheus` is
+management-only; see
+[configuration and ownership metrics](observability-progress.md).
 `/openapi.yaml` serves the composed core contract on the API listener; its
-retry subset and metadata composition are verified.
+retry, idempotency, catalog and metadata subsets are verified.
 
 Registration semantics:
 
@@ -120,11 +150,26 @@ Registration semantics:
   `maxRetries` (including the Java default 3) is implemented for EXTERNAL
   functions in M2 Task 2b. Malformed input is validated first.
 - Duplicate registration → `409 FUNCTION_ALREADY_EXISTS`, checked and inserted
-  atomically under the registry lock.
+  atomically under the registry lock. A name reserved by an unavailable managed
+  recovery record → `409 FUNCTION_APPLICATION_PENDING` instead.
 - Registry count or byte capacity exhaustion → `503 SERVICE_UNAVAILABLE`.
+  Unavailable recovery records count toward both budgets.
 - Missing get/delete → `404` with JSON `FUNCTION_NOT_FOUND`; delete success →
-  `204` with an empty body.
+  `204` with an empty body. Deleting a managed recovery record whose provider is
+  unavailable → `503` and the record is retained.
 - Registration body is bounded by Axum's body limit; oversize → `413`.
+- Acknowledged register/PATCH/DELETE mutations are durably published before the
+  visible commit. A pre-rename failure answers `503` with the old disk and
+  visible state intact. A post-rename parent-sync failure fails closed
+  (readiness DOWN, mutations/invocations `503`).
+
+PATCH semantics: only `concurrency >= 1`, `timeoutMs >= 1`, `maxRetries >= 0`
+and `concurrencyControl` are accepted. Unknown/immutable fields are rejected
+with `400`; nulls preserve; the control block replaces the whole block while
+retaining the other scaling fields. An equal record without a pending
+application neither saves nor notifies. PATCH preserves the registration
+incarnation; DELETE followed by re-register creates a new generation. An
+unavailable managed recovery record answers `409 FUNCTION_APPLICATION_PENDING`.
 
 Responses use `requestedExecutionMode` / `effectiveExecutionMode`, never
 `executionMode`, and omit null optional fields like Java `FunctionResponse`
@@ -162,11 +207,13 @@ and anything else is base64 with `encoding=base64`. An empty unmarked body is
 
 ## Registry accounting
 
-The in-memory registry is bounded by count and bytes. Byte accounting is
+The registry is bounded by count and bytes. Byte accounting is
 `serialized FunctionResponse length + 64 bytes` per entry
 (`registry::retained_bytes`). This is a deliberate internal accounting estimate,
-not an allocator measurement. Deleting an entry subtracts its exact recorded
-bytes, so capacity is released. Tests verify count/byte rejection and release,
+not an allocator measurement. Unavailable recovery records are included in both
+budgets even though they are hidden from public reads. Deleting an entry
+subtracts its exact recorded bytes, so capacity is released. Tests verify
+count/byte rejection and release,
 including a concurrent duplicate-registration race.
 
 ## Execution lifecycle and retention (Task 2c)
@@ -282,9 +329,22 @@ processes):
   malformed input, capability refusals, concurrent duplicate registration,
   count capacity, byte capacity/release, registration body limit, and
   management-only health.
-- `crates/control-plane/tests/process_lifecycle.rs` covers missing flag,
-  `--catalog-path` refusal, `NANOFAAS_REGISTRY_PATH` refusal, `--help`, custom
-  ports, health, SIGTERM exit, and volatile-catalog restart.
+- `crates/control-plane/tests/process_lifecycle.rs` covers persistent startup
+  without the volatile flag, a missing `--catalog-path` value, volatile mode
+  rejecting an explicit catalog path, `--help`, custom ports, health, SIGTERM
+  exit, unsupported environment rejection, and volatile-catalog restart.
+- `crates/control-plane/tests/catalog_restart.rs` (11 child-process tests) covers
+  register/restart/invoke, delete/restart absence, simultaneous distinct
+  registrations, PATCH restart and no-op byte equality, malformed/unknown/over-
+  limit startup failure before listeners, unavailable managed recovery-record
+  preservation and 409 dispatch, a real pre-rename permission failure,
+  SIGKILL after acknowledgement, `NANOFAAS_REGISTRY_PATH`
+  mapping, and volatile/explicit-path rejection.
+- `crates/control-plane/tests/catalog_generation.rs` pins that a delete during a
+  held invocation cannot let the old physical work debit the recreated
+  generation. Codex's `catalog_patch_review.rs` pins the PATCH contract and
+  capacity-PATCH incarnation isolation; the lib module also includes Codex's
+  coordinator/delete-retirement reviews.
 - `crates/control-plane/tests/lifecycle_capacity.rs` (20 tests, real TCP
   listeners and fake upstream gates) covers S1 (waiter timeout and caller
   disconnect ownership), S3 header forging/nominations/raw lexemes, S4 ingress

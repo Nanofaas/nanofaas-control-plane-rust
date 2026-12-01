@@ -118,3 +118,6 @@ async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_ans
 
 #[path = "idempotency_lifecycle_review.rs"]
 mod idempotency_lifecycle_review;
+
+#[path = "catalog_delete_review.rs"]
+mod catalog_delete_review;

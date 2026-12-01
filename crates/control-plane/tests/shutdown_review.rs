@@ -14,6 +14,7 @@ async fn shutdown_closes_incomplete_request_without_dropping_runtime() {
         shutdown_drain_ms: 30,
         ..Config::default()
     })
+    .await
     .unwrap();
     let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = api.local_addr().unwrap();

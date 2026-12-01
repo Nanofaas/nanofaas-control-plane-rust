@@ -67,11 +67,6 @@
 //! `spawn_blocking` under its owned mutation transaction, never on the async
 //! reactor.
 
-// Task 4b is the first consumer of this standalone store. Until it wires the
-// transaction and startup paths, the crate has no non-test caller, so every
-// item here is intentionally unused in the binary build.
-#![allow(dead_code)]
-
 use crate::resolve::validate_spec;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use serde::de::{DeserializeSeed, Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -223,6 +218,47 @@ pub(crate) enum CatalogLoadError {
     InvalidMetadata { name: String, reason: &'static str },
 }
 
+impl fmt::Display for CatalogLoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLimits => formatter.write_str("invalid catalog limits"),
+            Self::TooLarge { limit } => write!(
+                formatter,
+                "function catalog exceeds the {limit}-byte document limit"
+            ),
+            Self::TooManyFunctions { found, limit } => write!(
+                formatter,
+                "function catalog contains {found} functions, exceeding the {limit}-function limit"
+            ),
+            Self::Io(error) => write!(formatter, "cannot read function catalog: {error}"),
+            Self::Format(error) => write!(formatter, "cannot parse function catalog: {error}"),
+            Self::UnsupportedSchema(version) => {
+                write!(
+                    formatter,
+                    "unsupported function catalog schema version {version}"
+                )
+            }
+            Self::DuplicateName(name) => {
+                write!(
+                    formatter,
+                    "function catalog contains duplicate name '{name}'"
+                )
+            }
+            Self::InvalidFunction { name, details } => write!(
+                formatter,
+                "function catalog contains an invalid function '{name}': {}",
+                details.join("; ")
+            ),
+            Self::InvalidMetadata { name, reason } => write!(
+                formatter,
+                "function catalog contains invalid metadata for '{name}': {reason}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CatalogLoadError {}
+
 /// Why a save failed, split at the atomic-rename commit boundary.
 #[derive(Debug)]
 pub(crate) enum CatalogSaveError {
@@ -247,6 +283,60 @@ pub(crate) enum CatalogRejection {
     InvalidMetadata { name: String, reason: &'static str },
     Serialize(serde_json::Error),
 }
+
+impl fmt::Display for CatalogRejection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLimits => formatter.write_str("invalid catalog limits"),
+            Self::TooManyFunctions { found, limit } => write!(
+                formatter,
+                "function catalog contains {found} functions, exceeding the {limit}-function limit"
+            ),
+            Self::TooLarge { limit } => write!(
+                formatter,
+                "function catalog exceeds the {limit}-byte document limit"
+            ),
+            Self::DuplicateName(name) => {
+                write!(
+                    formatter,
+                    "function catalog contains duplicate name '{name}'"
+                )
+            }
+            Self::InvalidFunction { name, details } => write!(
+                formatter,
+                "function catalog contains an invalid function '{name}': {}",
+                details.join("; ")
+            ),
+            Self::InvalidMetadata { name, reason } => write!(
+                formatter,
+                "function catalog contains invalid metadata for '{name}': {reason}"
+            ),
+            Self::Serialize(error) => {
+                write!(formatter, "cannot serialize function catalog: {error}")
+            }
+        }
+    }
+}
+
+impl fmt::Display for CatalogSaveError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected(rejection) => write!(formatter, "{rejection}"),
+            Self::NotCommitted(error) => {
+                write!(
+                    formatter,
+                    "function catalog write failed before commit: {error}"
+                )
+            }
+            Self::CommitUncertain(error) => write!(
+                formatter,
+                "function catalog rename succeeded but the parent sync failed: {error}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CatalogSaveError {}
 
 /// A catalog file at a fixed path. The store owns no locks; Task 4b owns the
 /// transaction that serializes load/modify/save.
@@ -838,14 +928,15 @@ fn sync_directory(directory: &Path) -> io::Result<()> {
 /// counters proving the production save path reached both syncs. Thread-local,
 /// so parallel unit tests cannot interfere with each other.
 #[cfg(test)]
-mod test_hooks {
+pub(crate) mod test_hooks {
     use std::cell::Cell;
     use std::io;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum FaultPoint {
+    pub(crate) enum FaultPoint {
         AfterFileSync = 1,
         AfterRename = 2,
+        PanicAfterRename = 3,
     }
 
     thread_local! {
@@ -854,15 +945,21 @@ mod test_hooks {
         static PARENT_SYNCS: Cell<u32> = const { Cell::new(0) };
     }
 
-    pub(super) fn arm(point: FaultPoint) {
+    pub(crate) fn arm(point: FaultPoint) {
         FAULT.with(|fault| fault.set(point as u8));
     }
 
-    pub(super) fn disarm() {
+    pub(crate) fn disarm() {
         FAULT.with(|fault| fault.set(0));
     }
 
-    pub(super) fn fault(point: FaultPoint) -> io::Result<()> {
+    pub(crate) fn fault(point: FaultPoint) -> io::Result<()> {
+        if point == FaultPoint::AfterRename
+            && FAULT.with(|fault| fault.get()) == FaultPoint::PanicAfterRename as u8
+        {
+            FAULT.with(|fault| fault.set(0));
+            panic!("injected catalog panic after rename");
+        }
         if FAULT.with(|fault| fault.get()) == point as u8 {
             FAULT.with(|fault| fault.set(0));
             return Err(io::Error::other("injected catalog fault"));
@@ -870,20 +967,20 @@ mod test_hooks {
         Ok(())
     }
 
-    pub(super) fn record_file_sync() {
+    pub(crate) fn record_file_sync() {
         FILE_SYNCS.with(|count| count.set(count.get() + 1));
     }
 
-    pub(super) fn record_parent_sync() {
+    pub(crate) fn record_parent_sync() {
         PARENT_SYNCS.with(|count| count.set(count.get() + 1));
     }
 
-    pub(super) fn reset_counts() {
+    pub(crate) fn reset_counts() {
         FILE_SYNCS.with(|count| count.set(0));
         PARENT_SYNCS.with(|count| count.set(0));
     }
 
-    pub(super) fn sync_counts() -> (u32, u32) {
+    pub(crate) fn sync_counts() -> (u32, u32) {
         (FILE_SYNCS.with(Cell::get), PARENT_SYNCS.with(Cell::get))
     }
 }
