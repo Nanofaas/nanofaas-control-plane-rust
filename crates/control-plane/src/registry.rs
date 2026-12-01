@@ -18,6 +18,10 @@ pub fn retained_bytes(response: &FunctionResponse) -> usize {
 struct RegisteredFunction {
     response: FunctionResponse,
     bytes: usize,
+    /// Registration incarnation. A delete followed by a re-register creates a
+    /// new generation so a draining invocation can never release capacity into
+    /// the new registration's counters.
+    generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +41,7 @@ pub enum RegistryError {
 pub struct Registry {
     functions: BTreeMap<String, RegisteredFunction>,
     bytes: usize,
+    next_generation: u64,
 }
 
 impl Registry {
@@ -65,11 +70,14 @@ impl Registry {
         if total_bytes > max_registry_bytes {
             return Err(RegistryError::ByteCapacity);
         }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
         self.functions.insert(
             spec.name.clone(),
             RegisteredFunction {
                 response: response.clone(),
                 bytes: entry_bytes,
+                generation,
             },
         );
         self.bytes = total_bytes;
@@ -80,6 +88,13 @@ impl Registry {
         self.functions
             .get(name)
             .map(|function| function.response.clone())
+    }
+
+    /// The active function and the registration generation it belongs to.
+    pub fn get_with_generation(&self, name: &str) -> Option<(FunctionResponse, u64)> {
+        self.functions
+            .get(name)
+            .map(|function| (function.response.clone(), function.generation))
     }
 
     pub fn list(&self) -> Vec<FunctionResponse> {

@@ -1,11 +1,14 @@
 #![allow(dead_code)]
 
 use nanofaas_control_plane::{AppState, Config, serve_with_shutdown};
+use std::io;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, sleep, timeout};
 
 pub struct TestServer {
     pub api_addr: SocketAddr,
@@ -211,6 +214,376 @@ fn decode_chunked(mut input: &[u8]) -> std::io::Result<Vec<u8>> {
 
 fn invalid_data(message: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message.to_string())
+}
+
+/// Writes raw request bytes and reads one HTTP response, leaving the stream open
+/// for a subsequent request on the same connection.
+pub async fn raw_request_on_stream(
+    stream: &mut TcpStream,
+    request: &[u8],
+) -> io::Result<HttpResponse> {
+    stream.write_all(request).await?;
+    stream.flush().await?;
+    read_response_from_stream(stream).await
+}
+
+pub async fn read_response_from_stream(stream: &mut TcpStream) -> io::Result<HttpResponse> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(position) = find_header_end(&buffer) {
+            break position;
+        }
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed before response headers",
+            ));
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.len() > 2 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "response headers exceed the test client limit",
+            ));
+        }
+    };
+    let head = std::str::from_utf8(&buffer[..header_end])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| invalid_data("missing HTTP status line"))?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| invalid_data("missing HTTP status code"))?
+        .parse::<u16>()
+        .map_err(|_| invalid_data("invalid HTTP status code"))?;
+    let mut headers = Vec::new();
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    for line in lines {
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| invalid_data("invalid HTTP header line"))?;
+        let name = name.trim().to_string();
+        let value = value.trim().to_string();
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = value.parse().ok();
+        }
+        if name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked") {
+            chunked = true;
+        }
+        headers.push((name, value));
+    }
+    let mut raw_body = buffer[header_end + 4..].to_vec();
+    if chunked {
+        loop {
+            if let Ok(decoded) = decode_chunked(&raw_body)
+                && decoded.len() <= raw_body.len()
+                && chunked_complete(&raw_body)
+            {
+                return Ok(HttpResponse {
+                    status,
+                    headers,
+                    body: decoded,
+                });
+            }
+            let read = stream.read(&mut chunk).await?;
+            if read == 0 {
+                break;
+            }
+            raw_body.extend_from_slice(&chunk[..read]);
+        }
+        let body = decode_chunked(&raw_body).unwrap_or_default();
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
+    } else {
+        let length = content_length.unwrap_or(0);
+        while raw_body.len() < length {
+            let read = stream.read(&mut chunk).await?;
+            if read == 0 {
+                break;
+            }
+            raw_body.extend_from_slice(&chunk[..read]);
+        }
+        raw_body.truncate(length);
+        Ok(HttpResponse {
+            status,
+            headers,
+            body: raw_body,
+        })
+    }
+}
+
+fn chunked_complete(input: &[u8]) -> bool {
+    // The zero-size chunk terminator ends the body.
+    input.windows(5).any(|window| window == b"0\r\n\r\n")
+        || input.windows(3).any(|window| window == b"0\r\n")
+}
+
+/// A request captured by the fake upstream.
+#[derive(Debug, Clone)]
+pub struct CapturedRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl CapturedRequest {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn header_values(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+}
+
+/// The response a fake upstream sends. Raw TCP is used so statuses outside the
+/// HTTP server library's range (999), duplicated headers, chunked bodies and
+/// connection drops are all representable.
+#[derive(Debug, Clone)]
+pub struct FakeUpstreamConfig {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub delay_ms: u64,
+    pub chunked: bool,
+    pub close_without_response: bool,
+    /// When present, the response is withheld until the watch value becomes true.
+    pub release: Option<watch::Receiver<bool>>,
+}
+
+impl Default for FakeUpstreamConfig {
+    fn default() -> Self {
+        Self {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+            delay_ms: 0,
+            chunked: false,
+            close_without_response: false,
+            release: None,
+        }
+    }
+}
+
+pub struct FakeUpstream {
+    pub addr: SocketAddr,
+    requests: Arc<Mutex<Vec<CapturedRequest>>>,
+    shutdown: Option<oneshot::Sender<()>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl FakeUpstream {
+    pub async fn start(config: FakeUpstreamConfig) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fake upstream");
+        let addr = listener.local_addr().expect("fake upstream address");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let task_requests = Arc::clone(&requests);
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
+        let config = Arc::new(config);
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let requests = Arc::clone(&task_requests);
+                        let config = Arc::clone(&config);
+                        tokio::spawn(async move {
+                            let _ = handle_connection(stream, config, requests).await;
+                        });
+                    }
+                }
+            }
+        });
+        Self {
+            addr,
+            requests,
+            shutdown: Some(shutdown_tx),
+            handle: Some(handle),
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn requests(&self) -> Vec<CapturedRequest> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for FakeUpstream {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    config: Arc<FakeUpstreamConfig>,
+    requests: Arc<Mutex<Vec<CapturedRequest>>>,
+) -> io::Result<()> {
+    let request = read_http_request(&mut stream).await?;
+    requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(request);
+    if config.close_without_response {
+        return Ok(());
+    }
+    if let Some(mut release) = config.release.clone()
+        && !*release.borrow()
+    {
+        let _ = release.changed().await;
+    }
+    if config.delay_ms > 0 {
+        sleep(Duration::from_millis(config.delay_ms)).await;
+    }
+    write_http_response(&mut stream, &config).await
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> io::Result<CapturedRequest> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(position) = find_header_end(&buffer) {
+            break position;
+        }
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed before request headers",
+            ));
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.len() > 2 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request headers exceed the fake upstream limit",
+            ));
+        }
+    };
+    let head = std::str::from_utf8(&buffer[..header_end])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut lines = head.split("\r\n");
+    let request_line = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing request line"))?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing method"))?
+        .to_string();
+    let path = parts
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing path"))?
+        .to_string();
+    let mut headers = Vec::new();
+    let mut content_length = 0usize;
+    for line in lines {
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid header line"))?;
+        let name = name.trim().to_string();
+        let value = value.trim().to_string();
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = value.parse().unwrap_or(0);
+        }
+        headers.push((name, value));
+    }
+    let mut body = buffer[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    Ok(CapturedRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn find_header_end(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    config: &FakeUpstreamConfig,
+) -> io::Result<()> {
+    let mut head = format!("HTTP/1.1 {} Fake\r\n", config.status);
+    for (name, value) in &config.headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    if config.chunked {
+        head.push_str("Transfer-Encoding: chunked\r\n");
+    } else {
+        head.push_str(&format!("Content-Length: {}\r\n", config.body.len()));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    if config.chunked {
+        for chunk in config.body.chunks(7) {
+            stream
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await?;
+            stream.write_all(chunk).await?;
+            stream.write_all(b"\r\n").await?;
+        }
+        stream.write_all(b"0\r\n\r\n").await?;
+    } else if !config.body.is_empty() {
+        stream.write_all(&config.body).await?;
+    }
+    stream.flush().await
 }
 
 pub fn decode_base64(text: &str) -> Vec<u8> {

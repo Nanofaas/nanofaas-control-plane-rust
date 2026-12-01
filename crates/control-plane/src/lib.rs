@@ -1,5 +1,6 @@
 pub mod api;
 pub mod config;
+pub mod invocation;
 pub mod management;
 pub mod registry;
 pub mod resolve;
@@ -8,6 +9,7 @@ pub mod state;
 
 pub use api::router;
 pub use config::{Config, ConfigError};
+pub use invocation::InvocationSnapshot;
 pub use management::management_router;
 pub use registry::RegistryStats;
 pub use server::{bind_listeners, serve_with_shutdown};

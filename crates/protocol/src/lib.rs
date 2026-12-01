@@ -3,8 +3,11 @@
 //! These types mirror the public JSON shapes of the Java control plane. They
 //! carry no validation or storage logic; the control plane owns both.
 
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -186,4 +189,76 @@ pub struct CapabilityUnavailable {
     pub error: String,
     pub message: String,
     pub capability: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ErrorInfo {
+    pub code: String,
+    pub message: String,
+}
+
+/// A function result payload.
+///
+/// Structured JSON results keep the exact lexemes the function sent; a string
+/// result is represented as a plain JSON string. The wire shape is the same as
+/// the Java `Object output` field.
+#[derive(Debug, Clone)]
+pub enum OutputValue {
+    /// JSON kept as text, embedded in the envelope without re-encoding.
+    Raw(Arc<RawValue>),
+    /// A plain JSON value (currently only strings, as Java emits them).
+    Json(serde_json::Value),
+}
+
+impl Serialize for OutputValue {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Raw(raw) => raw.as_ref().serialize(serializer),
+            Self::Json(value) => value.serialize(serializer),
+        }
+    }
+}
+
+/// The public invocation envelope.
+///
+/// Unlike `FunctionResponse` this mirrors the Java record with no `NON_NULL`
+/// inclusion: every field is serialized, including nulls.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvocationResponse {
+    pub execution_id: String,
+    pub status: String,
+    pub output: Option<OutputValue>,
+    pub error: Option<ErrorInfo>,
+    pub status_code: Option<u16>,
+    pub headers: Option<BTreeMap<String, String>>,
+    pub encoding: Option<String>,
+}
+
+/// The public execution status record; every field is serialized.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionStatus {
+    pub execution_id: String,
+    pub status: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub output: Option<OutputValue>,
+    pub error: Option<ErrorInfo>,
+    pub cold_start: bool,
+    pub init_duration_ms: Option<i64>,
+    pub status_code: Option<u16>,
+    pub headers: Option<BTreeMap<String, String>>,
+    pub encoding: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvocationQuotaError {
+    pub error: String,
+    pub message: String,
+    pub resource: String,
 }

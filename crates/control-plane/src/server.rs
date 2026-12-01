@@ -2,10 +2,20 @@ use crate::api::router;
 use crate::config::Config;
 use crate::management::management_router;
 use crate::state::AppState;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Request as AxumRequest;
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
+use tower::ServiceExt;
 
 /// Binds both listeners before either one serves. If the second bind fails the
 /// first listener is dropped and no port is served.
@@ -26,23 +36,90 @@ pub async fn serve_with_shutdown(
     management_listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    state.start_background();
+    let permits = Arc::new(Semaphore::new(state.config().max_connections));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    tokio::spawn(async move {
-        shutdown.await;
-        let _ = shutdown_tx.send(true);
-    });
 
-    let api = axum::serve(api_listener, router(state.clone()))
-        .with_graceful_shutdown(wait_for_shutdown(shutdown_rx.clone()));
-    let management = axum::serve(management_listener, management_router(state))
-        .with_graceful_shutdown(wait_for_shutdown(shutdown_rx));
-    tokio::try_join!(api, management)?;
-    Ok(())
+    let api = run_server(
+        api_listener,
+        router(state.clone()),
+        Arc::clone(&permits),
+        shutdown_rx.clone(),
+    );
+    let management = run_server(
+        management_listener,
+        management_router(state.clone()),
+        permits,
+        shutdown_rx,
+    );
+    tokio::pin!(api);
+    tokio::pin!(management);
+
+    tokio::select! {
+        result = async { tokio::try_join!(&mut api, &mut management).map(|_| ()) } => {
+            state.begin_shutdown();
+            result
+        },
+        _ = shutdown => {
+            // Cancel owned executions and stop the retention sweep. Each server
+            // loop then stops accepting and aborts its connection tasks, which
+            // closes the sockets; the deadline is a safety bound.
+            state.begin_shutdown();
+            let _ = shutdown_tx.send(true);
+            let drain = Duration::from_millis(state.config().shutdown_drain_ms);
+            let _ = tokio::time::timeout(drain, async {
+                let _ = tokio::join!(&mut api, &mut management);
+            })
+            .await;
+            Ok(())
+        }
+    }
 }
 
-async fn wait_for_shutdown(mut receiver: watch::Receiver<bool>) {
+async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
     if *receiver.borrow() {
         return;
     }
     let _ = receiver.changed().await;
+}
+
+/// Accepts connections with an explicit open-connection ceiling. When the
+/// ceiling is reached the accepted socket is closed immediately rather than
+/// parked behind an unbounded semaphore wait. Every connection task is tracked
+/// so shutdown can abort it and close the socket before returning.
+async fn run_server(
+    listener: TcpListener,
+    router: Router,
+    permits: Arc<Semaphore>,
+    mut shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let service = router.map_request(|request: AxumRequest<Incoming>| request.map(Body::new));
+    let mut connections: JoinSet<()> = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => break,
+            // JoinSet retains completed entries until joined. Reap them before
+            // accepting more sockets, even while the listener stays busy.
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            accepted = listener.accept() => {
+                let (stream, _address) = accepted?;
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let hyper_service = TowerToHyperService::new(service.clone());
+                connections.spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let builder = hyper::server::conn::http1::Builder::new();
+                    let _ = builder.serve_connection(io, hyper_service).await;
+                    drop(permit);
+                });
+            }
+        }
+    }
+    drop(listener);
+    connections.abort_all();
+    while connections.join_next().await.is_some() {}
+    Ok(())
 }

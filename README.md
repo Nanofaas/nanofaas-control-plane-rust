@@ -2,7 +2,7 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: implementazione iniziale.** Toolchain locale verificata; inventario di 40 contratti accettato dopo revisione indipendente, con 33 test del validatore passati. Il primo server Rust gestisce il catalogo EXTERNAL in memoria e le probe, con 20 test di integrazione passati. Il dispatch è il prossimo incremento: non è ancora possibile invocare funzioni. Dimensioni e prestazioni non sono ancora misurate.
+**Stato: implementazione iniziale.** Toolchain locale verificata; inventario di 40 contratti accettato dopo revisione indipendente, con 33 test del validatore passati. Il server Rust gestisce catalogo EXTERNAL, invocazioni HTTP e probe: 29 test passati, incluso il runner dei 40 contratti. Lifecycle, saturazione e contabilità dei risultati richiedono ancora verifica prima di completare la prima milestone. Dimensioni e prestazioni non sono ancora misurate.
 
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)
@@ -26,5 +26,6 @@ cargo run -p nanofaas-control-plane --locked -- --experimental-in-memory
 API su `127.0.0.1:8080`, probe su
 `http://127.0.0.1:8081/actuator/health`. Il flag conferma che il catalogo è
 volatile: le funzioni registrate si perdono al riavvio. La slice attuale gestisce
-registrazione/lista/lettura/cancellazione; il dispatch non è ancora implementato.
+registrazione/lista/lettura/cancellazione, invocazioni EXTERNAL senza retry e stato
+delle esecuzioni. Richiede `maxRetries: 0`; le capacità M2 sono rifiutate esplicitamente.
 Vedere [funzionalità e limiti verificati](docs/testing/server-progress.md).

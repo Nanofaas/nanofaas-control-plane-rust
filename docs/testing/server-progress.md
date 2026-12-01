@@ -1,18 +1,21 @@
-# Rust control-plane progress — Task 2a
+# Rust control-plane progress — Tasks 2a/2b
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **partial M1 slice**. Task 2a delivers the first compilable Rust server,
-a bounded in-memory EXTERNAL function registry, and startup/management
-behaviour. Invocation dispatch and execution lifecycle are Task 2b and are not
-implemented here; Task 2 is not complete.
+Status: **partial M1 slice**. Task 2a delivered the first compilable Rust
+server, a bounded in-memory EXTERNAL function registry, and startup/management
+behaviour. Task 2b adds the HTTP invocation surface, EXTERNAL dispatch and
+input/response validation. The execution lifecycle hardening (S1–S7), output
+retention accounting, module composition, CLI integration and footprint
+measurement remain pending; Task 2 is not complete.
 
 ## Workspace
 
 - `crates/protocol` — JSON wire types only (`FunctionSpec`, `FunctionResponse`,
   nested resource/scaling/offload types, enums, error bodies).
 - `crates/control-plane` — library plus the `nanofaas-control-plane` binary.
-  No CLI crate, no module composition, no provider dependency, no invocation
-  placeholder.
+  It now contains the invocation admission/dispatch/retention module
+  (`src/invocation.rs`); no CLI crate, no module composition, no provider
+  dependency.
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` pinned to Rust 1.100.1
   (minimal profile with rustfmt/clippy).
 - `default = []` in both crates. Tokio current-thread runtime, Axum 0.8,
@@ -63,6 +66,14 @@ API listener:
 - `GET /v1/functions` — list registered functions.
 - `GET /v1/functions/{name}` — get one function.
 - `DELETE /v1/functions/{name}` — delete one function.
+- `POST /v1/functions/{name}:invoke` — admit, dispatch and wait for one EXTERNAL
+  invocation; returns the Java-shaped invocation envelope.
+- `POST /v1/functions/{name}:enqueue` — binds the body, then `501` because no
+  async-queue module is loaded.
+- `GET /v1/executions/{execution_id}` — retained execution status.
+- `POST /v1/internal/executions/{execution_id}:complete` — binds
+  `InvocationResult` (malformed body `400`, wrong media type `415`), then `501`
+  for the unimplemented callback capability. No callback mutation occurs.
 
 Management listener only:
 
@@ -105,6 +116,36 @@ Responses use `requestedExecutionMode` / `effectiveExecutionMode`, never
 `executionMode`, and omit null optional fields like Java `FunctionResponse`
 (`@JsonInclude(NON_NULL)`). Resolved `command` and `env` are always present.
 
+## Invocation admission and input validation
+
+`:invoke` and `:enqueue` require an `application/json` (or `application/*+json`)
+body, reject unknown fields, and require a non-null `input`. Metadata/headers
+maps must bind to `Map<String,String>`. Oversized ingress bodies return `413`;
+the bounded drain keeps an HTTP/1.1 connection reusable up to the drain ceiling.
+
+Retained-input validation mirrors Java `RawJsonReader`/`RetainedInputEstimator`
+and checks depth, container width, nodes and bytes in that order. Counts are
+token-based: a container contributes two nodes (start/end) plus one per object
+key, depth is the deepest inside-container level, and width is `members + 1`
+for arrays and `2 x members + 1` for objects. The scan consumes raw lexemes
+through Serde's parser rather than building a DOM: duplicate object keys remain
+visible, numbers such as `2.50` and large integers count as one scalar, and a
+user object that literally contains `"$serde_json::private::Number"` is still
+counted as an object. The forwarded upstream body embeds the caller's `input`
+as its original `RawValue` bytes.
+
+## EXTERNAL dispatch
+
+An EXTERNAL endpoint is called once with the bounded upstream body; the caller's
+wait timeout does not cancel the detached dispatch. A marked
+(`X-NanoFaaS-Function-Status: true`) response treats a blank body as no output
+and parses non-blank bodies as raw JSON. An unmarked `2xx` response decodes by
+declared media type: JSON is parsed (malformed JSON, including whitespace-only,
+is `502 EXTERNAL_ERROR`), `text/plain` stays a string (including whitespace),
+and anything else is base64 with `encoding=base64`. An empty unmarked body is
+`null`. Non-2xx upstream responses map to `EXTERNAL_ERROR` (or the recognised
+429/503 runtime codes) with a bounded message.
+
 ## Registry accounting
 
 The in-memory registry is bounded by count and bytes. Byte accounting is
@@ -116,15 +157,29 @@ including a concurrent duplicate-registration race.
 
 ## Tests run locally
 
-Committed integration tests (real TCP listeners on `127.0.0.1:0`, real child
+Integration tests (real TCP listeners on `127.0.0.1:0`, real child
 processes):
 
 - `crates/control-plane/tests/external_contract.rs` loads the fixture corpus
-  and runs the **15 applicable management cases** (register/get/list/delete)
-  out of the current 40 cases. It uses `expectedForM1` where a deviation exists,
-  otherwise the Java `expected`; it asserts status, required/forbidden headers,
-  JSON subsets, absent pointers, dynamic fields, and FunctionResponse null
-  omissions. Fixture functions are created through HTTP registration.
+  and runs all **40 M1 cases** (management plus invocation/enqueue/dispatch).
+  It uses `expectedForM1` where a deviation exists, otherwise the Java
+  `expected`; it asserts status, required/forbidden headers, JSON subsets,
+  absent pointers, dynamic fields, and FunctionResponse null omissions. The
+  D10 permanent delta lowercases only envelope `headers` map keys; the runner
+  also verifies actual keys are lowercase while other JSON stays strict.
+  Fixture functions are created through HTTP registration.
+- `crates/control-plane/tests/input_shape_review.rs` pins the Java
+  `RawJsonReader` token counts at the exact limits and one below, including
+  duplicate keys, decimal/large-integer scalars and the synthetic-number-key
+  collision.
+- `crates/control-plane/tests/response_whitespace_review.rs` pins marked vs
+  unmarked decoding: plain-text and binary whitespace are preserved, unmarked
+  JSON whitespace is `502 EXTERNAL_ERROR`.
+- `crates/control-plane/tests/callback_review.rs` pins callback body binding
+  before the capability refusal (malformed/null/empty `400`, wrong media type
+  `415`, valid body `501`).
+- `crates/control-plane/tests/shutdown_review.rs` pins that shutdown closes an
+  incomplete request connection before returning.
 - `crates/control-plane/tests/registry_management.rs` covers defaults/omissions,
   EXTERNAL scaling pass-through, resource echo with the source numeric shape,
   malformed input, capability refusals, concurrent duplicate registration,
@@ -142,10 +197,18 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-After independent review: 20 integration tests passed (1 fixture test, 12 registry
-tests, 7 process tests), formatting clean, clippy clean. RED evidence and the
-agent evidence is recorded in `.local/task2a-tests.txt`; independent regression
-evidence is in `.local/task2a-review-{red,green}.txt` (not committed).
+Current independent local result: `cargo test --workspace --locked` passes
+**29 tests** (3 invocation unit tests, 1 fixture runner executing 40 M1 cases,
+12 registry tests, 7 process tests, 1 input-shape test, 3 response-whitespace
+tests, 1 callback test, 1 shutdown test). Format and Clippy are clean.
+The contract inventory checker also verifies all 40 cases and their source hashes.
+Evidence is in `.local/task2b-http-final-checks.txt` (not committed).
+
+Codex independently added the six review regressions and reproduced their
+failures before correction. The final review also removed owned copies of
+nested raw JSON during shape counting. Connection tasks are explicitly tracked,
+completed tasks are reaped during normal serving, and shutdown cancels and joins
+the owned connections instead of only dropping Axum's outer serve future.
 
 Review corrected decimal CPU precision loss, silent unsupported runtime environment
 inputs, and missing validation that attempt timeout budgets stay below 30 minutes.
@@ -155,10 +218,12 @@ child on assertion failure.
 
 ## Known gaps (explicit)
 
-- Invocation (`:invoke`), enqueue (`:enqueue`), execution status, idempotency,
-  retries, callbacks and real EXTERNAL dispatch are **not implemented**. Task 2b
-  adds dispatch, status, enqueue refusal and explicit idempotency/callback refusals;
-  full retries/idempotency/callback behavior remains M2. Task 2 is not complete.
+- `:invoke` dispatch, execution status, `:enqueue` refusal and explicit
+  idempotency/callback refusals are implemented. Idempotency-key presence is
+  refused with `501`; retries, callback mutation and the full callback
+  lifecycle remain M2. Task 2 is not complete.
+- Execution lifecycle hardening (S1–S7), output retention accounting, module
+  composition, CLI integration and footprint measurement remain pending.
 - `PATCH /v1/functions/{name}` and replica routes are M2/M4; they are absent,
   not stubbed as success.
 - Catalog persistence, restart recovery and pending removal are not
@@ -175,5 +240,6 @@ child on assertion failure.
   experimental bounds, not Java parity values.
 
 The registry byte limit is not an 8 MiB RAM guarantee: typed containers and
-response clones add overhead. Bounds on incoming connections, invocation owners
-and shutdown drain time are required in Task 2b before the first load measurement.
+response clones add overhead. Invocation owners, waiters and shutdown drain
+time now have bounds, but connection/queue bounds and retained-output accounting
+still need review before the first load and footprint measurement.

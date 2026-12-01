@@ -9,10 +9,35 @@ pub const DEFAULT_MAX_FUNCTIONS: usize = 1024;
 pub const DEFAULT_MAX_REGISTRY_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_REGISTRATION_BODY_BYTES: usize = 1024 * 1024;
 
+// Invocation admission limits. The values are the Java `compat` defaults from
+// `application.yml`; the per-function shares may not exceed their global quota.
+pub const DEFAULT_INGRESS_BODY_BYTES: usize = 1_048_576;
+pub const DEFAULT_INGRESS_DRAIN_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_EXECUTIONS_GLOBAL: usize = 4096;
+pub const DEFAULT_EXECUTIONS_PER_FUNCTION: usize = 512;
+pub const DEFAULT_INPUT_BYTES_GLOBAL: usize = 134_217_728;
+pub const DEFAULT_INPUT_BYTES_PER_FUNCTION: usize = 33_554_432;
+pub const DEFAULT_WAITERS_GLOBAL: usize = 8192;
+pub const DEFAULT_WAITERS_PER_FUNCTION: usize = 1024;
+pub const DEFAULT_RETAINED_INPUT_MAX_DEPTH: usize = 32;
+pub const DEFAULT_RETAINED_INPUT_MAX_ENTRIES: usize = 16_384;
+pub const DEFAULT_RETAINED_INPUT_MAX_NODES: usize = 65_536;
+pub const DEFAULT_RETAINED_INPUT_MAX_BYTES: usize = 1_048_576;
+pub const DEFAULT_MAX_LIFETIME_MS: u64 = 30 * 60 * 1000;
+pub const DEFAULT_SYNC_OUTCOME_TTL_MS: u64 = 30_000;
+pub const DEFAULT_OUTCOME_BYTES: usize = 11_600_000;
+pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 32;
+pub const DEFAULT_HTTP_POOL_MAX_HOSTS: usize = 128;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
+pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
+
 /// Experimental control-plane configuration.
 ///
-/// The limits are internal provisional bounds for the M1 slice, not Java
-/// parity values. They are explicit so capacity behaviour is testable.
+/// The registry limits are internal provisional bounds for the M1 slice, not
+/// Java parity values. The invocation limits mirror the Java `compat` defaults
+/// and are explicit so capacity behaviour is testable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub api_listen: SocketAddr,
@@ -21,6 +46,31 @@ pub struct Config {
     pub max_registry_bytes: usize,
     pub max_registration_body_bytes: usize,
     pub experimental_in_memory: bool,
+
+    /// Largest accepted `:invoke`/`:enqueue` body. Checked before parsing.
+    pub ingress_body_bytes: usize,
+    /// Hard ceiling on bytes read from an oversized inbound body while the
+    /// remainder is drained so the connection can stay reusable.
+    pub ingress_drain_bytes: usize,
+    pub executions_global: usize,
+    pub executions_per_function: usize,
+    pub input_bytes_global: usize,
+    pub input_bytes_per_function: usize,
+    pub waiters_global: usize,
+    pub waiters_per_function: usize,
+    pub retained_input_max_depth: usize,
+    pub retained_input_max_entries: usize,
+    pub retained_input_max_nodes: usize,
+    pub retained_input_max_bytes: usize,
+    pub max_lifetime_ms: u64,
+    pub sync_outcome_ttl_ms: u64,
+    pub outcome_bytes: usize,
+    pub max_response_body_bytes: usize,
+    pub http_pool_idle_timeout_ms: u64,
+    pub http_pool_max_idle_per_host: usize,
+    pub http_pool_max_hosts: usize,
+    pub max_connections: usize,
+    pub shutdown_drain_ms: u64,
 }
 
 impl Default for Config {
@@ -32,6 +82,27 @@ impl Default for Config {
             max_registry_bytes: DEFAULT_MAX_REGISTRY_BYTES,
             max_registration_body_bytes: DEFAULT_MAX_REGISTRATION_BODY_BYTES,
             experimental_in_memory: false,
+            ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
+            ingress_drain_bytes: DEFAULT_INGRESS_DRAIN_BYTES,
+            executions_global: DEFAULT_EXECUTIONS_GLOBAL,
+            executions_per_function: DEFAULT_EXECUTIONS_PER_FUNCTION,
+            input_bytes_global: DEFAULT_INPUT_BYTES_GLOBAL,
+            input_bytes_per_function: DEFAULT_INPUT_BYTES_PER_FUNCTION,
+            waiters_global: DEFAULT_WAITERS_GLOBAL,
+            waiters_per_function: DEFAULT_WAITERS_PER_FUNCTION,
+            retained_input_max_depth: DEFAULT_RETAINED_INPUT_MAX_DEPTH,
+            retained_input_max_entries: DEFAULT_RETAINED_INPUT_MAX_ENTRIES,
+            retained_input_max_nodes: DEFAULT_RETAINED_INPUT_MAX_NODES,
+            retained_input_max_bytes: DEFAULT_RETAINED_INPUT_MAX_BYTES,
+            max_lifetime_ms: DEFAULT_MAX_LIFETIME_MS,
+            sync_outcome_ttl_ms: DEFAULT_SYNC_OUTCOME_TTL_MS,
+            outcome_bytes: DEFAULT_OUTCOME_BYTES,
+            max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
+            http_pool_idle_timeout_ms: DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS,
+            http_pool_max_idle_per_host: DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST,
+            http_pool_max_hosts: DEFAULT_HTTP_POOL_MAX_HOSTS,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            shutdown_drain_ms: DEFAULT_SHUTDOWN_DRAIN_MS,
         }
     }
 }
@@ -40,6 +111,7 @@ impl Default for Config {
 pub enum ConfigError {
     MissingExperimentalFlag,
     InvalidLimit(&'static str),
+    ClientBuild,
 }
 
 impl fmt::Display for ConfigError {
@@ -50,6 +122,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
+            }
+            Self::ClientBuild => {
+                write!(formatter, "failed to build the upstream HTTP client")
             }
         }
     }
@@ -62,14 +137,73 @@ impl Config {
         if !self.experimental_in_memory {
             return Err(ConfigError::MissingExperimentalFlag);
         }
-        if self.max_functions == 0 {
-            return Err(ConfigError::InvalidLimit("max_functions"));
+        for (name, value) in [
+            ("max_functions", self.max_functions),
+            ("max_registry_bytes", self.max_registry_bytes),
+            (
+                "max_registration_body_bytes",
+                self.max_registration_body_bytes,
+            ),
+            ("ingress_body_bytes", self.ingress_body_bytes),
+            ("ingress_drain_bytes", self.ingress_drain_bytes),
+            ("executions_global", self.executions_global),
+            ("executions_per_function", self.executions_per_function),
+            ("input_bytes_global", self.input_bytes_global),
+            ("input_bytes_per_function", self.input_bytes_per_function),
+            ("waiters_global", self.waiters_global),
+            ("waiters_per_function", self.waiters_per_function),
+            (
+                "retained_input_max_entries",
+                self.retained_input_max_entries,
+            ),
+            ("retained_input_max_nodes", self.retained_input_max_nodes),
+            ("retained_input_max_bytes", self.retained_input_max_bytes),
+            ("outcome_bytes", self.outcome_bytes),
+            ("max_response_body_bytes", self.max_response_body_bytes),
+            (
+                "http_pool_max_idle_per_host",
+                self.http_pool_max_idle_per_host,
+            ),
+            ("http_pool_max_hosts", self.http_pool_max_hosts),
+            ("max_connections", self.max_connections),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::InvalidLimit(name));
+            }
         }
-        if self.max_registry_bytes == 0 {
-            return Err(ConfigError::InvalidLimit("max_registry_bytes"));
+        for (name, value) in [
+            ("max_lifetime_ms", self.max_lifetime_ms),
+            ("sync_outcome_ttl_ms", self.sync_outcome_ttl_ms),
+            ("http_pool_idle_timeout_ms", self.http_pool_idle_timeout_ms),
+            ("shutdown_drain_ms", self.shutdown_drain_ms),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::InvalidLimit(name));
+            }
         }
-        if self.max_registration_body_bytes == 0 {
-            return Err(ConfigError::InvalidLimit("max_registration_body_bytes"));
+        if self.ingress_drain_bytes < self.ingress_body_bytes {
+            return Err(ConfigError::InvalidLimit("ingress_drain_bytes"));
+        }
+        for (name, per_function, global) in [
+            (
+                "executions_per_function",
+                self.executions_per_function,
+                self.executions_global,
+            ),
+            (
+                "input_bytes_per_function",
+                self.input_bytes_per_function,
+                self.input_bytes_global,
+            ),
+            (
+                "waiters_per_function",
+                self.waiters_per_function,
+                self.waiters_global,
+            ),
+        ] {
+            if per_function > global {
+                return Err(ConfigError::InvalidLimit(name));
+            }
         }
         Ok(())
     }

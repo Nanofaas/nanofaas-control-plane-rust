@@ -1,13 +1,13 @@
 mod common;
 
 use common::{
-    HttpResponse, TestServer, decode_base64, json_pointer, request, substitute, validate_header,
+    FakeUpstream, FakeUpstreamConfig, HttpResponse, TestServer, decode_base64, json_pointer,
+    request, substitute, validate_header,
 };
 use nanofaas_control_plane::Config;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use tokio::net::TcpListener;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,33 +65,31 @@ struct Deviation {
     expected_for_m1: Option<Expected>,
 }
 
-fn is_management_case(case: &Case) -> bool {
-    let path = &case.request.path;
-    let method = case.request.method.as_str();
-    path.starts_with("/v1/functions")
-        && !path.contains(":invoke")
-        && !path.contains(":enqueue")
-        && !path.contains("/replicas")
-        && matches!(method, "GET" | "POST" | "DELETE")
-}
+/// Cases whose M1 refusal must precede admission: the upstream is configured
+/// but must never receive a request.
+const MUST_NOT_DISPATCH: [&str; 7] = [
+    "invoke-with-idempotency-key",
+    "invoke-with-empty-idempotency-key",
+    "enqueue-without-async-queue",
+    "register-omitted-execution-mode",
+    "register-explicit-deployment-with-endpoint",
+    "register-external-maxretries-omitted",
+    "register-external-maxretries-positive",
+];
 
 #[tokio::test]
-async fn management_fixture_cases_pass() {
+async fn m1_fixture_cases_pass() {
     let raw = include_str!("../../../tests/contracts/core-external.json");
     let cases: Vec<Case> = serde_json::from_str(raw).expect("fixture corpus must be valid JSON");
-    let selected: Vec<&Case> = cases
-        .iter()
-        .filter(|case| is_management_case(case))
-        .collect();
+    let selected: Vec<&Case> = cases.iter().filter(|case| case.stage == "M1").collect();
 
     assert_eq!(
         selected.len(),
-        15,
-        "selected management cases: {:?}",
+        40,
+        "selected M1 cases: {:?}",
         selected.iter().map(|case| &case.id).collect::<Vec<_>>()
     );
     for case in &selected {
-        assert_eq!(case.stage, "M1", "selected case {} stage", case.id);
         if case.deviation.is_some() {
             assert!(
                 case.deviation
@@ -110,20 +108,22 @@ async fn management_fixture_cases_pass() {
 }
 
 async fn run_case(case: &Case) {
-    let upstream_listener = match &case.setup.upstream {
-        Some(_) => Some(
-            TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind fixture upstream listener"),
+    let upstream = match &case.setup.upstream {
+        Some(upstream) => Some(
+            FakeUpstream::start(FakeUpstreamConfig {
+                status: upstream.status,
+                headers: upstream.headers.clone(),
+                body: decode_base64(&upstream.body_base64),
+                delay_ms: upstream.delay_ms,
+                ..FakeUpstreamConfig::default()
+            })
+            .await,
         ),
         None => None,
     };
-    let upstream_url = upstream_listener
+    let upstream_url = upstream
         .as_ref()
-        .map(|listener| {
-            let addr = listener.local_addr().expect("upstream address");
-            format!("http://{addr}")
-        })
+        .map(|upstream| upstream.url())
         .unwrap_or_default();
 
     let server = TestServer::start(Config {
@@ -183,6 +183,7 @@ async fn run_case(case: &Case) {
         .unwrap_or_else(|| case.expected.clone());
     if let Some(subset) = &mut expected.json_subset {
         substitute(subset, &upstream_url);
+        normalize_expected_headers_for_d10(subset);
     }
     assert_eq!(
         response.status,
@@ -210,6 +211,7 @@ async fn run_case(case: &Case) {
         );
     } else if let Some(subset) = &expected.json_subset {
         let actual = response.json();
+        assert_actual_headers_are_lowercase(&actual, &case.id);
         assert_json_subset(&actual, subset, &case.id);
         for pointer in &expected.absent_json_pointers {
             assert!(
@@ -233,7 +235,73 @@ async fn run_case(case: &Case) {
         assert_function_response_omissions(&actual, &case.id);
     }
 
+    if MUST_NOT_DISPATCH.contains(&case.id.as_str())
+        && let Some(upstream) = &upstream
+    {
+        assert_eq!(
+            upstream.request_count(),
+            0,
+            "case {}: upstream must not receive a request",
+            case.id
+        );
+    }
+
     server.shutdown().await;
+    if let Some(upstream) = upstream {
+        upstream.shutdown().await;
+    }
+}
+
+/// D10: only the envelope's `headers` map keys are lowercased in the expected
+/// JSON. Every other expected key remains case-sensitive.
+fn normalize_expected_headers_for_d10(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Object(headers)) = object.get_mut("headers") {
+                let mut lowered = serde_json::Map::new();
+                for (name, value) in headers.iter() {
+                    lowered.insert(name.to_ascii_lowercase(), value.clone());
+                }
+                *headers = lowered;
+            }
+            for nested in object.values_mut() {
+                normalize_expected_headers_for_d10(nested);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                normalize_expected_headers_for_d10(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// D10: the actual envelope `headers` map must expose lowercase keys. HTTP
+/// header matching elsewhere stays case-insensitive; this is the JSON map.
+fn assert_actual_headers_are_lowercase(value: &Value, case_id: &str) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Object(headers)) = object.get("headers") {
+                for name in headers.keys() {
+                    assert_eq!(
+                        name,
+                        &name.to_ascii_lowercase(),
+                        "case {case_id}: D10 requires lowercase header map keys: {value}"
+                    );
+                }
+            }
+            for nested in object.values() {
+                assert_actual_headers_are_lowercase(nested, case_id);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_actual_headers_are_lowercase(item, case_id);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn assert_required_headers(
