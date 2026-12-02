@@ -1,6 +1,6 @@
 # D18 — Fallimento della preparazione dell’input di un retry
 
-Data: 2026-12-02. **Proposta in attesa della decisione dell’utente.** Nessun cambiamento di comportamento autorizzato da questa nota.
+Data: 2026-12-02. **Decisione approvata dall’utente:** concludere con l’errore dell’ultimo tentativo se la preparazione dell’input del retry fallisce. Approvazione «ok» dopo la spiegazione di D18. L’implementazione e i test restano da completare.
 
 La preparazione del retry Java può fallire dopo aver già portato il record allo stato `QUEUED` e al tentativo successivo: `AttemptCompletion.prepareRetry` chiama `resetForRetry` prima di `prepareForQueue`, che può esaurire i riferimenti all’input. Il recupero di `publishRetry` non copre questa eccezione precedente alla pubblicazione.
 
@@ -11,7 +11,7 @@ Due riproduzioni locali con `maxRetries=1`:
 
 In entrambi i casi osservati: eccezione `canonical input reader limit reached`, stato `QUEUED`, tentativo 2, future incompleto, zero retry accodati, nessuna chiamata a settlement. Le prenotazioni restano occupate fino alla pulizia esplicita della prova. Non si afferma una perdita permanente nel servizio completo: l’expiry amministrativa potrebbe intervenire.
 
-## Proposta
+## Decisione
 
 Se non è possibile preparare l’input del retry, concludere con l’errore dell’ultimo tentativo, come per un rifiuto della pubblicazione in coda. Non lasciare uno stato accodato privo di lavoro. Rilasciare i proprietari logici e quelli eventualmente acquisiti dalla preparazione; mantenere gli input e i posti dei trasporti ancora aperti fino al loro effettivo termine.
 

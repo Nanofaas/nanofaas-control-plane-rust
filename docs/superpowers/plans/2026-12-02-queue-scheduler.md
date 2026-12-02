@@ -718,3 +718,20 @@ Tradeoffs:
    settlement; no unbounded retry queue.
 7. Waiter 408/disconnect does not cancel shared execution/retry/ticket.
 8. No false aggregate heap claims: logical gauges and RSS reported separately.
+
+
+## Current assignment after D18 approval
+
+D18 is approved: retry input-retain failure concludes with the triggering error,
+as retry-publication refusal already does. No extra minimum reader limit or
+startup warning is introduced. Initial queued input-retain failure remains the
+source-traced generic 500 with admission rollback; physical-open failure remains
+warm INPUT_CAPACITY_EXHAUSTED. Preserve the accepted direct core path.
+
+Build-time composition is accepted in `77be4b8`. Tasks 3b3 and 4 now form one
+usable async-queue delivery: activate the existing engine/worker, wire canonical
+input ownership, readable async outcomes, actual HTTP/config/OpenAPI integration,
+and exact module selection. Earlier test-only increment prohibitions are
+superseded for this explicitly assigned delivery; no new foundation-only slice.
+The detailed implementation/verification brief is
+[async integration](2026-12-02-async-queue-integration.md).
