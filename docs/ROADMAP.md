@@ -210,3 +210,10 @@ Clippy/fmt/inventario e 262 file SDK invariati. Cinque regressioni indipendenti
 hanno riprodotto e verificato le correzioni di scadenze e pulizia dei panic.
 È ancora codice solo per test: worker (3a3), cambio a caldo confermato da D16
 (3a4) e integrazione delle invocazioni in coda (3b) restano da realizzare.
+
+Il [worker privato M3 Task 3a3](testing/m3-engine-worker-progress.md) è accettato:
+718 test workspace passati e 262 file SDK invariati. La chiusura controlla soltanto
+il task posseduto, anche dopo cancellazione e riavvio. Due timeout intermittenti
+di readiness nei test del catalogo restano documentati, con causa non accertata;
+le riesecuzioni mirata e completa sono passate. Prossimo incremento: cambio a
+caldo dello scheduler (3a4), poi integrazione reale delle code (3b).

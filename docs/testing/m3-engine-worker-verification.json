@@ -1,0 +1,66 @@
+{
+  "date": "2026-12-02",
+  "baseline": "a09cd0f",
+  "scope": "Private cfg(test) owned scheduler worker",
+  "root_results": {
+    "worker_passed": 25,
+    "library_passed": 373,
+    "workspace_passed": 718,
+    "workspace_failed": 0,
+    "workspace_ignored": 3,
+    "workspace_suites": 59,
+    "independent_red_passed": 3,
+    "independent_red_failed": 5,
+    "independent_green_passed": 8,
+    "clippy_exit": 0,
+    "fmt_exit": 0,
+    "inventory": [
+      40,
+      15,
+      72
+    ]
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "initial_failures": [
+    {
+      "test": "catalog_restart::unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch",
+      "failure": "management readiness timeout 10s"
+    },
+    {
+      "test": "catalog_restart::registry_environment_selects_the_default_catalog_path",
+      "failure": "management readiness timeout 10s"
+    }
+  ],
+  "failure_followup": "Both cases passed in subsequent catalog suite (10/10) and final full workspace. Root cause unconfirmed. Test-process Drop now preserves bounded stderr/status on panic for future diagnosis; no production fix claimed.",
+  "source_sha256": {
+    "crates/control-plane/src/scheduler_engine.rs": "529a78565d4bf20bb4cf7db18edf773300e15ce6a9f2120143e1867a4e8ade97",
+    "crates/control-plane/src/scheduler_worker.rs": "aebab6d8e14bd61f44dbde600820124f8c581bb97f83ad45d81abc241c183268",
+    "crates/control-plane/src/lib.rs": "800ae0ddf7797522e98fbef461ab6362f34dc4d849d378867e3e1e9def8c372e",
+    "crates/control-plane/tests/support/scheduler_worker.rs": "4b4fc544d8b5017ea99c80122743785f9041ba5ef373fd5282656e1aabb306a7",
+    "crates/control-plane/tests/support/scheduler_worker_root_review.rs": "ac3e3673f179124c86cdf3496d18fb38e05501c1a1843739db58f7d6ac9baa22",
+    "crates/control-plane/tests/common/process.rs": "8e9e5d39434ab6add69e01ca0b5fefa1b748f468fb28ad1c6f1b9600dca5deff"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-worker-root-red.txt": "ab8fdc94d09f1c7b098479adc7ee37d591847d14d77d62a1e3ffb6d0dacfd411",
+    ".local/m3-worker-root-focused.txt": "ce5ee69b80207ae931d0b1b38c3dd39b52313e4a7d84423e3f5f66806a2c0579",
+    ".local/m3-worker-root-workspace.txt": "cb239f98a9dac228410ca3e57e14132b04a22efb94802a1788f476f610fe74cd",
+    ".local/m3-worker-root-clippy.txt": "123909e9a0451e3489d5cb2cf81f5091668333507e775ac696fdea21e6cd2ad2",
+    ".local/m3-worker-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-worker-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-worker-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/m3-worker-root-workspace-initial-failure.txt": "5af618265476b59aa1c7c9e4f0fcd4d84186362ee119a63b1ff2676b7cf4be50",
+    ".local/m3-worker-root-catalog-rerun.txt": "3a1e12440b825d13cba978de9931e3c73e207bee2ce3b98b9dfe8981a7a084c6",
+    ".local/m3-worker-root-catalog-diagnostic.txt": "5d365b99154c1131fc9496b830478930c04c2c035706bfeebaf00cadfca7b5b2",
+    ".local/m3-worker-agent-actual-red.txt": "aa7a6c37d291dbe860cab539990e347897f17628e6460bd389938b841841b714"
+  },
+  "limitations": [
+    "No production queue/runtime wiring",
+    "No hot switching yet; required next by D16",
+    "No physical transport shutdown certification",
+    "No new SDK-process/TLS-specific or footprint probes"
+  ]
+}

@@ -219,6 +219,16 @@ wiring is delivered in this increment. Next, 3a3 adds the owned worker/wake/stop
 protocol; 3a4 adds hot switching and its epoch/rebuild guards. These are sequencing
 boundaries, not removed requirements.
 
+**Task 3a3 accepted after independent review:** one caller-owned Tokio worker,
+cancellation-safe close/join, wake sequence, bounded timers and cooperative yield.
+Eight independent tests initially found five failures; root corrections removed
+shared stop state and fixed error-backoff observation. Final evidence: 25 worker
+tests, 718 workspace tests, zero failures, three pre-existing ignored, Clippy/fmt/
+inventory and 262 unchanged SDK hashes. Two earlier catalog process-readiness
+timeouts remain documented with unconfirmed cause. [Evidence](../../testing/m3-engine-worker-progress.md).
+**Next bounded assignment 3a4:** private hot switching with claim epochs and atomic
+index rebuild; production queue ownership/integration remains Task 3b.
+
 **D16 resolved:** on 2026-12-02 the user explicitly retained hot switching after
 reviewing its NanoLab uses. The startup-only alternative is rejected; see
 [decision](../../reviews/2026-12-02-startup-only-scheduler.md). Engine control

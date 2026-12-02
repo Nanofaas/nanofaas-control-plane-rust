@@ -6,11 +6,12 @@
 //! # Scope
 //!
 //! This increment implements a callable, synchronous bounded pass and its idle budget so
-//! tests can drive real claim/commit/submit transitions without a hidden worker task.
-//! There is no scheduler thread, no `Notify`/park ownership, no hot strategy switching,
-//! no epoch/rebuild, no switch observer, no worker start/stop, no public route,
-//! configuration key or runtime wiring. The two existing index policies are an immutable
-//! constructor choice.
+//! tests can drive real claim/commit/submit transitions. It also owns the shared
+//! wake/running control used by the private test-only worker in `scheduler_worker.rs`;
+//! the engine itself never owns a `JoinHandle`, and worker start/close lives in the worker
+//! module. There is no production scheduler thread, no hot strategy switching, no
+//! epoch/rebuild, no switch observer, no public route, configuration key or runtime
+//! wiring. The two existing index policies are an immutable constructor choice.
 //!
 //! # Lock ownership
 //!
@@ -41,8 +42,11 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
 
 use crate::capacity::{CapacityRegistry, DispatchLease};
 use crate::pending_work::{PendingEntry, PendingWorkStore};
@@ -139,11 +143,65 @@ pub(crate) struct EngineMetadataCounts {
 
 type DrainListener = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Shared wake/running control for the one caller-owned worker of this engine.
+/// The engine owns this control but never the worker's `JoinHandle`; the worker task
+/// owns an `Arc<SchedulerEngine>` and clears `running` when it actually exits.
+pub(crate) struct WorkerControl {
+    notify: Notify,
+    sequence: AtomicU64,
+    running: AtomicBool,
+}
+
+impl WorkerControl {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            notify: Notify::new(),
+            sequence: AtomicU64::new(0),
+            running: AtomicBool::new(false),
+        })
+    }
+
+    /// Advance the monotonic wake sequence and wake a registered parker.
+    pub(crate) fn wake(&self) {
+        self.sequence.fetch_add(1, AtomicOrdering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence.load(AtomicOrdering::SeqCst)
+    }
+
+    pub(crate) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+
+    /// Claims single-worker ownership. Fails while a previous run has not actually
+    /// exited, including while a close is awaiting its join.
+    pub(crate) fn try_begin(&self) -> bool {
+        self.running
+            .compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
+            .is_ok()
+    }
+
+    /// Called only when the worker task future is dropped, so `running` stays set until
+    /// the old run actually exits.
+    pub(crate) fn finish(&self) {
+        self.running.store(false, AtomicOrdering::SeqCst);
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(AtomicOrdering::SeqCst)
+    }
+}
+
 pub(crate) struct SchedulerEngine<T> {
     gate: Mutex<EngineState<T>>,
     capacity: Arc<CapacityRegistry>,
     dispatch: Box<dyn EngineDispatch<T> + Send + Sync>,
     now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    worker: Arc<WorkerControl>,
+    #[cfg(test)]
+    passes: AtomicU64,
 }
 
 struct EngineState<T> {
@@ -348,6 +406,9 @@ where
             capacity,
             dispatch,
             now,
+            worker: WorkerControl::new(),
+            #[cfg(test)]
+            passes: AtomicU64::new(0),
         }
     }
 
@@ -364,36 +425,39 @@ where
     ) -> Result<(), PendingEntry<Arc<T>>> {
         assert!(per_function_cap > 0, "perFunctionCap must be positive");
         let now = (self.now)();
-        let mut state = self.lock();
-        let generation = entry.ticket.generation.clone();
-        let function = generation.function.clone();
-        if state.disposed || !self.capacity.is_active(&generation) {
-            return Err(entry);
-        }
-        state.queue_caps.insert(function.clone(), per_function_cap);
-        if state.store.reserved_count_for(&function) >= per_function_cap {
-            return Err(entry);
-        }
-        let id = entry.ticket.id.clone();
-        state.store.offer(entry)?;
-        let ticket = state
-            .store
-            .get(&id)
-            .expect("just-offered entry must be present")
-            .ticket
-            .clone();
-        if state.index_eligible(&ticket, now).is_err() {
-            let removed = state
+        {
+            let mut state = self.lock();
+            let generation = entry.ticket.generation.clone();
+            let function = generation.function.clone();
+            if state.disposed || !self.capacity.is_active(&generation) {
+                return Err(entry);
+            }
+            state.queue_caps.insert(function.clone(), per_function_cap);
+            if state.store.reserved_count_for(&function) >= per_function_cap {
+                return Err(entry);
+            }
+            let id = entry.ticket.id.clone();
+            state.store.offer(entry)?;
+            let ticket = state
                 .store
-                .remove(&id)
-                .expect("just-offered entry must be removable");
-            // Mirror the source rollback: an index orphan with this id must not survive
-            // the failed admission.
-            state.retire(&ticket);
-            return Err(removed);
+                .get(&id)
+                .expect("just-offered entry must be present")
+                .ticket
+                .clone();
+            if state.index_eligible(&ticket, now).is_err() {
+                let removed = state
+                    .store
+                    .remove(&id)
+                    .expect("just-offered entry must be removable");
+                // Mirror the source rollback: an index orphan with this id must not survive
+                // the failed admission.
+                state.retire(&ticket);
+                return Err(removed);
+            }
+            state.track(&ticket);
+            state.blocked.clear();
         }
-        state.track(&ticket);
-        state.blocked.clear();
+        self.worker.wake();
         Ok(())
     }
 
@@ -401,6 +465,8 @@ where
     /// 0 when the pass did work (or carried a claim), otherwise the 500/50 ms safety
     /// bound shortened by the next due deadline/delay.
     pub(crate) fn pass(&self) -> Result<u64, LifecycleError> {
+        #[cfg(test)]
+        self.passes.fetch_add(1, AtomicOrdering::SeqCst);
         let now = (self.now)();
         let expired;
         let promoted;
@@ -450,10 +516,32 @@ where
         Ok(budget)
     }
 
-    /// Clears blocked generations. No worker park exists in this increment; the worker
-    /// timeout clearing and wake sequence belong to the next bounded task.
+    /// Clears blocked generations and advances the worker wake sequence. A capacity
+    /// opening or any lifecycle signal may end an error backoff early.
     pub(crate) fn signal(&self) {
+        {
+            self.lock().blocked.clear();
+        }
+        self.worker.wake();
+    }
+
+    /// Fallback-timeout clearing: re-examine capacity without manufacturing a new wake.
+    pub(crate) fn clear_blocked(&self) {
         self.lock().blocked.clear();
+    }
+
+    pub(crate) fn is_disposed(&self) -> bool {
+        self.lock().disposed
+    }
+
+    pub(crate) fn worker_control(&self) -> Arc<WorkerControl> {
+        Arc::clone(&self.worker)
+    }
+
+    /// Test observation: number of pass attempts started by the worker or caller.
+    #[cfg(test)]
+    pub(crate) fn pass_count(&self) -> u64 {
+        self.passes.load(AtomicOrdering::SeqCst)
     }
 
     pub(crate) fn remove(&self, id: &TicketId) {
@@ -529,7 +617,8 @@ where
 
     /// Permanently refuses future admission and removes pending/claimed work. A
     /// submitting ticket belongs to the lifecycle and is left to `finish_submit`.
-    /// There is no worker to close or join in this increment.
+    /// Dispose wakes the worker to observe permanent disposal but does not join: the caller-owned
+    /// worker's `close` is what awaits the owned task.
     pub(crate) fn dispose(&self) {
         let removed = {
             let mut state = self.lock();
@@ -550,6 +639,9 @@ where
             }
             removed
         };
+        // Dispose is permanent: signal the worker before delivering removed callbacks,
+        // so a callback panic cannot leave the worker unaware of the permanent stop.
+        self.worker.wake();
         let panic = notify_all(removed.into_iter().map(|entry| {
             move || {
                 let PendingEntry { ticket, payload } = entry;

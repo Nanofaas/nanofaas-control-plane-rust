@@ -79,7 +79,22 @@ impl Drop for ServerProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
-            let _ = child.wait();
+            if std::thread::panicking() {
+                // Preserve startup failures instead of reporting only a readiness timeout.
+                // Diagnostics must not panic again while unwinding the failed test.
+                if let Ok(output) = child.wait_with_output() {
+                    use std::io::Write;
+                    let stderr = &output.stderr[..output.stderr.len().min(4096)];
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "server process during failed test: status={}, stderr={}",
+                        output.status,
+                        String::from_utf8_lossy(stderr)
+                    );
+                }
+            } else {
+                let _ = child.wait();
+            }
         }
     }
 }
