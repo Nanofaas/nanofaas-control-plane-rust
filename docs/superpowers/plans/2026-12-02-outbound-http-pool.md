@@ -122,6 +122,20 @@ Use localhost only; no VM or tests on the inference server.
 
 ## Slice 3 — production dispatch, lifecycle and metrics
 
+Execute in two bounded deliveries. **3a** replaces the transport, couples upload
+ownership to the real body, maps pool errors, and stops/joins maintenance and
+physical dispatch on shutdown. **3b** integrates registry/catalog address
+references and aggregate pool gauges. First request a test-only 3a delivery and
+inspect its actual failing run before assigning implementation; controlled
+post-implementation disabling is not test-first evidence.
+
+For 3a tests, add only three internal `Config` fields with defaults 500, 1000
+and 45000 ms: outbound physical cap, pending cap and pending timeout. They are
+programmatic configuration, separate from inbound `max_connections`. The eight
+canonical CLI/environment keys stay explicitly unsupported until Slice 4;
+no no-op public key is accepted. Remove obsolete 32-idle/128-host fields when
+production transport is replaced, not in the test-only delivery.
+
 Only after HTTP and TLS work, replace the production Reqwest path. Keep Reqwest
 as a dev dependency if tests need it. Preserve all response decoding, seven
 approved charsets, header values, lowercase JSON header names, cold-start data,

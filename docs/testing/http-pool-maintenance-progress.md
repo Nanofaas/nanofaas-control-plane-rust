@@ -15,7 +15,7 @@ changes.
 
 - `HttpPool::new` remains synchronous and usable outside a Tokio runtime. It
   creates a `watch::Sender<bool>` but does not spawn any worker.
-- `shutdown_receiver()` returns a caller-owned receiver. `maintenance()`
+- `maintenance(policy)` subscribes internally to the pool shutdown signal and
   returns a caller-owned `Future + Send + 'static`; the caller may poll it
   directly or own its `JoinHandle`.
 - The maintenance future captures only `Weak<HttpPool>` and the shutdown
