@@ -2,9 +2,9 @@
   "sourceProvenance": "engine-pass-provenance.json",
   "sourceProvenanceSha256": "c13e9bcbff3b8e8a56618b15539aa3dde21824f4136f776c0199c4e840521bfe",
   "generator": "EngineSwitchProbe.java",
-  "generatorSha256": "42683118e56a995ed87bdcf9602a6a1476dd4b49c2897670dec5c25ca19bd382",
+  "generatorSha256": "b7cba873ae6619969eb7973fcadf8c15e9ecddd79bff26a64c75fd7bba015d29",
   "results": "engine-switch-results.tsv",
-  "resultsSha256": "15cceb909a22eaa22580b209773c246b8b537c4cd8f542d6760ef489bb17e912",
+  "resultsSha256": "05a8cc3337949653656fa8a3cff28961635f29cf8b49b21132698755218ff7fb",
   "observations": 24,
   "scope": "Same 18 unchanged pinned Java engine/store/index sources, 4 explicit stand-ins and EnginePassProbe fixture helper. Synchronous switch/pass calls only; no worker, full HTTP server, real capacity registry or SDK execution. Controlled monotonic supplier for cap/timeout cases."
 }
