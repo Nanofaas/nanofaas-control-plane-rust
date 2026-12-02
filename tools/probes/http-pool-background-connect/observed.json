@@ -1,0 +1,25 @@
+{
+  "scope": "Actual local hyper-util 0.1.21 HTTP/1 pool with a custom socket-lifetime semaphore connector; no production changes and no TLS/HTTP2 claim",
+  "command": "cargo run --manifest-path tools/probes/http-pool-background-connect/Cargo.toml --locked --offline",
+  "exitCode": 0,
+  "observed": {
+    "completedRequests": 2,
+    "connectorCalls": 2,
+    "physicalSockets": 1,
+    "pendingAfterBothResponses": 1,
+    "pendingAfterAcquireTimeout": 0,
+    "socketsAfterClientDropAndAcquireTimeout": 0
+  },
+  "limits": {
+    "connectionPermits": 1,
+    "connectorAcquireTimeoutMs": 2000,
+    "nativeIdleTimeoutMs": 10000
+  },
+  "sourceSha256": {
+    "Cargo.toml": "b28343a2597a994e161e87724039cf5f18bc3694e74ff633d14e46159d069701",
+    "Cargo.lock": "e7518eb885ea5a4d246f4ea245649564856d2b895f6d5800e0c8acbe7986dc37",
+    "src/main.rs": "e539d06b7f48ffdaf21a98c78deea2c30f832a1ff2250be92c4e648ed0798a9c"
+  },
+  "executedBinarySha256": "b2ea4032dad0eb718d1c8d4efc3e0c5fd078603047567301d05fa68aa17b6b75",
+  "executionNote": "Executed from this tools/probes source with a local target directory; binary hash is diagnostic provenance, not a reproducible release artifact."
+}

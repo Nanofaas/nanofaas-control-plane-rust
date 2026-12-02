@@ -1,0 +1,12 @@
+[package]
+name = "nanofaas-hyper-pool-probe"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+tokio = { version = "=1.54.1", features = ["rt", "macros", "net", "io-util", "sync", "time"] }
+hyper = { version = "=1.13.0", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "=0.1.5"
+bytes = "=1.12.2"
+tower-service = "=0.3.3"
