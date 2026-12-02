@@ -1,0 +1,89 @@
+{
+  "date": "2026-12-02",
+  "entry_baseline": "d7492ee",
+  "scope": "M3 Task 3b2: production capacity authority, Java initial name admission and generation-fenced retry",
+  "root_results": {
+    "workspace_passed": 768,
+    "workspace_failed": 0,
+    "workspace_ignored": 3,
+    "workspace_suites": 60,
+    "library_passed": 418,
+    "clippy_exit": 0,
+    "fmt_exit": 0,
+    "inventory": [
+      40,
+      15,
+      72
+    ],
+    "https_cases": 3,
+    "tls_deadline_cases": 2,
+    "sdk_rust_cases": 3,
+    "sdk_python_retry_callback_keyed_cases": 3,
+    "cli_process_tests": 2,
+    "metadata_openapi_tests": 4,
+    "catalog_acknowledged_registrations_surviving_restart": 16
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "root_review": {
+    "new_tests": 5,
+    "draft_regressions_reproduced": 1,
+    "regression": "Catalog listener held transaction serialization mutex. Agent fix drops it after ordered effects and before notification; independent RED and GREEN retained.",
+    "simplification": "CapacityRegistry directly implements GenerationGate; production and test forwarding adapters removed.",
+    "coverage": "Actual internal admission identity, retired-held refusal, occupied standalone adoption despite cancelled registration caller, PATCH retry limits/throttle, strengthened held-state isolation across failed/uncertain saves."
+  },
+  "agent_new_tests": 3,
+  "agent_cleanup_red": {
+    "passed": 0,
+    "failed": 1,
+    "note": "Isolated d7492ee with updated cleanup expectation; temporary worktree subsequently removed. Actual tool result preserved."
+  },
+  "core_debug_binary_sha256": "ed488fe04484e59556a6d991566498c8019aab0396111356330617bf59f7f413",
+  "source_sha256": {
+    "crates/control-plane/src/capacity.rs": "1e7023bfd56f76c649835ed70e2d4c82f3505d495d2a73f84ac184968140d060",
+    "crates/control-plane/src/catalog_coordinator.rs": "d9fb7c5be57732861b12873f8b48197d8c0bd80294f4ecb39290b9a80c2b622c",
+    "crates/control-plane/src/generation.rs": "e7dabe06479f81d3a2d86841990ebe68f8762a827601c05a490c967785d5b8df",
+    "crates/control-plane/src/invocation.rs": "5d88fb25d37ed2f1db44f087326cea9aced3659587d21a66384ed02d1d7d801e",
+    "crates/control-plane/src/lib.rs": "f3a0a79004f7088d629622867fdfd7c287baf69eb5f7767be093a1c7d31167f6",
+    "crates/control-plane/src/registry.rs": "6d667ab07513f7b229660626f503fa08035482ba73bd5d4be912f4cd3d8a1110",
+    "crates/control-plane/src/scheduler.rs": "8bc7eceb9c5a03867071d9e6db38383a10506c0f272f073ca69f474fece38b68",
+    "crates/control-plane/src/state.rs": "9fe77338a554b92f8260e7589cada482524217ef4936722bec3537e4ef21ad86",
+    "crates/control-plane/tests/support/capacity_generation.rs": "9045e659bcac6c4130b776f7e8ddc9c9db32f9eeeeee7abee04fba5b964ea826",
+    "crates/control-plane/tests/support/capacity_root_review.rs": "51e7dce17b90304a5df59df0fd9c321ea98b1a3941f7598a13d5ff56f12887e9",
+    "crates/control-plane/tests/support/catalog_capacity_root_review.rs": "3f13754bb1887a0d65d44b595f6aaf42d4da394d93f31b12958f252e86d09a53",
+    "crates/control-plane/tests/support/catalog_coordinator_review.rs": "98af886523d032bdce1b3764690826a1368e5bf3726c91f7b4c8b279f93c5d4c",
+    "crates/control-plane/tests/support/invocation_review.rs": "8c2a974d2bb24567f005016d5f4fb3a749997602d372b9300bfbae4f3a1204c7",
+    "crates/control-plane/tests/support/production_capacity_root_review.rs": "1a7f3bddf0bbd9cb7f79def8cbc9ce8b6b4cdba388f36e0315bbbe7def32c85a",
+    "crates/control-plane/tests/support/retry_review.rs": "6a857168c0a2e9044ee9f665345af0751813eda3652d6e2ca1f680e1a3308238"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-production-capacity-root-catalog-process.txt": "38aaa68e2d4211c634b04e3739e3619a66be9b73a3b2251e0f1aa3636b436904",
+    ".local/m3-production-capacity-root-cli.txt": "b341d2c68192e4980b302625a0a83469139a77d5dbdaf62518ea365df3c41ea1",
+    ".local/m3-production-capacity-root-clippy.txt": "28a1b36cf6cab04ec071c3f3fc9c9548726f62a1be8e5855d9f3d507085159df",
+    ".local/m3-production-capacity-root-core-build.txt": "f287507a7b72caf3f4a7133c74899713bbb1cd7d35d513be4113c9a8794f9872",
+    ".local/m3-production-capacity-root-core-sha256.txt": "553394ec9735859650a757e117908c882c74757d2fe8b47c67b077a9b607f808",
+    ".local/m3-production-capacity-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-production-capacity-root-focused.txt": "5af8e3b8a5f5d769c32cbd7ec876cf7c408bfceb15e049eb6a17e5729afa7449",
+    ".local/m3-production-capacity-root-https.txt": "7153ec50759b00535e4ee13119afa07343322bce1200f144f21a1c67027948e7",
+    ".local/m3-production-capacity-root-identity.txt": "960d6cb22a524320f132b9427b7b442369862414f4f3a359c776c82db2d98fe3",
+    ".local/m3-production-capacity-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-production-capacity-root-lock-green.txt": "ba1a6e2097d0f8f9b661c7d2c0e813b8ab57b1e67ce62f72c7c5b09d8d7080ce",
+    ".local/m3-production-capacity-root-lock-red.txt": "e4ad5f9a7983de575dedcdb4f9878b16d017459d304e111482ea00d79c67f996",
+    ".local/m3-production-capacity-root-metadata.txt": "01f97fa169ab8e720527d25920cead2eb7187f70398fcc1607c1dda8b9733929",
+    ".local/m3-production-capacity-root-sdk-python.txt": "f9d3a8bb92dc808a60e5b65a4abf2359f4438dbaee6f96b19e0f8f13855fca27",
+    ".local/m3-production-capacity-root-sdk-rust.txt": "c412e767c535d83d41dbcbcb6824417a0eeb96799c91c1750f965e4e73472c97",
+    ".local/m3-production-capacity-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/m3-production-capacity-root-tls-deadline.txt": "228b335b2928812a64cba5bc31ed81707a94dcbb6f0ad895a25792a2cd7af650",
+    ".local/m3-production-capacity-root-workspace.txt": "e84ee2af8ab49580d9e15f3cc3088a34d1f1438788d7c897acde1b6698f14de1",
+    ".local/m3-production-capacity-agent-red.txt": "8d9b9b3e27a25144816462cfecbd18259a05792fd9c3a6e3cd72793b9bc6c654"
+  },
+  "limitations": [
+    "No production queue engine/worker/route integration yet; M3 remains open",
+    "No release footprint or full Java HTTP concurrency certification",
+    "Intermittent function_defaults port assertion in agent run; cause unconfirmed, isolated/subsequent/root full runs passed",
+    "Internal unowned-entry cleanup preserves tested admission outcomes; no new global dispatch cap"
+  ]
+}

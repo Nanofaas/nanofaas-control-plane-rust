@@ -6,7 +6,9 @@
 //! admission permits and retained input bytes stay owned by that dispatch until
 //! it finishes.
 
+use crate::capacity::{CapacityRegistry, DispatchLease};
 use crate::config::Config;
+use crate::generation::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
 use crate::idempotency::{AcquireResult, IdempotencyStore};
 use crate::registry::DispatchSpec;
@@ -902,7 +904,6 @@ struct InvocationInner {
     input_bytes_by_name: HashMap<String, usize>,
     waiters_global: usize,
     waiters_by_name: HashMap<String, usize>,
-    concurrency_by_generation: HashMap<u64, usize>,
     next_outcome_sequence: u64,
     /// Executions waiting for or dispatching a retry, bounded by
     /// `Config::retry_max_outstanding`.
@@ -926,7 +927,6 @@ impl InvocationInner {
             input_bytes_by_name: HashMap::new(),
             waiters_global: 0,
             waiters_by_name: HashMap::new(),
-            concurrency_by_generation: HashMap::new(),
             next_outcome_sequence: 0,
             retry_jobs: 0,
             idempotency: IdempotencyStore::new(config.max_lifetime, config.ttl, config.max_keys)
@@ -936,10 +936,18 @@ impl InvocationInner {
 }
 
 /// A retry may only attach to the function generation it was admitted under.
-/// The control plane supplies a registry-backed gate; unit fixtures use the
+/// The control plane uses its capacity authority directly; unit fixtures use the
 /// permissive default.
 pub trait GenerationGate: Send + Sync {
     fn is_current(&self, function: &str, generation: u64) -> bool;
+}
+
+// The retry lookup takes only the capacity mutex, even when called under
+// invocation.inner. No registry lock or forwarding allocation is needed.
+impl GenerationGate for CapacityRegistry {
+    fn is_current(&self, function: &str, generation: u64) -> bool {
+        self.is_active_id(function, generation)
+    }
 }
 
 /// Default gate for fixtures that do not model function deletion/recreation.
@@ -966,6 +974,7 @@ pub struct InvocationShared {
     config: Config,
     backoff: RetryBackoff,
     gate: Arc<dyn GenerationGate>,
+    capacity: Arc<CapacityRegistry>,
     inner: Mutex<InvocationInner>,
     pool: Arc<HttpPool>,
     /// Coordinator handles retained for an owned shutdown join. `begin_shutdown`
@@ -1101,12 +1110,24 @@ impl ExecutionStatusSnapshot {
 
 impl InvocationShared {
     pub fn new(config: Config) -> Result<Arc<Self>, ClientBuildError> {
-        Self::with_gate(config, Arc::new(AllowAllGenerations))
+        Self::with_capacity(
+            config,
+            Arc::new(AllowAllGenerations),
+            Arc::new(CapacityRegistry::new()),
+        )
     }
 
     pub fn with_gate(
         config: Config,
         gate: Arc<dyn GenerationGate>,
+    ) -> Result<Arc<Self>, ClientBuildError> {
+        Self::with_capacity(config, gate, Arc::new(CapacityRegistry::new()))
+    }
+
+    pub(crate) fn with_capacity(
+        config: Config,
+        gate: Arc<dyn GenerationGate>,
+        capacity: Arc<CapacityRegistry>,
     ) -> Result<Arc<Self>, ClientBuildError> {
         let config = config.normalized();
         let pool = HttpPool::new_with_policy(
@@ -1128,6 +1149,7 @@ impl InvocationShared {
             config,
             backoff,
             gate,
+            capacity,
             inner: Mutex::new(inner),
             pool,
             shutdown_handles: Mutex::new(Vec::new()),
@@ -1150,6 +1172,10 @@ impl InvocationShared {
 
     pub(crate) fn pool(&self) -> &Arc<HttpPool> {
         &self.pool
+    }
+
+    pub(crate) fn capacity(&self) -> &Arc<CapacityRegistry> {
+        &self.capacity
     }
 
     /// A UUIDv4-shaped id. Uniqueness, not unpredictability, is the contract.
@@ -2093,48 +2119,51 @@ impl InvocationShared {
     /// status reads and the background sweep do, so a metrics scrape cannot
     /// silently repair an expired outcome or a stuck live record.
     pub fn snapshot(&self) -> InvocationSnapshot {
-        let inner = self.lock_inner();
-        InvocationSnapshot {
-            // `execution_in_flight_records` keeps its Java meaning: records that
-            // have not selected a terminal outcome. A callback-settled record
-            // still draining its transport is counted by the reservation and
-            // concurrency gauges, not by the live-record gauge.
-            live: inner
-                .live
-                .values()
-                .filter(|record| !record.completed)
-                .count(),
-            executions_global: inner.executions_global,
-            executions_by_name: inner
-                .executions_by_name
-                .iter()
-                .map(|(name, count)| (name.clone(), *count))
-                .collect(),
-            input_bytes_global: inner.input_bytes_global,
-            input_bytes_by_name: inner
-                .input_bytes_by_name
-                .iter()
-                .map(|(name, count)| (name.clone(), *count))
-                .collect(),
-            waiters_global: inner.waiters_global,
-            waiters_by_name: inner
-                .waiters_by_name
-                .iter()
-                .map(|(name, count)| (name.clone(), *count))
-                .collect(),
-            concurrency_by_generation: inner
-                .concurrency_by_generation
-                .iter()
-                .map(|(generation, count)| (*generation, *count))
-                .collect(),
-            outcomes: inner.outcomes.len(),
-            outcome_bytes: inner.outcome_bytes,
-            outcome_order_len: inner.outcome_order.len(),
-            retry_waiting: inner.retry_jobs,
-            idempotency_keys_held: inner.idempotency.occupied(),
-            idempotency_key_budget_rejections: inner.idempotency.rejections(),
-            input_references: self.input_references_gauge.load(Ordering::Relaxed),
-        }
+        let mut snapshot = {
+            let inner = self.lock_inner();
+            InvocationSnapshot {
+                // `execution_in_flight_records` keeps its Java meaning: records that
+                // have not selected a terminal outcome. A callback-settled record
+                // still draining its transport is counted by the reservation and
+                // concurrency gauges, not by the live-record gauge.
+                live: inner
+                    .live
+                    .values()
+                    .filter(|record| !record.completed)
+                    .count(),
+                executions_global: inner.executions_global,
+                executions_by_name: inner
+                    .executions_by_name
+                    .iter()
+                    .map(|(name, count)| (name.clone(), *count))
+                    .collect(),
+                input_bytes_global: inner.input_bytes_global,
+                input_bytes_by_name: inner
+                    .input_bytes_by_name
+                    .iter()
+                    .map(|(name, count)| (name.clone(), *count))
+                    .collect(),
+                waiters_global: inner.waiters_global,
+                waiters_by_name: inner
+                    .waiters_by_name
+                    .iter()
+                    .map(|(name, count)| (name.clone(), *count))
+                    .collect(),
+                concurrency_by_generation: BTreeMap::new(),
+                outcomes: inner.outcomes.len(),
+                outcome_bytes: inner.outcome_bytes,
+                outcome_order_len: inner.outcome_order.len(),
+                retry_waiting: inner.retry_jobs,
+                idempotency_keys_held: inner.idempotency.occupied(),
+                idempotency_key_budget_rejections: inner.idempotency.rejections(),
+                input_references: self.input_references_gauge.load(Ordering::Relaxed),
+            }
+        };
+        // Diagnostic only: sampled from the capacity authority after the
+        // invocation lock is released. It is not an admission decision and is
+        // not atomic with the other resource classes.
+        snapshot.concurrency_by_generation = self.capacity.in_flight_by_generation_id();
+        snapshot
     }
 
     /// Spawns the detached execution coordinator. The ownership guard is moved
@@ -2160,7 +2189,7 @@ impl InvocationShared {
         // action preceding publishAdmission. A refusal therefore leaves the
         // claim pending for the RAII guard to abandon, never a published
         // binding with no live record.
-        let first_slot = self.try_concurrency(generation, concurrency)?;
+        let first_slot = self.try_concurrency_direct(&name, concurrency)?;
         if let Err(error) = self.insert_live(
             &execution_id,
             &name,
@@ -2228,32 +2257,37 @@ impl InvocationShared {
         self.idempotency_wake.notify_waiters();
     }
 
-    /// Acquires one physical attempt slot. The returned guard releases the slot
-    /// when the transport drains (or is dropped on a failed submission).
-    fn try_concurrency(
-        self: &Arc<Self>,
-        generation: u64,
-        concurrency: i32,
-    ) -> Result<ConcurrencySlot, AdmissionError> {
-        let mut inner = self.lock_inner();
+    /// Java-compatible initial direct acquisition by function name. The lease
+    /// may belong to a replacement generation; the logical execution identity is
+    /// never rebound to it.
+    fn try_concurrency_direct(
+        &self,
+        name: &str,
+        configured: i32,
+    ) -> Result<DispatchLease, AdmissionError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(AdmissionError::Closed);
         }
-        let in_flight = inner
-            .concurrency_by_generation
-            .get(&generation)
-            .copied()
-            .unwrap_or(0);
-        if in_flight >= concurrency.max(1) as usize {
-            return Err(AdmissionError::Saturated);
+        self.capacity
+            .try_acquire_direct(name, configured)
+            .ok_or(AdmissionError::Saturated)
+    }
+
+    /// Retry acquisition by the immutable logical admission generation. The
+    /// current lifecycle configured/effective limit is authoritative.
+    fn try_concurrency_generation(
+        &self,
+        name: &str,
+        generation: u64,
+    ) -> Result<DispatchLease, AdmissionError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(AdmissionError::Closed);
         }
-        inner
-            .concurrency_by_generation
-            .insert(generation, in_flight + 1);
-        Ok(ConcurrencySlot {
-            shared: Arc::clone(self),
-            generation,
-        })
+        let generation =
+            FunctionGeneration::new(name, generation).map_err(|_| AdmissionError::Saturated)?;
+        self.capacity
+            .try_acquire(&generation, || {})
+            .ok_or(AdmissionError::Saturated)
     }
 
     /// Cancels every owned execution and drops retained state. Callers waiting
@@ -2559,22 +2593,6 @@ impl Drop for ExecutionOwnership {
     }
 }
 
-/// One physical attempt's concurrency lease. Dropped when that transport drains
-/// (or when a failed submission releases it), never when a callback selects the
-/// logical outcome.
-#[derive(Debug)]
-pub struct ConcurrencySlot {
-    shared: Arc<InvocationShared>,
-    generation: u64,
-}
-
-impl Drop for ConcurrencySlot {
-    fn drop(&mut self) {
-        let mut inner = self.shared.lock_inner();
-        subtract_or_remove(&mut inner.concurrency_by_generation, &self.generation, 1);
-    }
-}
-
 /// One transport's completion, delivered to its execution coordinator.
 struct AttemptOutcome {
     attempt: i32,
@@ -2591,7 +2609,7 @@ async fn run_execution(
     shared: Arc<InvocationShared>,
     context: ExecutionContext,
     ownership: Arc<ExecutionOwnership>,
-    first_slot: ConcurrencySlot,
+    first_slot: DispatchLease,
     wake: Arc<Notify>,
 ) {
     let execution_id = context.execution_id.clone();
@@ -2645,8 +2663,8 @@ async fn run_execution(
                     }
                 }
             } else {
-                let generation = current.expect("checked generation").1;
-                match shared.try_concurrency(generation, context.dispatch.concurrency) {
+                let (name, generation) = current.expect("checked generation");
+                match shared.try_concurrency_generation(&name, generation) {
                     Ok(slot) => match shared.begin_retry(&execution_id, attempt) {
                         RetryStart::Started => spawn_attempt(
                             &mut in_flight,
@@ -2729,7 +2747,7 @@ fn spawn_attempt(
     shared: &Arc<InvocationShared>,
     context: &ExecutionContext,
     attempt: i32,
-    slot: ConcurrencySlot,
+    slot: DispatchLease,
     ownership: Arc<ExecutionOwnership>,
 ) {
     let attempt_context = AttemptContext {
@@ -4364,7 +4382,8 @@ mod tests {
         let ownership = shared
             .admit_execution("fn", 1, 65)
             .expect("execution admitted");
-        let slot = shared.try_concurrency(1, 4).expect("concurrency");
+        let slot = shared.try_concurrency_direct("fn", 4).expect("concurrency");
+        let physical_generation = slot.generation().id;
 
         let (waiter, receiver) = oneshot::channel();
         assert!(shared.publish_live(
@@ -4390,7 +4409,10 @@ mod tests {
         assert_eq!(settled.executions_global, 0, "logical execution released");
         assert_eq!(settled.input_bytes_global, 65, "physical input still owned");
         assert_eq!(
-            settled.concurrency_by_generation.get(&1u64).copied(),
+            settled
+                .concurrency_by_generation
+                .get(&physical_generation)
+                .copied(),
             Some(1),
             "physical concurrency still owned"
         );
@@ -4402,7 +4424,10 @@ mod tests {
         assert_eq!(input_released.executions_global, 0);
         assert_eq!(input_released.input_bytes_global, 0);
         assert_eq!(
-            input_released.concurrency_by_generation.get(&1u64).copied(),
+            input_released
+                .concurrency_by_generation
+                .get(&physical_generation)
+                .copied(),
             Some(1),
             "the physical lease is released only by its attempt guard"
         );
@@ -4425,7 +4450,8 @@ mod tests {
         let ownership = shared
             .admit_execution("fn", 1, 65)
             .expect("execution admitted");
-        let slot = shared.try_concurrency(1, 4).expect("concurrency");
+        let slot = shared.try_concurrency_direct("fn", 4).expect("concurrency");
+        let physical_generation = slot.generation().id;
 
         let (waiter, receiver) = oneshot::channel();
         assert!(shared.publish_live(
@@ -4450,7 +4476,10 @@ mod tests {
         assert_eq!(settled.executions_global, 0, "logical execution released");
         assert_eq!(settled.input_bytes_global, 65, "physical input still owned");
         assert_eq!(
-            settled.concurrency_by_generation.get(&1u64).copied(),
+            settled
+                .concurrency_by_generation
+                .get(&physical_generation)
+                .copied(),
             Some(1),
             "physical concurrency still owned"
         );
@@ -4466,7 +4495,10 @@ mod tests {
         assert_eq!(input_released.executions_global, 0);
         assert_eq!(input_released.input_bytes_global, 0);
         assert_eq!(
-            input_released.concurrency_by_generation.get(&1u64).copied(),
+            input_released
+                .concurrency_by_generation
+                .get(&physical_generation)
+                .copied(),
             Some(1),
             "the expired attempt's physical lease is released by its own guard"
         );
@@ -4677,6 +4709,56 @@ mod tests {
         }
         let answer = receiver.await.expect("expiry must notify the caller");
         assert_eq!(answer.state, TerminalState::Timeout);
+    }
+
+    /// D17: the initial attempt acquires by name from the current physical
+    /// capacity, even after DELETE/recreate. The logical generation stays the
+    /// one read by the caller, and a retry carrying it cannot attach to the
+    /// replacement generation.
+    #[tokio::test]
+    async fn direct_admission_uses_current_name_capacity_but_retries_stay_fenced() {
+        let capacity = Arc::new(CapacityRegistry::new());
+        let shared = InvocationShared::with_capacity(
+            Config {
+                experimental_in_memory: true,
+                ..Config::default()
+            },
+            capacity.clone(),
+            Arc::clone(&capacity),
+        )
+        .expect("client");
+
+        let original = capacity.register("fn", 1).expect("lifecycle registration");
+        let mut first = shared
+            .try_concurrency_direct("fn", 1)
+            .expect("initial name-based admission");
+        assert_eq!(first.generation(), &original);
+
+        // DELETE retires the generation while the first attempt still owns it;
+        // recreate installs a replacement identity and drains the old one.
+        capacity.remove("fn");
+        let replacement = capacity.register("fn", 1).expect("re-registration");
+        assert_ne!(original, replacement);
+
+        assert!(
+            !shared.generation_is_current("fn", original.id),
+            "a retry must not attach to the retired logical generation"
+        );
+        assert!(shared.generation_is_current("fn", replacement.id));
+        assert!(
+            shared
+                .try_concurrency_generation("fn", original.id)
+                .is_err(),
+            "retry admission by the old identity must be refused"
+        );
+
+        let mut second = shared
+            .try_concurrency_direct("fn", 1)
+            .expect("name-based admission uses the replacement capacity");
+        assert_eq!(second.generation(), &replacement);
+
+        first.release();
+        second.release();
     }
 }
 

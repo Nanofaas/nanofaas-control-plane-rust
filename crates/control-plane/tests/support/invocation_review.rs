@@ -181,3 +181,6 @@ async fn shutdown_accepts_its_own_late_attachment_cancellation() {
         "intentional cancellation is successful shutdown: {joined:?}"
     );
 }
+
+#[path = "production_capacity_root_review.rs"]
+mod production_capacity_review;

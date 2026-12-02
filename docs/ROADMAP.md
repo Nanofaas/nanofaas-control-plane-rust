@@ -11,7 +11,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
-| M3 — Queue e controllo carico | avviata: indici, capacità, deposito pending, motore, worker e cambio a caldo accettati come basi solo test; integrazione API/code/controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M3 — Queue e controllo carico | avviata: capacità integrata nel core; indici, deposito pending, motore, worker e cambio a caldo accettati come basi solo test; integrazione API/code/controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
@@ -238,3 +238,10 @@ duplicano il contatore. Non è ancora l’integrazione della capacità nel serve
 D17 è risolta: si mantiene il primo dispatch per nome come Java e il retry per identità
 logica. L’integrazione e la pulizia delle voci senza proprietario sono in corso secondo
 il [piano della capacità di produzione](superpowers/plans/2026-12-02-production-capacity.md).
+
+La [capacità di produzione M3 Task 3b2](testing/m3-production-capacity-progress.md)
+è accettata dopo 768 test workspace e prove locali HTTPS, SDK, CLI e catalogo.
+Un solo registro sostituisce il precedente contatore di concorrenza; D17 mantiene
+primo dispatch per nome e retry per identità logica. La revisione ha corretto una
+notifica sotto lock e rimosso due adattatori superflui. Gli SDK sono invariati.
+Prossimo incremento: ownership degli input in coda e integrazione del motore.

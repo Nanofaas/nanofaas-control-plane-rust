@@ -431,6 +431,15 @@ impl Registry {
         self.functions.get(name).map(|function| function.generation)
     }
 
+    /// Replaces the internal identity of an existing record after a committed
+    /// lifecycle install adopts a live standalone capacity identity. The id is
+    /// not serialized, so this never requires another durable save.
+    pub(crate) fn set_generation(&mut self, name: &str, generation: u64) {
+        if let Some(function) = self.functions.get_mut(name) {
+            function.generation = generation;
+        }
+    }
+
     pub(crate) fn list(&self) -> Vec<FunctionResponse> {
         self.functions
             .values()

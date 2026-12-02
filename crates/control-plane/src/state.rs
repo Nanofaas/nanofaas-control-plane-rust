@@ -1,8 +1,10 @@
+use crate::capacity::CapacityRegistry;
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 use crate::config::{Config, ConfigError};
+use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
-use crate::invocation::{GenerationGate, InvocationShared, InvocationSnapshot};
+use crate::invocation::{InvocationShared, InvocationSnapshot};
 use crate::rate::RateLimiter;
 use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
 use crate::resolve::ResolvedFunctionSpec;
@@ -145,23 +147,6 @@ impl DeliveryBodyCache {
     }
 }
 
-/// Retry generation fencing backed by the live registry. Register/remove take
-/// only the registry lock, so checking it under the invocation lock cannot
-/// deadlock against them.
-struct RegistryGate {
-    registry: Arc<Mutex<Registry>>,
-}
-
-impl GenerationGate for RegistryGate {
-    fn is_current(&self, function: &str, generation: u64) -> bool {
-        self.registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .generation(function)
-            == Some(generation)
-    }
-}
-
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
@@ -199,7 +184,7 @@ impl AppState {
         } else {
             Some(Catalog::new(config.catalog_path.clone()))
         };
-        let registry = match &catalog {
+        let mut registry = match &catalog {
             None => Registry::new(),
             Some(catalog) => {
                 let catalog = catalog.clone();
@@ -215,15 +200,28 @@ impl AppState {
                     .map_err(|error| AppStateError::Registry(error.to_string()))?
             }
         };
-        // Only AVAILABLE restored specs own address references. Unavailable
-        // recovery records stay hidden and must not reserve or retain a pool.
+        // Only AVAILABLE restored specs own capacity and address references.
+        // Hidden unavailable recovery records stay hidden and get no dispatch
+        // capacity. Install happens before any listener is bound.
+        let capacity = Arc::new(CapacityRegistry::new());
         let restored_available = registry.list();
+        for function in &restored_available {
+            let id = registry
+                .generation(&function.name)
+                .expect("available restored record has an identity");
+            let candidate = FunctionGeneration::new(&function.name, id)
+                .expect("validated restored generation is positive and nonblank");
+            let (chosen, _) =
+                capacity.install_generation(&function.name, candidate, function.concurrency);
+            registry.set_generation(&function.name, chosen.id);
+        }
         let registry = Arc::new(Mutex::new(registry));
-        let gate = Arc::new(RegistryGate {
-            registry: Arc::clone(&registry),
-        });
-        let invocation = InvocationShared::with_gate(config.clone(), gate)
-            .map_err(|_| AppStateError::ClientBuild)?;
+        let invocation = InvocationShared::with_capacity(
+            config.clone(),
+            capacity.clone(),
+            Arc::clone(&capacity),
+        )
+        .map_err(|_| AppStateError::ClientBuild)?;
         for function in restored_available {
             invocation
                 .pool()
@@ -238,6 +236,7 @@ impl AppState {
                 config.max_lifetime,
                 config.function_defaults,
                 Arc::clone(&invocation),
+                Arc::clone(&capacity),
             )
         });
         Ok(Self {
@@ -296,17 +295,36 @@ impl AppState {
         }
         let max_functions = self.inner.config.max_functions;
         let max_registry_bytes = self.inner.config.max_registry_bytes;
-        self.with_registry(|registry| {
-            let response = registry.register(spec, max_functions, max_registry_bytes)?;
-            // Keep volatile mutation order coherent with the registry lock.
-            // This pool-only effect never takes an invocation or registry lock.
+        let (response, opened) = self
+            .with_registry(|registry| {
+                let response = registry.register(spec, max_functions, max_registry_bytes)?;
+                let id = registry
+                    .generation(&response.name)
+                    .expect("registered record has an identity");
+                let candidate = FunctionGeneration::new(&response.name, id)
+                    .expect("registered generation is positive and nonblank");
+                let (chosen, opened) = self.inner.invocation.capacity().install_generation(
+                    &response.name,
+                    candidate,
+                    response.concurrency,
+                );
+                registry.set_generation(&response.name, chosen.id);
+                // Keep volatile mutation order coherent with the registry lock.
+                // This pool-only effect never takes an invocation or registry lock.
+                self.inner
+                    .invocation
+                    .pool()
+                    .set_reference(&response.name, response.endpoint_url.as_deref());
+                Ok((response, opened))
+            })
+            .map_err(MutationError::Registry)?;
+        if opened {
             self.inner
                 .invocation
-                .pool()
-                .set_reference(&response.name, response.endpoint_url.as_deref());
-            Ok(response)
-        })
-        .map_err(MutationError::Registry)
+                .capacity()
+                .notify_capacity_available(&response.name);
+        }
+        Ok(response)
     }
 
     pub(crate) async fn update_function(
@@ -320,23 +338,44 @@ impl AppState {
         let function_defaults = self.inner.config.function_defaults;
         let max_lifetime = self.inner.config.max_lifetime;
         let max_registry_bytes = self.inner.config.max_registry_bytes;
-        self.with_registry(|registry| {
-            let result = registry.update(
-                name,
-                &request,
-                function_defaults,
-                max_lifetime,
-                max_registry_bytes,
-            )?;
-            if result.changed {
-                self.inner.invocation.pool().set_reference(
-                    &result.response.name,
-                    result.response.endpoint_url.as_deref(),
-                );
-            }
-            Ok(result.response)
-        })
-        .map_err(MutationError::Registry)
+        let (response, opened) = self
+            .with_registry(|registry| {
+                let result = registry.update(
+                    name,
+                    &request,
+                    function_defaults,
+                    max_lifetime,
+                    max_registry_bytes,
+                )?;
+                let mut opened = false;
+                if result.changed {
+                    let id = registry
+                        .generation(name)
+                        .expect("updated record has an identity");
+                    let candidate = FunctionGeneration::new(name, id)
+                        .expect("updated generation is positive and nonblank");
+                    let (chosen, did_open) = self.inner.invocation.capacity().install_generation(
+                        name,
+                        candidate,
+                        result.response.concurrency,
+                    );
+                    registry.set_generation(name, chosen.id);
+                    opened = did_open;
+                    self.inner.invocation.pool().set_reference(
+                        &result.response.name,
+                        result.response.endpoint_url.as_deref(),
+                    );
+                }
+                Ok((result.response, opened))
+            })
+            .map_err(MutationError::Registry)?;
+        if opened {
+            self.inner
+                .invocation
+                .capacity()
+                .notify_capacity_available(&response.name);
+        }
+        Ok(response)
     }
 
     pub(crate) async fn remove_function(
@@ -351,8 +390,17 @@ impl AppState {
         }
         let removed = self
             .with_registry(|registry| {
+                let old_generation = registry.generation(name);
                 let removed = registry.remove(name)?;
                 if removed.is_some() {
+                    if let Some(id) = old_generation {
+                        let generation = FunctionGeneration::new(name, id)
+                            .expect("removed generation is positive and nonblank");
+                        self.inner
+                            .invocation
+                            .capacity()
+                            .retire_generation(&generation);
+                    }
                     // Keep volatile mutation order coherent with the registry
                     // lock. Pool-only effects take no invocation/registry lock.
                     self.inner.invocation.pool().remove_reference(name);
@@ -362,10 +410,8 @@ impl AppState {
             .map_err(MutationError::Registry)?;
         if removed.is_some() {
             // `ExecutorBackedInvocationEnqueuer.onRemove` retires that
-            // function's waiting retries immediately; the registry generation
-            // is already gone, so a timer-only check would wait for the due
-            // time to discover it. This takes invocation.inner -> registry and
-            // must remain outside the registry lock above.
+            // function's waiting retries immediately. The capacity gate now
+            // observes the retired generation without taking the registry lock.
             self.inner.invocation.retire_function(name);
         }
         Ok(removed)
@@ -924,6 +970,11 @@ mod tests {
         assert_eq!(state.registry_stats().functions, 1);
         assert!(state.get_function("managed").is_none());
         assert!(state.list_functions().is_empty());
+        assert_eq!(
+            state.invocation().capacity().entry_count(),
+            0,
+            "hidden unavailable recovery records must not get dispatch capacity"
+        );
 
         let capacity = state
             .register_function(resolved("other"))

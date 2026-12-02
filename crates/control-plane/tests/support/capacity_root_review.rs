@@ -60,3 +60,46 @@ fn delayed_standalone_initialization_does_not_override_lifecycle_configuration()
     assert_eq!(registry.configured_concurrency("fn"), 1);
     assert_eq!(registry.effective_concurrency("fn"), 1);
 }
+
+#[test]
+fn name_admission_does_not_resurrect_a_retired_entry_with_held_work() {
+    let registry = CapacityRegistry::new();
+    let original = registry.register("fn", 1).unwrap();
+    let held = registry.try_acquire_direct("fn", 1).unwrap();
+    registry.remove("fn");
+
+    // Java auto-creates only when the name entry is absent. A retired entry
+    // still owning physical work must not become an independent new bucket.
+    assert!(registry.try_acquire_direct("fn", 99).is_none());
+    assert_eq!(registry.generation_state(&original).unwrap().in_flight, 1);
+    assert!(registry.active_generation("fn").is_none());
+
+    drop(held);
+    assert_eq!(registry.entry_count(), 0);
+    let late = registry.try_acquire_direct("fn", 1).unwrap();
+    assert_ne!(late.generation(), &original);
+    let adopted = registry.register("fn", 1).unwrap();
+    assert_eq!(&adopted, late.generation());
+    assert!(registry.try_acquire_direct("fn", 99).is_none());
+    drop(late);
+    assert_eq!(registry.active_generation("fn"), Some(adopted));
+    assert_eq!(registry.in_flight("fn"), 0);
+}
+
+#[test]
+fn repeated_unregistered_direct_admissions_drain_to_zero_entries() {
+    let registry = CapacityRegistry::new();
+    for _ in 0..256 {
+        let mut lease = registry
+            .try_acquire_direct("late", 1)
+            .expect("atomic create-and-acquire");
+        assert_eq!(registry.in_flight("late"), 1);
+        lease.release();
+        assert_eq!(registry.in_flight("late"), 0);
+        assert_eq!(
+            registry.entry_count(),
+            0,
+            "an unowned empty entry must not be retained"
+        );
+    }
+}

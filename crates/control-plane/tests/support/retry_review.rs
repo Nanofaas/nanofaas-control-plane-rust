@@ -166,7 +166,8 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
         trace_id: None,
         started_at: SystemTime::now(),
     };
-    let slot = shared.try_concurrency(1, 1).unwrap();
+    let slot = shared.try_concurrency_direct("fn", 1).unwrap();
+    let physical_generation = slot.generation().id;
     let mut transports = JoinSet::new();
     // Codex-approved private API adjustment: the physical task receives shared
     // input ownership. Keep all cancellation/drain assertions below unchanged.
@@ -193,7 +194,10 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
         "coordinator cancellation released input while a transport still retained it"
     );
     assert_eq!(
-        shared.snapshot().concurrency_by_generation.get(&1),
+        shared
+            .snapshot()
+            .concurrency_by_generation
+            .get(&physical_generation),
         Some(&1)
     );
     while transports.join_next().await.is_some() {}

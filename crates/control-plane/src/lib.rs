@@ -4,6 +4,7 @@ pub(crate) mod boot_duration;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
+pub(crate) mod capacity;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
 pub mod config;
@@ -39,9 +40,6 @@ mod http_pool_fixture;
 
 #[cfg(test)]
 mod scheduler;
-
-#[cfg(test)]
-mod capacity;
 
 #[cfg(test)]
 #[path = "../tests/support/capacity_generation.rs"]

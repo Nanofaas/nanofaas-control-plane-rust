@@ -40,6 +40,7 @@ async fn sequential_mutations_do_not_retain_completed_tasks_without_test_cleanup
             ..crate::Config::default()
         })
         .unwrap(),
+        Arc::new(crate::capacity::CapacityRegistry::new()),
     );
     for _ in 0..32 {
         let spec = crate::resolve::resolve(
@@ -331,3 +332,6 @@ async fn server_shutdown_does_not_abandon_catalog_save_at_transport_drain_deadli
     );
     result.unwrap();
 }
+
+#[path = "catalog_capacity_root_review.rs"]
+mod production_capacity_review;

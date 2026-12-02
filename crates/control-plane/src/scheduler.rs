@@ -9,32 +9,7 @@ use std::time::Instant;
 
 use crate::java_text::java_is_blank;
 
-/// Internal function incarnation identity. Defined once here and reused by the later
-/// capacity task; it is never part of a public identifier or metric label.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct FunctionGeneration {
-    pub(crate) function: String,
-    pub(crate) id: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GenerationError {
-    BlankFunction,
-    NonPositiveId,
-}
-
-impl FunctionGeneration {
-    pub(crate) fn new(function: impl Into<String>, id: u64) -> Result<Self, GenerationError> {
-        let function = function.into();
-        if java_is_blank(&function) {
-            return Err(GenerationError::BlankFunction);
-        }
-        if id == 0 {
-            return Err(GenerationError::NonPositiveId);
-        }
-        Ok(Self { function, id })
-    }
-}
+pub(crate) use crate::generation::{FunctionGeneration, GenerationError};
 
 /// Identity of one attempt of one execution inside an index.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

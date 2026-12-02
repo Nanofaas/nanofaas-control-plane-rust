@@ -18,8 +18,10 @@
 //!   reported and every later mutation/invocation is refused until restart.
 //!   Readiness reports DOWN.
 
+use crate::capacity::CapacityRegistry;
 use crate::catalog::{Catalog, CatalogLimits, CatalogRejection, CatalogSaveError};
 use crate::config::FunctionDefaults;
+use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
@@ -113,6 +115,9 @@ pub(crate) struct CatalogCoordinator {
     /// Retry retirement belongs to the owned delete transaction, not to the
     /// caller: a cancelled DELETE caller must not leave a waiting retry behind.
     invocation: Arc<InvocationShared>,
+    /// Shared physical-admission authority. Capacity changes happen only after
+    /// the durable save succeeds, under the registry commit mutex.
+    capacity: Arc<CapacityRegistry>,
     #[cfg(test)]
     test_fault: Mutex<Option<crate::catalog::test_hooks::FaultPoint>>,
     #[cfg(test)]
@@ -120,6 +125,9 @@ pub(crate) struct CatalogCoordinator {
 }
 
 impl CatalogCoordinator {
+    // The constructor wires the two shared post-commit owners explicitly; a
+    // parameter struct would add a parallel abstraction for one call site.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         catalog: Catalog,
         limits: CatalogLimits,
@@ -128,6 +136,7 @@ impl CatalogCoordinator {
         max_lifetime: Duration,
         function_defaults: FunctionDefaults,
         invocation: Arc<InvocationShared>,
+        capacity: Arc<CapacityRegistry>,
     ) -> Arc<Self> {
         Arc::new(Self {
             catalog,
@@ -140,6 +149,7 @@ impl CatalogCoordinator {
             admission: Arc::new(Semaphore::new(MAX_PENDING_MUTATIONS)),
             inner: Mutex::new(CoordinatorInner::default()),
             invocation,
+            capacity,
             #[cfg(test)]
             test_fault: Mutex::new(None),
             #[cfg(test)]
@@ -290,7 +300,7 @@ impl CatalogCoordinator {
         // Snapshot construction happens under the registry lock and is released
         // before any filesystem work. The serialization mutex keeps this
         // snapshot coherent with the later visible commit.
-        let (candidate, planned) = {
+        let (mut candidate, planned, function_generation, removed_generation) = {
             let registry = self.lock_registry();
             let mut candidate = registry.clone();
             let planned = match mutation {
@@ -318,7 +328,17 @@ impl CatalogCoordinator {
                     None => Planned::NotFound,
                 },
             };
-            (candidate, planned)
+            let function_generation = match &planned {
+                Planned::Function(response) => candidate.generation(&response.name),
+                _ => None,
+            };
+            let removed_generation = match &planned {
+                Planned::Removed(_) => removal_name
+                    .as_deref()
+                    .and_then(|name| registry.generation(name)),
+                _ => None,
+            };
+            (candidate, planned, function_generation, removed_generation)
         };
 
         match planned {
@@ -384,9 +404,36 @@ impl CatalogCoordinator {
         }
 
         // Visible commit is atomic under the registry lock and happens only
-        // after the durable publication succeeded.
+        // after the durable publication succeeded. Capacity install/retire is
+        // quiet here; the candidate identity is updated if a live standalone
+        // entry was adopted, before the visible swap.
+        let mut opened = false;
+        let mut opened_name = None;
         {
             let mut registry = self.lock_registry();
+            match &planned {
+                Planned::Function(response) => {
+                    let id = function_generation.expect("committed function identity");
+                    let candidate_generation = FunctionGeneration::new(&response.name, id)
+                        .expect("validated generation is positive and nonblank");
+                    let (chosen, did_open) = self.capacity.install_generation(
+                        &response.name,
+                        candidate_generation,
+                        response.concurrency,
+                    );
+                    candidate.set_generation(&response.name, chosen.id);
+                    opened = did_open;
+                    opened_name = Some(response.name.clone());
+                }
+                Planned::Removed(_) => {
+                    if let (Some(name), Some(id)) = (removal_name.as_deref(), removed_generation) {
+                        let generation = FunctionGeneration::new(name, id)
+                            .expect("removed generation is positive and nonblank");
+                        self.capacity.retire_generation(&generation);
+                    }
+                }
+                Planned::NoChange(_) | Planned::NotFound => {}
+            }
             *registry = candidate;
         }
 
@@ -413,18 +460,26 @@ impl CatalogCoordinator {
         if let Some(name) = removal_name {
             // The registry generation is already gone, so a retry can no
             // longer attach; retiring the waiting job releases its retained
-            // input and retry reservation now. This takes invocation.inner ->
-            // registry, so it remains after the registry lock above.
+            // input and retry reservation now. The capacity-backed gate takes
+            // no registry lock, and this remains outside the registry lock.
             self.invocation.retire_function(&name);
         }
 
-        match planned {
+        let outcome = match planned {
             Planned::Function(response) => Ok(MutationOutcome::Function(response)),
             Planned::Removed(response) => Ok(MutationOutcome::Removed(response)),
             Planned::NoChange(_) | Planned::NotFound => {
                 unreachable!("no-op and missing outcomes never reach the save path")
             }
+        };
+
+        // Deferred listener notification: no registry, invocation or catalog
+        // transaction lock is held, so a listener may re-enter the coordinator.
+        drop(_serial);
+        if opened && let Some(name) = opened_name {
+            self.capacity.notify_capacity_available(&name);
         }
+        outcome
     }
 
     fn mark_failed(&self) {

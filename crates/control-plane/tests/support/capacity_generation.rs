@@ -695,7 +695,10 @@ fn direct_acquisition_auto_registers_and_lifecycle_registration_owns_configurati
     assert_eq!(registry.in_flight("auto"), 1);
     auto.release();
     assert_eq!(registry.in_flight("auto"), 0);
-    assert_eq!(registry.entry_count(), 1);
+    // D17 accepted edge cleanup: an auto-created entry without a lifecycle
+    // owner is pruned when its last physical lease returns. Java would keep
+    // the empty entry; the public name-based admission outcome is unchanged.
+    assert_eq!(registry.entry_count(), 0);
 
     let generation = register(&registry, "owned", 3);
     let mut direct = registry

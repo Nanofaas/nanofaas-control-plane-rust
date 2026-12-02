@@ -104,3 +104,12 @@ Focused tests; full workspace locked/offline; Clippy all targets with warnings d
 fmt; source inventory; SDK262 unchanged. Root rebuilds core and executes existing local
 HTTPS, TLS deadline, Python/Rust SDK retry/callback/keyed and CLI/metadata checks. No VM,
 remote application test, new dependency or release-footprint claim. No commit/push by agent.
+
+## Acceptance
+
+Accepted after independent review on 2026-12-02: 768 workspace tests, local
+HTTPS/TLS/SDK/CLI/catalog checks and unchanged SDK262. Root removed the forwarding
+gate adapters, reproduced and verified the catalog notification-lock correction,
+and checked cancelled-save adoption, logical/physical identity and PATCH limits.
+See [evidence](../../testing/m3-production-capacity-progress.md). Queue ownership
+and engine integration remain the next increment; this does not close M3.

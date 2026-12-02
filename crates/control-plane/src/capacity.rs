@@ -1,32 +1,34 @@
-//! Private, test-only native generation/capacity foundation (M3 Task 1).
+//! Native generation/capacity authority.
 //!
-//! This module is compiled only under `#[cfg(test)]`. It is not a delivered queue
-//! module and is not present in the production binary.
+//! This is the core-owned physical-admission authority shared by the production
+//! registry/catalog lifecycle and the private queue foundations. It is not a
+//! queue module and exposes no public route or metric label.
 //!
 //! # Locking
 //!
 //! All registry entry state lives behind one `Mutex<HashMap<String, Entry>>`.
-//! Snapshot reads (`state`, `active_generation`, `generation_state`, the gauge
-//! accessors) acquire that mutex and are therefore **not lock-free**. The module is
-//! synchronous: there is no `.await` in it, so no lock can be held across an await.
-//! Capacity listeners and generation-release callbacks are invoked only after the
-//! entry mutex is released, so they may re-enter the registry. The listener list has
-//! its own mutex, taken only to clone the current listeners; it is never acquired
-//! while the entry mutex is held.
+//! Snapshot reads acquire that mutex and are therefore **not lock-free**. The
+//! module is synchronous: there is no `.await` in it, so no lock can be held
+//! across an await. Capacity listeners and generation-release callbacks are
+//! invoked only after the entry mutex is released, so they may re-enter the
+//! registry. The listener list has its own mutex, taken only to clone the
+//! current listeners; it is never acquired while the entry mutex is held.
 //!
 //! # Ownership
 //!
-//! A generation lease is non-clone and owns its release action in an `Option`, so an
-//! explicit `release` and `Drop` together release exactly once. Generation IDs are
-//! minted from one process-wide counter and checked for exhaustion rather than
-//! wrapping. A retired generation stays in its entry until its last lease returns;
-//! releasing an old generation never touches the active replacement.
+//! A generation lease is non-clone and owns its release action in an `Option`,
+//! so an explicit `release` and `Drop` together release exactly once. Generation
+//! IDs are minted from the shared process-wide checked allocator. A retired
+//! generation stays in its entry until its last lease returns; releasing an old
+//! generation never touches the active replacement. A standalone entry created
+//! by name-based direct admission is unowned and is pruned when its last
+//! physical lease returns; a lifecycle install adopts and owns it instead.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::scheduler::FunctionGeneration;
+use crate::generation::FunctionGeneration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityError {
@@ -53,6 +55,7 @@ impl GenerationPhase {
 }
 
 /// Immutable observation of one generation at one instant.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapacitySnapshot {
     pub(crate) generation: FunctionGeneration,
@@ -94,6 +97,7 @@ impl CapacityState {
         }
     }
 
+    #[cfg(test)]
     fn snapshot(&self) -> CapacitySnapshot {
         CapacitySnapshot {
             generation: self.generation.clone(),
@@ -166,6 +170,7 @@ impl CapacityState {
     }
 
     /// Java `FunctionCapacityState.setEffectiveConcurrency`: clamp to 0..configured.
+    #[cfg(test)]
     fn set_effective(&mut self, effective: i32) {
         self.effective = effective.clamp(0, self.configured);
     }
@@ -184,6 +189,7 @@ struct Entry {
 }
 
 impl Entry {
+    #[cfg(test)]
     fn find(&self, generation: &FunctionGeneration) -> Option<&CapacityState> {
         if self
             .current
@@ -202,6 +208,13 @@ impl Entry {
             .as_ref()
             .is_none_or(|current| !current.phase.admits_new_work() && current.retained == 0);
         current_drained && self.draining.values().all(|state| state.retained == 0)
+    }
+
+    fn all_retained_zero(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_none_or(|current| current.retained == 0)
+            && self.draining.values().all(|state| state.retained == 0)
     }
 }
 
@@ -256,8 +269,10 @@ impl Inner {
                 entry.draining.remove(generation);
             }
         }
-        if entry.fully_drained() {
+        let prune_unowned = !entry.lifecycle_owned && entry.all_retained_zero();
+        if entry.fully_drained() || prune_unowned {
             entries.remove(&generation.function);
+            opened = false;
         }
         opened
     }
@@ -292,6 +307,7 @@ impl CapacityRegistry {
 
     /// Listeners that refer back to this registry or their owner must capture a
     /// Weak reference, so the stored listener cannot keep its own owner alive.
+    #[cfg(test)]
     pub(crate) fn add_capacity_listener<F>(&self, listener: F)
     where
         F: Fn(&str) + Send + Sync + 'static,
@@ -299,9 +315,15 @@ impl CapacityRegistry {
         self.inner.listeners().push(Arc::new(listener));
     }
 
-    /// Registers or re-registers a function. An active generation keeps its identity
-    /// and adopts the new configured concurrency. A retired generation with held
-    /// slots is retained for drain and a fresh generation is minted.
+    /// Runs the registered listeners after the caller has released every outer
+    /// registry/invocation lock. The capacity entry lock is already released.
+    pub(crate) fn notify_capacity_available(&self, function: &str) {
+        self.inner.notify_capacity_available(function);
+    }
+
+    /// Registers or re-registers a standalone/test function by minting a fresh
+    /// identity. Production lifecycle registration uses `install_generation`.
+    #[cfg(test)]
     pub(crate) fn register(
         &self,
         function: &str,
@@ -310,6 +332,7 @@ impl CapacityRegistry {
         self.register_inner(function, configured, true)
     }
 
+    #[cfg(test)]
     fn register_inner(
         &self,
         function: &str,
@@ -373,8 +396,86 @@ impl CapacityRegistry {
         Ok(generation)
     }
 
-    /// Retires the current generation. The entry stays while any generation still
-    /// holds a slot, and disappears once everything has drained.
+    /// Quiet lifecycle install/update. Accepts the candidate registry identity
+    /// but adopts a live active entry's identity and retained count when one
+    /// already exists (Java's registration-adopts-standalone behavior). Marks
+    /// the entry lifecycle-owned and configures the registered limit. Returns
+    /// the chosen identity and whether capacity opened; never notifies.
+    pub(crate) fn install_generation(
+        &self,
+        function: &str,
+        candidate: FunctionGeneration,
+        configured: i32,
+    ) -> (FunctionGeneration, bool) {
+        debug_assert_eq!(candidate.function, function);
+        debug_assert!(candidate.id > 0);
+        let mut entries = self.inner.entries();
+        let opened;
+        let chosen;
+
+        match entries.get_mut(function) {
+            Some(entry) => {
+                entry.lifecycle_owned = true;
+                let current_is_active = entry
+                    .current
+                    .as_ref()
+                    .is_some_and(|current| current.phase.admits_new_work());
+                if current_is_active {
+                    let current = entry.current.as_mut().expect("active current state");
+                    let was_dispatchable = current.can_dispatch();
+                    current.configure(configured);
+                    opened = !was_dispatchable && current.can_dispatch();
+                    chosen = current.generation.clone();
+                } else {
+                    if let Some(old) = entry.current.take()
+                        && old.retained > 0
+                    {
+                        entry.draining.insert(old.generation.clone(), old);
+                    }
+                    entry.current = Some(CapacityState::new(candidate.clone(), configured));
+                    opened = false;
+                    chosen = candidate;
+                }
+            }
+            None => {
+                let mut entry = Entry {
+                    lifecycle_owned: true,
+                    ..Entry::default()
+                };
+                entry.current = Some(CapacityState::new(candidate.clone(), configured));
+                entries.insert(function.to_string(), entry);
+                opened = false;
+                chosen = candidate;
+            }
+        }
+
+        (chosen, opened)
+    }
+
+    /// Retires exactly the supplied current generation. A stale or absent
+    /// generation is a no-op; held slots drain under their own identity. Never
+    /// notifies.
+    pub(crate) fn retire_generation(&self, generation: &FunctionGeneration) {
+        let mut entries = self.inner.entries();
+        let Some(entry) = entries.get_mut(&generation.function) else {
+            return;
+        };
+        if entry
+            .current
+            .as_ref()
+            .is_some_and(|current| current.generation == *generation)
+        {
+            entry.current.as_mut().expect("current state").retire();
+        }
+        let prune_unowned = !entry.lifecycle_owned && entry.all_retained_zero();
+        if entry.fully_drained() || prune_unowned {
+            entries.remove(&generation.function);
+        }
+    }
+
+    /// Retires the current generation by name. Test/standalone helper; production
+    /// deletion uses `retire_generation` with the captured identity.
+    #[cfg(test)]
     pub(crate) fn remove(&self, function: &str) {
         let mut entries = self.inner.entries();
         let Some(entry) = entries.get_mut(function) else {
@@ -393,6 +494,7 @@ impl CapacityRegistry {
     /// Exact locked read used by the engine gate: is this generation the function's
     /// current active one? Allocation-free; it takes the entry mutex and is not
     /// lock-free.
+    #[cfg(test)]
     pub(crate) fn is_active(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         entries
@@ -403,9 +505,20 @@ impl CapacityRegistry {
             })
     }
 
+    /// Allocation-free `(name, id)` active lookup used by the production retry
+    /// gate. It takes the entry mutex and observes; it does not reserve.
+    pub(crate) fn is_active_id(&self, function: &str, id: u64) -> bool {
+        let entries = self.inner.entries();
+        entries
+            .get(function)
+            .and_then(|entry| entry.current.as_ref())
+            .is_some_and(|current| current.generation.id == id && current.phase.admits_new_work())
+    }
+
     /// Exact locked readiness read used as the engine's in-gate runnable observation.
     /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
     /// still the lifecycle's `try_acquire` outside the gate.
+    #[cfg(test)]
     pub(crate) fn can_dispatch(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         // Only the current generation can be ACTIVE; retired generations retained for
@@ -419,6 +532,7 @@ impl CapacityRegistry {
 
     /// Snapshot of the active generation, or `None` when absent or retired. This
     /// read takes the entry mutex; it is not lock-free.
+    #[cfg(test)]
     pub(crate) fn state(&self, function: &str) -> Option<CapacitySnapshot> {
         let entries = self.inner.entries();
         let entry = entries.get(function)?;
@@ -427,6 +541,7 @@ impl CapacityRegistry {
     }
 
     /// Snapshot of one generation, including a retained draining generation.
+    #[cfg(test)]
     pub(crate) fn generation_state(
         &self,
         generation: &FunctionGeneration,
@@ -436,15 +551,18 @@ impl CapacityRegistry {
         entry.find(generation).map(CapacityState::snapshot)
     }
 
+    #[cfg(test)]
     pub(crate) fn active_generation(&self, function: &str) -> Option<FunctionGeneration> {
         self.state(function).map(|snapshot| snapshot.generation)
     }
 
+    #[cfg(test)]
     pub(crate) fn configured_concurrency(&self, function: &str) -> i32 {
         self.state(function)
             .map_or(0, |snapshot| snapshot.configured)
     }
 
+    #[cfg(test)]
     pub(crate) fn effective_concurrency(&self, function: &str) -> i32 {
         self.state(function)
             .map_or(0, |snapshot| snapshot.effective)
@@ -452,12 +570,35 @@ impl CapacityRegistry {
 
     /// In-flight count of the active generation only; retired drain bookkeeping is
     /// not reported as active work.
+    #[cfg(test)]
     pub(crate) fn in_flight(&self, function: &str) -> usize {
         self.state(function)
             .map_or(0, |snapshot| snapshot.in_flight)
     }
 
+    /// Diagnostic held-slot counts across active and draining generations,
+    /// omitting zero-retained entries. Observation only; not an admission
+    /// authority and not atomic with other resource classes.
+    pub(crate) fn in_flight_by_generation_id(&self) -> BTreeMap<u64, usize> {
+        let entries = self.inner.entries();
+        let mut counts = BTreeMap::new();
+        for entry in entries.values() {
+            if let Some(current) = &entry.current
+                && current.retained > 0
+            {
+                *counts.entry(current.generation.id).or_insert(0) += current.retained;
+            }
+            for state in entry.draining.values() {
+                if state.retained > 0 {
+                    *counts.entry(state.generation.id).or_insert(0) += state.retained;
+                }
+            }
+        }
+        counts
+    }
+
     /// Number of inactive generations still retained while their slots drain.
+    #[cfg(test)]
     pub(crate) fn retired_generation_count(&self) -> usize {
         let entries = self.inner.entries();
         entries
@@ -477,6 +618,7 @@ impl CapacityRegistry {
             .sum()
     }
 
+    #[cfg(test)]
     pub(crate) fn entry_count(&self) -> usize {
         self.inner.entries().len()
     }
@@ -516,37 +658,47 @@ impl CapacityRegistry {
         })
     }
 
-    /// Name-based standalone acquisition used by the core direct dispatch path. It
-    /// auto-registers a function that has no lifecycle registration; such an entry
-    /// may have its configured concurrency updated by later direct acquisitions. An
-    /// entry owned by `register` keeps the configuration its lifecycle set.
+    /// Name-based standalone acquisition used by Java-compatible initial direct
+    /// dispatch. Creation and the first retain happen under one entry-mutex
+    /// acquisition, so unowned cleanup cannot introduce a refusal gap. An
+    /// unowned entry uses the supplied configured concurrency; a lifecycle-owned
+    /// entry keeps the registered limit.
     pub(crate) fn try_acquire_direct(
         &self,
         function: &str,
         configured: i32,
     ) -> Option<DispatchLease> {
-        validate_function(function).ok()?;
-
-        {
-            let entries = self.inner.entries();
-            if !entries.contains_key(function) {
-                drop(entries);
-                self.register_inner(function, configured, false).ok()?;
-            }
+        if crate::java_text::java_is_blank(function) {
+            return None;
         }
 
         let acquired_generation = {
             let mut entries = self.inner.entries();
+            if !entries.contains_key(function) {
+                let new_generation = mint_generation(function).ok()?;
+                let entry = Entry {
+                    current: Some(CapacityState::new(new_generation, configured)),
+                    ..Entry::default()
+                };
+                entries.insert(function.to_string(), entry);
+            }
             let entry = entries.get_mut(function)?;
             let lifecycle_owned = entry.lifecycle_owned;
             let current = entry.current.as_mut()?;
-            if !lifecycle_owned {
-                current.configure(configured);
-            }
-            if current.phase.admits_new_work() && current.try_acquire_slot() {
-                Some(current.generation.clone())
-            } else {
+            // Java's active-generation lookup refuses a retired current state
+            // before touching its configuration. A retired entry keeps draining
+            // under its own identity; name admission must not resurrect it.
+            if !current.phase.admits_new_work() {
                 None
+            } else {
+                if !lifecycle_owned {
+                    current.configure(configured);
+                }
+                if current.try_acquire_slot() {
+                    Some(current.generation.clone())
+                } else {
+                    None
+                }
             }
         };
         let generation = acquired_generation?;
@@ -559,6 +711,7 @@ impl CapacityRegistry {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn set_effective_concurrency(&self, function: &str, effective: i32) {
         let opened = {
             let mut entries = self.inner.entries();
@@ -583,6 +736,7 @@ impl CapacityRegistry {
 
     /// Replica lifecycle fence, independent of governor limits and temporary idle
     /// pauses. Returns `false` for an absent, retired or superseded generation.
+    #[cfg(test)]
     pub(crate) fn set_replica_dispatch_paused(
         &self,
         generation: &FunctionGeneration,
@@ -614,6 +768,7 @@ impl CapacityRegistry {
     /// The operation runs outside all capacity locks; the captured generation is
     /// resumed even on failure, panic or replacement, and only the same generation
     /// still being current can signal an opening.
+    #[cfg(test)]
     pub(crate) fn run_if_idle<F>(&self, generation: &FunctionGeneration, operation: F) -> bool
     where
         F: FnOnce() -> bool,
@@ -661,10 +816,12 @@ pub(crate) struct DispatchLease {
 }
 
 impl DispatchLease {
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> &FunctionGeneration {
         &self.generation
     }
 
+    #[cfg(test)]
     pub(crate) fn is_released(&self) -> bool {
         self.action.is_none()
     }
@@ -694,11 +851,13 @@ impl Drop for DispatchLease {
 
 /// RAII cleanup for `run_if_idle`: resumes the captured generation even when the
 /// operation returns `false` or unwinds. It never resurrects a retired generation.
+#[cfg(test)]
 struct IdleResumeGuard {
     inner: Arc<Inner>,
     generation: FunctionGeneration,
 }
 
+#[cfg(test)]
 impl Drop for IdleResumeGuard {
     fn drop(&mut self) {
         let mut entries = self.inner.entries();
@@ -727,6 +886,7 @@ impl Drop for IdleResumeGuard {
     }
 }
 
+#[cfg(test)]
 fn validate_function(function: &str) -> Result<(), CapacityError> {
     FunctionGeneration::new(function, 1)
         .map(|_| ())
