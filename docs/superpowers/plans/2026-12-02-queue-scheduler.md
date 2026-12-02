@@ -202,13 +202,12 @@ integration) so each is independently reviewable.
 
 ### Task 3a — Pending store, engine pass, switch control
 
-**Staging:** Task 3a1 now implements only a private cfg(test) pending store,
-following accepted capacity baseline `ebd5fc1`. A generic owned payload avoids
-inventing production InvocationTask wiring before integration. Rejected offers
-and removed/finished entries return ownership to the caller for cleanup outside
-the future engine gate. Snapshot insertion order and stable sequence ties are
-preserved without cloning payloads. No worker, queue feature or runtime changes
-in this increment; engine/switch and runtime integration remain later tasks.
+**Task 3a1 accepted:** private cfg(test) pending store with non-Clone payloads
+and owned rejection/removal results. Independent acceptance: 21 store tests,
+305 library tests, 16 executed Java observations matched, Clippy/fmt/inventory
+and unchanged SDK hashes. [Evidence](../../testing/m3-pending-work-progress.md).
+The engine, worker, switch control and runtime integration below remain open.
+No queue module or feature availability follows from this store increment.
 
 **Files:** `src/scheduler.rs` (store, engine, registry, switch); `src/state.rs`,
 `src/server.rs` (engine handle/start/stop); new `tests/scheduler_engine.rs`.
@@ -221,8 +220,9 @@ in this increment; engine/switch and runtime integration remain later tasks.
 `SchedulerEngineQueueSnapshotTest`, `SchedulerEngineRemoveAllForGateDisciplineTest`,
 `SchedulerConformanceTest`, `SchedulerModelTest`, `CapacitySignalWakesTheEngineTest`.
 
-- [ ] Implement `PendingWorkStore` reservation lifecycle and bounds; `pendingCount` is an
-  advisory estimate, `offer` under the gate is authoritative.
+- [x] Implement the private `PendingWorkStore` reservation lifecycle and bounds.
+  Future outside-gate admission observations remain advisory; serialized `offer`
+  is authoritative. Runtime integration is still open.
 - [ ] Implement one Tokio scheduler task with a `Mutex<EngineState>` gate and `Notify` wake;
   pass = reap <=64 deadlines, promote <=64 delayed, select one, claim, acquire lease outside
   the gate, commit/submit, finishSubmit. Park with 500 ms empty / 50 ms capacity-blocked

@@ -1,0 +1,37 @@
+{
+  "date": "2026-12-02",
+  "baseline": "ebd5fc1",
+  "scope": "Private cfg(test) pending store",
+  "root_results": {
+    "store_passed": 21,
+    "library_passed": 305,
+    "failed": 0,
+    "library_ignored": 1,
+    "java_observations_matched": 16
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "source_sha256": {
+    "crates/control-plane/src/pending_work.rs": "73a5d30d6d92cf026cf3e589477ac4c88d7a1ed97dc00ea6a2f6efa04223726c",
+    "crates/control-plane/src/lib.rs": "859d674e8f9c82c090997ebb8ec79b973395ab7559cda39e9c0933e10f9c3399",
+    "crates/control-plane/tests/support/pending_work.rs": "e5aabbe1d560eb110f115ffd603c3c39f62fa06a2b916d7ea2a53b7717c4b021",
+    "crates/control-plane/tests/support/pending_work_root_review.rs": "b4eb46683f04e7c651e717715f18054912d2bd52143d71867621af6d65bfc986"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-pending-work-root-clippy.txt": "361836e416ec690eda6e35acb0013bcfae07e1e95f29442920eed8afd197997e",
+    ".local/m3-pending-work-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-pending-work-root-focused.txt": "0481567dd487d3a7e05b1c05de36f008d4c1686eb11903d58c37891a3846b98b",
+    ".local/m3-pending-work-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-pending-work-root-library.txt": "b8ffe7233f48636b1f489ea7c447b3d5d1bc3ad684527d6ef3689ebba125ac3b",
+    ".local/m3-pending-work-root-sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8"
+  },
+  "oracle": "tools/java-oracles/pending-work-provenance.json",
+  "limitations": [
+    "No engine/runtime/feature wiring",
+    "Invalid private finish-before-commit diagnostic is intentionally not matched",
+    "No footprint measurement"
+  ]
+}

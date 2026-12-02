@@ -11,7 +11,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
-| M3 — Queue e controllo carico | avviata: indici e capacità accettati come basi solo test; motore, API code e controllo carico da integrare | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M3 — Queue e controllo carico | avviata: indici, capacità e deposito pending accettati come basi solo test; motore, API code e controllo carico da integrare | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
@@ -191,3 +191,8 @@ La revisione ha corretto una race di configurazione e verificato il rilascio del
 vecchie generazioni; i due difetti Java riprodotti sono segnalati nelle issue
 [#288](https://github.com/Nanofaas/nanofaas/issues/288) e
 [#289](https://github.com/Nanofaas/nanofaas/issues/289). I moduli queue restano da integrare.
+
+Il [deposito pending M3](testing/m3-pending-work-progress.md) è accettato come
+fondazione privata: 21 test specifici, 305 di libreria e confronto automatico
+con 16 osservazioni Java. Prenotazioni conservate durante claim/submit, payload
+restituiti senza copie e nomi rimossi a conteggio zero. Motore e API code restano aperti.

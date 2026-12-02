@@ -46,6 +46,13 @@ mod capacity;
 mod capacity_generation;
 
 #[cfg(test)]
+mod pending_work;
+
+#[cfg(test)]
+#[path = "../tests/support/pending_work.rs"]
+mod pending_work_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/catalog_review.rs"]
 mod catalog_review;
 
@@ -64,3 +71,7 @@ mod http_pool_root_review;
 #[cfg(test)]
 #[path = "../tests/support/http_pool_tls_root_review.rs"]
 mod http_pool_tls_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/pending_work_root_review.rs"]
+mod pending_work_root_review;
