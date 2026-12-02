@@ -4,7 +4,7 @@
 //! per-destination physical ownership, bounded pending acquisition and inline
 //! driver lifetime before the next slice integrates it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,7 +20,7 @@ use hyper::client::conn::http1::{Connection, SendRequest};
 use hyper_rustls::{ConfigBuilderExt, MaybeHttpsStream};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls;
@@ -139,6 +139,25 @@ impl Default for PoolPolicy {
     }
 }
 
+/// Private maintenance cadence. The two schedules are independent fixed-delay
+/// loops; zero schedule intervals are rejected rather than spinning.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MaintenancePolicy {
+    pub(crate) eviction_interval: Duration,
+    pub(crate) inactive_scan_interval: Duration,
+    pub(crate) inactivity: Duration,
+}
+
+impl Default for MaintenancePolicy {
+    fn default() -> Self {
+        Self {
+            eviction_interval: Duration::from_secs(5),
+            inactive_scan_interval: Duration::from_secs(5),
+            inactivity: Duration::from_secs(30),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PoolError {
     InvalidUrl(String),
@@ -146,6 +165,7 @@ pub(crate) enum PoolError {
     TlsConfig(String),
     Tls(String),
     TlsHandshakeTimeout,
+    InvalidMaintenanceInterval,
     Closed,
     PendingLimit,
     Timeout,
@@ -160,6 +180,7 @@ pub(crate) struct HttpPool {
     policy: PoolPolicy,
     destinations: Mutex<HashMap<DestinationKey, Arc<DestinationPool>>>,
     tls: Arc<TlsProvider>,
+    shutdown: watch::Sender<bool>,
     closed: AtomicBool,
 }
 
@@ -169,12 +190,66 @@ impl HttpPool {
     }
 
     pub(crate) fn new_with_policy(config: PoolConfig, policy: PoolPolicy) -> Arc<Self> {
+        let (shutdown, _) = watch::channel(false);
         Arc::new(Self {
             config,
             policy,
             destinations: Mutex::new(HashMap::new()),
             tls: TlsProvider::new(),
+            shutdown,
             closed: AtomicBool::new(false),
+        })
+    }
+
+    /// Build a caller-owned maintenance future. It captures only a `Weak`
+    /// pool reference across timer sleeps and upgrades it only for one
+    /// synchronous scan. No worker is spawned here.
+    pub(crate) fn maintenance(
+        self: &Arc<Self>,
+        policy: MaintenancePolicy,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, PoolError> {
+        if policy.eviction_interval.is_zero() || policy.inactive_scan_interval.is_zero() {
+            return Err(PoolError::InvalidMaintenanceInterval);
+        }
+        let weak = Arc::downgrade(self);
+        let mut shutdown = self.shutdown.subscribe();
+        let eviction_interval = policy.eviction_interval;
+        let inactive_scan_interval = policy.inactive_scan_interval;
+        let inactivity = policy.inactivity;
+        Ok(async move {
+            if *shutdown.borrow() || weak.upgrade().is_none() {
+                return;
+            }
+            let mut eviction_next = Instant::now() + eviction_interval;
+            let mut inactive_next = Instant::now() + inactive_scan_interval;
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep_until(eviction_next) => {
+                        let Some(pool) = weak.upgrade() else { return; };
+                        pool.evict_idle();
+                        drop(pool);
+                        if *shutdown.borrow() {
+                            return;
+                        }
+                        eviction_next = Instant::now() + eviction_interval;
+                    }
+                    _ = tokio::time::sleep_until(inactive_next) => {
+                        let Some(pool) = weak.upgrade() else { return; };
+                        pool.scan_inactive(Instant::now(), inactivity);
+                        drop(pool);
+                        if *shutdown.borrow() {
+                            return;
+                        }
+                        inactive_next = Instant::now() + inactive_scan_interval;
+                    }
+                }
+            }
         })
     }
 
@@ -200,7 +275,94 @@ impl HttpPool {
         }
     }
 
+    /// One eviction pass: expiry plus one owned-driver poll per idle entry.
+    /// Scans are synchronous; a concurrent acquisition can still queue while
+    /// entries are outside the mutex, so the later grant path must accept
+    /// healthy idle at the physical cap.
+    fn evict_idle(&self) {
+        let destinations: Vec<Arc<DestinationPool>> = {
+            let map = self
+                .destinations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.values().cloned().collect()
+        };
+        for destination in destinations {
+            destination.evict_idle();
+        }
+    }
+
+    /// One inactive-pool scan. Empty is physical == 0 and pending == 0.
+    /// A selected host+port retires every scheme pool in the snapshot at that
+    /// address, but only if the current map entry is still the same Arc.
+    fn scan_inactive(&self, now: Instant, inactivity: Duration) {
+        let snapshot: Vec<(DestinationKey, Arc<DestinationPool>)> = {
+            let map = self
+                .destinations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.iter()
+                .map(|(key, destination)| (key.clone(), Arc::clone(destination)))
+                .collect()
+        };
+
+        let mut retire_addresses: HashSet<(String, u16)> = HashSet::new();
+        for (key, destination) in &snapshot {
+            let mut state = destination
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let empty = state.physical() == 0 && state.pending.is_empty();
+            if empty {
+                if let Some(since) = state.empty_since {
+                    if now.saturating_duration_since(since) >= inactivity {
+                        retire_addresses.insert((key.host.clone(), key.port));
+                    }
+                } else {
+                    state.empty_since = Some(now);
+                }
+            } else {
+                state.empty_since = None;
+            }
+        }
+        if retire_addresses.is_empty() {
+            return;
+        }
+
+        let removed = self.remove_retired_snapshot(&snapshot, &retire_addresses);
+        // Destroy idle IO and fail pending callers after releasing the map
+        // lock. Borrowed active entries remain owned by their leases.
+        for destination in removed {
+            destination.close();
+        }
+    }
+
+    fn remove_retired_snapshot(
+        &self,
+        snapshot: &[(DestinationKey, Arc<DestinationPool>)],
+        retire_addresses: &HashSet<(String, u16)>,
+    ) -> Vec<Arc<DestinationPool>> {
+        let mut removed = Vec::new();
+        let mut map = self
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, original) in snapshot {
+            if !retire_addresses.contains(&(key.host.clone(), key.port)) {
+                continue;
+            }
+            let Some(current) = map.get(key) else {
+                continue;
+            };
+            if Arc::ptr_eq(current, original) {
+                removed.push(map.remove(key).expect("snapshot identity checked"));
+            }
+        }
+        removed
+    }
+
     pub(crate) fn close(&self) {
+        self.shutdown.send_replace(true);
         self.closed.store(true, Ordering::SeqCst);
         let destinations: Vec<Arc<DestinationPool>> = {
             let map = self
@@ -231,7 +393,8 @@ impl HttpPool {
     }
 
     pub(crate) fn idle(&self, key: &DestinationKey) -> usize {
-        self.with_state(key, |state| state.idle.len()).unwrap_or(0)
+        self.with_state(key, |state| state.idle.len() + state.scanning)
+            .unwrap_or(0)
     }
 
     pub(crate) fn pending(&self, key: &DestinationKey) -> usize {
@@ -318,6 +481,14 @@ impl Entry {
         .await
     }
 
+    /// One synchronous readiness poll for an idle owned driver. A no-op waker
+    /// is sufficient because this is a one-shot observation, not a driver task.
+    fn poll_driver_once(&mut self) -> bool {
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        self.driver.as_mut().poll(&mut context).is_ready()
+    }
+
     fn is_expired(&self, now: Instant, policy: &PoolPolicy) -> bool {
         let lifetime_expired = !policy.max_life_time.is_zero()
             && now.saturating_duration_since(self.created_at) >= policy.max_life_time;
@@ -381,13 +552,15 @@ struct DestinationState {
     idle: VecDeque<Entry>,
     connecting: usize,
     closing: usize,
+    scanning: usize,
     pending: VecDeque<PendingWaiter>,
+    empty_since: Option<Instant>,
     closed: bool,
 }
 
 impl DestinationState {
     fn physical(&self) -> usize {
-        self.active + self.idle.len() + self.connecting + self.closing
+        self.active + self.idle.len() + self.connecting + self.closing + self.scanning
     }
 }
 
@@ -500,7 +673,9 @@ impl DestinationPool {
                 idle: VecDeque::new(),
                 connecting: 0,
                 closing: 0,
+                scanning: 0,
                 pending: VecDeque::new(),
+                empty_since: None,
                 closed: false,
             }),
             next_waiter_id: AtomicU64::new(1),
@@ -518,6 +693,82 @@ impl DestinationPool {
         self.drop_expired(expired);
     }
 
+    /// Background eviction equivalent: timestamp expiry plus one driver poll
+    /// per idle entry. Entries stay physically charged in `scanning` while
+    /// outside the mutex. Healthy entries are reinserted in their prior FIFO
+    /// order and pending waiters are granted before the scan returns.
+    fn evict_idle(self: &Arc<Self>) {
+        let (expired, scanning) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // Only one batch may temporarily own idle entries. Serializing
+            // scans preserves release order when multiple callers run a pass.
+            if state.scanning > 0 {
+                return;
+            }
+            let expired = self.take_expired_idle_locked(&mut state, Instant::now());
+            let scanning: Vec<Entry> = state.idle.drain(..).collect();
+            state.scanning += scanning.len();
+            (expired, scanning)
+        };
+        let expired_count = expired.len();
+        drop(expired);
+        if expired_count > 0 {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closing = state.closing.saturating_sub(expired_count);
+        }
+        if scanning.is_empty() {
+            self.grant_waiters();
+            return;
+        }
+
+        let mut healthy = Vec::new();
+        let mut to_drop = Vec::new();
+        for mut entry in scanning {
+            if entry.poll_driver_once() || entry.is_expired(Instant::now(), &self.policy) {
+                to_drop.push(entry);
+            } else {
+                healthy.push(entry);
+            }
+        }
+
+        let total = healthy.len() + to_drop.len();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.scanning = state.scanning.saturating_sub(total);
+            if state.closed {
+                state.closing += total;
+                to_drop.extend(healthy);
+            } else {
+                state.closing += to_drop.len();
+                // These entries were idle before any release that occurred
+                // during the scan. Restore them ahead of those newer entries.
+                for entry in healthy.into_iter().rev() {
+                    state.idle.push_front(entry);
+                }
+            }
+        }
+
+        if !to_drop.is_empty() {
+            let count = to_drop.len();
+            drop(to_drop);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closing = state.closing.saturating_sub(count);
+        }
+        self.grant_waiters();
+    }
+
     async fn acquire(self: &Arc<Self>, endpoint: Endpoint) -> Result<Lease, PoolError> {
         loop {
             let action = {
@@ -532,7 +783,7 @@ impl DestinationPool {
                 let expired = self.take_expired_idle_locked(&mut state, Instant::now());
                 if !expired.is_empty() {
                     AcquireAction::DiscardExpired(expired)
-                } else if !state.pending.is_empty() {
+                } else if state.scanning > 0 || !state.pending.is_empty() {
                     if state.pending.len() >= self.config.pending_max {
                         return Err(PoolError::PendingLimit);
                     }
@@ -676,7 +927,9 @@ impl DestinationPool {
             if state.closed || lifetime_expired {
                 state.closing += 1;
                 ReleaseAction::Close(entry)
-            } else if let Some(waiter) = state.pending.pop_front() {
+            } else if state.scanning == 0
+                && let Some(waiter) = state.pending.pop_front()
+            {
                 let mut entry = entry;
                 entry.idle_since = None;
                 state.active += 1;
@@ -813,11 +1066,10 @@ impl DestinationPool {
     ) -> (Vec<(PendingWaiter, Grant)>, Vec<Entry>) {
         let expired = self.take_expired_idle_locked(state, Instant::now());
         let mut grants = Vec::new();
-        while !state.closed
-            && !state.pending.is_empty()
-            && state.physical() < self.config.max_connections
-        {
+        while !state.closed && state.scanning == 0 && !state.pending.is_empty() {
             let waiter = state.pending.pop_front().expect("checked pending");
+            // A healthy idle entry can be granted at the physical cap: the
+            // entry is already counted, and active+idle stays within the cap.
             if let Some(mut entry) = state.idle.pop_front() {
                 entry.idle_since = None;
                 state.active += 1;
@@ -828,7 +1080,7 @@ impl DestinationPool {
                         entry: Some(entry),
                     }),
                 ));
-            } else {
+            } else if state.physical() < self.config.max_connections {
                 state.connecting += 1;
                 grants.push((
                     waiter,
@@ -837,6 +1089,9 @@ impl DestinationPool {
                         used: false,
                     }),
                 ));
+            } else {
+                state.pending.push_front(waiter);
+                break;
             }
         }
         (grants, expired)
@@ -1292,6 +1547,39 @@ mod tests {
                 _ = &mut *future => panic!("pending acquire unexpectedly completed"),
                 _ = tokio::task::yield_now() => {}
             }
+        }
+    }
+
+    async fn wait_closes_yield(fixture: &Fixture, count: usize) {
+        for _ in 0..10_000 {
+            if fixture.closes() >= count {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("fixture must close the connection without advancing time");
+    }
+
+    async fn yield_pool_tasks() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn advance_and_yield(duration: Duration) {
+        tokio::time::advance(duration).await;
+        yield_pool_tasks().await;
+    }
+
+    fn maintenance_policy(
+        eviction_ms: u64,
+        inactive_scan_ms: u64,
+        inactivity_ms: u64,
+    ) -> MaintenancePolicy {
+        MaintenancePolicy {
+            eviction_interval: Duration::from_millis(eviction_ms),
+            inactive_scan_interval: Duration::from_millis(inactive_scan_ms),
+            inactivity: Duration::from_millis(inactivity_ms),
         }
     }
 
@@ -2304,6 +2592,585 @@ mod tests {
         );
         pool.close();
         fixture.shutdown().await;
+    }
+
+    #[test]
+    fn maintenance_construction_is_synchronous_and_rejects_zero_intervals() {
+        let pool = pool(1, 1, 1_000);
+        assert!(pool.maintenance(MaintenancePolicy::default()).is_ok());
+
+        let error = pool
+            .maintenance(maintenance_policy(0, 1_000, 1_000))
+            .err()
+            .expect("zero eviction interval must be rejected");
+        assert!(matches!(error, PoolError::InvalidMaintenanceInterval));
+
+        let error = pool
+            .maintenance(maintenance_policy(1_000, 0, 1_000))
+            .err()
+            .expect("zero inactive interval must be rejected");
+        assert!(matches!(error, PoolError::InvalidMaintenanceInterval));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_first_scan_waits_interval_and_cadences_are_independent() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+        let mut lease = pool.acquire(&fixture.url("/idle")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        lease.release().unwrap();
+
+        let policy = maintenance_policy(100, 200, 50);
+        let handle = tokio::spawn(pool.maintenance(policy).expect("valid maintenance policy"));
+        yield_pool_tasks().await;
+        assert_eq!(pool.idle(&key), 1, "no immediate initial eviction tick");
+
+        advance_and_yield(Duration::from_millis(99)).await;
+        assert_eq!(pool.idle(&key), 1, "eviction must wait for its interval");
+        advance_and_yield(Duration::from_millis(1)).await;
+        assert_eq!(pool.idle(&key), 0, "eviction runs at 100 ms");
+        wait_eofs_yield(&fixture, 1).await;
+
+        advance_and_yield(Duration::from_millis(100)).await;
+        assert_eq!(
+            pool.destination_count(),
+            1,
+            "inactive scan at 200 ms has only started the empty clock"
+        );
+        advance_and_yield(Duration::from_millis(100)).await;
+        assert_eq!(
+            pool.destination_count(),
+            1,
+            "inactive cadence is independent of the 100 ms eviction cadence"
+        );
+        advance_and_yield(Duration::from_millis(100)).await;
+        assert_eq!(
+            pool.destination_count(),
+            0,
+            "inactive disposal occurs on its own 200 ms cadence"
+        );
+
+        pool.close();
+        handle.await.unwrap();
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn inactive_empty_clock_starts_at_first_empty_scan() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+        let mut lease = pool.acquire(&fixture.url("/idle")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        lease.release().unwrap();
+
+        let policy = maintenance_policy(50, 100, 50);
+        let handle = tokio::spawn(pool.maintenance(policy).expect("valid maintenance policy"));
+        yield_pool_tasks().await;
+
+        advance_and_yield(Duration::from_millis(50)).await;
+        assert_eq!(pool.physical(&key), 0, "eviction dropped the idle resource");
+        advance_and_yield(Duration::from_millis(50)).await;
+        advance_and_yield(Duration::from_millis(50)).await;
+        assert_eq!(
+            pool.destination_count(),
+            1,
+            "the empty clock starts at the first empty scan, not at resource drop"
+        );
+        advance_and_yield(Duration::from_millis(50)).await;
+        assert_eq!(pool.destination_count(), 0, "disposal after one inactivity");
+
+        pool.close();
+        handle.await.unwrap();
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nonempty_scan_resets_empty_since() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut first,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        first.release().unwrap();
+
+        let policy = maintenance_policy(50, 100, 100);
+        let handle = tokio::spawn(pool.maintenance(policy).expect("valid maintenance policy"));
+        yield_pool_tasks().await;
+
+        // 50 ms: eviction removes idle. 100 ms: first empty inactive scan.
+        advance_and_yield(Duration::from_millis(50)).await;
+        advance_and_yield(Duration::from_millis(50)).await;
+
+        let mut active = pool.acquire(&fixture.url("/active")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut active,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+
+        // 200 ms: nonempty inactive scan resets the sentinel.
+        advance_and_yield(Duration::from_millis(100)).await;
+        active.release().unwrap();
+
+        // 300 ms: the empty clock restarts after the reset.
+        advance_and_yield(Duration::from_millis(100)).await;
+        assert_eq!(
+            pool.destination_count(),
+            1,
+            "nonempty scan must reset the empty clock"
+        );
+        advance_and_yield(Duration::from_millis(100)).await;
+        assert_eq!(
+            pool.destination_count(),
+            0,
+            "disposal after the new interval"
+        );
+
+        pool.close();
+        handle.await.unwrap();
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unseen_between_scan_activity_does_not_reset_empty_since() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut first,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        first.release().unwrap();
+
+        let policy = maintenance_policy(100, 200, 200);
+        let handle = tokio::spawn(pool.maintenance(policy).expect("valid maintenance policy"));
+        yield_pool_tasks().await;
+
+        // 100 ms: eviction. 200 ms: first empty inactive scan.
+        advance_and_yield(Duration::from_millis(100)).await;
+        advance_and_yield(Duration::from_millis(100)).await;
+
+        // 250 ms: activity starts and ends entirely between inactive scans.
+        advance_and_yield(Duration::from_millis(50)).await;
+        let mut burst = pool.acquire(&fixture.url("/burst")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut burst,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        burst.release().unwrap();
+
+        // 300 ms: eviction removes the burst idle entry.
+        advance_and_yield(Duration::from_millis(50)).await;
+        // 400 ms: the next inactive scan still uses the original empty clock.
+        advance_and_yield(Duration::from_millis(100)).await;
+        assert_eq!(
+            pool.destination_count(),
+            0,
+            "between-scan activity must not reset empty_since"
+        );
+
+        pool.close();
+        handle.await.unwrap();
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn inactive_address_grouping_retires_all_schemes_and_borrowed_lease_survives() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let other_fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut lease = pool.acquire(&fixture.url("/active")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+
+        let mut other_lease = pool.acquire(&other_fixture.url("/other")).await.unwrap();
+        let other_key = other_lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut other_lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+
+        let https_key = DestinationKey {
+            scheme: Scheme::Https,
+            host: key.host.clone(),
+            port: key.port,
+        };
+        pool.destination(&https_key).unwrap();
+        assert_eq!(pool.destination_count(), 3);
+
+        let pending_url = fixture.url("/pending");
+        let mut pending = Box::pin(pool.acquire(&pending_url));
+        poll_pending_yield(&mut pending).await;
+        assert_eq!(pool.pending(&key), 1);
+
+        let start = Instant::now();
+        pool.scan_inactive(start, Duration::from_millis(10));
+        assert_eq!(pool.destination_count(), 3);
+
+        pool.scan_inactive(start + Duration::from_millis(10), Duration::from_millis(10));
+        assert_eq!(
+            pool.destination_count(),
+            1,
+            "same host/port retires both schemes; the other port survives"
+        );
+
+        let error = pending.await.err().expect("old pending caller must fail");
+        assert!(matches!(error, PoolError::Closed));
+
+        // The borrowed lease still owns its old transport after retirement.
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+
+        let old_destination = Arc::clone(&lease.pool);
+        let mut replacement = pool.acquire(&fixture.url("/replacement")).await.unwrap();
+        let witness = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut replacement,
+            tracked_body(0, Arc::clone(&witness), None),
+            witness,
+        )
+        .await;
+        assert_eq!(
+            fixture.accepts(),
+            2,
+            "replacement allocates while old IO lives"
+        );
+        assert_eq!(old_destination.state.lock().unwrap().physical(), 1);
+        assert_eq!(pool.physical(&key), 1);
+        assert!(matches!(lease.release(), Err(PoolError::Closed)));
+        assert_eq!(old_destination.state.lock().unwrap().physical(), 0);
+        assert_eq!(
+            pool.physical(&key),
+            1,
+            "old lease release must not debit the live replacement connection"
+        );
+        assert_eq!(pool.destination_count(), 2);
+        assert_eq!(pool.physical(&other_key), 1);
+        assert_eq!(other_fixture.accepts(), 1);
+        drop(replacement);
+        drop(other_lease);
+        pool.close();
+        fixture.shutdown().await;
+        other_fixture.shutdown().await;
+    }
+
+    #[test]
+    fn snapshot_removal_preserves_replacement_arc_identity() {
+        let pool = pool(1, 1, 1_000);
+        let key = Endpoint::parse("http://127.0.0.1:9/identity")
+            .unwrap()
+            .key()
+            .clone();
+        let original = pool.destination(&key).unwrap();
+        let snapshot = vec![(key.clone(), Arc::clone(&original))];
+
+        {
+            let mut map = pool
+                .destinations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.remove(&key);
+        }
+        let replacement = pool.destination(&key).unwrap();
+
+        let mut retire = HashSet::new();
+        retire.insert((key.host.clone(), key.port));
+        let removed = pool.remove_retired_snapshot(&snapshot, &retire);
+        assert!(
+            removed.is_empty(),
+            "snapshot Arc mismatch must not remove a replacement"
+        );
+        let map = pool
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(Arc::ptr_eq(map.get(&key).unwrap(), &replacement));
+    }
+
+    #[tokio::test]
+    async fn eviction_scan_observes_idle_peer_fin() {
+        let (close_tx, close_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::CloseOnSignal(close_rx)).await;
+        let pool = pool_with_policy(1, 1, 1_000, 60_000, 0);
+        let mut lease = pool.acquire(&fixture.url("/fin")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        lease.release().unwrap();
+        assert_eq!(pool.idle(&key), 1);
+
+        // Close only after the entry is idle, so the parked driver receives
+        // the FIN without an active request to mask it.
+        close_tx.send(true).unwrap();
+        wait_closes_yield(&fixture, 1).await;
+        // Give the loopback FIN a moment to become readable by the parked
+        // driver; the eviction scan itself still polls only once.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        pool.evict_idle();
+
+        assert_eq!(pool.idle(&key), 0);
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(fixture.accepts(), 1);
+        pool.close();
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn eviction_scan_keeps_healthy_idle_reusable() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 60_000, 0);
+        let mut first = pool.acquire(&fixture.url("/one")).await.unwrap();
+        let key = first.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut first,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        first.release().unwrap();
+        assert_eq!(pool.idle(&key), 1);
+
+        pool.evict_idle();
+        assert_eq!(pool.idle(&key), 1, "healthy idle survives eviction");
+        assert_eq!(pool.physical(&key), 1);
+
+        let mut second = pool.acquire(&fixture.url("/two")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut second,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        second.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(
+            fixture.connection_paths(),
+            vec![vec!["/one", "/two"]],
+            "one-shot idle polling must not break reuse"
+        );
+        pool.close();
+        fixture.shutdown().await;
+    }
+
+    // Models the scan interleaving: a healthy idle entry is still physically
+    // counted while a waiter is queued at the cap.
+    #[tokio::test]
+    async fn healthy_idle_at_physical_cap_is_granted_to_pending() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(1, 1, 1_000);
+        let mut lease = pool.acquire(&fixture.url("/idle")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        lease.release().unwrap();
+        assert_eq!(pool.idle(&key), 1);
+
+        let destination = {
+            let map = pool
+                .destinations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(map.get(&key).expect("destination must exist"))
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut state = destination
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let id = destination.next_waiter_id.fetch_add(1, Ordering::Relaxed);
+            state.pending.push_back(PendingWaiter { id, tx });
+        }
+        assert_eq!(pool.physical(&key), 1);
+        assert_eq!(pool.pending(&key), 1);
+
+        destination.grant_waiters();
+        let grant = rx.await.unwrap().unwrap();
+        let entry = match grant {
+            Grant::Entry(granted) => granted.into_entry(),
+            Grant::Permit(_) => panic!("healthy idle must be granted at the physical cap"),
+        };
+        assert_eq!(pool.active(&key), 1);
+        assert_eq!(pool.idle(&key), 0);
+
+        destination.close_active_entry(entry);
+        assert_eq!(pool.physical(&key), 0);
+        pool.close();
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn maintenance_close_and_pool_drop_terminate_without_self_retention() {
+        let policy = maintenance_policy(3_600_000, 3_600_000, 3_600_000);
+
+        let first_pool = pool(1, 1, 1_000);
+        let handle = tokio::spawn(
+            first_pool
+                .maintenance(policy)
+                .expect("valid maintenance policy"),
+        );
+        yield_pool_tasks().await;
+        first_pool.close();
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("close must stop maintenance")
+            .unwrap();
+
+        let second_pool = pool(1, 1, 1_000);
+        second_pool.close();
+        let handle = tokio::spawn(
+            second_pool
+                .maintenance(policy)
+                .expect("valid maintenance policy"),
+        );
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("maintenance constructed after close must stop")
+            .unwrap();
+
+        let third_pool = pool(1, 1, 1_000);
+        let handle = tokio::spawn(
+            third_pool
+                .maintenance(policy)
+                .expect("valid maintenance policy"),
+        );
+        yield_pool_tasks().await;
+        drop(third_pool);
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("pool drop must wake maintenance")
+            .unwrap();
+    }
+
+    // Independent real-socket interleaving: old idle A is being inspected while
+    // an already-acquired newer connection C is returned. C must not pass A.
+    #[tokio::test]
+    async fn root_scan_preserves_fifo_against_concurrent_active_release() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(3, 2, 2_000, 0, 60_000);
+        let mut expired = pool.acquire(&fixture.url("/expired")).await.unwrap();
+        let mut oldest = pool.acquire(&fixture.url("/oldest")).await.unwrap();
+        let mut younger = pool.acquire(&fixture.url("/younger")).await.unwrap();
+        let key = oldest.key().clone();
+        for lease in [&mut expired, &mut oldest, &mut younger] {
+            let witness = Arc::new(AtomicBool::new(false));
+            exchange_ok(lease, tracked_body(0, Arc::clone(&witness), None), witness).await;
+        }
+        expired.release().unwrap();
+        oldest.release().unwrap();
+        let destination = pool.destination(&key).unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let resume_rx = Mutex::new(resume_rx);
+        {
+            let mut state = destination.state.lock().unwrap();
+            let entry = state.idle.front_mut().unwrap();
+            entry.created_at = Instant::now() - Duration::from_secs(120);
+            entry.drop_hook = Some(Arc::new(move || {
+                entered_tx.send(()).unwrap();
+                // Bound the fixture even if the assertion task panics.
+                let _ = resume_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }));
+        }
+        let scan_pool = Arc::clone(&pool);
+        let scan = tokio::task::spawn_blocking(move || scan_pool.evict_idle());
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("scan reached out-of-lock IO destruction");
+        assert_eq!(pool.physical(&key), 3);
+        assert_eq!(pool.idle(&key), 1, "the inspected connection remains idle");
+        younger.release().unwrap();
+        let next_url = fixture.url("/after-scan");
+        let mut next = Box::pin(pool.acquire(&next_url));
+        let early = std::future::poll_fn(|cx| {
+            Poll::Ready(match next.as_mut().poll(cx) {
+                Poll::Ready(result) => Some(result),
+                Poll::Pending => None,
+            })
+        })
+        .await;
+        resume_tx.send(()).unwrap();
+        scan.await.unwrap();
+        let mut lease = match early {
+            Some(result) => result.unwrap(),
+            None => next.await.unwrap(),
+        };
+        let witness = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&witness), None),
+            witness,
+        )
+        .await;
+        lease.release().unwrap();
+        let paths = fixture.connection_paths();
+        pool.close();
+        fixture.shutdown().await;
+        assert!(
+            paths
+                .iter()
+                .any(|paths| paths == &vec!["/oldest".to_string(), "/after-scan".to_string()]),
+            "the older inspected idle socket must precede the concurrent release: {paths:?}"
+        );
     }
 
     #[derive(serde::Serialize)]

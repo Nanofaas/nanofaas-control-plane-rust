@@ -116,3 +116,10 @@ La crescita del buffer upstream ora rispetta la capacità richiesta configurata
 I [default configurabili Task 5b3d](testing/function-defaults-progress.md) sono accettati:
 31 proprietà canoniche mappate, rifiuto all’avvio dei valori invalidi secondo D13,
 precedenza dei campi espliciti e persistenza delle specifiche già risolte.
+
+La [manutenzione del pool HTTP Slice 2c](testing/http-pool-maintenance-progress.md)
+è accettata come codice solo test: scansioni indipendenti, rimozione per host/porta
+e shutdown del worker senza riferimenti circolari. La revisione ha riprodotto e
+corretto una violazione FIFO durante una scansione concorrente; 42 test del pool
+e 237 della libreria passati. Restano integrazione nel dispatcher, riferimenti
+del catalogo, metriche e otto proprietà canoniche. Nessuna nuova misura di footprint.

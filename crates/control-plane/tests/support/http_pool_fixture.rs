@@ -22,6 +22,8 @@ pub(crate) enum Mode {
     Hold(watch::Receiver<bool>),
     /// Answer once, then close the connection.
     CloseAfterResponse,
+    /// Answer once, then close when the signal becomes true.
+    CloseOnSignal(watch::Receiver<bool>),
     /// Read headers, answer without draining the request body, then wait.
     EarlyResponseNoDrain,
     /// Read headers, never answer, and wait for the client to close.
@@ -203,6 +205,17 @@ async fn handle_connection(
             Mode::CloseAfterResponse => {
                 read_body(&mut reader, content_length).await?;
                 write_ok(&mut reader).await?;
+                closes.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
+            Mode::CloseOnSignal(ref mut close) => {
+                read_body(&mut reader, content_length).await?;
+                write_ok(&mut reader).await?;
+                while !*close.borrow() {
+                    if close.changed().await.is_err() {
+                        return Ok(());
+                    }
+                }
                 closes.fetch_add(1, Ordering::SeqCst);
                 return Ok(());
             }

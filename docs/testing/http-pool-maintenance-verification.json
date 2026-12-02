@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-02",
+  "baseline": "bd3612e",
+  "scope": "Private cfg(test) pool maintenance and inactive disposal; no production transport integration",
+  "testedSourceSha256": {
+    "crates/control-plane/src/http_pool.rs": "70baf6573a4b01a35ed5d4adccab2d814065ea43586e502da30bcc57ce4f1b4e",
+    "crates/control-plane/tests/support/http_pool_fixture.rs": "5b5f25db1ab3897f7a21aa1bf4987ab6ec3ba863d53acb0bc8f3c40a25185465",
+    "crates/control-plane/src/lib.rs": "68bd4da3c2088e4eb2b24fafd00183e7eac1655fd1ed44d06de4217a0b35af3e",
+    "crates/control-plane/tests/support/http_pool_root_review.rs": "633f16ea875724e21057e3b60edcf42b627e4059725b1cc7168a779bdfb57f23",
+    "crates/control-plane/tests/support/http_pool_tls_root_review.rs": "26828f86b3303a567ea5a9aadf592eb9466449bd9ddc48936382f85a09825e74",
+    "crates/control-plane/Cargo.toml": "8f5eb7b262e6dda1833d2a75971f034295770ae163e6146de4013895b4ad680c",
+    "Cargo.lock": "aaa48050da53039c7f5b07bd9df0421c0725feacb6b393594029fd89c129a480"
+  },
+  "agentControlledNegative": {
+    "passed": 35,
+    "failed": 6,
+    "ignored": 1,
+    "preImplementation": false
+  },
+  "rootFifoRegression": {
+    "actualFailureBeforeFix": true,
+    "isolatedCopyAndMainRepository": true,
+    "observedFailurePaths": [
+      [
+        "/expired"
+      ],
+      [
+        "/oldest"
+      ],
+      [
+        "/younger",
+        "/after-scan"
+      ]
+    ],
+    "afterFix": "pass"
+  },
+  "rootFocused": {
+    "passed": 42,
+    "failed": 0,
+    "ignored": 1
+  },
+  "rootLibrary": {
+    "passed": 237,
+    "failed": 0,
+    "ignored": 1
+  },
+  "clippy": "pass, all targets, -D warnings",
+  "fmt": "pass",
+  "inventory": {
+    "contracts": 40,
+    "m2Scenarios": 15,
+    "historicalKeys": 72
+  },
+  "sdkFilesUnchanged": 262,
+  "limitations": [
+    "Same-address HTTPS grouping uses a synthetic key plus real HTTP IO",
+    "FIN observation is periodic",
+    "No production or footprint delivery",
+    "No full workspace or production SDK/TLS harness rerun for test-only code"
+  ]
+}

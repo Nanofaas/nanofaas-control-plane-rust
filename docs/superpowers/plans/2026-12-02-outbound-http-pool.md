@@ -1,8 +1,9 @@
 # M2 outbound HTTP pool implementation plan
 
 Status: Route B selected by Codex under the user's architecture delegation;
-Slices 1, 2a and 2b (HTTP, TLS, expiry/idle reuse) accepted as private test-only
-code; background maintenance, inactive disposal and integration pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+Slices 1 and 2 (HTTP, TLS, expiry, maintenance and inactive disposal) accepted
+as private test-only code; production integration, lifecycle, metrics and
+canonical configuration pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 Root review supersedes the proposed spawned-driver/guard-handoff design.
 Reference: [architecture and source evidence](../../reviews/2026-12-02-outbound-http-pool-options.md).
 
@@ -90,7 +91,10 @@ TLS (2a) accepted after [independent review](../../testing/http-pool-tls-progres
 20 focused tests, 211 library tests, five actual local TLS cases, and a live-process
 cancellation/peer-EOF witness. Expiry and idle FIFO (2b) are now [independently accepted](../../testing/http-pool-expiry-progress.md):
 30 focused pool tests, 223 library tests, 531 workspace tests. Background
-maintenance/inactive disposal (2c) remains before production integration.
+maintenance/inactive disposal (2c) is [independently accepted](../../testing/http-pool-maintenance-progress.md):
+42 focused tests and 237 library tests after an actual concurrent FIFO regression
+and correction. The factory owns its shutdown subscription and returns an owned
+future; no hidden worker. Production integration remains next.
 
 
 Add TLS with the existing platform verifier/trust semantics. Resolve through
