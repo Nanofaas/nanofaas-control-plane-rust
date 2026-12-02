@@ -76,6 +76,7 @@ L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono
 | D10 | Nomi degli header nel JSON di risposta in minuscolo | Approvato dall'utente il 2026-12-01: client HTTP standard, valori invariati; differenza esplicita rispetto al casing originale Java, SDK invariati |
 | D11 | Identità della chiave come coppia funzione/chiave | Corregge le collisioni della concatenazione Java con `:`; scostamento documentato nel contratto e verificato con funzioni distinte |
 | D12 | Sette charset per i corpi `text/plain` EXTERNAL | Approvato dall’utente il 2026-12-01: UTF-8, US-ASCII, ISO-8859-1, UTF-16/LE/BE e windows-1252; gli altri producono errore esplicito. [Decisione e prove](reviews/2026-12-01-text-charset-scope.md); Task 5b2 implementato e accettato il 2026-12-01 dopo verifica indipendente contro l’oracolo Netty ([avanzamento](testing/text-charset-progress.md)) |
+| D13 | Validazione dei quattro default funzione all’avvio | Approvata dall’utente il 2026-12-02: timeout/concurrency/queueSize ≥ 1, maxRetries ≥ 0; errore con il nome della proprietà. Default validi e SDK invariati; [decisione](reviews/2026-12-02-function-default-validation.md). Implementazione da completare |
 
 Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.
 
