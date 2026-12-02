@@ -1159,6 +1159,14 @@ async fn drain_limited_body(request: Request, limit: usize) -> Result<(), BodyRe
 /// Reads an invocation body under the ingress byte limit. An oversized body is
 /// drained (bounded by `drain_limit`) so a chunked HTTP/1.1 connection remains
 /// reusable; past that ceiling the read stops and the connection is closed.
+///
+/// The collected buffer starts empty and is allocated only when a non-empty
+/// frame arrives. Growth is geometric but the requested capacity is capped at
+/// `limit`, so a non-power-of-two ingress bound cannot be overshot by `Vec`'s
+/// amortized doubling. As soon as the body crosses `limit`, the partial buffer
+/// is dropped before the next drain frame is awaited; only the byte counter is
+/// kept while draining. This bounds the requested allocation, not allocator RSS
+/// or total concurrent ingress memory.
 async fn read_limited_body(
     request: Request,
     limit: usize,
@@ -1178,9 +1186,11 @@ async fn read_limited_body(
             if !oversized {
                 if total > limit {
                     oversized = true;
-                    collected.clear();
+                    // Release the partial copy before awaiting the next drain
+                    // frame; an oversized body must not retain it.
+                    collected = Vec::new();
                 } else {
-                    collected.extend_from_slice(chunk);
+                    append_within_limit(&mut collected, chunk, limit);
                 }
             }
             if total > drain_limit {
@@ -1193,6 +1203,23 @@ async fn read_limited_body(
     } else {
         Ok(collected)
     }
+}
+
+/// Appends `chunk` while growing `collected` geometrically but never requesting
+/// more than `limit` bytes of capacity. The caller guarantees
+/// `collected.len() + chunk.len() <= limit`. `reserve_exact` pins the requested
+/// capacity to the computed target, so the following `extend_from_slice` cannot
+/// trigger `Vec`'s uncapped amortized growth. The allocator may still reserve
+/// more physical memory than requested; that is not claimed as an RSS bound.
+fn append_within_limit(collected: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    let required = collected.len().saturating_add(chunk.len());
+    debug_assert!(required <= limit);
+    if required > collected.capacity() {
+        let doubled = collected.capacity().saturating_mul(2);
+        let target = doubled.min(limit).max(required);
+        collected.reserve_exact(target - collected.len());
+    }
+    collected.extend_from_slice(chunk);
 }
 
 fn supported_json_content_type(headers: &HeaderMap) -> bool {
@@ -1379,7 +1406,61 @@ fn rejection_response(rejection: JsonRejection) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
+    use axum::body::{Body, Bytes};
+    use hyper::body::{Body as HttpBody, Frame};
+    use std::fmt;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+
+    #[derive(Debug)]
+    struct TestBodyError;
+
+    impl fmt::Display for TestBodyError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("test body error")
+        }
+    }
+
+    impl std::error::Error for TestBodyError {}
+
+    /// Test-only frame source. Each item becomes one data frame; `Err` makes the
+    /// next poll fail. The poll counter proves how far the reader advanced.
+    struct FrameBody {
+        frames: std::vec::IntoIter<Result<Bytes, TestBodyError>>,
+        polls: Arc<AtomicUsize>,
+    }
+
+    impl HttpBody for FrameBody {
+        type Data = Bytes;
+        type Error = TestBodyError;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            let this = self.get_mut();
+            this.polls.fetch_add(1, Ordering::SeqCst);
+            Poll::Ready(this.frames.next().map(|item| item.map(Frame::data)))
+        }
+    }
+
+    fn framed_body(frames: Vec<Result<Bytes, TestBodyError>>, polls: Arc<AtomicUsize>) -> Body {
+        Body::new(FrameBody {
+            frames: frames.into_iter(),
+            polls,
+        })
+    }
+
+    fn framed_request(
+        frames: Vec<Result<Bytes, TestBodyError>>,
+        polls: Arc<AtomicUsize>,
+    ) -> Request {
+        Request::builder()
+            .uri("/test")
+            .body(framed_body(frames, polls))
+            .expect("valid test request")
+    }
 
     #[test]
     fn literal_matrix_parameters_are_stripped_per_raw_segment() {
@@ -1442,5 +1523,153 @@ mod tests {
                 .as_str(),
             "/v1/functions/foo%3Bbar:invoke?x=1"
         );
+    }
+
+    #[tokio::test]
+    async fn read_limited_body_preserves_multiframe_content_and_length() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = vec![
+            Ok(Bytes::from_static(b"{\"input\":\"")),
+            Ok(Bytes::from_static(b"multi")),
+            Ok(Bytes::from_static(br#"frame"}"#)),
+        ];
+        let collected = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+            .await
+            .expect("multiframe body within the limit");
+        assert_eq!(collected.as_slice(), br#"{"input":"multiframe"}"#);
+        assert_eq!(collected.len(), 22);
+        assert!(collected.capacity() <= 64, "{collected:?}");
+        assert_eq!(polls.load(Ordering::SeqCst), 4, "three frames plus EOF");
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = vec![
+            Ok(Bytes::from(vec![b'a'; 32])),
+            Ok(Bytes::from(vec![b'b'; 32])),
+        ];
+        let collected = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+            .await
+            .expect("exactly 64 bytes across frames");
+        assert_eq!(collected.len(), 64);
+        assert_eq!(&collected[..32], &[b'a'; 32]);
+        assert_eq!(&collected[32..], &[b'b'; 32]);
+        assert!(collected.capacity() <= 64, "{collected:?}");
+    }
+
+    #[tokio::test]
+    async fn read_limited_body_allocates_nothing_before_data() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let collected = read_limited_body(framed_request(Vec::new(), Arc::clone(&polls)), 64, 4096)
+            .await
+            .expect("empty body");
+        assert_eq!(collected.len(), 0);
+        assert_eq!(collected.capacity(), 0, "no allocation before data");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "one EOF poll");
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = vec![Ok(Bytes::new()), Ok(Bytes::new())];
+        let collected = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+            .await
+            .expect("zero-length frames");
+        assert_eq!(collected.len(), 0);
+        assert_eq!(collected.capacity(), 0, "empty frames allocate nothing");
+    }
+
+    #[tokio::test]
+    async fn read_limited_body_caps_growth_at_a_non_power_of_two_limit() {
+        // Amortized doubling would request 1_200 or 1_998 bytes here; the
+        // requested capacity must never exceed the configured 1_000-byte limit.
+        for sizes in [vec![600usize, 400], vec![999, 1]] {
+            let polls = Arc::new(AtomicUsize::new(0));
+            let frames = sizes
+                .iter()
+                .map(|size| Ok(Bytes::from(vec![b'x'; *size])))
+                .collect();
+            let collected = read_limited_body(framed_request(frames, polls), 1_000, 4096)
+                .await
+                .expect("body at the non-power-of-two limit");
+            assert_eq!(collected.len(), 1_000, "{sizes:?}");
+            assert!(
+                collected.capacity() <= 1_000,
+                "requested capacity {} exceeds the limit for {sizes:?}",
+                collected.capacity()
+            );
+        }
+
+        // Many one-byte frames would double 64 -> 128 on the final byte.
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = (0..65).map(|_| Ok(Bytes::from_static(b"x"))).collect();
+        let collected = read_limited_body(framed_request(frames, polls), 65, 4096)
+            .await
+            .expect("65 one-byte frames");
+        assert_eq!(collected.len(), 65);
+        assert!(
+            collected.capacity() <= 65,
+            "requested capacity {} exceeds the limit",
+            collected.capacity()
+        );
+    }
+
+    #[tokio::test]
+    async fn read_limited_body_drains_after_oversize_and_stops_at_the_ceiling() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = vec![
+            Ok(Bytes::from(vec![b'a'; 40])),
+            Ok(Bytes::from(vec![b'b'; 40])),
+            Ok(Bytes::from(vec![b'c'; 10])),
+        ];
+        let error = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+            .await
+            .expect_err("80 bytes exceed the 64-byte limit");
+        assert_eq!(error, BodyReadError::TooLarge);
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            4,
+            "the drain must continue through EOF"
+        );
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = vec![
+            Ok(Bytes::from(vec![b'a'; 100])),
+            Ok(Bytes::from(vec![b'b'; 100])),
+            Ok(Bytes::from(vec![b'c'; 10])),
+        ];
+        let error = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 128)
+            .await
+            .expect_err("the drain ceiling must stop the read");
+        assert_eq!(error, BodyReadError::TooLarge);
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            2,
+            "the frame past the drain ceiling must not be polled"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_limited_body_prechecks_declared_length_without_reading() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let request = Request::builder()
+            .uri("/test")
+            .header(CONTENT_LENGTH, "65")
+            .body(framed_body(
+                vec![Ok(Bytes::from(vec![b'a'; 65]))],
+                Arc::clone(&polls),
+            ))
+            .expect("valid test request");
+        let error = read_limited_body(request, 64, 4096)
+            .await
+            .expect_err("declared oversize is refused before reading");
+        assert_eq!(error, BodyReadError::TooLarge);
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn read_limited_body_keeps_malformed_precedence_after_oversize() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let frames = vec![Ok(Bytes::from(vec![b'a'; 70])), Err(TestBodyError)];
+        let error = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+            .await
+            .expect_err("transport failure wins over the collected oversize");
+        assert_eq!(error, BodyReadError::Malformed);
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
     }
 }

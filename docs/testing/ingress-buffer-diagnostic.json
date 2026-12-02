@@ -1,0 +1,175 @@
+{
+  "scope": "Single-run debug diagnostics on the development host; not an edge benchmark or statistically significant RSS improvement.",
+  "platform": "Linux-6.8.12-32-pve-x86_64-with-glibc2.36",
+  "method": "32 incomplete HTTP bodies, 100-continue handshake, body-limit minus one byte sent per connection, 0.5s settling; canonical input budget 1MiB; does not prove all TCP buffers consumed.",
+  "reports": {
+    "before": {
+      "binarySha256": "40e13f4fe3d02083cb90e07c7fd3ccee1415d76c39d17890c319643cd5b4b2e6",
+      "scriptSha256": "4d6abaf6a95b10327e0bd1054a6e34b225b7ba7203ae3a63aed247116a5b9148",
+      "sourceRef": "6ad1197",
+      "scope": "Bounded Linux incomplete-body diagnostic, not a release footprint benchmark.",
+      "canonicalInputBudgetBytes": 1048576,
+      "ingressLimitBytes": 1048576,
+      "requestedConnections": 32,
+      "sentBodyBytesEach": 1048575,
+      "before": {
+        "rssBytes": 14012416,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "heldConnections": 32,
+      "held": {
+        "rssBytes": 65134592,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "afterClose": {
+        "rssBytes": 15355904,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "exitCode": 0
+    },
+    "after": {
+      "binarySha256": "7fa609f0845ebe37f4eea5317f75c7501067deac24f17ae19f88a3c96dd093bc",
+      "scriptSha256": "4d6abaf6a95b10327e0bd1054a6e34b225b7ba7203ae3a63aed247116a5b9148",
+      "sourceRef": "6ad1197 plus Task 5c2c reviewed diff",
+      "scope": "Bounded Linux incomplete-body diagnostic, not a release footprint benchmark.",
+      "canonicalInputBudgetBytes": 1048576,
+      "ingressLimitBytes": 1048576,
+      "requestedConnections": 32,
+      "sentBodyBytesEach": 1048575,
+      "before": {
+        "rssBytes": 13799424,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "heldConnections": 32,
+      "held": {
+        "rssBytes": 65404928,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "afterClose": {
+        "rssBytes": 15609856,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "exitCode": 0
+    },
+    "before-600000": {
+      "binarySha256": "40e13f4fe3d02083cb90e07c7fd3ccee1415d76c39d17890c319643cd5b4b2e6",
+      "scriptSha256": "4d6abaf6a95b10327e0bd1054a6e34b225b7ba7203ae3a63aed247116a5b9148",
+      "sourceRef": "6ad1197",
+      "scope": "Bounded Linux incomplete-body diagnostic, not a release footprint benchmark.",
+      "canonicalInputBudgetBytes": 1048576,
+      "ingressLimitBytes": 600000,
+      "requestedConnections": 32,
+      "sentBodyBytesEach": 599999,
+      "before": {
+        "rssBytes": 13910016,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "heldConnections": 32,
+      "held": {
+        "rssBytes": 49405952,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "afterClose": {
+        "rssBytes": 14606336,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "exitCode": 0
+    },
+    "after-600000": {
+      "binarySha256": "7fa609f0845ebe37f4eea5317f75c7501067deac24f17ae19f88a3c96dd093bc",
+      "scriptSha256": "4d6abaf6a95b10327e0bd1054a6e34b225b7ba7203ae3a63aed247116a5b9148",
+      "sourceRef": "6ad1197 plus Task 5c2c reviewed diff",
+      "scope": "Bounded Linux incomplete-body diagnostic, not a release footprint benchmark.",
+      "canonicalInputBudgetBytes": 1048576,
+      "ingressLimitBytes": 600000,
+      "requestedConnections": 32,
+      "sentBodyBytesEach": 599999,
+      "before": {
+        "rssBytes": 13967360,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "heldConnections": 32,
+      "held": {
+        "rssBytes": 49045504,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "afterClose": {
+        "rssBytes": 15192064,
+        "gauges": {
+          "execution_in_flight_records": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "health": 200
+      },
+      "exitCode": 0
+    }
+  }
+}

@@ -503,3 +503,52 @@ callbacks/retry/idempotency, four metadata checks, 52 inventory tests, fmt and
 clippy passed. All 262 SDK hashes unchanged. Physical-reader ownership and
 callback-overlapping retry were checked independently; queued reference
 semantics remain explicitly pending M3. See configuration-progress.md.
+
+
+### Task 5c2c — ingress buffer allocation (independently accepted)
+
+Measured problem: 32 incomplete one-MiB request bodies retain about 49 MiB
+above baseline before canonical-input admission. This is separate from the
+canonical-input quota and is not evidence of a leak. `read_limited_body`
+grows a native Vec geometrically; `clear()` also retains its allocation while
+an oversized request is drained.
+
+Codex decision within the approved memory work: preserve HTTP status, body
+limits, refusal ordering, keep-alive/drain behavior and configuration. Allocate
+only after bytes arrive, cap requested geometric growth at the body limit,
+and drop the collected allocation as soon as the body is oversized. Use native
+Vec operations, without dependencies, custom allocators or a new admission
+policy. Never reserve the full Content-Length merely from headers. This limits
+requested allocation size, not the allocator's RSS or total concurrent memory.
+
+DeepSeek implements and supplies focused regressions; Codex reviews and repeats
+the bounded local diagnostic before/after. Verify valid bodies spanning frames,
+exact-limit and over-limit bodies, connection reuse below the drain ceiling,
+and close above it. Run workspace tests, fmt and clippy after the focused checks.
+Aggregate ingress/delivery budgets and explicit edge profiles remain open.
+
+Delivery: `read_limited_body` now allocates lazily, grows the collected Vec
+geometrically but caps the requested capacity at the configured body limit via
+`reserve_exact`, and replaces the partial buffer with a fresh `Vec` as soon as
+the body is oversized, before awaiting the next drain frame. Declared
+Content-Length precheck, malformed precedence, drain ceiling, admission and
+response semantics are unchanged; no Content-Length preallocation, dependency,
+configuration flag or custom buffer type was added. Six focused unit tests
+cover multiframe content and exact-limit preservation, zero allocation before
+data, non-power-of-two limits (RED at 1_200 requested bytes on baseline),
+oversize drain through EOF, drain-ceiling stop and malformed precedence.
+Existing ingress boundary/reuse and rate tests pass; the workspace has 470
+passing tests (two ignored real-CLI tests), with fmt and clippy clean. The drop
+timing is a structural guarantee; runtime allocation observation would require
+test-only allocator instrumentation and was not added. Root still owns the
+32-socket real-process before/after diagnostic. This bounds requested
+allocation size, not allocator RSS or aggregate concurrent ingress memory. See
+[ingress buffer progress](../../testing/ingress-buffer-progress.md).
+
+
+Task 5c2c independent acceptance: 470 workspace tests, real CLI/TLS/unchanged
+SDK integrations, metadata, fmt/clippy and contract inventory passed; 262 SDK
+hashes unchanged. The bounded before/after diagnostics did not demonstrate an
+RSS reduction (1MiB bodies:62.12→62.38MiB;600000-byte bodies:47.12→46.77MiB).
+Accept the requested-capacity correction, not an aggregate memory/footprint
+claim. See docs/testing/ingress-buffer-progress.md and its diagnostic JSON.

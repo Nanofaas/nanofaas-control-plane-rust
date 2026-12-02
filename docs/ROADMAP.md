@@ -10,7 +10,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 |---|---|---|---|
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
-| M2 — Core completo | callback e retry Tasks 2a–2c accettati; idempotenza Task 3 e storage catalogo Task 4a accettati; integrazione catalogo Task 4b, LOCAL Task 5a e compatibilità HTTP Task 5b1 e charset Task 5b2 accettati; configurazione numerica Task 5b3a e durate Task 5b3b e condivisione risposte Task 5c1 accettate; rate limiter Task 5b3c1, letture stato Task 5c2a e isolamento management Task 5c2b accettati; cap dei lettori fisici Task 5b3c2 accettato per il dispatcher diretto | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
+| M2 — Core completo | callback e retry Tasks 2a–2c accettati; idempotenza Task 3 e storage catalogo Task 4a accettati; integrazione catalogo Task 4b, LOCAL Task 5a e compatibilità HTTP Task 5b1 e charset Task 5b2 accettati; configurazione numerica Task 5b3a e durate Task 5b3b e condivisione risposte Task 5c1 accettate; rate limiter Task 5b3c1, letture stato Task 5c2a e isolamento management Task 5c2b accettati; cap dei lettori fisici Task 5b3c2 e allocazione ingress Task 5c2c accettati nel perimetro documentato | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
 | M3 — Queue e controllo carico | pianificata | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
@@ -71,3 +71,9 @@ L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono
 | D12 | Sette charset per i corpi `text/plain` EXTERNAL | Approvato dall’utente il 2026-12-01: UTF-8, US-ASCII, ISO-8859-1, UTF-16/LE/BE e windows-1252; gli altri producono errore esplicito. [Decisione e prove](reviews/2026-12-01-text-charset-scope.md); Task 5b2 implementato e accettato il 2026-12-01 dopo verifica indipendente contro l’oracolo Netty ([avanzamento](testing/text-charset-progress.md)) |
 
 Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.
+
+
+Task 5c2c: crescita e rilascio del buffer di ingresso verificati con 470 test
+workspace e integrazioni CLI/TLS/SDK. Il confronto locale prima/dopo non mostra
+una riduzione RSS significativa; non chiude il budget aggregato. Vedere
+[prove e limiti](testing/ingress-buffer-progress.md).
