@@ -72,4 +72,4 @@ behavior and remains pending until the user answers.
 [Root evidence](../../testing/m3-generation-ids-progress.md): 760 workspace tests passed,
 zero failures, three pre-existing ignored, Clippy/fmt/inventory, 262 unchanged SDK hashes,
 HTTPS/TLS/CLI/SDK process checks. Allocation is shared; production capacity integration
-remains next, with D17 still awaiting the user's decision.
+remains next, with D17 resolved in favor of Java name-based initial admission.

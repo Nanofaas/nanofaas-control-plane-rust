@@ -310,8 +310,8 @@ change yet; direct mode unchanged.
 following accepted NotBlank prerequisite `73dcfe8`. Unifies the production registry and
 private capacity allocator without changing physical admission. The production capacity
 composition follows separately; [D17](../../reviews/2026-12-02-direct-generation-admission.md)
-is pending for initial dispatch during concurrent deletion/replacement. Do not implement
-that proposed refusal while waiting for the user's decision.
+is resolved in favor of Java name-based initial dispatch with resource review. The strict
+initial-identity refusal is not adopted. Next: [production capacity](2026-12-02-production-capacity.md).
 
 **Files:** `src/invocation.rs`, `src/state.rs`, `src/registry.rs`; new
 `tests/queue_ownership.rs`.

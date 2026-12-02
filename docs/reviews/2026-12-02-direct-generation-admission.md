@@ -1,7 +1,9 @@
 # D17 — Primo dispatch e cancellazione concorrente della funzione
 
-Data: 2026-12-02. **Proposta, decisione utente in attesa; non implementata.**
-La correzione indipendente delle validazioni NotBlank prosegue nel frattempo.
+Data: 2026-12-02. **Decisione: mantenere il comportamento pubblico Java, con verifica dei problemi di risorse.**
+L’utente ha scelto «manteniamo il comportamento java se non è problematico».
+Non viene introdotto il rifiuto sistematico della vecchia identità al primo dispatch.
+NotBlank e allocatore condiviso sono nel frattempo accettati (`73dcfe8`, `f2b9ca6`).
 
 ## Caso concreto
 
@@ -16,7 +18,7 @@ il registro può ricrearne una; se esiste B, può acquisire un posto da B. L’i
 logica dell’esecuzione resta A e non deve essere riscritta per farla coincidere col posto
 fisico. Il comportamento non è equivalente a rifiutare sempre una vecchia identità.
 
-## Proposta raccomandata
+## Proposta precedente, non adottata
 
 Anche il primo dispatch Rust acquisisce un posto esclusivamente dall’identità letta per
 l’invocazione. Se il DELETE ha già ritirato A, non parte alcun tentativo HTTP e la nuova
@@ -66,10 +68,36 @@ Java reale, **non un server HTTP Java completo**. La sequenza pubblica concorren
 tracciata nei sorgenti, non riprodotta end-to-end. Non viene presentata come incidente o
 bug Java confermato; l’inizializzazione per nome è legittima nell’uso standalone.
 
-## Verifica richiesta prima dell’accettazione dell’implementazione
+## Verifica originariamente proposta per il rifiuto (non adottato)
 
 Se viene approvata la proposta: test deterministici di DELETE fra lettura e acquisizione,
 DELETE/ricreazione, posto già acquisito che continua a drenare, claim/input rilasciati sul
 rifiuto, vecchi retry conclusi con l’errore precedente. Provare sia catalogo persistente sia
 modalità volatile, senza nuovo contatore o autorità di capacità parallela. Queste prove
 non sono ancora state eseguite.
+
+## Decisione operativa dopo la risposta dell’utente
+
+Il primo tentativo acquisisce per nome e usa il limite della capacità corrente, ignorando
+il vecchio limite quando la voce ha un proprietario lifecycle. I retry restano legati
+all’identità dell’ammissione logica; tale identità non viene riscritta se il posto fisico
+appartiene a una generazione diversa. Nessun limite globale o cambiamento SDK.
+
+La prova locale aggiuntiva `.local/CapacityLateAdmissionProbe.java` contro i nove sorgenti
+Java già verificati ha osservato: 2.000 nomi registrati/rimossi, acquisiti per nome e poi
+rilasciati lasciano 2.000 voci attive vuote. Inoltre una registrazione che incontra una
+voce standalone occupata ne adotta l’identità e il contatore: con limite uno il posto già
+occupato impedisce un altro dispatch. Rilasciato il posto, la voce registrata rimane.
+Sono osservazioni del registro reale, non una riproduzione completa via HTTP, e non
+vengono presentate come bug Java confermato nel percorso pubblico.
+
+Scelta interna di Codex per l’edge: eliminare le voci auto-create, prive di proprietario
+lifecycle, quando l’ultimo posto viene restituito. Creazione e prima acquisizione devono
+essere atomiche sotto il mutex di capacità, evitando nuovi rifiuti introdotti dalla
+pulizia. Se una registrazione adotta la voce mentre è occupata, essa diventa lifecycle-owned
+ed è conservata. Identità e contatori della voce adottata non devono essere duplicati.
+Questa gestione della cache interna deve preservare gli esiti pubblici per nome e viene
+accettata soltanto dopo test di concorrenza, drain e DELETE/ricreazione.
+
+Il piano di integrazione è in
+[capacità di produzione](../superpowers/plans/2026-12-02-production-capacity.md).
