@@ -1,0 +1,213 @@
+{
+  "kind": "retry retention diagnostic, not nominal footprint",
+  "source": "53ab66ab9d69164421399b0c1fba3c6cfc6cc0ee",
+  "binarySha256": "76d2e35004eae17c9bc804908484a675807d1e29a0047d5a663009154e31fd15",
+  "scriptSha256": "7485a6834bd78feaceb0e5c9939cdddb3b9707cdbf3ec6b142deecf862752ceb",
+  "retryAfterSeconds": 60,
+  "trials": [
+    {
+      "executions": 1,
+      "errorBytesEach": 8388608,
+      "callerStatuses": [
+        408
+      ],
+      "idle": {
+        "VmRSS": 5124096,
+        "VmHWM": 5124096
+      },
+      "queued": {
+        "memory": {
+          "VmRSS": 13897728,
+          "VmHWM": 22024192
+        },
+        "metrics": {
+          "execution_store_size": 0,
+          "execution_in_flight_records": 1,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 1,
+          "invocation_canonical_input_bytes": 65,
+          "execution_waiters_retained": 0
+        },
+        "elapsedSeconds": 0.13092582486569881,
+        "allStatusQueued": true,
+        "upstreamDispatches": 1
+      },
+      "queuedAfterTwoSeconds": {
+        "memory": {
+          "VmRSS": 13905920,
+          "VmHWM": 22024192
+        },
+        "metrics": {
+          "execution_store_size": 0,
+          "execution_in_flight_records": 1,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 1,
+          "invocation_canonical_input_bytes": 65,
+          "execution_waiters_retained": 0
+        },
+        "allStatusQueued": true,
+        "upstreamDispatches": 1
+      },
+      "afterCallbacks": {
+        "memory": {
+          "VmRSS": 13918208,
+          "VmHWM": 22024192
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "upstreamDispatches": 1
+      },
+      "exitCode": 0
+    },
+    {
+      "executions": 4,
+      "errorBytesEach": 8388608,
+      "callerStatuses": [
+        408,
+        408,
+        408,
+        408
+      ],
+      "idle": {
+        "VmRSS": 5165056,
+        "VmHWM": 5165056
+      },
+      "queued": {
+        "memory": {
+          "VmRSS": 48349184,
+          "VmHWM": 48349184
+        },
+        "metrics": {
+          "execution_store_size": 0,
+          "execution_in_flight_records": 4,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 4,
+          "invocation_canonical_input_bytes": 260,
+          "execution_waiters_retained": 0
+        },
+        "elapsedSeconds": 0.20682581886649132,
+        "allStatusQueued": true,
+        "upstreamDispatches": 4
+      },
+      "queuedAfterTwoSeconds": {
+        "memory": {
+          "VmRSS": 48349184,
+          "VmHWM": 48349184
+        },
+        "metrics": {
+          "execution_store_size": 0,
+          "execution_in_flight_records": 4,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 4,
+          "invocation_canonical_input_bytes": 260,
+          "execution_waiters_retained": 0
+        },
+        "allStatusQueued": true,
+        "upstreamDispatches": 4
+      },
+      "afterCallbacks": {
+        "memory": {
+          "VmRSS": 22814720,
+          "VmHWM": 48029696
+        },
+        "metrics": {
+          "execution_store_size": 4,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "upstreamDispatches": 4
+      },
+      "exitCode": 0
+    },
+    {
+      "executions": 12,
+      "errorBytesEach": 8388608,
+      "callerStatuses": [
+        408,
+        408,
+        408,
+        408,
+        408,
+        408,
+        408,
+        408,
+        408,
+        408,
+        408,
+        408
+      ],
+      "idle": {
+        "VmRSS": 5054464,
+        "VmHWM": 5054464
+      },
+      "queued": {
+        "memory": {
+          "VmRSS": 123322368,
+          "VmHWM": 123322368
+        },
+        "metrics": {
+          "execution_store_size": 0,
+          "execution_in_flight_records": 12,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 12,
+          "invocation_canonical_input_bytes": 782,
+          "execution_waiters_retained": 0
+        },
+        "elapsedSeconds": 0.37947901524603367,
+        "allStatusQueued": true,
+        "upstreamDispatches": 12
+      },
+      "queuedAfterTwoSeconds": {
+        "memory": {
+          "VmRSS": 123322368,
+          "VmHWM": 123322368
+        },
+        "metrics": {
+          "execution_store_size": 0,
+          "execution_in_flight_records": 12,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 12,
+          "invocation_canonical_input_bytes": 782,
+          "execution_waiters_retained": 0
+        },
+        "allStatusQueued": true,
+        "upstreamDispatches": 12
+      },
+      "afterCallbacks": {
+        "memory": {
+          "VmRSS": 14442496,
+          "VmHWM": 123174912
+        },
+        "metrics": {
+          "execution_store_size": 12,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "upstreamDispatches": 12
+      },
+      "exitCode": 0
+    }
+  ],
+  "success": true
+}

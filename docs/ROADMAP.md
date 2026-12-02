@@ -147,3 +147,8 @@ riferimenti registry/catalogo con parser D14, ritiro all’ultimo riferimento e
 cinque metriche nei profili basic/soak. Verifica indipendente: 580 test workspace,
 riavvio del catalogo, clippy/fmt/inventario e 262 hash SDK invariati. Restano gli
 otto parametri canonici del pool, i budget aggregati e la misura completa M2.
+
+La [diagnostica degli errori in retry](testing/retry-retention-diagnostic.md)
+misura il dato da conservare: dodici errori da8MiB richiedono96MiB di solo testo.
+Il rilascio dopo callback è verificato; i limiti edge devono dimensionare insieme
+payload e concorrenza. Nessuna nuova politica di rifiuto è stata introdotta.

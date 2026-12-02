@@ -662,3 +662,10 @@ after 580 independent workspace tests, catalog process checks and unchanged SDK
 hashes; see [lifecycle evidence](../../testing/http-pool-lifecycle-progress.md).
 Eight canonical pool keys remain pending; this does not close M2 or aggregate
 memory budgets.
+
+Retry-error retention now has a [bounded local release diagnostic](../../testing/retry-retention-diagnostic.md):
+1/4/12 failures of8MiB each stay queued under a60s Retry-After hint, including
+a two-second held observation, then successful callbacks release live ownership.
+The12-message case retains96MiB of text and observes117.61MiB RSS while queued;
+13.77MiB after callbacks. This is source53ab66a, not complete-M2 acceptance.
+Actual retry-start/replacement and aggregate policy remain open.
