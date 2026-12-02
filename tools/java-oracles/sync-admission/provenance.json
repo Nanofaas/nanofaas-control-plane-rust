@@ -1,0 +1,34 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sources": [
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SyncQueueRuntimeDefaults.java",
+      "sha256": "4081c70570781ddc407b590ea180f45a7868ff5add59e535e819fc1b111be18d"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueConfigSource.java",
+      "sha256": "276987e540388d903c689ffb91e04070ca296d6a99b87cd0afc76d6823e74db8"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueRejectReason.java",
+      "sha256": "c4dfab0b59289cace474486761f7fb31e9f365ff42182089ea9fa5b7d062ccd7"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/SyncQueueAdmissionController.java",
+      "sha256": "b790ceda6ba313b4e77faa5af1bb1886a2c12c9148833e483cd7937c62f97e28"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/SyncQueueAdmissionResult.java",
+      "sha256": "17413331306cb21518666d3b9961f183773700364adfeb45775430703f7fee14"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java",
+      "sha256": "c7f21edb136dcd4fc36a821fc66799e732e63f74111cd26ef70e5a61a18cd05c"
+    }
+  ],
+  "standIns": 0,
+  "scope": "Sequential admission-controller component with fixed source and real estimator. No gateway, Spring validation, runtime switch or HTTP.",
+  "driverSha256": "2b3d1c992179250a908dbd71e835b22ab656c141561f7e40f5ccf7f4756b0a6a",
+  "resultsSha256": "4c69c916c75c466a9836bd2dc004b8e9e59d8e273fa695dd7b3f8143fa6902df",
+  "observations": 26
+}

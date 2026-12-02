@@ -1,0 +1,26 @@
+false	PT0S	0	true	null	0.0
+false	PT0S	1	true	null	1.0
+false	PT0S	2	false	DEPTH	Infinity
+false	PT0.9S	0	true	null	0.0
+false	PT0.9S	1	true	null	1.0
+false	PT0.9S	2	false	DEPTH	Infinity
+false	PT1S	0	true	null	0.0
+false	PT1S	1	true	null	1.0
+false	PT1S	2	false	DEPTH	Infinity
+false	PT1.1S	0	true	null	0.0
+false	PT1.1S	1	true	null	1.0
+false	PT1.1S	2	false	DEPTH	Infinity
+true	PT0S	0	false	EST_WAIT	0.0
+true	PT0S	1	false	EST_WAIT	1.0
+true	PT0S	2	false	DEPTH	Infinity
+true	PT0.9S	0	true	null	0.0
+true	PT0.9S	1	false	EST_WAIT	1.0
+true	PT0.9S	2	false	DEPTH	Infinity
+true	PT1S	0	true	null	0.0
+true	PT1S	1	true	null	1.0
+true	PT1S	2	false	DEPTH	Infinity
+true	PT1.1S	0	true	null	0.0
+true	PT1.1S	1	true	null	1.0
+true	PT1.1S	2	false	DEPTH	Infinity
+module-enabled-false	false	true	null	1.0
+module-enabled-false	true	true	null	1.0
