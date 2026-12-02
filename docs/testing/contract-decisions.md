@@ -732,8 +732,11 @@ Correzioni Rust M1 registrate rispetto alla bozza:
   `pool_idle_timeout`, `pool_max_idle_per_host` e un host cache.
 - `nanofaas.execution-store.ttl` (5 m) non è implementato: M1 trattiene solo
   outcome sincroni con `sync_outcome_ttl_ms=30 s`.
-- `nanofaas.invocation-capacity.max-input-references` non è implementato: la
-  validazione Rust conta profondità, entry, nodi e byte, non riferimenti.
+- `nanofaas.invocation-capacity.max-input-references` non era implementato in
+  M1: la validazione Rust contava profondità, entry, nodi e byte, non
+  riferimenti. Task 5b3c2 ora lo implementa come cap per esecuzione del
+  proprietario di base più i lettori fisici; vedere
+  [configuration progress](configuration-progress.md).
 - `nanofaas.http-client.max-in-memory-size-mb` è mappato alla costante Rust
   `max_response_body_bytes=16 MiB` (cap sul body upstream), non alla proprietà
   del codec WebClient Java.

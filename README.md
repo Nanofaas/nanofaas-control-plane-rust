@@ -80,11 +80,31 @@ percent-encoded; il matching segue il `PathPattern` Spring 7.1 eseguito: un nome
 catturato vuoto (`:invoke` o `%3Ainvoke`) è comunque un'invocazione, i parametri
 matrix letterali (`;v=1`) sono rimossi da ogni segmento RAW prima della
 percent-decodifica, mentre `%3B` resta parte del nome e la query non viene
-toccata. Registrazione, callback, gestione e probe non consumano la quota. Gli altri input dell'inventario — default di funzione, policy del pool
-in uscita, `max-input-references`, provider, coda, moduli e impostazioni
-Spring/JVM — restano diagnosticati esplicitamente come non supportati: Task 5b3
-e M2 restano aperti. Vedere
+toccata. Registrazione, callback, gestione e probe non consumano la quota. Gli
+altri input dell'inventario — default di funzione, policy del pool in uscita,
+provider, coda, moduli e impostazioni Spring/JVM — restano diagnosticati
+esplicitamente come non supportati: Task 5b3 e M2 restano aperti. Vedere
 [avanzamento configurazione](docs/testing/configuration-progress.md).
+
+La consegna **M2 Task 5b3c2** è accettata dopo verifica indipendente:
+aggiunge `nanofaas.invocation-capacity.max-input-references` /
+`NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES`, intero Java positivo, default
+`64`, con la precedenza CLI > ambiente > default già accettata. Il limite conta
+il proprietario canonico di base (una referenza) e ogni tentativo fisico che
+può ancora leggere l'input; non è la complessità dell'albero JSON né
+`Arc::strong_count`, e non è un budget di heap, ingress o output. Ogni lettore
+fisico possiede un guard RAII fino al drain reale del trasporto (successo,
+timeout, cancellazione, errore di dispatch o shutdown). Un rifiuto al limite
+completa l'esecuzione con il risultato warm `INPUT_CAPACITY_EXHAUSTED` e
+messaggio `canonical input reader limit reached`, senza contattare l'upstream
+né restituire l'identità LOCAL, e risponde con l'involucro di errore Java
+(`200`, `status:"error"`, `statusCode:null`), non con un `429` inventato. La
+base viene rilasciata al settlement logico, separatamente dal drain fisico; il
+gauge diagnostico `input_references` torna a zero e callback duplicati o
+obsoleti non possono rilasciare due volte. Con `max-input-references: 1` sia
+LOCAL sia EXTERNAL falliscono prima del dispatch; con `2` un'invocazione
+ordinaria riesce e due esecuzioni non consumano il limite l'una dell'altra.
+Task 5b3 e M2 restano aperti.
 
 La consegna **M2 Task 5c1** (accettata dopo verifica indipendente) condivide
 i corpi JSON codificati delle risposte `:invoke` tra waiter iniziali e replay

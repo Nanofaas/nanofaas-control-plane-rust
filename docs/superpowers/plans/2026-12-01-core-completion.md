@@ -453,13 +453,53 @@ tests and 453 workspace tests pass, along with fmt/clippy. A frozen real
 binary still responds health 200 with 1,024 held API connections. See
 [management evidence](../../testing/management-capacity-progress.md).
 
-### Task 5b3c2 — canonical retained-input reference cap
+### Task 5b3c2 — canonical retained-input reference cap (accepted for direct dispatch)
 
-Next bounded configuration/ownership increment: implement
-`nanofaas.invocation-capacity.max-input-references` with its exact environment
-key, default 64 and source-positive-int validation. Count canonical base and
-actual physical reader ownership using native RAII, not incidental Arc/Bytes
-clones. Derive refusal status, retries and callback-overlap behavior from the
-pinned Java lifecycle. Max 1 must refuse the first physical read in LOCAL and
-EXTERNAL; cancellation/drain must release all owners. Existing SDKs stay
-unchanged. This limits readers, not aggregate payload or ingress memory.
+Implemented `nanofaas.invocation-capacity.max-input-references` /
+`NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES` as a positive Java `int`,
+default 64, through the shared Spring numeric parser and the existing CLI >
+environment > default precedence, last-CLI-wins and malformed-lower-environment
+suppression. `Config`, `--dump-config`, `--help` and the canonical mapping now
+carry the twenty-seventh key.
+
+The mechanism is a per-execution native reference counter/guard integrated
+with the existing canonical-input ownership. The base owner starts at one
+reference; every physical attempt acquires one reader reference under the
+record monitor before dispatch and holds it until its transport future is
+really dropped, covering success, timeout, cancellation, dispatch failure and
+shutdown. Incidental `Arc`/`Bytes` clones are not counted. A retain at or above
+the cap completes the attempt warm with `INPUT_CAPACITY_EXHAUSTED` and message
+`canonical input reader limit reached`, releases the concurrency lease and
+does not contact the upstream or return LOCAL identity. The HTTP envelope is
+the ordinary warm error (`200`, `status:"error"`, `statusCode:null`), not an
+invented 429. Base release is idempotent and separate from physical drain;
+duplicate/stale callbacks cannot double-release or underflow. The diagnostic
+`input_references` gauge returns to zero after drain or shutdown. A retry that
+tries to open a reader while a prior transport still holds input is refused at
+the cap, matching the source's `AttemptCoordinator` warm failure path.
+
+Source conformance: the pinned `RetainedInputLease` state machine is mirrored
+by a Rust unit probe (base 1, retain at `>= max` throws, idempotent base close,
+zero-drain). The no-queue direct scheduler does not retain a queued-input
+reference at retry preparation; Java's queued lease counts against the same
+cap. That difference and the source's max-1 retry-preparation exception are
+recorded as scope limits, not hidden as parity. Newly consulted classes and
+the `InvocationCapacityTest` transitions are pinned in the manifest.
+
+Tests: default 64; accepted 1/2/hex 64/`i32::MAX`; rejected 0/negative/empty/
+overflow and CLI precedence; max 1 refuses LOCAL and EXTERNAL before upstream/
+identity; max 2 admits ordinary LOCAL and EXTERNAL; two executions each hold
+base+physical without consuming another's cap; a retryable callback with the
+prior transport still gated cannot exceed the cap and returns
+`INPUT_CAPACITY_EXHAUSTED`; duplicate/stale callbacks do not release a guard;
+all gauges return to zero after physical drain and shutdown. This limits
+physical readers, not aggregate payload, ingress or output memory. Existing
+SDKs stay unchanged.
+
+
+Independent acceptance of Task 5b3c2: 464 workspace tests, two real CLI tests,
+three TLS probes, three Rust SDK probes, three Python SDK probes with
+callbacks/retry/idempotency, four metadata checks, 52 inventory tests, fmt and
+clippy passed. All 262 SDK hashes unchanged. Physical-reader ownership and
+callback-overlapping retry were checked independently; queued reference
+semantics remain explicitly pending M3. See configuration-progress.md.

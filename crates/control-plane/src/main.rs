@@ -126,6 +126,9 @@ fn print_usage() {
         "  --nanofaas.invocation-capacity.waiters-per-function N          Per-function waiter ceiling (NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION)."
     );
     println!(
+        "  --nanofaas.invocation-capacity.max-input-references N          Physical readers per execution, including the canonical base owner (NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES; positive Java int; default 64)."
+    );
+    println!(
         "  --nanofaas.invocation-capacity.retained-input-max-depth N              Input JSON depth limit (NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH)."
     );
     println!(
@@ -169,7 +172,7 @@ fn print_usage() {
     println!();
     println!("Unsupported in this build and diagnosed explicitly: function defaults,");
     println!(
-        "  outbound connect-timeout/pool policy, max-input-references, provider/queue/module settings, Spring/JVM inputs."
+        "  outbound connect-timeout/pool policy, provider/queue/module settings, Spring/JVM inputs."
     );
     println!(
         "Unknown NANOFAAS_* environment inputs are rejected; NANOFAAS_JAVA_ROOT is a development-only reference path."

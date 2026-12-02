@@ -84,8 +84,18 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 5c2a is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "5c2a");
+    // M2 Task 5b3c2 is distinguished from the remaining M2 work.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "5b3c2");
+    assert!(
+        document["x-nanofaas-m2"]["implemented"]
+            .as_array()
+            .expect("implemented")
+            .iter()
+            .any(|value| value
+                .as_str()
+                .is_some_and(|text| text.contains("physical reader cap"))),
+        "the physical reader cap must be listed as implemented"
+    );
     assert!(
         document["x-nanofaas-m2"]["implemented"]
             .as_array()

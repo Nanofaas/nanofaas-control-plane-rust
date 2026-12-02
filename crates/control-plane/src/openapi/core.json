@@ -45,12 +45,13 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "5c2a",
-    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch, D12 text charsets, twenty-six canonical startup inputs, the GLOBAL rate limiter and shared terminal delivery serialization; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
+    "increment": "5b3c2",
+    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch, D12 text charsets, twenty-seven canonical startup inputs, the GLOBAL rate limiter, shared terminal delivery serialization and per-execution physical reader accounting; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
     "implemented": [
+      "per-execution retained-input physical reader cap (nanofaas.invocation-capacity.max-input-references, NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES) counts the canonical base owner plus every in-flight physical attempt with native RAII release; a reader refused at the cap completes warm INPUT_CAPACITY_EXHAUSTED before upstream dispatch or LOCAL identity, retries cannot exceed the cap while a prior transport still holds input, and duplicate/stale callbacks cannot double-release a guard; this limits readers, not heap, ingress or output bytes",
       "terminal GET execution-status envelopes share one encoded body while a delivery still holds it; every request consults the outcome store first, live status is never cached, invocation and status views use distinct cache keys, and the wire schema is unchanged",
       "GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second, NANOFAAS_RATE_MAXPERSECOND) for POST :invoke/:enqueue before JSON parsing; signed int with zero/negative limits refusing invocations without failing startup; empty 429 with Retry-After: 1 after a bounded, non-collecting body drain; declared and streamed oversized bodies remain 413; Spring PathPattern matrix-parameter and empty-capture semantics preserved before routing",
-      "Twenty-six canonical startup properties/environment inputs with CLI precedence, checked normalization, nanosecond-precise store/retry durations, a shared JSON body limit for registration, PATCH and callback, and the GLOBAL rate limit; remaining settings are explicitly unsupported",
+      "Twenty-seven canonical startup properties/environment inputs with CLI precedence, checked normalization, nanosecond-precise store/retry durations, a shared JSON body limit for registration, PATCH and callback, the GLOBAL rate limit and the per-execution physical reader cap; remaining settings are explicitly unsupported",
       "D12: seven declared text/plain charsets with Java/Netty replacement and BOM behavior; unsupported declared plaintext charsets return EXTERNAL_ERROR HTTP 502",
       "LOCAL registration needs no endpoint and reports requested/effective LOCAL",
       "LOCAL invocation returns the canonical raw input lexeme as the output; arbitrary-precision numbers, nested objects/arrays and every scalar survive unchanged",

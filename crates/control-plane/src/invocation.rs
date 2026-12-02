@@ -23,7 +23,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, oneshot};
@@ -748,6 +748,10 @@ pub struct InvocationSnapshot {
     pub idempotency_keys_held: usize,
     /// New keyed admissions refused by the key budget. No key/execution labels.
     pub idempotency_key_budget_rejections: u64,
+    /// Canonical-input holders across executions, including physical attempts
+    /// still draining after their live record was removed: base plus readers. This is a
+    /// reader count, not retained bytes or an allocator measurement.
+    pub input_references: usize,
 }
 
 /// One admitted execution, in either of its two ownership phases.
@@ -785,6 +789,9 @@ struct LiveExecution {
     /// released at settlement (callback/HTTP/expiry) or, if the attempt never
     /// settled, when the physical ownership guard drops.
     logical_released: Arc<AtomicBool>,
+    /// Canonical-input base owner and physical-reader accounting for this
+    /// execution. Released at logical settlement and physical drain.
+    input_references: Arc<InputReferences>,
     /// The idempotency key the execution was admitted under, stable across
     /// retries; `None` for an unkeyed execution.
     idempotency_key: Option<String>,
@@ -944,6 +951,16 @@ impl GenerationGate for AllowAllGenerations {
     }
 }
 
+/// What opening one physical attempt decided under the record monitor.
+enum AttemptStart {
+    /// No dispatch: the record is terminal, stale, closed or expired.
+    Suppressed,
+    /// The canonical-input reader cap refused the physical reader.
+    Refused(InputReferenceError),
+    /// The attempt owns one input-reader guard until its transport drains.
+    Started(InputReferenceGuard),
+}
+
 pub struct InvocationShared {
     config: Config,
     backoff: RetryBackoff,
@@ -952,6 +969,10 @@ pub struct InvocationShared {
     pool: Mutex<ClientPool>,
     next_execution_id: AtomicU64,
     closed: AtomicBool,
+    /// Shared diagnostic gauge for canonical-input reference holders. The
+    /// per-execution cap lives in `InputReferences`; this counter only proves
+    /// that every guard was released.
+    input_references_gauge: Arc<AtomicUsize>,
     /// Wakes pending keyed lookups after a binding transition, a terminal
     /// transition, expiry or shutdown. Never held while waiting.
     idempotency_wake: Arc<Notify>,
@@ -1099,6 +1120,7 @@ impl InvocationShared {
             }),
             next_execution_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            input_references_gauge: Arc::new(AtomicUsize::new(0)),
             idempotency_wake: Arc::new(Notify::new()),
         }))
     }
@@ -1318,6 +1340,10 @@ impl InvocationShared {
             name: name.to_string(),
             input_bytes,
             logical_released: Arc::new(AtomicBool::new(false)),
+            references: InputReferences::new(
+                self.config.max_input_references,
+                Arc::clone(&self.input_references_gauge),
+            ),
         })
     }
 
@@ -1341,19 +1367,28 @@ impl InvocationShared {
         retry_wake: Arc<Notify>,
         waiter: oneshot::Sender<Arc<TerminalAnswer>>,
     ) -> bool {
-        self.insert_live(
+        let input_references = InputReferences::new(
+            self.config.max_input_references,
+            Arc::clone(&self.input_references_gauge),
+        );
+        let published = self.insert_live(
             execution_id,
             name,
             generation,
             max_retries,
             started_at,
             logical_released,
+            Arc::clone(&input_references),
             retry_wake,
             waiter,
             None,
             None,
-        )
-        .is_ok()
+        );
+        if published.is_err() {
+            // This fixture has no ExecutionOwnership to close a rejected base.
+            input_references.release_base();
+        }
+        published.is_ok()
     }
 
     /// Inserts the live record and, for a keyed admission, publishes its pending
@@ -1371,6 +1406,7 @@ impl InvocationShared {
         max_retries: i32,
         started_at: SystemTime,
         logical_released: Arc<AtomicBool>,
+        input_references: Arc<InputReferences>,
         retry_wake: Arc<Notify>,
         waiter: oneshot::Sender<Arc<TerminalAnswer>>,
         idempotency_key: Option<&str>,
@@ -1392,6 +1428,7 @@ impl InvocationShared {
                 attempt: 1,
                 completed: false,
                 logical_released,
+                input_references,
                 idempotency_key: idempotency_key.map(str::to_owned),
                 waiters: vec![waiter],
                 task: None,
@@ -1443,24 +1480,35 @@ impl InvocationShared {
     /// Starts one attempt only if it is still the record's current attempt and
     /// the invocation has not settled. A callback that arrived while the
     /// attempt was queued can therefore suppress the physical dispatch.
-    fn begin_attempt(&self, execution_id: &str, attempt: i32) -> bool {
+    ///
+    /// The physical reader is acquired under the record monitor, as the pinned
+    /// `AttemptCoordinator.dispatchInternal` does before releasing a queued
+    /// lease. This build has no queue, so a future queue implementation must
+    /// take its queued-input reference before this call and release it after,
+    /// rather than changing this ordering.
+    fn begin_attempt(&self, execution_id: &str, attempt: i32) -> AttemptStart {
         let mut inner = self.lock_inner();
         if self.closed.load(Ordering::SeqCst) {
-            return false;
+            return AttemptStart::Suppressed;
         }
         let Some(record) = inner.live.get_mut(execution_id) else {
-            return false;
+            return AttemptStart::Suppressed;
         };
         if record.completed || record.attempt != attempt {
-            return false;
+            return AttemptStart::Suppressed;
         }
         // A submission delayed past the administrative lifetime must not start
         // upstream I/O, even before the maintenance sweep removes the record.
         if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
-            return false;
+            return AttemptStart::Suppressed;
         }
-        record.status = "running";
-        true
+        match record.input_references.retain() {
+            Ok(guard) => {
+                record.status = "running";
+                AttemptStart::Started(guard)
+            }
+            Err(error) => AttemptStart::Refused(error),
+        }
     }
 
     /// Removes a completed record once its coordinator has drained every
@@ -1574,6 +1622,7 @@ impl InvocationShared {
                 record.retry_answer = None;
                 let name = record.name.clone();
                 let logical_released = Arc::clone(&record.logical_released);
+                let input_references = Arc::clone(&record.input_references);
                 let started_at = record.started_at;
                 let idempotency_key = record.idempotency_key.clone();
                 let waiters = std::mem::take(&mut record.waiters);
@@ -1599,6 +1648,7 @@ impl InvocationShared {
                     &name,
                     idempotency_key.as_deref(),
                     &logical_released,
+                    &input_references,
                     &terminal_answer,
                     started_at,
                     settled_at,
@@ -1720,7 +1770,8 @@ impl InvocationShared {
         }
         record.retry_due = None;
         record.retry_answer = None;
-        record.status = "running";
+        // `begin_attempt` marks the record running only after the physical
+        // reader is acquired, matching Java's open-before-markRunning order.
         inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
         RetryStart::Started
     }
@@ -1751,6 +1802,7 @@ impl InvocationShared {
             record.completed = true;
             let name = record.name.clone();
             let logical_released = Arc::clone(&record.logical_released);
+            let input_references = Arc::clone(&record.input_references);
             let started_at = record.started_at;
             let idempotency_key = record.idempotency_key.clone();
             let waiters = std::mem::take(&mut record.waiters);
@@ -1765,6 +1817,7 @@ impl InvocationShared {
                 &name,
                 idempotency_key.as_deref(),
                 &logical_released,
+                &input_references,
                 &answer,
                 started_at,
                 settled_at,
@@ -1824,6 +1877,7 @@ impl InvocationShared {
                 record.completed = true;
                 let name = record.name.clone();
                 let logical_released = Arc::clone(&record.logical_released);
+                let input_references = Arc::clone(&record.input_references);
                 let started_at = record.started_at;
                 let idempotency_key = record.idempotency_key.clone();
                 let waiters = std::mem::take(&mut record.waiters);
@@ -1838,6 +1892,7 @@ impl InvocationShared {
                     &name,
                     idempotency_key.as_deref(),
                     &logical_released,
+                    &input_references,
                     &answer,
                     started_at,
                     settled_at,
@@ -1939,6 +1994,7 @@ impl InvocationShared {
                     &record.name,
                     record.idempotency_key.as_deref(),
                     &record.logical_released,
+                    &record.input_references,
                     &answer,
                     record.started_at,
                     now,
@@ -2060,6 +2116,7 @@ impl InvocationShared {
             retry_waiting: inner.retry_jobs,
             idempotency_keys_held: inner.idempotency.occupied(),
             idempotency_key_budget_rejections: inner.idempotency.rejections(),
+            input_references: self.input_references_gauge.load(Ordering::Relaxed),
         }
     }
 
@@ -2094,6 +2151,7 @@ impl InvocationShared {
             max_retries,
             started_at,
             ownership.logical_released(),
+            ownership.input_references(),
             Arc::clone(&wake),
             waiter,
             idempotency_key.as_deref(),
@@ -2197,6 +2255,10 @@ impl InvocationShared {
             }
             record.retry_answer = None;
             release_logical_execution(&mut inner, &record.name, &record.logical_released);
+            // The logical settlement closes the canonical base owner; the
+            // aborted transport drops its physical guard and the ownership
+            // guard releases the input reservation.
+            record.input_references.release_base();
             if let Some(task) = record.task.take() {
                 task.abort();
             }
@@ -2292,13 +2354,150 @@ pub struct ExecutionContext {
     pub started_at: SystemTime,
 }
 
+/// The reference counter of one execution's canonical input.
+///
+/// This is the Rust equivalent of the pinned `RetainedInputLease`: the base
+/// owner starts at one reference and `retain` fails at the configured maximum.
+/// `ExecutionOwnership` separately keeps the input-byte reservation until the
+/// physical transports and coordinator drain. Only the base owner and explicit
+/// physical-reader guards count here; incidental `Arc` and `Bytes` clones do not.
+#[derive(Debug)]
+struct InputReferenceState {
+    references: usize,
+    base_released: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct InputReferences {
+    max: usize,
+    state: Mutex<InputReferenceState>,
+    /// Global diagnostic sum; every retain/release is paired so it returns to
+    /// zero after the physical drain.
+    gauge: Arc<AtomicUsize>,
+    /// Contention evidence only; no peak tracking in the production binary.
+    #[cfg(test)]
+    peak: AtomicUsize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputReferenceError {
+    /// The configured reader cap was already reached.
+    Limit,
+    /// The canonical base owner has already settled, so no reader is accepted.
+    BaseReleased,
+}
+
+impl InputReferenceError {
+    /// The message of the pinned `RetainedInputLease` exception, which becomes
+    /// the warm `INPUT_CAPACITY_EXHAUSTED` result's message.
+    fn message(self) -> &'static str {
+        match self {
+            Self::Limit => "canonical input reader limit reached",
+            Self::BaseReleased => "canonical input no longer accepts readers",
+        }
+    }
+}
+
+impl InputReferences {
+    fn new(max: usize, gauge: Arc<AtomicUsize>) -> Arc<Self> {
+        debug_assert!(max >= 1, "max-input-references must be positive");
+        gauge.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self {
+            max,
+            state: Mutex::new(InputReferenceState {
+                references: 1,
+                base_released: false,
+            }),
+            gauge,
+            #[cfg(test)]
+            peak: AtomicUsize::new(1),
+        })
+    }
+
+    /// Takes one more same-execution reader reference. The check and increment
+    /// are one critical section, so concurrent retains cannot exceed `max`.
+    fn retain(self: &Arc<Self>) -> Result<InputReferenceGuard, InputReferenceError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.base_released {
+            return Err(InputReferenceError::BaseReleased);
+        }
+        if state.references >= self.max {
+            return Err(InputReferenceError::Limit);
+        }
+        state.references += 1;
+        #[cfg(test)]
+        self.peak.fetch_max(state.references, Ordering::Relaxed);
+        self.gauge.fetch_add(1, Ordering::Relaxed);
+        Ok(InputReferenceGuard {
+            references: Arc::clone(self),
+        })
+    }
+
+    /// Releases the canonical base owner once. Java's lease is idempotent here;
+    /// a duplicate settlement cannot decrement a physical reader's reference.
+    fn release_base(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.base_released {
+            return;
+        }
+        state.base_released = true;
+        if state.references > 0 {
+            state.references -= 1;
+            self.gauge.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    fn current(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .references
+    }
+
+    #[cfg(test)]
+    fn peak(&self) -> usize {
+        self.peak.load(Ordering::Relaxed)
+    }
+}
+
+/// One physical attempt's hold on the execution's retained input, released
+/// exactly once when its transport has really dropped the request.
+#[derive(Debug)]
+pub(crate) struct InputReferenceGuard {
+    references: Arc<InputReferences>,
+}
+
+impl Drop for InputReferenceGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .references
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Java's `releaseReference` is a no-op at zero. Guards are owned, so a
+        // second drop cannot happen; this guard keeps a defensive no-op anyway.
+        if state.references > 0 {
+            state.references -= 1;
+            self.references.gauge.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Releases the physical ownership exactly once, when the detached dispatch
 /// ends.
 ///
 /// The logical execution reservation has a shorter lifetime: Java's
 /// `ExecutionInputResources.settleLogicalExecution` closes the logical
-/// execution at settlement while the transport keeps its own physical input
-/// reference. `logical_released` makes the two release paths exactly-once even
+/// execution and the canonical base owner at settlement while the transport
+/// keeps its own physical input reference. `logical_released` and
+/// `InputReferences::release_base` make the two release paths exactly-once even
 /// when a callback settles before the task starts, an expiry cancels the
 /// attempt, or shutdown drains it.
 #[derive(Debug)]
@@ -2307,6 +2506,7 @@ pub struct ExecutionOwnership {
     name: String,
     input_bytes: usize,
     logical_released: Arc<AtomicBool>,
+    references: Arc<InputReferences>,
 }
 
 impl ExecutionOwnership {
@@ -2314,10 +2514,19 @@ impl ExecutionOwnership {
     fn logical_released(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.logical_released)
     }
+
+    /// The canonical-input reference counter shared with the live record.
+    fn input_references(&self) -> Arc<InputReferences> {
+        Arc::clone(&self.references)
+    }
 }
 
 impl Drop for ExecutionOwnership {
     fn drop(&mut self) {
+        // An admission that never settled still releases its base owner here.
+        // The physical attempts that held extra references have already
+        // dropped them, because this is the last owner of the dispatch.
+        self.references.release_base();
         let mut inner = self.shared.lock_inner();
         if !self.logical_released.swap(true, Ordering::SeqCst) {
             inner.executions_global = inner.executions_global.saturating_sub(1);
@@ -2509,17 +2718,36 @@ fn spawn_attempt(
         let _ownership = ownership;
         // The second terminal check, after the lease: a callback may have
         // settled or advanced the record between preparation and submission.
-        if !shared.begin_attempt(&attempt_context.execution_id, attempt) {
-            drop(slot);
-            return AttemptOutcome {
-                attempt,
-                answer: None,
-            };
-        }
-        let answer = dispatch(&shared, attempt_context).await;
-        // The transport has drained; release its physical lease before the
-        // coordinator applies the attempt outcome.
-        drop(slot);
+        let answer = match shared.begin_attempt(&attempt_context.execution_id, attempt) {
+            AttemptStart::Suppressed => {
+                drop(slot);
+                return AttemptOutcome {
+                    attempt,
+                    answer: None,
+                };
+            }
+            AttemptStart::Refused(error) => {
+                // `AttemptCoordinator.failInputPreparation` releases the
+                // attempt/direct lease and completes the execution with a warm
+                // INPUT_CAPACITY_EXHAUSTED result. The retry policy still sees
+                // a non-success answer, exactly as it does in the source.
+                drop(slot);
+                TerminalAnswer::error(
+                    "INPUT_CAPACITY_EXHAUSTED",
+                    error.message().to_string(),
+                    None,
+                )
+            }
+            AttemptStart::Started(input_reference) => {
+                // The guard stays alive across the whole transport future:
+                // timeout, cancellation and a failed submission all drop the
+                // request before this guard is released.
+                let answer = dispatch(&shared, attempt_context).await;
+                drop(input_reference);
+                drop(slot);
+                answer
+            }
+        };
         AttemptOutcome {
             attempt,
             answer: Some(answer),
@@ -2546,6 +2774,7 @@ fn publish_terminal(
     name: &String,
     idempotency_key: Option<&str>,
     logical_released: &AtomicBool,
+    input_references: &InputReferences,
     answer: &Arc<TerminalAnswer>,
     started_at: SystemTime,
     settled_at: Instant,
@@ -2557,6 +2786,9 @@ fn publish_terminal(
             .mark_terminal(name, key, execution_id, settled_at);
     }
     release_logical_execution(inner, name, logical_released);
+    // Java `settleLogicalExecution` closes the logical execution and the
+    // canonical base owner together; physical readers keep the input charged.
+    input_references.release_base();
     let archived = if idempotency_key.is_some() {
         // A readable keyed outcome keeps the full answer, shared through the
         // same Arc the waiters received.
@@ -3319,6 +3551,107 @@ pub fn header_value(value: &str) -> Option<HeaderValue> {
 mod tests {
     use super::*;
 
+    /// Source-conformance probe for the pinned `RetainedInputLease` state
+    /// machine: the canonical base owner starts at one reference, a retain at
+    /// or above `max` throws, the base close is idempotent, and the last
+    /// holder is the only one that drains the reservation. This models the
+    /// class's observable transitions; it is not a Java execution.
+    #[test]
+    fn retained_input_reference_state_matches_the_pinned_lease() {
+        let gauge = Arc::new(AtomicUsize::new(0));
+        let references = InputReferences::new(2, Arc::clone(&gauge));
+        assert_eq!(references.current(), 1);
+        assert_eq!(gauge.load(Ordering::Relaxed), 1);
+
+        let first = references.retain().expect("one reader below the cap");
+        assert_eq!(references.current(), 2);
+        assert_eq!(references.peak(), 2);
+        assert_eq!(
+            references.retain().expect_err("retain at max must throw"),
+            InputReferenceError::Limit
+        );
+        assert_eq!(
+            gauge.load(Ordering::Relaxed),
+            2,
+            "a refusal does not charge"
+        );
+
+        drop(first);
+        assert_eq!(references.current(), 1);
+        let retry = references.retain().expect("a released slot is reusable");
+        assert_eq!(references.current(), 2);
+
+        references.release_base();
+        assert_eq!(references.current(), 1);
+        references.release_base();
+        assert_eq!(
+            references.current(),
+            1,
+            "a duplicate base close must not release the physical reader"
+        );
+        assert_eq!(
+            references.retain().expect_err("base is closed"),
+            InputReferenceError::BaseReleased
+        );
+
+        drop(retry);
+        assert_eq!(references.current(), 0);
+        assert_eq!(gauge.load(Ordering::Relaxed), 0);
+    }
+
+    /// Java's `maxReferences` counts the base owner, so a cap of one accepts
+    /// the base reservation but refuses the first physical reader.
+    #[test]
+    fn max_one_accepts_the_base_but_refuses_the_first_physical_reader() {
+        let gauge = Arc::new(AtomicUsize::new(0));
+        let references = InputReferences::new(1, Arc::clone(&gauge));
+        assert_eq!(references.current(), 1);
+        assert_eq!(
+            references.retain().expect_err("max one leaves no room"),
+            InputReferenceError::Limit
+        );
+        assert_eq!(gauge.load(Ordering::Relaxed), 1);
+
+        references.release_base();
+        assert_eq!(references.current(), 0);
+        assert_eq!(gauge.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            references.retain().expect_err("no reader after settlement"),
+            InputReferenceError::BaseReleased
+        );
+        assert_eq!(gauge.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn contended_retain_release_stays_bounded_and_returns_to_zero() {
+        let gauge = Arc::new(AtomicUsize::new(0));
+        let references = InputReferences::new(4, Arc::clone(&gauge));
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            let references = Arc::clone(&references);
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..2_000 {
+                    if let Ok(guard) = references.retain() {
+                        std::hint::black_box(&guard);
+                        drop(guard);
+                    }
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().expect("retain/release thread");
+        }
+        assert!(
+            references.peak() <= 4,
+            "the cap must never be exceeded under contention"
+        );
+        assert_eq!(references.current(), 1, "only the base owner remains");
+        assert_eq!(gauge.load(Ordering::Relaxed), 1);
+        references.release_base();
+        assert_eq!(references.current(), 0);
+        assert_eq!(gauge.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn uuid_shape_is_version_four() {
         let config = Config {
@@ -3468,7 +3801,10 @@ mod tests {
         assert_eq!(queued["finishedAt"], Value::Null);
         assert_eq!(queued["output"], Value::Null);
 
-        assert!(shared.begin_attempt("live-then-terminal", 1));
+        assert!(matches!(
+            shared.begin_attempt("live-then-terminal", 1),
+            AttemptStart::Started(_)
+        ));
         let running = shared.status_snapshot("live-then-terminal").unwrap();
         let running: Value = serde_json::to_value(running.view()).unwrap();
         assert_eq!(running["status"], "running");
@@ -3701,6 +4037,10 @@ mod tests {
                     attempt: 1,
                     completed: false,
                     logical_released: Arc::new(AtomicBool::new(false)),
+                    input_references: InputReferences::new(
+                        shared.config.max_input_references,
+                        Arc::clone(&shared.input_references_gauge),
+                    ),
                     idempotency_key: None,
                     waiters: Vec::new(),
                     task: None,
@@ -3881,7 +4221,10 @@ mod tests {
             Arc::new(Notify::new()),
             waiter,
         ));
-        assert!(shared.begin_attempt("cb", 1));
+        assert!(matches!(
+            shared.begin_attempt("cb", 1),
+            AttemptStart::Started(_)
+        ));
 
         let callback = TerminalAnswer {
             state: TerminalState::Success,

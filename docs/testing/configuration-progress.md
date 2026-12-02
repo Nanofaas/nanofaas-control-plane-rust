@@ -1,12 +1,12 @@
-# M2 Tasks 5b3a–5b3c1 — numeric inputs, durations and global rate limit
+# M2 Tasks 5b3a–5b3c2 — numeric inputs, durations, rate limit and reader cap
 
 Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 
-Status: **5b3a, 5b3b and 5b3c1 independently accepted.** Task 5b3 (all recognized configuration inputs) and M2
-remain open. This increment maps twenty-six canonical keys whose mechanisms
-already exist in the Rust core. No footprint claim is made.
+Status: **5b3a, 5b3b, 5b3c1 and 5b3c2 independently accepted for the current direct scheduler.** Task 5b3 (all recognized configuration
+inputs) and M2 remain open. This increment maps twenty-seven canonical keys
+whose mechanisms already exist in the Rust core. No footprint claim is made.
 
-## Current 26-key mapping
+## Current 27-key mapping
 
 The canonical environment spellings are exactly those frozen in
 `tests/contracts/m2-scenarios.json`. The historical `rustM1` fields in that
@@ -34,6 +34,7 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.invocation-capacity.canonical-input-bytes-per-function` | `NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION` | `input_bytes_per_function` | Java `long`; positive; `<=` global |
 | `nanofaas.invocation-capacity.waiters-global` | `NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL` | `waiters_global` | Java `long`; positive |
 | `nanofaas.invocation-capacity.waiters-per-function` | `NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION` | `waiters_per_function` | Java `long`; positive; `<=` global |
+| `nanofaas.invocation-capacity.max-input-references` | `NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES` | `max_input_references` | Java positive `int`; canonical base owner counts as one reference; each in-flight physical attempt takes one more; strict zero/negative rejection |
 | `nanofaas.invocation-capacity.retained-input-max-depth` | `NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH` | `retained_input_max_depth` | Java `int`; positive |
 | `nanofaas.invocation-capacity.retained-input-max-container-entries` | `NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES` | `retained_input_max_entries` | Java `int`; positive |
 | `nanofaas.invocation-capacity.retained-input-max-visited-nodes` | `NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXVISITEDNODES` | `retained_input_max_nodes` | Java `int`; positive |
@@ -42,7 +43,7 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.http-client.max-idle-time-ms` | `NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS` | `http_pool_idle_timeout_ms` | Java nullable `Integer`; empty -> default; nonpositive -> `30000` |
 
 The canonical CLI forms `--<property>=value` and `--<property> value` are
-accepted for these twenty-six keys, together with `--server.port` and
+accepted for these twenty-seven keys, together with `--server.port` and
 `--management.server.port`. All pre-existing Rust flags remain accepted with
 their previous strict semantics.
 
@@ -248,6 +249,83 @@ explicit 400 path and never panics. Retries and internal callbacks are not HTTP
 invoke/enqueue requests and never consume the quota. No new runtime dependency
 or generic filter framework is introduced.
 
+## Physical reader cap (Task 5b3c2)
+
+`nanofaas.invocation-capacity.max-input-references` /
+`NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES` is a positive Java `int`,
+default `64`. The canonical CLI forms and CLI > environment > default
+precedence apply; a malformed environment value is not parsed when the CLI set
+the property, and the last CLI occurrence wins. The shared Spring integer
+converter accepts internal whitespace and `0x`/`#` hexadecimal; empty, negative
+and out-of-range values fail startup, and zero fails the positive property
+validation. `--dump-config` exposes `max_input_references`.
+
+The mechanism is a per-execution reference counter, not JSON-tree complexity
+and not `Arc::strong_count`. It is integrated with the existing canonical-input
+ownership:
+
+- The canonical base owner starts at one reference at admission.
+- Each physical attempt takes one reader reference under the record monitor
+  before dispatch and holds it until its transport future is really dropped:
+  success, timeout, cancellation, dispatch failure and shutdown all release it.
+- Incidental `Arc`/`Bytes` clones are not counted as logical readers.
+- `retain` fails at or above the configured maximum. The failure completes the
+  attempt with the warm source result `INPUT_CAPACITY_EXHAUSTED` and message
+  `canonical input reader limit reached`, releases the attempt's concurrency
+  lease, and does not contact the upstream or return LOCAL identity.
+- The HTTP response is the ordinary warm error envelope: status `200`,
+  `status` `"error"`, `statusCode` `null`, no function-status marker, and the
+  execution id header. There is no invented `429` and no new error code.
+- The retry policy sees a non-success answer, exactly as Java's
+  `AttemptCoordinator.failInputPreparation` result does. A retry that cannot
+  open a reader while a prior transport still holds one is refused at the cap
+  instead of exceeding it.
+- The logical base owner is released at terminal settlement (callback, HTTP
+  answer, retry refusal, expiry, function retirement or shutdown). Physical
+  readers keep the input bytes charged until drain, preserving the separate
+  logical-settlement and physical-drain lifetimes.
+- Base release and guard drop are idempotent/no-op at zero, so duplicate or
+  stale callbacks cannot double-release or underflow the counter. The global
+  diagnostic gauge `input_references` is the sum of base plus physical readers
+  and returns to zero after drain or shutdown.
+
+This limits physical readers of one execution's canonical input. It is not an
+aggregate heap, ingress, output or delivery-byte budget.
+
+### Source evidence and limits
+
+The pinned sources are `RetainedInputLease` (base `references = 1`, retain
+throws at `references >= maxReferences`, base close and reference close are
+idempotent and drain only at zero), `ExecutionInputResources.open` /
+`PhysicalInput`, `InvocationCapacity`, `AttemptCoordinator.dispatchInternal`
+(open physical input under the record monitor before releasing the queued
+lease, warm `INPUT_CAPACITY_EXHAUSTED` on failure), `AttemptTransportAdapter`
+(LOCAL and EXTERNAL both go through the same transport ownership), and
+`InvocationCapacityProperties` (positive validation). `AttemptCompletion`
+retries any non-success answer while `attempt <= maxRetries`, so reader refusal
+is retryable; `InvocationController.toResponse` maps the warm error's null
+status to HTTP `200`.
+
+Two source details are deliberately reported rather than guessed:
+
+- This build has no queue. Java's `prepareRetry` retains a queued-input lease
+  before dispatch, so with `max-input-references = 1` the source's retry
+  preparation would throw at `ExecutionInputResources.retainForQueue` before
+  reaching the physical open. The Rust direct scheduler has no queued lease, so
+  a retry reaches the physical open and is refused with
+  `INPUT_CAPACITY_EXHAUSTED`. A future queue implementation must take the
+  queued-input reference before `begin_attempt` and release it after the
+  physical open, without changing this ordering; that model is not hardcoded
+  here.
+- Because the queued lease also counts against the cap, Java retries with a
+  cap of two can be refused before the physical open. The no-queue Rust path
+  does not reproduce that transient queued reference. This is a scope limit of
+  the current direct scheduler, not an accepted permanent divergence.
+
+The counter is a source-conformance Rust state-machine probe, not an executed
+Java oracle. The new manifest pins record the consulted source classes and the
+`InvocationCapacityTest` transitions; the full Java server is not assembled.
+
 ## Unsupported in this increment
 
 These inventory keys remain explicitly unsupported and fail closed with the
@@ -262,8 +340,6 @@ permanent scope cut:
   `max-connections`, `pending-acquire-max-count`,
   `pending-acquire-timeout-ms`, `max-life-time-ms`, `eviction-interval-ms`,
   `inactive-pool-dispose-interval-ms`, `pool-inactivity-ms`.
-- Physical reader ownership: `nanofaas.invocation-capacity.max-input-references`
-  (Task 5c).
 - Provider/queue/modules: `nanofaas.scheduler.strategy`,
   `nanofaas.deployment.*`, `nanofaas.admin.runtime-config.enabled`,
   `nanofaas.p2p.*`, `nanofaas.k8s.*`, `nanofaas.scaling.*`, `sync-queue.*`.
@@ -392,12 +468,67 @@ expectations are covered by the process and HTTP regressions above. Neither
 probe is a full Java control-plane server, and the real-process review is
 likewise not an independent acceptance of this delivery.
 
+### Task 5b3c2 local checks
+
+```
+for filter in retained_input_reference max_one_accepts contended_retain max_input_references; do
+  cargo test -p nanofaas-control-plane --lib --locked --offline -- "$filter"
+done
+# 4 passed: source-conformance lease state machine, max-1 base-only behavior,
+# bounded contention, and positive Java-int startup conversion
+
+cargo test -p nanofaas-control-plane --lib -- startup_input
+# 23 passed, including default 64, 1/2/hex64/i32::MAX, rejected
+# 0/negative/empty/overflow and CLI > environment precedence
+
+cargo test -p nanofaas-control-plane --test input_references_review
+# 3 passed: the independent expected-behavior suite. It covers the 27th key
+# and precedence, max 1 LOCAL/EXTERNAL warm INPUT_CAPACITY_EXHAUSTED before
+# upstream/identity, keyed replay, max 2 ordinary success, the retry reader
+# refusal while the prior transport is gated, and gauge drain.
+
+cargo test -p nanofaas-control-plane --test input_reference_capacity
+# 4 passed: two executions each hold base+physical under cap 2 without
+# consuming one another; duplicate/stale callbacks cannot release a held
+# physical guard; shutdown releases the guard after a retry reader refusal;
+# timeout and dispatch failure also release the physical reader.
+
+cargo test -p nanofaas-control-plane --test openapi_routes
+# 3 passed with increment 5b3c2 and the reader-cap annotation
+
+cargo test --workspace --locked --offline
+# 464 passed, 2 ignored
+
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+# passed
+
+cargo fmt --all -- --check
+# passed
+
+python3 scripts/check_contract_inventory.py --source /home/michele/projects/nanofaas
+# verified 40 contract case(s), 15 M2 scenario(s), 72 configuration key(s)
+# with RetainedInputLease, QueuedInputLease, PhysicalInput,
+# InvocationCapacity and InvocationCapacityTest newly pinned
+
+python3 -m unittest discover -s tests -p 'test_contract_inventory*.py'
+# 52 tests passed
+```
+
+The counter is exercised as a Rust state-machine probe derived from the pinned
+`RetainedInputLease`; it is not an executed Java oracle and no full Java server
+was assembled. The real-process suites use the actual binary and a real fake
+upstream. The pre-existing `input_references_review` suite is the independent
+expected-behavior harness, not this delivery's acceptance.
+
 ## Remaining limitations
 
-- Task 5b3 is not complete: twenty-six of the recognized inputs are mapped.
+- Task 5b3 is not complete: twenty-seven of the recognized inputs are mapped.
 - No aggregate output/delivery byte budget is claimed (Task 5c).
-- `max-input-references` is not implemented; its physical reader cap belongs to
-  Task 5c.
+- The physical reader cap limits per-execution input readers only; it is not an
+  aggregate heap, ingress, output or delivery-byte budget.
+- The current direct scheduler has no queue, so it does not retain a
+  queued-input reference at retry preparation. Java's queued lease counts
+  against the same cap; that model remains for the queue milestone.
 - The Rust-only `max_registration_body_bytes` field remains as an internal
   provisional bound for programmatic `Config` values; canonical startup
   supersedes it with the ingress limit.
@@ -433,3 +564,26 @@ clippy, the source inventory and four metadata-enabled tests passed. All 262
 SDK hashes are unchanged. The empty-capture routing regression was reproduced
 RED and passed after the source-derived correction. See the
 [review and residual validation gap](../reviews/2026-12-02-rate-limiter.md).
+
+
+## Independent acceptance of 5b3c2
+
+Codex independently ran 464 workspace tests (zero failures, two ordinary CLI
+ignores), both real CLI tests, three TLS cases, three Rust SDK cases and three
+Python SDK cases including callback, retry and keyed replay. Fmt, clippy,
+source inventory, 52 inventory tests and four metadata-enabled tests passed.
+All 262 SDK source hashes are unchanged; tested source hashes were checked
+again before acceptance.
+
+The independent real-process tests cover startup precedence, cap-one refusal
+for LOCAL and EXTERNAL, cap-two success, keyed replay and an overlapping
+callback retry while its preceding transport still owns input bytes. The
+startup/refusal regression failed before implementation and all three review
+tests now pass. Review removed production peak instrumentation and corrected
+base-reference accounting in the rejected-publication test fixture; actual
+input-byte ownership remains in `ExecutionOwnership`.
+
+Acceptance covers the physical-reader cap in the current direct scheduler.
+The queued-reference/retry differences described above remain open for M3;
+this is not full queue compatibility or an aggregate memory bound. No complete
+Java server or new release-footprint measurement was run for this increment.

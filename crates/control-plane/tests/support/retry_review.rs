@@ -72,7 +72,7 @@ async fn delayed_retry_cannot_start_after_lifetime_before_the_next_maintenance_t
 async fn delayed_transport_submission_rechecks_lifetime_before_starting_io() {
     let shared = expired_record();
     assert!(
-        !shared.begin_attempt("expired", 1),
+        matches!(shared.begin_attempt("expired", 1), AttemptStart::Suppressed),
         "dispatch must not depend on maintenance having removed the expired record first"
     );
     shared.begin_shutdown();

@@ -3,7 +3,7 @@
 //! The Java control plane binds canonical properties from command-line
 //! arguments, the environment, `application.yml` and property-class defaults,
 //! in that order. This build has no `application.yml`: the defaults live in
-//! [`Config`]. The twenty-six canonical keys mapped here are the inputs whose
+//! [`Config`]. The twenty-seven canonical keys mapped here are the inputs whose
 //! mechanisms already exist in the Rust core. Every other inventory key stays
 //! explicitly unsupported and is diagnosed by name; none is silently accepted.
 //!
@@ -33,7 +33,7 @@ const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
 /// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
 const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
 
-/// The twenty-six canonical properties whose mechanisms exist in this build.
+/// The twenty-seven canonical properties whose mechanisms exist in this build.
 /// Each row is `(canonical property, canonical environment spelling)`.
 const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("server.port", "SERVER_PORT"),
@@ -80,6 +80,10 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     (
         "nanofaas.invocation-capacity.waiters-per-function",
         "NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION",
+    ),
+    (
+        "nanofaas.invocation-capacity.max-input-references",
+        "NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES",
     ),
     (
         "nanofaas.invocation-capacity.retained-input-max-depth",
@@ -142,11 +146,6 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.registry.restore-retry-interval",
         env: "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
         area: "provider reconciliation (M4)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.invocation-capacity.max-input-references",
-        env: "NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES",
-        area: "physical input-reader ownership (Task 5c)",
     },
     UnsupportedInput {
         property: "nanofaas.defaults.timeout-ms",
@@ -659,6 +658,11 @@ fn apply_canonical_value(
         "nanofaas.invocation-capacity.waiters-per-function" => {
             state.config.waiters_per_function = parse_usize_from_long(source, value)?;
         }
+        "nanofaas.invocation-capacity.max-input-references" => {
+            // Java `InvocationCapacityProperties.maxInputReferences` is a
+            // primitive positive `int`; zero/negative fail `validate()`.
+            state.config.max_input_references = parse_usize_from_int(source, value)?;
+        }
         "nanofaas.invocation-capacity.retained-input-max-depth" => {
             state.config.retained_input_max_depth = parse_usize_from_int(source, value)?;
         }
@@ -1002,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_the_twenty_six_canonical_properties() {
+    fn defaults_match_the_twenty_seven_canonical_properties() {
         let config = parse_ok(&[], &[]);
         assert_eq!(config.api_listen, "127.0.0.1:8080".parse().unwrap());
         assert_eq!(config.management_listen, "127.0.0.1:8081".parse().unwrap());
@@ -1022,6 +1026,7 @@ mod tests {
         assert_eq!(config.retained_input_max_entries, 16_384);
         assert_eq!(config.retained_input_max_nodes, 65_536);
         assert_eq!(config.retained_input_max_bytes, 1_048_576);
+        assert_eq!(config.max_input_references, 64);
         assert_eq!(config.max_response_body_bytes, 16 * 1024 * 1024);
         assert_eq!(
             config.http_pool_idle_timeout_ms,
@@ -1063,6 +1068,7 @@ mod tests {
                 ),
                 ("NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL", "9"),
                 ("NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION", "3"),
+                ("NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES", "0x40"),
                 ("NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH", "8"),
                 (
                     "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES",
@@ -1101,6 +1107,7 @@ mod tests {
         assert_eq!(config.input_bytes_per_function, 4096);
         assert_eq!(config.waiters_global, 9);
         assert_eq!(config.waiters_per_function, 3);
+        assert_eq!(config.max_input_references, 64);
         assert_eq!(config.retained_input_max_depth, 8);
         assert_eq!(config.retained_input_max_entries, 100);
         assert_eq!(config.retained_input_max_nodes, 200);
@@ -1141,6 +1148,8 @@ mod tests {
                 "--nanofaas.invocation-capacity.waiters-global",
                 "9",
                 "--nanofaas.invocation-capacity.waiters-per-function=3",
+                "--nanofaas.invocation-capacity.max-input-references",
+                "0x40",
                 "--nanofaas.invocation-capacity.retained-input-max-depth",
                 "8",
                 "--nanofaas.invocation-capacity.retained-input-max-container-entries=100",
@@ -1177,6 +1186,7 @@ mod tests {
         assert_eq!(config.input_bytes_per_function, 4096);
         assert_eq!(config.waiters_global, 9);
         assert_eq!(config.waiters_per_function, 3);
+        assert_eq!(config.max_input_references, 64);
         assert_eq!(config.retained_input_max_depth, 8);
         assert_eq!(config.retained_input_max_entries, 100);
         assert_eq!(config.retained_input_max_nodes, 200);
@@ -1257,6 +1267,63 @@ mod tests {
                 "{input:?}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn max_input_references_is_a_positive_java_int_with_cli_precedence() {
+        // Java `InvocationCapacityProperties.maxInputReferences` is a positive
+        // primitive `int`, so the shared Spring integer converter applies:
+        // hex and internal whitespace are accepted, overflow is not.
+        for (input, expected) in [
+            ("1", 1),
+            ("2", 2),
+            ("0x40", 64),
+            (" 0x40 ", 64),
+            ("2147483647", i32::MAX as usize),
+        ] {
+            let config = parse_ok(
+                &[],
+                &[("NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES", input)],
+            );
+            assert_eq!(config.max_input_references, expected, "{input:?}");
+        }
+
+        // CLI > environment; the last CLI occurrence wins, and a malformed
+        // lower-priority environment value is never parsed when the CLI set it.
+        let config = parse_ok(
+            &[
+                "--nanofaas.invocation-capacity.max-input-references=3",
+                "--nanofaas.invocation-capacity.max-input-references",
+                "2",
+            ],
+            &[("NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES", "invalid")],
+        );
+        assert_eq!(config.max_input_references, 2);
+
+        // Zero passes conversion but fails the Java property's positive
+        // validation; negative, empty and out-of-range values fail earlier.
+        for input in ["0", "-1", "", "2147483648", "not-an-int"] {
+            let error = parse_err(
+                &[],
+                &[("NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES", input)],
+            );
+            assert!(
+                error.contains("NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES")
+                    || error.contains("max_input_references"),
+                "{input:?}: {error}"
+            );
+        }
+
+        let zero = parse_err(
+            &["--nanofaas.invocation-capacity.max-input-references=0"],
+            &[],
+        );
+        assert!(zero.contains("max_input_references"), "{zero}");
+        let negative = parse_err(
+            &["--nanofaas.invocation-capacity.max-input-references=-1"],
+            &[],
+        );
+        assert!(negative.contains("max-input-references"), "{negative}");
     }
 
     #[test]
@@ -1599,13 +1666,6 @@ mod tests {
             "{restore}"
         );
         assert!(restore.contains("M4"), "{restore}");
-
-        let references = parse_err(
-            &["--nanofaas.invocation-capacity.max-input-references", "64"],
-            &[],
-        );
-        assert!(references.contains("max-input-references"), "{references}");
-        assert!(references.contains("Task 5c"), "{references}");
 
         let spring = parse_err(&["--spring.profiles.active=prod"], &[]);
         assert!(spring.contains("spring.profiles.active"), "{spring}");

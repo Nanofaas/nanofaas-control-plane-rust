@@ -32,6 +32,10 @@ pub const DEFAULT_RETAINED_INPUT_MAX_DEPTH: usize = 32;
 pub const DEFAULT_RETAINED_INPUT_MAX_ENTRIES: usize = 16_384;
 pub const DEFAULT_RETAINED_INPUT_MAX_NODES: usize = 65_536;
 pub const DEFAULT_RETAINED_INPUT_MAX_BYTES: usize = 1_048_576;
+/// Java `nanofaas.invocation-capacity.max-input-references`: the canonical base
+/// owner plus every physical attempt that may read one execution's retained
+/// input. It is a positive Java `int`; it limits readers, not payload bytes.
+pub const DEFAULT_MAX_INPUT_REFERENCES: usize = 64;
 pub const DEFAULT_MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// Java `nanofaas.execution-store.ttl`: retention of a readable outcome and of
 /// its idempotency-key tombstone. Five minutes.
@@ -105,6 +109,9 @@ pub struct Config {
     pub retained_input_max_entries: usize,
     pub retained_input_max_nodes: usize,
     pub retained_input_max_bytes: usize,
+    /// Per-execution canonical-input reader cap. The canonical base owner
+    /// counts as one reference; each in-flight physical attempt takes one more.
+    pub max_input_references: usize,
     pub max_lifetime: Duration,
     /// Keyed-outcome and idempotency-key terminal retention. Separate from the
     /// shorter keyless synchronous retention.
@@ -164,6 +171,7 @@ impl Default for Config {
             retained_input_max_entries: DEFAULT_RETAINED_INPUT_MAX_ENTRIES,
             retained_input_max_nodes: DEFAULT_RETAINED_INPUT_MAX_NODES,
             retained_input_max_bytes: DEFAULT_RETAINED_INPUT_MAX_BYTES,
+            max_input_references: DEFAULT_MAX_INPUT_REFERENCES,
             max_lifetime: DEFAULT_MAX_LIFETIME,
             ttl: DEFAULT_TTL,
             sync_outcome_ttl: DEFAULT_SYNC_OUTCOME_TTL,
@@ -265,6 +273,7 @@ impl Config {
             ),
             ("retained_input_max_nodes", self.retained_input_max_nodes),
             ("retained_input_max_bytes", self.retained_input_max_bytes),
+            ("max_input_references", self.max_input_references),
             ("outcome_bytes", self.outcome_bytes),
             ("max_response_body_bytes", self.max_response_body_bytes),
             (

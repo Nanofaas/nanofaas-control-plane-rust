@@ -128,6 +128,10 @@ async fn publishing_a_claim_wakes_callers_already_waiting_for_admission() {
             0,
             SystemTime::now(),
             Arc::new(AtomicBool::new(false)),
+            InputReferences::new(
+                shared.config.max_input_references,
+                Arc::clone(&shared.input_references_gauge),
+            ),
             Arc::new(Notify::new()),
             sender,
             Some("key"),

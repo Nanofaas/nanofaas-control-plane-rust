@@ -21,7 +21,7 @@ Read `README.md`, `docs/ROADMAP.md` and the design linked there before changing 
 
 ## Delivery
 
-- Consult the current task's plan for test commands; there is no Rust build yet at the planning stage.
+- Consult the current task's plan for verification commands. The local Rust toolchain is installed; source `.local/toolchain-env.sh` when needed. Use locked/offline Cargo checks and the existing local integration harnesses, with no SDK edits or remote application tests.
 - Report checks actually run and distinguish mocked contracts from real runtime integration.
 - Keep raw Claude transcripts, credentials, local profiles and benchmark artifacts out of Git. Publish concise evidence with artifact hashes and reproduction instructions.
 - Do not publish images, deploy, merge upstream changes or modify infrastructure as an implicit testing step.
