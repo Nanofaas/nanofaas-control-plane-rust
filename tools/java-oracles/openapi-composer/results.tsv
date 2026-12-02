@@ -1,0 +1,9 @@
+async_overlay	OK	responses=[202]; methods=[post]; schemas=[EnqueueResponse]
+same_leaf_same_value	OK	responses=[202]; methods=[post]; schemas=[]
+conflicting_leaf	REJECTED	Conflicting overlay for operation 'invokeFunctionAsync' at 'summary': module 'a.json' and module 'b.json' disagree
+unknown_operation	REJECTED	Module 'a.json' overlay targets unknown operationId 'missing'
+duplicate_method	REJECTED	Module 'a.json' duplicates path 'post /fn:enqueue'
+new_method_same_path	OK	responses=[501]; methods=[post, get]; schemas=[]
+forbidden_root	REJECTED	Module 'a.json' fragment has forbidden top-level key 'info'
+duplicate_operation	REJECTED	Duplicate operationId 'invokeFunctionAsync'
+remove_parent_then_child	OK	responses=[202]; methods=[post]; schemas=[]

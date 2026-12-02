@@ -1,0 +1,48 @@
+{
+  "plugin": {
+    "repository": "Nanofaas/nanofaas-gradle-plugin",
+    "ref": "v0.1.3",
+    "path": "src/main/java/it/unimib/datai/nanofaas/gradle/OpenApiComposer.java",
+    "blob_sha": "62c8a8f907a0da352f5cdcf2848f0ae36afb578c",
+    "sha256": "aef6d24b125ee6c134ffaa9204325e34246d6334bfaacc4bdeb88b02a5436c70",
+    "url": "https://github.com/Nanofaas/nanofaas-gradle-plugin/blob/v0.1.3/src/main/java/it/unimib/datai/nanofaas/gradle/OpenApiComposer.java",
+    "scope": "Read-only original plugin source, compiled and executed locally with its declared SnakeYAML dependency."
+  },
+  "dependency": {
+    "url": "https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar",
+    "sha256": "2e194eba45a67dee19a4e272f4a04b18de8054e9f598b094382f6dae0b0e4b5e",
+    "bytes": 332460,
+    "purpose": "Local oracle only; exact version declared by pinned Gradle plugin v0.1.3"
+  },
+  "cases": 9,
+  "source_unchanged": true,
+  "stand_ins": [],
+  "scope": "Actual build composer with exact declared SnakeYAML dependency; not server behavior or native implementation",
+  "sha256": {
+    "OpenApiComposer.java": "aef6d24b125ee6c134ffaa9204325e34246d6334bfaacc4bdeb88b02a5436c70",
+    "OpenApiProbe.java": "695830a996a8185805f6b6ceafb87f43e9de377a23a88a9780e85e50f761c736",
+    "cases.txt": "58730ea057d65021e0397c9dc1d1c2aae87d50c18aba799da9e576a24c4b726f",
+    "results.tsv": "758280ab95023442868309cce2efc85ef71f93e013bb4cd30bb3e5f6966da221",
+    "async_overlay/async.json": "4c65155485b2e1be45fc037f968d8fea48a0c1ff1bec5577b37e17b8537d8fce",
+    "async_overlay/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "conflicting_leaf/a.json": "d2cb39ab20cd5199825bd5485f5c11c1c9fe73ecf1301d072142c315f0889efd",
+    "conflicting_leaf/b.json": "4d1816d5f6ecb434f491227026dbf249e1aa073f387fd64f55642d57b397ddb3",
+    "conflicting_leaf/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "duplicate_method/a.json": "0c419f350744b1ff08e92e43bc65312d7c18198fdf2a0db00e3d239324fccb55",
+    "duplicate_method/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "duplicate_operation/a.json": "1802f8d174d0d6c4a1c1a5062078262a30ec90b489a101705980f78b72965e6c",
+    "duplicate_operation/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "forbidden_root/a.json": "e30f287e92e2a283025ff55c057ba5e1673eeeed9ef63c26369b7230695fe586",
+    "forbidden_root/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "new_method_same_path/a.json": "4009cfda56c325b3a37c84df393137df5842a6f36276a12ccf46df0fde9b3c26",
+    "new_method_same_path/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "remove_parent_then_child/a.json": "b9521effef2a8a8766bffeba6a4b741b09c61570863702bdb589cd1b5829fa72",
+    "remove_parent_then_child/b.json": "da11a86a921868043948e7107898ea006554fc296ee6616c94b9be677c49a9d6",
+    "remove_parent_then_child/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "same_leaf_same_value/a.json": "6134b71a73c957fa8cfe9d87e8a4facdfba688b928fde6aa5fe0bd6c8cc29e4d",
+    "same_leaf_same_value/b.json": "6134b71a73c957fa8cfe9d87e8a4facdfba688b928fde6aa5fe0bd6c8cc29e4d",
+    "same_leaf_same_value/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82",
+    "unknown_operation/a.json": "481279b3a8c3f3ffb1a18a049ae334d74abfa34ab382897d3248351cd3025818",
+    "unknown_operation/core.json": "19297612c8ec98b761464e465064c2f572b4d4bd11ecf09734424b4d1eddcc82"
+  }
+}
