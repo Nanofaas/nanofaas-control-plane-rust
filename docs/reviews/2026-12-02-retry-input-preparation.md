@@ -26,3 +26,12 @@ DeepSeek ha eseguito una prova locale con 35 sorgenti originali e cinque stand-i
 Artefatti locali: `.local/java-probes/m3-queued-input-2026-12-02/` e `.local/java-probes/queued-input-root-9scn0mah/`; risultato indipendente SHA-256 `2639611fdc6b55f7f01cceff15477e3602cb3df41f5e7689cc053d35e8f07e0b`. I valori di quota osservati non sono una misura del numero di reader né della memoria RSS.
 
 Prima dell’accettazione Rust servono regressioni deterministiche per i due casi, l’errore precedente conservato, nessun ticket fantasma, rilascio dopo drain fisico e assenza di regressioni per retry normali. Questi test Rust non sono ancora implementati.
+
+
+## Caso aggiuntivo per la coda asincrona
+
+Codex ha eseguito una seconda prova sui medesimi 35 sorgenti originali e cinque stand-in, con driver modificato. Con cap 3 e quattro retry ammessi, la prima chiamata asincrona apre il reader fisico e rilascia quello di coda. Una callback di errore senza numero di tentativo prepara il retry 2. Una seconda callback, mentre quel task e il trasporto iniziale sono ancora trattenuti, esaurisce i riferimenti: record al tentativo 3, solo il vecchio task 2 nel sink, future incompleto. Il primo retry ha invece spazio per il terzo riferimento.
+
+Dopo la pulizia esplicita del task e il settlement manuale, la prenotazione dell’input resta occupata fino alla chiusura del reader fisico. Solo allora le quote tornano a zero. Engine, controller HTTP e cache reali non sono eseguiti. Il mantenimento del ticket precedente nel percorso engine è tracciato in EngineInvocationEnqueuer, non provato end-to-end.
+
+Artefatti locali: .local/java-probes/queued-callback-replacement-root/. SHA-256 del risultato: fe944c48bde6d80e21fb09577f0a715020a9ad4175294beed5496f7f7e77b406. Questo caso guida la regressione HTTP Rust indipendente, non ancora eseguita sulla nuova implementazione.
