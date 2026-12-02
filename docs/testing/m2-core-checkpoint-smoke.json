@@ -1,0 +1,140 @@
+{
+  "scope": "Intermediate M2 core release smoke only; not nominal or complete-port acceptance",
+  "sourceCommit": "8e63f8c5604a82558f419a6cf901137416c0b728",
+  "binaryBytes": 7970832,
+  "binarySha256": "8889fc0ffae0463211b09ea9f0b365d324f90511a29c03dcc7d4d0b8583b92fc",
+  "manifestSha256": "0fb1a6f1680f4688960e19960cbbe3756d4f2756134f73c573fe971ba994eb98",
+  "rawReportSha256": "1cdd604d2e763ad3fe5730f953fdff80ab96f06aea3fa62226358270369d993e",
+  "effectiveModules": [],
+  "target": "x86_64-unknown-linux-gnu",
+  "rustcVersion": "1.100.1",
+  "tls": "rustls",
+  "protocol": {
+    "cycleDurationNote": "cycleSeconds is a harness default; the protocol fixes five cycles and a TTL-bounded drain",
+    "effective": {
+      "concurrency": 2,
+      "cycleSeconds": 2.0,
+      "cycles": 1,
+      "drainGraceSeconds": 1.0,
+      "idleSeconds": 1.0,
+      "loadSeconds": 2.0,
+      "rate": 10.0,
+      "readyTimeoutSeconds": 5.0,
+      "trials": 1,
+      "upstreamDelayMs": 5.0
+    },
+    "nominal": false,
+    "nominalDefinition": {
+      "concurrency": 16,
+      "cycleSeconds": 60.0,
+      "cycles": 5,
+      "drainGraceSeconds": 10.0,
+      "idleSeconds": 60.0,
+      "loadSeconds": 600.0,
+      "rate": 100.0,
+      "readyTimeoutSeconds": 10.0,
+      "trials": 3,
+      "upstreamDelayMs": 5.0
+    },
+    "shortened": true,
+    "smokeRequested": true
+  },
+  "trialLoad": {
+    "attempted": 20,
+    "completed": 20,
+    "drainSeconds": 0.0001487918198108673,
+    "elapsedSeconds": 2.0003105709329247,
+    "errors": 0,
+    "inconclusiveReasons": [],
+    "latencySeconds": {
+      "p50": 0.00670697633177042,
+      "p95": 0.007062830030918121,
+      "p99": 0.007242238149046898
+    },
+    "offered": 20,
+    "offeringSeconds": 2.000161779113114,
+    "outstanding": 0,
+    "rejected": 0,
+    "responseErrors": 0,
+    "sent": 20
+  },
+  "cycleLoad": {
+    "attempted": 20,
+    "completed": 20,
+    "drainSeconds": 0.0001776786521077156,
+    "elapsedSeconds": 2.0003294153138995,
+    "errors": 0,
+    "inconclusiveReasons": [],
+    "latencySeconds": {
+      "p50": 0.006704390048980713,
+      "p95": 0.007037149742245674,
+      "p99": 0.007067759521305561
+    },
+    "offered": 20,
+    "offeringSeconds": 2.000151736661792,
+    "outstanding": 0,
+    "rejected": 0,
+    "responseErrors": 0,
+    "sent": 20
+  },
+  "trialServer": {
+    "available": true,
+    "cpuSeconds": 0.11,
+    "kernelHwmPeakBytes": 6909952,
+    "rssPeakBytes": 6909952,
+    "sampleErrors": 0,
+    "samples": 327,
+    "totalCpuSeconds": 0.11
+  },
+  "cycleServer": {
+    "available": true,
+    "cpuSeconds": 0.11,
+    "kernelHwmPeakBytes": 7028736,
+    "rssPeakBytes": 7028736,
+    "sampleErrors": 0,
+    "samples": 317,
+    "totalCpuSeconds": 0.11
+  },
+  "drains": [
+    {
+      "deadlineSeconds": 31.0,
+      "fetchError": null,
+      "gaugeValues": {
+        "execution_in_flight_records": 0.0,
+        "execution_store_size": 0.0,
+        "execution_waiters_retained": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "invocation_execution_reservations": 0.0
+      },
+      "graceSeconds": 1.0,
+      "reachedZero": true,
+      "seconds": 29.993570712395012,
+      "ttlMs": 30000.0,
+      "violations": []
+    },
+    {
+      "deadlineSeconds": 31.0,
+      "fetchError": null,
+      "gaugeValues": {
+        "execution_in_flight_records": 0.0,
+        "execution_store_size": 0.0,
+        "execution_waiters_retained": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "invocation_execution_reservations": 0.0
+      },
+      "graceSeconds": 1.0,
+      "reachedZero": true,
+      "seconds": 29.986445454880595,
+      "ttlMs": 30000.0,
+      "violations": []
+    }
+  ],
+  "upstream": {
+    "invalidRequests": 0,
+    "requests": 42
+  },
+  "toolSources": {
+    "measure_local.py": "e95bad0875fb1bac2dbd7f89e65bddd1c261e07f7cdcde483d47388a0794f09e",
+    "measure_support.py": "2387776b975998136264cbbce887ac71d3b26975f4d1866582a9663dcc03a133"
+  }
+}

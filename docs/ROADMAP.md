@@ -96,3 +96,5 @@ Task 5c2d: il limite API esistente è ora configurabile con
 `--max-api-connections`, default invariato e probe separati. Verificato con
 480 test workspace; [evidenza e limite del test di riavvio](testing/management-capacity-progress.md).
 La preparazione dei contratti M3 procede senza dichiarare chiusi i residui M2.
+
+La [misura intermedia M2](testing/m2-core-checkpoint-footprint.md) del core `8e63f8c` rileva 7,60 MiB di eseguibile e 6,70 MiB di picco RSS nel protocollo breve. È un controllo diagnostico, non la chiusura M2 o una nuova misura nominale.
