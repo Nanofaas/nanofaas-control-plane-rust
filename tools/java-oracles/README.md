@@ -293,3 +293,51 @@ PY
 The Rust API normalizes literal matrix parameters per raw segment before the
 inner Axum router matches; the source-derived expectations are exercised by the
 `rate_limit` HTTP regressions. This probe does not start the Java control plane.
+
+
+## Scheduling index policies (M3 preparation)
+
+`SchedulingIndexProbe.java` executes the two pinned Java indexes on 18 cases:
+round-robin batches of two versus global order, pure selection/defer, blocked
+and future heads, two generations sharing a function name, duplicate identity,
+idempotent removal, clear/reuse and the turn effect of removing a middle ticket.
+This tests the real index implementations, not the queue engine or HTTP server.
+`scheduling-index-provenance.json` records seven source hashes, the baseline
+commit, JDK version and generator/output hashes. No external Java dependency
+is needed. With Java 25 selected, reproduce from the sibling reference Git repo:
+
+```bash
+python3 - <<'PY_SCHEDULER'
+import hashlib, json, subprocess, tempfile
+from pathlib import Path
+root = Path('tools/java-oracles')
+manifest = json.loads((root / 'scheduling-index-provenance.json').read_text())
+with tempfile.TemporaryDirectory(prefix='nanofaas-index-oracle-') as temporary:
+    directory = Path(temporary)
+    sources = []
+    for entry in manifest['sources']:
+        data = subprocess.check_output([
+            'git', '-C', '../nanofaas', 'show',
+            manifest['sourceCommit'] + ':' + entry['path'],
+        ])
+        assert hashlib.sha256(data).hexdigest() == entry['sha256']
+        source = directory / Path(entry['path']).name
+        source.write_bytes(data)
+        sources.append(str(source))
+    probes = [('SchedulingIndexProbe', 'scheduling-index-results.tsv'),
+              ('SchedulingIndexReviewProbe', 'scheduling-index-review-results.tsv')]
+    subprocess.run(['javac', '-sourcepath', '', '-d', temporary, *sources,
+                    *(str(root / (name + '.java')) for name, _ in probes)], check=True)
+    for name, expected in probes:
+        actual = subprocess.check_output([
+            'java', '-Xmx32m', '-cp', temporary, name,
+        ])
+        assert actual == (root / expected).read_bytes()
+PY_SCHEDULER
+```
+
+The independent `SchedulingIndexReviewProbe.java` adds eight cases without
+changing the initial corpus: UTF-16 execution-id ordering and attempt tie breaks,
+expired deadlines left for the engine, and no readiness-predicate call for a
+future head. Its hashes are in `scheduling-index-review-provenance.json`, which
+refers to the same seven pinned source classes. Both probes run above.

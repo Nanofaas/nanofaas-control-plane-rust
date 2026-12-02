@@ -1,0 +1,37 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "sources": [
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingTicket.java",
+      "sha256": "b8d801d9846c41f506220fe648191d52d663bb9f60a6246f04ed3bdc1f7c8c72"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/TicketId.java",
+      "sha256": "dd1eb58fbdc147ff9d34b4cfe928f61da7c8bc587617616670b7d63f11062321"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingIndex.java",
+      "sha256": "88b6876348109c8aa9b0669f7c647a5fac1f2ffc31897a7806101b05d1c9cb40"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingStrategy.java",
+      "sha256": "31692c1a2a92ac0f4f9c148ac99baeee2cd1652d552f9f0ccded504635ef1207"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    },
+    {
+      "path": "platform/modules/async-queue/src/main/java/it/unimib/datai/nanofaas/modules/asyncqueue/PerFunctionSchedulingStrategy.java",
+      "sha256": "fea180b487b6f5a64a7877e74c6b51dd99de6822b2b81229b28bad4c2206de88"
+    },
+    {
+      "path": "platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/SharedQueueSchedulingStrategy.java",
+      "sha256": "82480aeb6600957e47674b0357726982ca8c2779094040148539f86b6ab564b5"
+    }
+  ],
+  "generatorSha256": "a2e54f331eba091c860ce5f9c8f809175dad5ec2d0badc186f79ad5e6aa95ae5",
+  "outputSha256": "53220edf9255954b2fbe3378e8deda6111644c93f79f6c5d55035bd1992c8698",
+  "scope": "Actual pinned Java scheduling indexes only, not the queue engine or a full Java server"
+}

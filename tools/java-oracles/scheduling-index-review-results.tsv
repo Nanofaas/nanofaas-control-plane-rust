@@ -1,0 +1,8 @@
+per-function	utf16-tie	bmp/1,supp/1
+per-function	attempt-tie	same/2,same/1
+per-function	deadline-engine-owned	expired/1
+per-function	future-predicate-skip	ready,calls=1
+shared-queue	utf16-tie	supp/1,bmp/1
+shared-queue	attempt-tie	same/1,same/2
+shared-queue	deadline-engine-owned	expired/1
+shared-queue	future-predicate-skip	ready,calls=1

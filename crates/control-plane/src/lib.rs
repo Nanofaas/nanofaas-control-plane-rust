@@ -29,9 +29,16 @@ pub use server::{bind_listeners, serve_with_shutdown};
 pub use state::{AppState, AppStateError};
 
 #[cfg(test)]
+mod scheduler;
+
+#[cfg(test)]
 #[path = "../tests/support/catalog_review.rs"]
 mod catalog_review;
 
 #[cfg(test)]
 #[path = "../tests/support/rate_clock_review.rs"]
 mod rate_clock_review;
+
+#[cfg(test)]
+#[path = "../tests/support/scheduler_index_policy.rs"]
+mod scheduler_index_policy;

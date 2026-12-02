@@ -1,0 +1,7 @@
+{
+  "sourceManifest": "scheduling-index-provenance.json",
+  "jdk": "Temurin 25.0.5.1+2",
+  "generatorSha256": "3c5a2c28cb1cd49296f588a90c97c9fe7c672c6febf733a2526f6a3af1336a50",
+  "outputSha256": "b16c526cedbddd730bfe31c12ed27724efdc413cb195e956e6839229fa7a8122",
+  "scope": "Eight extra cases on actual pinned Java indexes; no engine or HTTP"
+}
