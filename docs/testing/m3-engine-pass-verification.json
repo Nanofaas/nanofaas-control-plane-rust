@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-02",
+  "baseline": "3e67960",
+  "scope": "Private cfg(test) scheduler engine admission/pass/lifecycle; no production wiring",
+  "root_results": {
+    "workspace_passed": 693,
+    "failed": 0,
+    "ignored": 3,
+    "suites": 59,
+    "engine_tests_passed": 43,
+    "independent_regressions_red_failed": 5,
+    "independent_regressions_green_passed": 5,
+    "clippy_exit": 0,
+    "fmt_exit": 0,
+    "inventory_contracts": 40,
+    "inventory_scenarios": 15,
+    "inventory_configuration_keys": 72
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "source_sha256": {
+    "crates/control-plane/src/scheduler_engine.rs": "59245ed147443a4859c629f8a3947cf543fbed5a2618f940dc1a280727b5962a",
+    "crates/control-plane/src/capacity.rs": "bfb8651ccdc780d79f4e20a0d852307281914ae88b5cd9399beafe09b2f041dd",
+    "crates/control-plane/src/lib.rs": "c55f54383cce8cf944d3570384975c274c57cda6524d3ba99f6a9da73fa23e7e",
+    "crates/control-plane/tests/support/scheduler_engine.rs": "7253cb76778b7b37b306529be2787f04da7b5a402dd1775a69e7cea1cbfb5ac0",
+    "crates/control-plane/tests/support/scheduler_engine_root_review.rs": "3a23da906b9a1aef71534aa4329292e4145e453d6a4d769f4fb019d48e3f78aa"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-engine-root-red.txt": "f6b5b6a20403d727d5c5476a6b3bb36bc8098aa83c9972d5f4362b7d4187d45b",
+    ".local/m3-engine-root-workspace.txt": "419984ee8bd70aaa4d4adf309ccf5efbb01a416d75776c18815384d73c0fbac4",
+    ".local/m3-engine-root-clippy.txt": "40108eb5c2e432741fc7f36afdf5c793ec02b19e7b1ce5e51bdd2ba377bd26cb",
+    ".local/m3-engine-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-engine-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-engine-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8"
+  },
+  "java_reference": {
+    "provenance": "tools/java-oracles/engine-pass-provenance.json",
+    "ordinary_observations": 24,
+    "diagnostic_observations": 4,
+    "automatic_native_crossmatch": false,
+    "reported_expiry_bug": "https://github.com/Nanofaas/nanofaas/issues/291"
+  },
+  "limitations": [
+    "Private test-only: no queue feature or runtime integration",
+    "No worker or shutdown join in this increment",
+    "D16 retains hot switching; implementation remains required in Task 3a4",
+    "Controlled lifecycle and real native capacity; no full Java HTTP engine comparison",
+    "No footprint or aggregate-memory claim",
+    "No repeated SDK process/TLS-specific probes for this test-only change"
+  ]
+}

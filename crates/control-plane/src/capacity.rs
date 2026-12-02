@@ -395,6 +395,33 @@ impl CapacityRegistry {
         }
     }
 
+    /// Exact locked read used by the engine gate: is this generation the function's
+    /// current active one? Allocation-free; it takes the entry mutex and is not
+    /// lock-free.
+    pub(crate) fn is_active(&self, generation: &FunctionGeneration) -> bool {
+        let entries = self.inner.entries();
+        entries
+            .get(&generation.function)
+            .and_then(|entry| entry.current.as_ref())
+            .is_some_and(|current| {
+                current.generation == *generation && current.phase.admits_new_work()
+            })
+    }
+
+    /// Exact locked readiness read used as the engine's in-gate runnable observation.
+    /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
+    /// still the lifecycle's `try_acquire` outside the gate.
+    pub(crate) fn can_dispatch(&self, generation: &FunctionGeneration) -> bool {
+        let entries = self.inner.entries();
+        // Only the current generation can be ACTIVE; retired generations retained for
+        // drain are never dispatchable. Match `is_active` directly instead of scanning
+        // the draining map.
+        entries
+            .get(&generation.function)
+            .and_then(|entry| entry.current.as_ref())
+            .is_some_and(|current| current.generation == *generation && current.can_dispatch())
+    }
+
     /// Snapshot of the active generation, or `None` when absent or retired. This
     /// read takes the entry mutex; it is not lock-free.
     pub(crate) fn state(&self, function: &str) -> Option<CapacitySnapshot> {

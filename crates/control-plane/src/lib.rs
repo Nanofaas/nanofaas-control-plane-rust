@@ -53,6 +53,13 @@ mod pending_work;
 mod pending_work_tests;
 
 #[cfg(test)]
+mod scheduler_engine;
+
+#[cfg(test)]
+#[path = "../tests/support/scheduler_engine.rs"]
+mod scheduler_engine_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/catalog_review.rs"]
 mod catalog_review;
 
@@ -75,3 +82,7 @@ mod http_pool_tls_root_review;
 #[cfg(test)]
 #[path = "../tests/support/pending_work_root_review.rs"]
 mod pending_work_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/scheduler_engine_root_review.rs"]
+mod scheduler_engine_root_review;

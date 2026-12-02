@@ -1,0 +1,1030 @@
+//! Private, test-only scheduler engine admission/pass/lifecycle foundation (M3 Task 3a2).
+//!
+//! Compiled only under `#[cfg(test)]`. This is not a delivered queue module and is not
+//! present in the production binary.
+//!
+//! # Scope
+//!
+//! This increment implements a callable, synchronous bounded pass and its idle budget so
+//! tests can drive real claim/commit/submit transitions without a hidden worker task.
+//! There is no scheduler thread, no `Notify`/park ownership, no hot strategy switching,
+//! no epoch/rebuild, no switch observer, no worker start/stop, no public route,
+//! configuration key or runtime wiring. The two existing index policies are an immutable
+//! constructor choice.
+//!
+//! # Lock ownership
+//!
+//! One `Mutex<EngineState<T>>` is the engine gate. It owns the pending-work store, the
+//! selected index, the delayed/deadline sets, the per-execution ticket lookup, blocked
+//! and yielding generations, per-name queue caps and the draining set. All store, index
+//! and bookkeeping mutation happens under that gate.
+//!
+//! The only lock ever taken while holding the gate is a capacity-registry entry read
+//! (`CapacityRegistry::is_active` / `can_dispatch`), used for admission and as the
+//! selection runnable predicate. Capacity callbacks and capacity release callbacks fire
+//! only after the registry entry lock is released, so `gate -> capacity entry` is the one
+//! outward edge and it cannot close a cycle. Lease acquisition, `submit`, `expired`,
+//! `removed`, `rejected` and drain listeners all run outside the gate. Owned entries and
+//! payloads are returned from the gate and dropped/callback-delivered after it is
+//! released; no payload is dropped under the gate by design.
+//!
+//! # Ticket sequences
+//!
+//! Tickets arrive with their admission sequence already minted by the caller's ticket
+//! source. Legal tickets therefore carry globally unique sequences, as in the source.
+//! The deadline set is ordered by `(deadline, sequence)` like Java; the native key adds
+//! the ticket identity as a defensive tie-break so distinct tickets are never collapsed
+//! when an illegal duplicate sequence is supplied. No external compatibility claim is
+//! made for duplicate ticket identities or duplicate sequences.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::error::Error;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::pending_work::{PendingEntry, PendingWorkStore};
+use crate::scheduler::{
+    FunctionGeneration, IndexError, PerFunctionIndex, SchedulingIndex, SchedulingTicket,
+    SharedQueueIndex, TicketId,
+};
+
+/// Safety bound for an idle park with nothing pending.
+pub(crate) const EMPTY_QUEUE_AWAIT_MS: u64 = 500;
+/// Safety bound for an idle park with work no generation can currently take.
+pub(crate) const CAPACITY_BLOCKED_AWAIT_MS: u64 = 50;
+/// Queue deadlines reaped per pass, so a burst of expiries cannot starve dispatch.
+const MAX_EXPIRED_PER_PASS: usize = 64;
+/// Delayed tickets promoted per pass.
+const MAX_PROMOTED_PER_PASS: usize = 64;
+
+/// Internal lifecycle failure. Fallible lifecycle seams use `Result` in Rust.
+#[derive(Debug)]
+pub(crate) struct LifecycleFailure(pub(crate) String);
+
+impl std::fmt::Display for LifecycleFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Error for LifecycleFailure {}
+
+pub(crate) type LifecycleError = Box<dyn Error + Send + Sync>;
+
+/// A failed submit: the transport returns the task and the still-owned lease so the
+/// engine can release the lease before the `rejected` notification.
+pub(crate) struct SubmitFailure<T> {
+    pub(crate) task: Arc<T>,
+    pub(crate) lease: DispatchLease,
+    pub(crate) error: LifecycleError,
+}
+
+/// Minimal lifecycle seam. Every method is called outside the engine gate.
+pub(crate) trait EngineDispatch<T>: Send + Sync {
+    /// Acquire the attempt's capacity lease outside the gate. `Ok(None)` means capacity
+    /// is currently unavailable; `Err` is a lifecycle callout failure.
+    fn try_acquire(
+        &self,
+        ticket: &SchedulingTicket,
+    ) -> Result<Option<DispatchLease>, LifecycleError>;
+
+    /// Hand the committed attempt and its lease to the transport. On success the
+    /// transport owns the lease; on failure it returns the task and lease.
+    fn submit(
+        &self,
+        ticket: &SchedulingTicket,
+        task: Arc<T>,
+        lease: DispatchLease,
+    ) -> Result<(), SubmitFailure<T>>;
+
+    /// The ticket waited past its queue deadline and was dropped before dispatch.
+    fn expired(&self, ticket: &SchedulingTicket, task: Arc<T>);
+
+    /// Admitted work the engine lost to an out-of-band removal.
+    fn removed(&self, ticket: &SchedulingTicket, task: Arc<T>);
+
+    /// A committed submit failed; the engine has already released the lease.
+    fn rejected(&self, ticket: &SchedulingTicket, task: Arc<T>, error: &LifecycleError);
+}
+
+/// Immutable constructor choice between the two accepted index policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StrategyKind {
+    PerFunction,
+    SharedQueue,
+}
+
+/// Point-in-time queue population. Counts are taken under the gate; this is an exact
+/// native observation, not Java's lock-free advisory fast path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EngineQueueSnapshot {
+    pub(crate) pending: usize,
+    pub(crate) claimed: usize,
+    pub(crate) submitting: usize,
+    pub(crate) delayed: usize,
+    pub(crate) per_generation: HashMap<FunctionGeneration, usize>,
+}
+
+/// Retained engine bookkeeping, exposed for zero-retention tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct EngineMetadataCounts {
+    pub(crate) index: usize,
+    pub(crate) delayed: usize,
+    pub(crate) deadlines: usize,
+    pub(crate) tracked_executions: usize,
+}
+
+type DrainListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+pub(crate) struct SchedulerEngine<T> {
+    gate: Mutex<EngineState<T>>,
+    capacity: Arc<CapacityRegistry>,
+    dispatch: Box<dyn EngineDispatch<T> + Send + Sync>,
+    now: Arc<dyn Fn() -> Instant + Send + Sync>,
+}
+
+struct EngineState<T> {
+    store: PendingWorkStore<Arc<T>>,
+    index: IndexChoice,
+    deadlines: BTreeSet<DeadlineKey>,
+    delayed: BTreeSet<DelayedKey>,
+    blocked: HashSet<FunctionGeneration>,
+    yielding_after_throw: Option<FunctionGeneration>,
+    execution_tickets: HashMap<String, HashSet<TicketId>>,
+    queue_caps: HashMap<String, usize>,
+    draining: HashSet<String>,
+    drain_listeners: Vec<DrainListener>,
+    disposed: bool,
+}
+
+enum IndexChoice {
+    PerFunction(PerFunctionIndex),
+    SharedQueue(SharedQueueIndex),
+}
+
+impl IndexChoice {
+    fn add(&mut self, ticket: SchedulingTicket) -> Result<(), IndexError> {
+        match self {
+            Self::PerFunction(index) => index.add(ticket),
+            Self::SharedQueue(index) => index.add(ticket),
+        }
+    }
+
+    fn remove(&mut self, id: &TicketId) {
+        match self {
+            Self::PerFunction(index) => index.remove(id),
+            Self::SharedQueue(index) => index.remove(id),
+        }
+    }
+
+    fn select<F>(&self, now: Instant, runnable: F) -> Option<SchedulingTicket>
+    where
+        F: FnMut(&FunctionGeneration) -> bool,
+    {
+        match self {
+            Self::PerFunction(index) => index.select(now, runnable),
+            Self::SharedQueue(index) => index.select(now, runnable),
+        }
+    }
+
+    fn defer(&mut self, id: &TicketId) {
+        match self {
+            Self::PerFunction(index) => index.defer(id),
+            Self::SharedQueue(index) => index.defer(id),
+        }
+    }
+
+    fn advance_scan_window(&mut self) {
+        match self {
+            Self::PerFunction(index) => index.advance_scan_window(),
+            Self::SharedQueue(index) => index.advance_scan_window(),
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Self::PerFunction(index) => index.size(),
+            Self::SharedQueue(index) => index.size(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeadlineKey {
+    deadline: Instant,
+    sequence: i64,
+    id: TicketId,
+}
+
+impl DeadlineKey {
+    fn from_ticket(ticket: &SchedulingTicket) -> Option<Self> {
+        ticket.queue_deadline.map(|deadline| Self {
+            deadline,
+            sequence: ticket.sequence,
+            id: ticket.id.clone(),
+        })
+    }
+}
+
+impl PartialOrd for DeadlineKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DeadlineKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.deadline
+            .cmp(&other.deadline)
+            .then_with(|| self.sequence.cmp(&other.sequence))
+            .then_with(|| java_string_cmp(&self.id.execution_id, &other.id.execution_id))
+            .then_with(|| self.id.attempt.cmp(&other.id.attempt))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DelayedKey {
+    not_before: Instant,
+    sequence: i64,
+    id: TicketId,
+}
+
+impl DelayedKey {
+    fn from_ticket(ticket: &SchedulingTicket) -> Self {
+        Self {
+            not_before: ticket.not_before,
+            sequence: ticket.sequence,
+            id: ticket.id.clone(),
+        }
+    }
+}
+
+impl PartialOrd for DelayedKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DelayedKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.not_before
+            .cmp(&other.not_before)
+            .then_with(|| self.sequence.cmp(&other.sequence))
+            .then_with(|| java_string_cmp(&self.id.execution_id, &other.id.execution_id))
+            .then_with(|| self.id.attempt.cmp(&other.id.attempt))
+    }
+}
+
+/// Java `String.compareTo` compares UTF-16 code units, not Rust's UTF-8 byte order.
+fn java_string_cmp(left: &str, right: &str) -> Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
+struct Claim {
+    ticket: SchedulingTicket,
+}
+
+/// Aborts a provisional claim and yields the next selection away from its generation
+/// unless the claim was explicitly settled first. Runs on early return and on unwind.
+struct ClaimGuard<'a, T: Send + Sync + 'static> {
+    engine: &'a SchedulerEngine<T>,
+    ticket: SchedulingTicket,
+    settled: bool,
+}
+
+impl<T: Send + Sync + 'static> Drop for ClaimGuard<'_, T> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.engine.abort_claim_and_yield(&self.ticket);
+        }
+    }
+}
+
+/// Always finishes a committed submit, including when the transport or the rejection
+/// callout unwinds.
+struct FinishGuard<'a, T: Send + Sync + 'static> {
+    engine: &'a SchedulerEngine<T>,
+    ticket: SchedulingTicket,
+}
+
+impl<T: Send + Sync + 'static> Drop for FinishGuard<'_, T> {
+    fn drop(&mut self) {
+        self.engine.finish_submit(&self.ticket);
+    }
+}
+
+impl<T> SchedulerEngine<T>
+where
+    T: Send + Sync + 'static,
+{
+    pub(crate) fn new(
+        max_pending: usize,
+        strategy: StrategyKind,
+        capacity: Arc<CapacityRegistry>,
+        dispatch: Box<dyn EngineDispatch<T> + Send + Sync>,
+        now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    ) -> Self {
+        let index = match strategy {
+            StrategyKind::PerFunction => IndexChoice::PerFunction(PerFunctionIndex::new()),
+            StrategyKind::SharedQueue => IndexChoice::SharedQueue(SharedQueueIndex::new()),
+        };
+        Self {
+            gate: Mutex::new(EngineState {
+                store: PendingWorkStore::new(max_pending),
+                index,
+                deadlines: BTreeSet::new(),
+                delayed: BTreeSet::new(),
+                blocked: HashSet::new(),
+                yielding_after_throw: None,
+                execution_tickets: HashMap::new(),
+                queue_caps: HashMap::new(),
+                draining: HashSet::new(),
+                drain_listeners: Vec::new(),
+                disposed: false,
+            }),
+            capacity,
+            dispatch,
+            now,
+        }
+    }
+
+    /// Admits one owned entry. Refuses a disposed engine or a stale generation before
+    /// recording cap metadata; the latest cap is recorded even when the global or
+    /// per-function cap refuses the entry. A rejected entry is returned unchanged.
+    // The rejected owned entry is returned unchanged so the caller can clean up outside
+    // the gate; boxing it would add an allocation and hide that ownership transfer.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn enqueue(
+        &self,
+        entry: PendingEntry<Arc<T>>,
+        per_function_cap: usize,
+    ) -> Result<(), PendingEntry<Arc<T>>> {
+        assert!(per_function_cap > 0, "perFunctionCap must be positive");
+        let now = (self.now)();
+        let mut state = self.lock();
+        let generation = entry.ticket.generation.clone();
+        let function = generation.function.clone();
+        if state.disposed || !self.capacity.is_active(&generation) {
+            return Err(entry);
+        }
+        state.queue_caps.insert(function.clone(), per_function_cap);
+        if state.store.reserved_count_for(&function) >= per_function_cap {
+            return Err(entry);
+        }
+        let id = entry.ticket.id.clone();
+        state.store.offer(entry)?;
+        let ticket = state
+            .store
+            .get(&id)
+            .expect("just-offered entry must be present")
+            .ticket
+            .clone();
+        if state.index_eligible(&ticket, now).is_err() {
+            let removed = state
+                .store
+                .remove(&id)
+                .expect("just-offered entry must be removable");
+            // Mirror the source rollback: an index orphan with this id must not survive
+            // the failed admission.
+            state.retire(&ticket);
+            return Err(removed);
+        }
+        state.track(&ticket);
+        state.blocked.clear();
+        Ok(())
+    }
+
+    /// One synchronous bounded pass. Returns the idle park budget in milliseconds:
+    /// 0 when the pass did work (or carried a claim), otherwise the 500/50 ms safety
+    /// bound shortened by the next due deadline/delay.
+    pub(crate) fn pass(&self) -> Result<u64, LifecycleError> {
+        let now = (self.now)();
+        let expired;
+        let promoted;
+        let claim;
+        {
+            let mut state = self.lock();
+            expired = state.reap_expired(now);
+            promoted = state.promote_due(now);
+            claim = state.select_and_claim(now, &self.capacity);
+        }
+
+        // The provisional claim must be guarded before any callback runs: a panicking
+        // expiry notification below must not strand the selected claim.
+        let mut claim_guard = claim.as_ref().map(|claim| ClaimGuard {
+            engine: self,
+            ticket: claim.ticket.clone(),
+            settled: false,
+        });
+
+        let had_expired = !expired.is_empty();
+        let expired_panic = notify_all(expired.into_iter().map(|entry| {
+            move || {
+                let PendingEntry { ticket, payload } = entry;
+                self.dispatch.expired(&ticket, payload);
+            }
+        }));
+        if let Some(payload) = expired_panic {
+            // `claim_guard` drops during unwinding and aborts the claim.
+            resume_unwind(payload);
+        }
+
+        let budget = match claim {
+            Some(claim) => {
+                let guard = claim_guard.take().expect("claim guard for selected ticket");
+                self.carry(claim, guard)?;
+                0
+            }
+            None => {
+                if had_expired || promoted > 0 {
+                    0
+                } else {
+                    self.idle_budget_ms()
+                }
+            }
+        };
+        self.check_drained();
+        Ok(budget)
+    }
+
+    /// Clears blocked generations. No worker park exists in this increment; the worker
+    /// timeout clearing and wake sequence belong to the next bounded task.
+    pub(crate) fn signal(&self) {
+        self.lock().blocked.clear();
+    }
+
+    pub(crate) fn remove(&self, id: &TicketId) {
+        let removed = {
+            let mut state = self.lock();
+            let removed = state.store.remove(id);
+            if let Some(entry) = &removed {
+                state.retire(&entry.ticket);
+            }
+            removed
+        };
+        if let Some(entry) = removed {
+            self.dispatch.removed(&entry.ticket, entry.payload);
+        }
+    }
+
+    pub(crate) fn remove_all_for(&self, function: &str) {
+        let removed = {
+            let mut state = self.lock();
+            state.queue_caps.remove(function);
+            let ids: Vec<TicketId> = state
+                .store
+                .snapshot_all()
+                .iter()
+                .filter(|entry| entry.ticket.generation.function == function)
+                .map(|entry| entry.ticket.id.clone())
+                .collect();
+            let mut removed = Vec::new();
+            for id in ids {
+                if let Some(entry) = state.store.remove(&id) {
+                    state.retire(&entry.ticket);
+                    removed.push(entry);
+                }
+            }
+            removed
+        };
+        let panic = notify_all(removed.into_iter().map(|entry| {
+            move || {
+                let PendingEntry { ticket, payload } = entry;
+                self.dispatch.removed(&ticket, payload);
+            }
+        }));
+        if let Some(payload) = panic {
+            resume_unwind(payload);
+        }
+    }
+
+    pub(crate) fn remove_execution(&self, execution_id: &str) {
+        let removed = {
+            let mut state = self.lock();
+            let Some(ids) = state.execution_tickets.get(execution_id).cloned() else {
+                return;
+            };
+            let mut removed = Vec::new();
+            for id in ids {
+                if let Some(entry) = state.store.remove(&id) {
+                    state.retire(&entry.ticket);
+                    removed.push(entry);
+                }
+            }
+            removed
+        };
+        let panic = notify_all(removed.into_iter().map(|entry| {
+            move || {
+                let PendingEntry { ticket, payload } = entry;
+                self.dispatch.removed(&ticket, payload);
+            }
+        }));
+        if let Some(payload) = panic {
+            resume_unwind(payload);
+        }
+    }
+
+    /// Permanently refuses future admission and removes pending/claimed work. A
+    /// submitting ticket belongs to the lifecycle and is left to `finish_submit`.
+    /// There is no worker to close or join in this increment.
+    pub(crate) fn dispose(&self) {
+        let removed = {
+            let mut state = self.lock();
+            state.disposed = true;
+            state.queue_caps.clear();
+            let ids: Vec<TicketId> = state
+                .store
+                .snapshot_all()
+                .iter()
+                .map(|entry| entry.ticket.id.clone())
+                .collect();
+            let mut removed = Vec::new();
+            for id in ids {
+                if let Some(entry) = state.store.remove(&id) {
+                    state.retire(&entry.ticket);
+                    removed.push(entry);
+                }
+            }
+            removed
+        };
+        let panic = notify_all(removed.into_iter().map(|entry| {
+            move || {
+                let PendingEntry { ticket, payload } = entry;
+                self.dispatch.removed(&ticket, payload);
+            }
+        }));
+        if let Some(payload) = panic {
+            resume_unwind(payload);
+        }
+    }
+
+    pub(crate) fn mark_draining(&self, function: &str) {
+        self.lock().draining.insert(function.to_owned());
+    }
+
+    pub(crate) fn clear_draining(&self, function: &str) {
+        self.lock().draining.remove(function);
+    }
+
+    pub(crate) fn add_drain_listener(&self, listener: DrainListener) {
+        self.lock().drain_listeners.push(listener);
+    }
+
+    pub(crate) fn snapshot_queues(&self) -> EngineQueueSnapshot {
+        let now = (self.now)();
+        let state = self.lock();
+        let pending = state.store.snapshot_pending();
+        let delayed = pending
+            .iter()
+            .filter(|entry| entry.ticket.not_before > now)
+            .count();
+        let mut per_generation = HashMap::new();
+        for entry in &pending {
+            *per_generation
+                .entry(entry.ticket.generation.clone())
+                .or_insert(0) += 1;
+        }
+        EngineQueueSnapshot {
+            pending: pending.len(),
+            claimed: state.store.claimed_count(),
+            submitting: state.store.submitting_count(),
+            delayed,
+            per_generation,
+        }
+    }
+
+    pub(crate) fn idle_budget_ms(&self) -> u64 {
+        let now = (self.now)();
+        let state = self.lock();
+        let mut budget = if state.store.pending_count() == 0 {
+            EMPTY_QUEUE_AWAIT_MS
+        } else {
+            CAPACITY_BLOCKED_AWAIT_MS
+        };
+        if let Some(head) = state.deadlines.first() {
+            budget = bound_wait(budget, now, head.deadline);
+        }
+        if let Some(head) = state.delayed.first() {
+            budget = bound_wait(budget, now, head.not_before);
+        }
+        budget
+    }
+
+    pub(crate) fn reserved_count_for(&self, function: &str) -> usize {
+        self.lock().store.reserved_count_for(function)
+    }
+
+    pub(crate) fn reserved_count_total(&self) -> usize {
+        self.lock().store.reserved_count()
+    }
+
+    pub(crate) fn pending_ticket_ids(&self) -> Vec<TicketId> {
+        let state = self.lock();
+        state
+            .store
+            .snapshot_pending()
+            .iter()
+            .map(|entry| entry.ticket.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn queue_cap(&self, function: &str) -> Option<usize> {
+        self.lock().queue_caps.get(function).copied()
+    }
+
+    pub(crate) fn index_size(&self) -> usize {
+        self.lock().index.size()
+    }
+
+    pub(crate) fn metadata_counts(&self) -> EngineMetadataCounts {
+        let state = self.lock();
+        EngineMetadataCounts {
+            index: state.index.size(),
+            delayed: state.delayed.len(),
+            deadlines: state.deadlines.len(),
+            tracked_executions: state.execution_tickets.len(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, EngineState<T>> {
+        self.gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Outside the gate: acquire the authoritative lease, recheck the claim, commit and
+    /// submit. The claim guard was created immediately after selection and aborts on
+    /// early return or unwind; the finish guard always settles the committed reservation.
+    fn carry(
+        &self,
+        claim: Claim,
+        mut claim_guard: ClaimGuard<'_, T>,
+    ) -> Result<(), LifecycleError> {
+        let ticket = claim.ticket;
+
+        let acquired = self.dispatch.try_acquire(&ticket)?;
+        let Some(mut lease) = acquired else {
+            let now = (self.now)();
+            {
+                let mut state = self.lock();
+                state.abort_claim(&ticket, now);
+                state.blocked.insert(ticket.generation.clone());
+            }
+            claim_guard.settled = true;
+            return Ok(());
+        };
+
+        let now = (self.now)();
+        let deadline_expired = ticket
+            .queue_deadline
+            .is_some_and(|deadline| deadline <= now);
+        let task = {
+            let mut state = self.lock();
+            if state.store.get(&ticket.id).is_none() {
+                // Removed while the lease was being acquired: nothing to dispatch.
+                None
+            } else if ticket.not_before > now || deadline_expired {
+                // A backward clock or a queue deadline crossed during acquisition
+                // invalidates eligibility: return the provisional claim to its
+                // ready/delayed location before releasing the lease outside the gate.
+                // An expired ticket is left for the next bounded reap.
+                state.abort_claim(&ticket, now);
+                None
+            } else if state.store.commit(&ticket.id).is_err() {
+                state.abort_claim(&ticket, now);
+                None
+            } else {
+                // Clone only after the commit succeeded, so a failed commit cannot drop
+                // a payload reference while the gate is held.
+                let payload = Arc::clone(
+                    &state
+                        .store
+                        .get(&ticket.id)
+                        .expect("committed entry still present")
+                        .payload,
+                );
+                state.index.remove(&ticket.id);
+                Some(payload)
+            }
+        };
+        claim_guard.settled = true;
+
+        let Some(task) = task else {
+            lease.release();
+            return Ok(());
+        };
+        self.submit_and_finish(&ticket, task, lease);
+        Ok(())
+    }
+
+    /// Outside the gate. A failed or panicking submit always notifies `rejected` after
+    /// the lease has released its slot, then resumes the original panic. The finish
+    /// guard settles the reservation even when the rejection callout unwinds.
+    fn submit_and_finish(&self, ticket: &SchedulingTicket, task: Arc<T>, lease: DispatchLease) {
+        let finish_guard = FinishGuard {
+            engine: self,
+            ticket: ticket.clone(),
+        };
+        let submit_result = catch_unwind(AssertUnwindSafe(|| {
+            self.dispatch.submit(ticket, Arc::clone(&task), lease)
+        }));
+
+        let mut panic_to_resume = None;
+        match submit_result {
+            Ok(Ok(())) => {}
+            Ok(Err(SubmitFailure {
+                task: rejected_task,
+                mut lease,
+                error,
+            })) => {
+                // Accounting happens before the release callback; a panicking callback
+                // must not skip the logical rejection notification.
+                let release_panic = catch_unwind(AssertUnwindSafe(|| lease.release())).err();
+                let rejected_panic = catch_unwind(AssertUnwindSafe(|| {
+                    self.dispatch.rejected(ticket, rejected_task, &error);
+                }))
+                .err();
+                panic_to_resume = release_panic.or(rejected_panic);
+            }
+            Err(submit_panic) => {
+                // The lease was moved into submit and dropped during unwinding, so its
+                // slot is already released before this boundary returns.
+                let error: LifecycleError =
+                    Box::new(LifecycleFailure("submit panicked".to_owned()));
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    self.dispatch.rejected(ticket, Arc::clone(&task), &error);
+                }));
+                panic_to_resume = Some(submit_panic);
+            }
+        }
+
+        drop(finish_guard);
+        if let Some(payload) = panic_to_resume {
+            resume_unwind(payload);
+        }
+    }
+
+    /// Under the gate: a provisional claim that was never committed returns to its one
+    /// ready/delayed location. The generation yields the next selection on a lifecycle
+    /// throw; it is not permanently blocked.
+    fn abort_claim_and_yield(&self, ticket: &SchedulingTicket) {
+        let now = (self.now)();
+        let mut state = self.lock();
+        state.abort_claim(ticket, now);
+        state.yielding_after_throw = Some(ticket.generation.clone());
+    }
+
+    /// Under the gate: retires the reservation, execution lookup and deadline entry for
+    /// a finished submit. A retry published during the submit keeps its own tracking.
+    fn finish_submit(&self, ticket: &SchedulingTicket) {
+        let finished = {
+            let mut state = self.lock();
+            let finished = state.store.finish_submit(&ticket.id);
+            state.untrack_execution(&ticket.id);
+            if let Some(deadline) = DeadlineKey::from_ticket(ticket) {
+                state.deadlines.remove(&deadline);
+            }
+            finished
+        };
+        drop(finished);
+    }
+
+    fn check_drained(&self) {
+        let (drained, listeners) = {
+            let mut state = self.lock();
+            if state.draining.is_empty() {
+                return;
+            }
+            let names: Vec<String> = state.draining.iter().cloned().collect();
+            let mut drained = Vec::new();
+            for name in names {
+                if state.store.reserved_count_for(&name) == 0 {
+                    state.draining.remove(&name);
+                    drained.push(name);
+                }
+            }
+            (drained, state.drain_listeners.clone())
+        };
+        for name in drained {
+            for listener in &listeners {
+                let _ = catch_unwind(AssertUnwindSafe(|| listener(&name)));
+            }
+        }
+    }
+}
+
+impl<T> EngineState<T> {
+    fn index_eligible(
+        &mut self,
+        ticket: &SchedulingTicket,
+        now: Instant,
+    ) -> Result<(), IndexError> {
+        if ticket.not_before > now {
+            self.delayed.insert(DelayedKey::from_ticket(ticket));
+            Ok(())
+        } else {
+            self.index.add(ticket.clone())
+        }
+    }
+
+    fn remove_eligibility(&mut self, ticket: &SchedulingTicket) {
+        if !self.delayed.remove(&DelayedKey::from_ticket(ticket)) {
+            self.index.remove(&ticket.id);
+        }
+    }
+
+    fn track(&mut self, ticket: &SchedulingTicket) {
+        self.execution_tickets
+            .entry(ticket.id.execution_id.clone())
+            .or_default()
+            .insert(ticket.id.clone());
+        if let Some(deadline) = DeadlineKey::from_ticket(ticket) {
+            self.deadlines.insert(deadline);
+        }
+    }
+
+    fn untrack_execution(&mut self, id: &TicketId) {
+        let empty = {
+            let Some(tickets) = self.execution_tickets.get_mut(&id.execution_id) else {
+                return;
+            };
+            tickets.remove(id);
+            tickets.is_empty()
+        };
+        if empty {
+            self.execution_tickets.remove(&id.execution_id);
+        }
+    }
+
+    fn retire(&mut self, ticket: &SchedulingTicket) {
+        self.untrack_execution(&ticket.id);
+        self.remove_eligibility(ticket);
+        if let Some(deadline) = DeadlineKey::from_ticket(ticket) {
+            self.deadlines.remove(&deadline);
+        }
+    }
+
+    fn abort_claim(&mut self, ticket: &SchedulingTicket, now: Instant) {
+        if self.store.get(&ticket.id).is_none() {
+            return;
+        }
+        self.store.abort(&ticket.id);
+        if ticket.not_before > now {
+            self.index.remove(&ticket.id);
+            let _ = self.index_eligible(ticket, now);
+        } else {
+            self.index.defer(&ticket.id);
+        }
+    }
+
+    /// Under the gate. Reaps at most 64 due deadlines; expiry wins equality with
+    /// eligibility because `deadline <= now` is reaped before promotion or selection.
+    fn reap_expired(&mut self, now: Instant) -> Vec<PendingEntry<Arc<T>>> {
+        let mut expired = Vec::new();
+        let mut visited = 0;
+        while visited < MAX_EXPIRED_PER_PASS {
+            let Some(head) = self.deadlines.first() else {
+                break;
+            };
+            if head.deadline > now {
+                break;
+            }
+            let key = head.clone();
+            self.deadlines.remove(&key);
+            visited += 1;
+            if let Some(entry) = self.store.remove(&key.id) {
+                self.remove_eligibility(&entry.ticket);
+                self.untrack_execution(&key.id);
+                expired.push(entry);
+            }
+        }
+        expired
+    }
+
+    /// Under the gate. Promotes at most 64 due delayed tickets into the ready index. An
+    /// expired delayed ticket is left for the next reap pass (bounded expiry priority).
+    fn promote_due(&mut self, now: Instant) -> usize {
+        let mut promoted = 0;
+        while promoted < MAX_PROMOTED_PER_PASS {
+            let Some(head) = self.delayed.first() else {
+                break;
+            };
+            if head.not_before > now {
+                break;
+            }
+            let key = head.clone();
+            let Some(entry) = self.store.get(&key.id) else {
+                break;
+            };
+            let ticket = entry.ticket.clone();
+            if ticket
+                .queue_deadline
+                .is_some_and(|deadline| deadline <= now)
+            {
+                break;
+            }
+            match self.index.add(ticket) {
+                Ok(()) => {
+                    self.delayed.remove(&key);
+                    promoted += 1;
+                }
+                // The index already owns this id: the delayed key is stale bookkeeping.
+                // Drop it so the one-location invariant is restored without a tombstone.
+                Err(IndexError::DuplicateTicketId) => {
+                    self.delayed.remove(&key);
+                }
+            }
+        }
+        promoted
+    }
+
+    /// Under the gate. Selects and provisionally claims at most one ticket. A selection
+    /// from a throwing generation yields to other runnable work first, then falls back
+    /// to the same generation when nothing else is runnable.
+    fn select_and_claim(&mut self, now: Instant, capacity: &CapacityRegistry) -> Option<Claim> {
+        let yielding = self.yielding_after_throw.take();
+        let mut ticket = None;
+        if let Some(yielding) = yielding.as_ref() {
+            ticket = self.index.select(now, |generation| {
+                generation != yielding
+                    && !self.blocked.contains(generation)
+                    && capacity.can_dispatch(generation)
+            });
+        }
+        if ticket.is_none() {
+            ticket = self.index.select(now, |generation| {
+                !self.blocked.contains(generation) && capacity.can_dispatch(generation)
+            });
+        }
+        let Some(ticket) = ticket else {
+            self.index.advance_scan_window();
+            return None;
+        };
+        if ticket
+            .queue_deadline
+            .is_some_and(|deadline| deadline <= now)
+        {
+            // A ready ticket beyond the 64-per-pass deadline reap must not be claimed
+            // or dispatched; the next bounded pass reaps it.
+            return None;
+        }
+        if self.store.claim(&ticket.id).is_none() {
+            // The index outlived its entry: drop the orphan rather than re-select it
+            // forever.
+            self.index.remove(&ticket.id);
+            self.untrack_execution(&ticket.id);
+            if let Some(deadline) = DeadlineKey::from_ticket(&ticket) {
+                self.deadlines.remove(&deadline);
+            }
+            return None;
+        }
+        Some(Claim { ticket })
+    }
+}
+
+/// Attempt every notification, catching each panic; resume the first panic after the
+/// batch so one failing callback cannot skip the rest. Callers invoke this outside the
+/// gate. This is a small best-effort boundary, not a double-panic framework.
+// `notification` is `FnOnce`; `AssertUnwindSafe<F>` does not itself implement the call
+// traits, so the wrapper closure is required even though clippy suggests otherwise.
+#[allow(clippy::redundant_closure)]
+fn notify_all<I, F>(notifications: I) -> Option<Box<dyn std::any::Any + Send>>
+where
+    I: IntoIterator<Item = F>,
+    F: FnOnce(),
+{
+    let mut first_panic = None;
+    for notification in notifications {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(move || notification()))
+            && first_panic.is_none()
+        {
+            first_panic = Some(payload);
+        }
+    }
+    first_panic
+}
+
+/// Bound the idle park by the next due deadline/delay, rounding sub-millisecond waits
+/// upward to one millisecond, as the source does.
+fn bound_wait(safety_ms: u64, now: Instant, event: Instant) -> u64 {
+    if event <= now {
+        return 0;
+    }
+    let Some(safety_end) = now.checked_add(Duration::from_millis(safety_ms)) else {
+        return safety_ms;
+    };
+    if event >= safety_end {
+        return safety_ms;
+    }
+    let wait = event - now;
+    let millis = wait.as_millis() as u64;
+    let rounded = if wait.subsec_nanos().is_multiple_of(1_000_000) {
+        millis
+    } else {
+        millis + 1
+    };
+    rounded.max(1)
+}

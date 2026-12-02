@@ -209,11 +209,15 @@ and unchanged SDK hashes. [Evidence](../../testing/m3-pending-work-progress.md).
 The engine, worker, switch control and runtime integration below remain open.
 No queue module or feature availability follows from this store increment.
 
-**Current bounded assignment 3a2:** private test-only admission/pass/lifecycle
-engine using the accepted store, capacity and both indexes. No worker, switch or
-runtime wiring is delivered in this increment. Subsequent 3a3 adds the owned
-worker/wake/stop protocol; 3a4 adds hot switching and its epoch/rebuild guards.
-These are sequencing boundaries, not removed requirements.
+**Task 3a2 accepted after independent review:** private test-only admission/pass/
+lifecycle engine using the accepted store, capacity and both indexes. Five root
+regressions first failed and now pass after corrections to deadlines and panic
+cleanup. Final independent verification: 693 workspace tests passed, zero failed,
+three pre-existing ignored; Clippy/fmt/inventory and 262 unchanged SDK hashes.
+[Evidence](../../testing/m3-engine-pass-progress.md). No worker, switch or runtime
+wiring is delivered in this increment. Next, 3a3 adds the owned worker/wake/stop
+protocol; 3a4 adds hot switching and its epoch/rebuild guards. These are sequencing
+boundaries, not removed requirements.
 
 **D16 resolved:** on 2026-12-02 the user explicitly retained hot switching after
 reviewing its NanoLab uses. The startup-only alternative is rejected; see
