@@ -474,3 +474,27 @@ fixture there as `InvocationTask.java`, then compile/run with the recorded JDK:
 JDK/bin/javac -sourcepath '' -d classes sources/*.java PendingWorkProbe.java
 JDK/bin/java -cp classes it.unimib.datai.nanofaas.execution.PendingWorkProbe
 ```
+
+
+## Engine pass (2026-12-02)
+
+`EnginePassProbe.java` executes 18 unchanged pinned Java source files: engine,
+store, both indexes and their value/interface types. Four explicit fixtures replace
+only the payload carrier, observation hook and SLF4J logging. This is not a full
+server, capacity-registry or transport integration test; no worker or switch runs.
+`engine-pass-provenance.json` records every source/fixture/output hash.
+
+```bash
+python3 tools/java-oracles/run_engine_pass_probe.py \
+  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --output /tmp/nanofaas-engine-probe-empty
+```
+
+The output has 24 ordinary observations across both strategies, plus four
+`DIAGNOSTIC-*` observations. With 65 ready tickets whose queue deadlines have all
+elapsed, one pass expires 64 and submits the 65th. A separate controlled-clock
+case crosses the queue deadline during lease acquisition and is also submitted.
+These diagnostics record Java behavior; they are not required Rust conformance
+expectations. The ordinary rows cover reservation/lease separation, future work,
+expiry equality, failed submit, removal during acquisition, blocked reservations,
+removal, one-shot draining and disposal. Each fixture starts a fresh engine.

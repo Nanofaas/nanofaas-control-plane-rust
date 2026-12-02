@@ -1,0 +1,104 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sources": [
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/SchedulerEngine.java",
+      "sha256": "d61d85f3bf8d0f6284055da60ecf6256be720e02aad6d8a125a0b3894987daa9"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/PendingWorkStore.java",
+      "sha256": "6e0ff8280dcb36b79acede4a9e613441ce313eda3d223d9e38ef28b2358ac1e1"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/PendingEntry.java",
+      "sha256": "fb39ac622cdf49ff7ff2fbb18e753873e244f3e84d2dbf44f397817a76147c40"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/StrategyRegistry.java",
+      "sha256": "218d41f093b796e7d648a0fcc8cb98f781fe6a6b2b61a14f9b50131fe5e264f4"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/EngineDispatch.java",
+      "sha256": "38a0b7c1cfec019c1d852d63f9ce90236ee1fcec82634563203d328f77671b35"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/EngineReadiness.java",
+      "sha256": "286a65b797e9e55da00ab21ecb7eee79cebe0e0b7432ec920f6aa7525d0ba011"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/EngineQueueSnapshot.java",
+      "sha256": "cd6f0cda64523e0831b22e022ca29d3e9cfebd2e02d2d4c9ba488f5850d1085c"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/SchedulerSwitchException.java",
+      "sha256": "56f32e69667875d8e6664124c80c4922b941006c4d333cab952ae2050417c54a"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchOwnership.java",
+      "sha256": "739c93ba835d42a3ce5281a1eb7567a300f0a887a58bea40c8b9e0a7a6a010c3"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulerControl.java",
+      "sha256": "392cc3bdc736993ed3b8fd107c642579cfdfdcc01984cfe9d0ea3549c90c0068"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulerSelection.java",
+      "sha256": "f2ffea98605323ef79f6b307d9961c3dcc4aa973f896a2f0f309ae26886b264f"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingIndex.java",
+      "sha256": "88b6876348109c8aa9b0669f7c647a5fac1f2ffc31897a7806101b05d1c9cb40"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingStrategy.java",
+      "sha256": "31692c1a2a92ac0f4f9c148ac99baeee2cd1652d552f9f0ccded504635ef1207"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingTicket.java",
+      "sha256": "b8d801d9846c41f506220fe648191d52d663bb9f60a6246f04ed3bdc1f7c8c72"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/TicketId.java",
+      "sha256": "dd1eb58fbdc147ff9d34b4cfe928f61da7c8bc587617616670b7d63f11062321"
+    },
+    {
+      "path": "platform/modules/async-queue/src/main/java/it/unimib/datai/nanofaas/modules/asyncqueue/PerFunctionSchedulingStrategy.java",
+      "sha256": "fea180b487b6f5a64a7877e74c6b51dd99de6822b2b81229b28bad4c2206de88"
+    },
+    {
+      "path": "platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/SharedQueueSchedulingStrategy.java",
+      "sha256": "82480aeb6600957e47674b0357726982ca8c2779094040148539f86b6ab564b5"
+    }
+  ],
+  "scope": "Actual unchanged engine/store/both indexes; payload is an inert identity/lease carrier, observation and logging are no-op stand-ins. Lifecycle callbacks controlled by probe, not production capacity/transport/server integration. No worker thread or switching exercised.",
+  "date": "2026-12-02",
+  "jdk": "Temurin25.0.5.1+2",
+  "ordinaryObservations": 24,
+  "diagnosticObservations": 4,
+  "generator": "EnginePassProbe.java",
+  "generatorSha256": "1b9f58e0fab408f4c39b72e67b77f38149a1d4afba529cd39dea593e26de090e",
+  "results": "engine-pass-results.tsv",
+  "resultsSha256": "1986f6777050215553813acbc484f0db600c0daeaac4388632eba714945a6cc3",
+  "fixtures": [
+    {
+      "path": "engine-pass-fixtures/InvocationTask.java",
+      "sha256": "3608def961df8a86c28d014d9f09f8ac557632df02bd9b5d7aded254c6f0f821"
+    },
+    {
+      "path": "engine-pass-fixtures/Logger.java",
+      "sha256": "fed136589fd4d4da494f42ad83755b95768fd5f2a171a37a429957382cd069d4"
+    },
+    {
+      "path": "engine-pass-fixtures/LoggerFactory.java",
+      "sha256": "dbde5c39b6724000695469e4f6fac02e96e67433dc9b4168023812f98c5acbfe"
+    },
+    {
+      "path": "engine-pass-fixtures/QueueObservation.java",
+      "sha256": "277abd3a4e55dfd591b1c3b700636a96f40f20bd042470a30e66a46164374780"
+    }
+  ]
+}

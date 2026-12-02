@@ -196,3 +196,10 @@ Il [deposito pending M3](testing/m3-pending-work-progress.md) è accettato come
 fondazione privata: 21 test specifici, 305 di libreria e confronto automatico
 con 16 osservazioni Java. Prenotazioni conservate durante claim/submit, payload
 restituiti senza copie e nomi rimossi a conteggio zero. Motore e API code restano aperti.
+
+
+D16: l’utente conferma il cambio manuale dello scheduler a caldo anche in Rust.
+L’alternativa con scelta solo all’avvio è stata valutata e respinta dopo aver
+verificato il suo uso nello scenario NanoLab dedicato. Il controllo interno
+resta M3, la superficie HTTP runtime-config resta M5; entrambe le strategie
+rimangono nel perimetro ([decisione](reviews/2026-12-02-startup-only-scheduler.md)).

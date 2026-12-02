@@ -209,6 +209,30 @@ and unchanged SDK hashes. [Evidence](../../testing/m3-pending-work-progress.md).
 The engine, worker, switch control and runtime integration below remain open.
 No queue module or feature availability follows from this store increment.
 
+**Current bounded assignment 3a2:** private test-only admission/pass/lifecycle
+engine using the accepted store, capacity and both indexes. No worker, switch or
+runtime wiring is delivered in this increment. Subsequent 3a3 adds the owned
+worker/wake/stop protocol; 3a4 adds hot switching and its epoch/rebuild guards.
+These are sequencing boundaries, not removed requirements.
+
+**D16 resolved:** on 2026-12-02 the user explicitly retained hot switching after
+reviewing its NanoLab uses. The startup-only alternative is rejected; see
+[decision](../../reviews/2026-12-02-startup-only-scheduler.md). Engine control
+remains M3, HTTP runtime-config remains M5.
+
+**Native gate ruling:** only allocation-free capacity readiness/generation reads
+may acquire the capacity mutex while the engine gate is held. Capacity callbacks
+run after its mutex is released, so no reverse edge is allowed. All acquisition,
+submit, notifications and final payload/lease destruction happen outside the gate.
+These observations are locking reads, never advertised as lock-free.
+
+**Independent Java evidence:** `tools/java-oracles/EnginePassProbe.java` reproduces
+24 ordinary observations and four separately labelled deadline diagnostics. In
+particular, the 64-expiry batch can leave an already-expired ready ticket eligible
+for dispatch in Java. Rust tests must not encode that diagnostic as desired
+behavior: retain the bounded reap and prevent expired-ticket dispatch. Worker,
+HTTP and transport behavior are not exercised by this probe.
+
 **Files:** `src/scheduler.rs` (store, engine, registry, switch); `src/state.rs`,
 `src/server.rs` (engine handle/start/stop); new `tests/scheduler_engine.rs`.
 
