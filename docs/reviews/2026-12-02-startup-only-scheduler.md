@@ -1,4 +1,4 @@
-# D16 — Scelta dello scheduler all’avvio
+# D16 — Mantenimento del cambio di scheduler a caldo
 
 Stato: proposta respinta il 2026-12-02. L’utente ha scelto «Mantieni anche il
 cambio a caldo». Il port conserva quindi il controllo di switching del motore
@@ -41,10 +41,10 @@ cambi. Restano necessari prenotazioni, cancellazione concorrente, delayed work,
 deadline e rilascio delle lease: lo switching non è l’unica fonte di complessità.
 Nessun risparmio di RSS o dimensione dell’eseguibile è stato misurato.
 
-È uno scostamento pubblico: PATCH dello scheduler non disponibile e scenario
-NanoLab di switching non applicabile a Rust. Una futura API amministrativa non
-deve accettare silenziosamente la modifica o promettere un cambio immediato.
-La rappresentazione read-only della strategia e l’errore esplicito vanno definiti
-nel contratto M5, se la proposta viene approvata. Il riavvio mantiene i limiti
-già esistenti della persistenza volatile delle esecuzioni; non equivale a una
-migrazione trasparente della coda.
+L’alternativa avrebbe introdotto uno scostamento pubblico: PATCH dello scheduler
+non disponibile e scenario NanoLab di switching non applicabile a Rust. Il
+riavvio conserva inoltre i limiti della persistenza volatile delle esecuzioni
+e non equivale a una migrazione trasparente della coda. Avendo mantenuto il
+cambio a caldo, il port deve verificare conservazione del lavoro pendente,
+invalidazione delle selezioni precedenti al cambio e prosecuzione dei tentativi
+già avviati. Queste prove appartengono a M3; il contratto HTTP appartiene a M5.
