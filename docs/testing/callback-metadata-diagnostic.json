@@ -1,0 +1,237 @@
+{
+  "kind": "callback/metadata ownership diagnostic, not nominal footprint",
+  "source": "8ae9a7f",
+  "binarySha256": "46bb47b116d14ac3cb1e4a92d5f327020fcfd0a8c261073d05052d4768f9a4ad",
+  "scriptSha256": "42db287de2563a803718d70420a811bcc787fda968552109dce6bed74780eae5",
+  "logicalExecutionLimit": 4,
+  "canonicalInputLimitBytes": 1048576,
+  "metadataBytesEach": 524288,
+  "snapshots": [
+    {
+      "physicalRequests": 4,
+      "upstreamBodyBytes": 2097600,
+      "memory": {
+        "VmRSS": 14446592,
+        "VmHWM": 15884288
+      },
+      "metrics": {
+        "execution_store_size": 4,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 4,
+        "nanofaas_http_pool_active_connections": 4,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 260,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 8,
+      "upstreamBodyBytes": 4195200,
+      "memory": {
+        "VmRSS": 16732160,
+        "VmHWM": 18546688
+      },
+      "metrics": {
+        "execution_store_size": 8,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 8,
+        "nanofaas_http_pool_active_connections": 8,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 520,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 12,
+      "upstreamBodyBytes": 6292802,
+      "memory": {
+        "VmRSS": 19005440,
+        "VmHWM": 20520960
+      },
+      "metrics": {
+        "execution_store_size": 12,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 12,
+        "nanofaas_http_pool_active_connections": 12,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 782,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 16,
+      "upstreamBodyBytes": 8390406,
+      "memory": {
+        "VmRSS": 21266432,
+        "VmHWM": 22781952
+      },
+      "metrics": {
+        "execution_store_size": 16,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 16,
+        "nanofaas_http_pool_active_connections": 16,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 1046,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 20,
+      "upstreamBodyBytes": 10488010,
+      "memory": {
+        "VmRSS": 23420928,
+        "VmHWM": 24854528
+      },
+      "metrics": {
+        "execution_store_size": 20,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 20,
+        "nanofaas_http_pool_active_connections": 20,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 1310,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 24,
+      "upstreamBodyBytes": 12585614,
+      "memory": {
+        "VmRSS": 25948160,
+        "VmHWM": 27480064
+      },
+      "metrics": {
+        "execution_store_size": 24,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 24,
+        "nanofaas_http_pool_active_connections": 24,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 1574,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 28,
+      "upstreamBodyBytes": 14683218,
+      "memory": {
+        "VmRSS": 28078080,
+        "VmHWM": 29593600
+      },
+      "metrics": {
+        "execution_store_size": 28,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 28,
+        "nanofaas_http_pool_active_connections": 28,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 1838,
+        "execution_waiters_retained": 0
+      }
+    },
+    {
+      "physicalRequests": 32,
+      "upstreamBodyBytes": 16780822,
+      "memory": {
+        "VmRSS": 30482432,
+        "VmHWM": 31686656
+      },
+      "metrics": {
+        "execution_store_size": 32,
+        "execution_in_flight_records": 0,
+        "idempotency_keys_held": 0,
+        "idempotency_key_budget_rejections_total": 0,
+        "nanofaas_http_pool_destinations": 1,
+        "nanofaas_http_pool_connections": 32,
+        "nanofaas_http_pool_active_connections": 32,
+        "nanofaas_http_pool_idle_connections": 0,
+        "nanofaas_http_pool_pending_acquisitions": 0,
+        "invocation_execution_reservations": 0,
+        "invocation_canonical_input_bytes": 2102,
+        "execution_waiters_retained": 0
+      }
+    }
+  ],
+  "idle": {
+    "VmRSS": 11407360,
+    "VmHWM": 11407360
+  },
+  "held": {
+    "memory": {
+      "VmRSS": 30482432,
+      "VmHWM": 31686656
+    },
+    "metrics": {
+      "execution_store_size": 32,
+      "execution_in_flight_records": 0,
+      "idempotency_keys_held": 0,
+      "idempotency_key_budget_rejections_total": 0,
+      "nanofaas_http_pool_destinations": 1,
+      "nanofaas_http_pool_connections": 32,
+      "nanofaas_http_pool_active_connections": 32,
+      "nanofaas_http_pool_idle_connections": 0,
+      "nanofaas_http_pool_pending_acquisitions": 0,
+      "invocation_execution_reservations": 0,
+      "invocation_canonical_input_bytes": 2102,
+      "execution_waiters_retained": 0
+    }
+  },
+  "drained": {
+    "memory": {
+      "VmRSS": 13574144,
+      "VmHWM": 31686656
+    },
+    "metrics": {
+      "execution_store_size": 32,
+      "execution_in_flight_records": 0,
+      "idempotency_keys_held": 0,
+      "idempotency_key_budget_rejections_total": 0,
+      "nanofaas_http_pool_destinations": 1,
+      "nanofaas_http_pool_connections": 32,
+      "nanofaas_http_pool_active_connections": 0,
+      "nanofaas_http_pool_idle_connections": 32,
+      "nanofaas_http_pool_pending_acquisitions": 0,
+      "invocation_execution_reservations": 0,
+      "invocation_canonical_input_bytes": 0,
+      "execution_waiters_retained": 0
+    }
+  },
+  "exitCode": 0,
+  "success": true,
+  "helperSha256": {
+    "scripts/check_sdk_rust_local.py": "d357824748b8264c565534384cc482b6bbeaf7e68623d6c4b5a36026f8c32b60",
+    "scripts/check_retry_retention_local.py": "7485a6834bd78feaceb0e5c9939cdddb3b9707cdbf3ec6b142deecf862752ceb"
+  }
+}
