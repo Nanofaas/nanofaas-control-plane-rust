@@ -39,6 +39,13 @@ mod http_pool_fixture;
 mod scheduler;
 
 #[cfg(test)]
+mod capacity;
+
+#[cfg(test)]
+#[path = "../tests/support/capacity_generation.rs"]
+mod capacity_generation;
+
+#[cfg(test)]
 #[path = "../tests/support/catalog_review.rs"]
 mod catalog_review;
 

@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-02",
+  "baseline": "3b3bac5",
+  "scope": "Private cfg(test) capacity foundation; no production wiring",
+  "root_regression_red": {
+    "passed": 30,
+    "failed": 1,
+    "cargo_exit": 101,
+    "wrapper_exit": 1,
+    "wrapper_note": "Expected a second failure, but agent already fixed Weak listener capture before handoff."
+  },
+  "root_green": {
+    "capacity_tests": 27,
+    "filter_total": 31,
+    "library_passed": 284,
+    "library_failed": 0,
+    "library_ignored": 1
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "source_sha256": {
+    "crates/control-plane/src/capacity.rs": "6f69b2802a64e610257345593b2a5622020c2f25372081a6f5172458c661ff82",
+    "crates/control-plane/src/lib.rs": "869e783d218adaca3a96d8b30dd938ddae5ca5a2d25b5eba6c6b4c53b6b82334",
+    "crates/control-plane/tests/support/capacity_generation.rs": "1c0cade10fb7df2af0b2ef7e9affade246ff21883b635a2ed9fc2229e9edcdcb",
+    "crates/control-plane/tests/support/capacity_root_review.rs": "e399d9bc9504a86bd538bbf2446687569d70c45e5433335965fd5f7732f6bfdc"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-capacity-root-clippy.txt": "c7efe49cbd51b557d5a1208fc73785a5f0f5ef0904168ac738584f77d774e18b",
+    ".local/m3-capacity-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-capacity-root-green.txt": "b2dd9c730dd588a73480e35716a429ee0e4bde1645e75ee632b754f37fdf3572",
+    ".local/m3-capacity-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-capacity-root-library.txt": "459c96eeb1e16cac1888bd7606de5b2f361a92913864b2de224817b7257bd727",
+    ".local/m3-capacity-root-red.txt": "af6aba1fc019e17ad4bbd984389f9a8f776db52190b173ca6fe8af7e07548ac1",
+    ".local/m3-capacity-root-sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8"
+  },
+  "upstream_issues": [
+    "https://github.com/Nanofaas/nanofaas/issues/288",
+    "https://github.com/Nanofaas/nanofaas/issues/289"
+  ]
+}

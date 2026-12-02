@@ -83,66 +83,30 @@ Task 0 acceptance: design/plan/inventory exist; source hashes verified against t
 Java commit; no production/test/manifest/SDK/Java edit; no cargo test run for this docs-only
 delivery. The inventory is intentionally not added to the manifest yet.
 
-## Task 1 — Native generation/capacity foundation (private increment in progress)
+## Task 1 — Native generation/capacity foundation (private increment accepted)
 
-**Status:** separately authorized after accepted retry-sharing baseline `3b3bac5`.
-The bounded assignment implements only the private, test-only foundation; runtime
-capacity integration and queue feature availability remain deferred. The user
-chose to retain existing limits under D15; no new global dispatch cap is included.
+Accepted after independent review: 27 capacity tests, 284 library tests, Clippy,
+fmt, source inventory and unchanged SDK hashes. The actual standalone-registration
+race was reproduced and corrected; cleanup in both drain orders and active
+replacement preservation are independently covered. [Evidence](../../testing/m3-capacity-progress.md).
 
-**Staging ruling:** a capacity foundation before runtime queue integration must remain
-private and test-only, as Task 2 does. Do not add queue features or bypass the build guard
-to execute its tests. The feature-matrix commands below apply only after real queue
-integration in Tasks 3–5; the bounded capacity assignment will specify its initial
-library tests. This prevents premature module availability.
+Files: private `src/capacity.rs`, cfg(test) declaration in `lib.rs`, and private
+capacity tests. Reuses the single `scheduler::FunctionGeneration`. No queue
+feature, production integration, build guard or manifest change. D15 retains
+existing limits; no global dispatch cap is implemented.
 
-**Files (future):** new `crates/control-plane/src/capacity.rs`; `src/lib.rs` (feature-gated
-module); `Cargo.toml` (`async-queue`, `sync-queue` features); new
-`tests/capacity_generation.rs`.
+The foundation covers generations, lifecycle, leases, effective/configured
+limits, pauses and capacity callbacks. Reads are locking immutable snapshots;
+callbacks execute outside locks. This is native behavior, not a literal Java
+object/SPI port.
 
-**Sources:** `FunctionCapacityRegistry`, `FunctionCapacityState`, `GenerationLifecycle`,
-`GenerationPhase`, `DispatchLease`, `DispatchOwnership`, `CapacityView`,
-`FunctionGeneration`; tests `FunctionCapacityRegistryTest`, `GenerationLifecycleTest`,
-`FunctionGenerationTest`.
+Before runtime integration in Tasks 3–5:
 
-- [ ] Reuse the single internal `FunctionGeneration { function: String, id: u64 }` defined in
-  `src/scheduler.rs`; do not define a second generation value in this task. The registry
-  remains the public fence.
-- [ ] Implement `CapacityRegistry` with per-function entries: active state, draining states,
-  active/retiring/closed lifecycle, configured/effective concurrency, in-flight count.
-- [ ] Implement `try_acquire(generation) -> DispatchLease` and idempotent release bound to the
-  generation; old-generation release must not touch a replacement.
-- [ ] Implement `state`/`active_generation` as snapshot reads. If backed by `RwLock`, this is
-  **not lock-free**: document the read lock, lock ordering, and prove no lock is held across
-  an `await`. The existing Rust invocation path already consults the registry; do not add a
-  new lock cycle or an outward lock edge from the engine gate without proof.
-- [ ] Implement capacity listeners firing after the entry lock when a slot opens (raise,
-  re-registration, lifted pause, direct lease release); a retired generation's release never
-  notifies the active generation.
-- [ ] Clamp effective concurrency to configured; lowering below occupancy stops new work
-  without evicting in-flight work.
-- [ ] Do not change the direct coordinator's `concurrency_by_generation` behavior.
-
-**Focused tests:** fresh generation active/empty; retire empty closes at once; retire with
-resources -> RETIRING -> last release CLOSED exactly once; duplicate release no-op; only
-ACTIVE admits; `retain_if_below` ceiling atomic; concurrent acquisition never exceeds;
-generation isolation across registries; remove/re-register mints new identity; old lease
-release drains only its generation; capacity listener only on opening; re-registration raise
-opens once; direct lease release opens once; effective clamp; snapshot-read lock ordering and
-no lock held across an await (do not label the `RwLock` read as lock-free).
-
-**Commands (future implementation):**
-
-```
-cargo test -p nanofaas-control-plane --lib --locked --offline --features async-queue capacity
-cargo test -p nanofaas-control-plane --test capacity_generation --locked --offline --features async-queue,sync-queue
-cargo check -p nanofaas-control-plane --locked --offline --no-default-features --features sync-queue
-cargo clippy -p nanofaas-control-plane --all-targets --locked --offline --features async-queue,sync-queue -- -D warnings
-cargo fmt --all -- --check
-```
-
-Acceptance: the generation/lifecycle/lease contract above passes for each queue feature and
-both together; no new dependency; no HTTP/config change; direct mode unchanged.
+- Unify direct and queued work under one capacity/generation authority.
+- Preserve the engine gate's leaf/readiness discipline; locking snapshots must
+  not be substituted blindly for Java's lock-free observations.
+- Run both queue feature combinations after real module integration. Private
+  tests do not establish module availability or whole-registry parity.
 
 ## Task 2 — Pure scheduling index policies (first implementable assignment)
 
