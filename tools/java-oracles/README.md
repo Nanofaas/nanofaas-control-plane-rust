@@ -523,3 +523,11 @@ with `TEMPORARY_CAP`, while requesting the current strategy remains a no-op.
 A controlled monotonic supplier forces `TIMEOUT`; the original queued work still
 executes. These are synchronous engine observations, not worker/HTTP/provider
 integration, real capacity accounting, a benchmark or automatic Rust conformance.
+
+## JDK whitespace codepoints
+
+`JavaWhitespaceProbe.java` enumerates `Character.isWhitespace(int)` for every codepoint
+with Temurin 25.0.5.1+2. `java-whitespace-codepoints.txt` contains all 25 positive results;
+`java-whitespace-provenance.json` records hashes and commands. The Rust independent test
+compares the shared predicate for every Unicode scalar and checks mixed blank/nonblank
+strings. This supplements the 15 Hibernate NotBlank rows; it does not certify HTTP binding.

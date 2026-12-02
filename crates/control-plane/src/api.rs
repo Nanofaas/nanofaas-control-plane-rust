@@ -6,9 +6,9 @@ use crate::invocation::{
     filtered_caller_headers, header_name, header_value, parse_dispatch_attempt,
     spring_string_header, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
+use crate::java_text::{java_is_blank, java_is_whitespace};
 use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
-use crate::spring_number::java_is_whitespace;
 use crate::state::{AppState, DeliveryBodyKey, DeliveryViewKey};
 use axum::Json;
 use axum::body::Body;
@@ -953,7 +953,7 @@ async fn complete_execution(
         Ok(answer) => answer,
         Err(()) => return bad_request(),
     };
-    if execution_id.trim().is_empty() {
+    if java_is_blank(execution_id) {
         // Java `@NotBlank` on the path variable maps to a 400 validation body.
         return validation_error(vec!["executionId: Execution ID is required".to_string()]);
     }
@@ -1256,15 +1256,6 @@ fn supported_json_content_type(headers: &HeaderMap) -> bool {
         return false;
     };
     kind == "application" && (subtype == "json" || subtype.ends_with("+json"))
-}
-
-/// Java `String.isBlank`: true for an empty string and for strings containing
-/// only `Character.isWhitespace` code points. Hibernate Validator 9.1.6.Final
-/// `NotBlankValidator` delegates to exactly this predicate, so this reuses the
-/// existing Java-whitespace helper rather than Rust's `trim`/`is_whitespace`
-/// approximation (which would wrongly reject NBSP, U+2007 and U+202F).
-fn java_is_blank(value: &str) -> bool {
-    value.chars().all(java_is_whitespace)
 }
 
 fn input_required() -> Response {

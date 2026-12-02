@@ -67,6 +67,7 @@
 //! `spawn_blocking` under its owned mutation transaction, never on the async
 //! reactor.
 
+use crate::java_text::java_is_blank;
 use crate::resolve::validate_spec;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use serde::de::{DeserializeSeed, Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -754,7 +755,7 @@ impl From<ValidationFailure> for CatalogRejection {
 /// missing or blank name cannot be ordered, so it is rejected first.
 fn require_name(entry: &CatalogEntry) -> Result<&str, ValidationFailure> {
     match entry.spec.name.as_deref() {
-        Some(name) if !name.trim().is_empty() => Ok(name),
+        Some(name) if !java_is_blank(name) => Ok(name),
         _ => Err(ValidationFailure::InvalidFunction {
             name: entry.spec.name.clone().unwrap_or_default(),
             details: vec!["name: must not be blank".to_string()],

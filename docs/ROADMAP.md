@@ -224,3 +224,9 @@ come componente privato compilato solo nei test: 24 prove di switching e 742 tes
 passati, zero fallimenti, tre esclusi preesistenti. La revisione indipendente ha corretto
 due difetti nella distruzione degli osservatori. D16 mantiene il cambio a caldo;
 l’integrazione del motore nel server e l’endpoint runtime-config restano da realizzare.
+
+I [residui NotBlank del core](testing/notblank-residue-progress.md) sono corretti e accettati:
+registrazione, catalogo e callback condividono il controllo Java, senza modificare gli SDK.
+751 test workspace passati e verifiche locali HTTPS/CLI/SDK completate; il confronto del
+predicato copre tutti i caratteri Unicode validi. Questa correzione rimuove un rischio di
+validazione incoerente prima dell’integrazione della capacità M3, senza chiudere M2.

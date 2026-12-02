@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-02",
+  "baseline": "71e13b2",
+  "scope": "Java NotBlank residues in registration, catalog and callbacks; shared private text predicates",
+  "root_results": {
+    "workspace_passed": 751,
+    "workspace_failed": 0,
+    "workspace_ignored": 3,
+    "workspace_suites": 60,
+    "library_passed": 401,
+    "unicode_scalars_compared": 1112064,
+    "jdk_positive_whitespace_codepoints": 25,
+    "clippy_exit": 0,
+    "fmt_exit": 0,
+    "inventory": [
+      40,
+      15,
+      72
+    ],
+    "https_cases": 3,
+    "tls_deadline_cases": 2,
+    "sdk_rust_cases": 3,
+    "sdk_python_retry_callback_keyed_cases": 3,
+    "cli_process_tests": 2,
+    "metadata_openapi_tests": 4
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "initial_agent_red": "Three internal tests and three HTTP tests show genuine U001C failures. A fourth HTTP failure used an incorrectly nonblank fixture; corrected before GREEN and not a product bug. Initial loops stopped at first mismatch, not proof of every oracle row failing.",
+  "core_debug_binary_sha256": "677e38342ab7567147b278fcdb5b2c068237fadba2a255d1f1542c46afbfea71",
+  "source_sha256": {
+    "crates/control-plane/src/java_text.rs": "624144fff509f138f054e272ccbd94e837e104ff9b290d420976eef48c07c1f0",
+    "crates/control-plane/src/lib.rs": "202f8ad5d0635de3c2b47f4f6d086c32d0460a11232fabec260d7faa0e9b3e72",
+    "crates/control-plane/src/spring_number.rs": "1371eb9321c8363e4f4661797592b580eb4fc23119fc4827253a2cd2fdc83f62",
+    "crates/control-plane/src/api.rs": "9b10f2dd878bbfa06d25beabba2b4c375e213d05dc13c7a4bdbbabb00ed61ea3",
+    "crates/control-plane/src/resolve.rs": "394d6900ca1bb6b5878654ca11028481928a3fc55be4d36b9c1fccf1aee8742a",
+    "crates/control-plane/src/catalog.rs": "2323197c44691911d8f9ca44a8f51c1af4ea74c8cc9ce3fa8c4ca39c363bcf11",
+    "crates/control-plane/src/registry.rs": "cf6fec8a9b784c84980c7d9e1d371894d75aeb2a21234448175e9490472df6b2",
+    "crates/control-plane/src/scheduler.rs": "2478d2e079a412e7f3ba41bf758e74ec7da5cf60393f6e72ed1db5e6cc0d6b43",
+    "crates/control-plane/tests/function_notblank.rs": "a8601a30ee0de8629789f7c3b0df1bd1cdc83184fca53b464d7e37911ffcfed3",
+    "crates/control-plane/tests/support/notblank_residue.rs": "974ac23c39653411bbc17a2dc67e4f6ffd622e23431e09bbc176a47c11fe421d",
+    "crates/control-plane/tests/support/notblank_root_review.rs": "68eb043d599b1e0c100bd7b1d856adc81970b542ab09dec387d7675405e8641e"
+  },
+  "local_evidence_sha256": {
+    ".local/m2-notblank-root-workspace.txt": "59dcaddc7ea4177bef7a7f788649289340f8badef1ccc125880157e0ff146a42",
+    ".local/m2-notblank-root-clippy.txt": "17574c27550e5b7c57a437beea2edb0e5788e61662ecd34c5d05e0d84ddb5aef",
+    ".local/m2-notblank-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m2-notblank-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m2-notblank-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/m2-notblank-root-core-build.txt": "5b6e63de9bff6f63445b9ff4d0b126d6ecf0f9c11ed8c69300f93a597c562084",
+    ".local/m2-notblank-root-https.txt": "7153ec50759b00535e4ee13119afa07343322bce1200f144f21a1c67027948e7",
+    ".local/m2-notblank-root-tls-deadline.txt": "ff928c726c8868c0e2ea91dc3885a50f872c5459871fade4624ad52f06cdb4e8",
+    ".local/m2-notblank-root-sdk-rust.txt": "c412e767c535d83d41dbcbcb6824417a0eeb96799c91c1750f965e4e73472c97",
+    ".local/m2-notblank-root-sdk-python.txt": "f9d3a8bb92dc808a60e5b65a4abf2359f4438dbaee6f96b19e0f8f13855fca27",
+    ".local/m2-notblank-root-cli.txt": "b341d2c68192e4980b302625a0a83469139a77d5dbdaf62518ea365df3c41ea1",
+    ".local/m2-notblank-root-metadata.txt": "e167a543bb5174c4a87de81d108bf5b520e3581db03614c077ca0beb5a6d6615",
+    ".local/m2-notblank-agent-initial-red-reviewed.txt": "cd9ec8218b8e777c9358cbe08effb46c8b89d3214c3cdc05b4271e3c89267beb"
+  },
+  "limitations": [
+    "No full Java HTTP server execution",
+    "Existing catalog null/duplicate diagnostic ordering adaptations unchanged",
+    "No footprint measurement or M2/M3 completion"
+  ]
+}

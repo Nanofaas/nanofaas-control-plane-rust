@@ -1,4 +1,5 @@
 use crate::config::FunctionDefaults;
+use crate::java_text::java_is_blank;
 use nanofaas_protocol::{
     CapabilityUnavailable, ExecutionMode, FunctionResponse, FunctionSpec, ResourceQuantity,
     ResourceSpec, ScalingConfig, ScalingStrategy,
@@ -93,18 +94,10 @@ pub struct ResolveError {
 /// does not emulate Spring's binding or the whole validation framework.
 pub fn validate_spec(spec: &FunctionSpec) -> Vec<String> {
     let mut details = Vec::new();
-    if spec
-        .name
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
+    if spec.name.as_deref().is_none_or(java_is_blank) {
         details.push("name: must not be blank".to_string());
     }
-    if spec
-        .image
-        .as_deref()
-        .is_none_or(|image| image.trim().is_empty())
-    {
+    if spec.image.as_deref().is_none_or(java_is_blank) {
         details.push("image: must not be blank".to_string());
     }
     if let Some(resources) = &spec.resources {

@@ -6,16 +6,9 @@
 //! empty source converts to null. The startup-input layer and the HTTP header
 //! binding use the same helpers so the two paths cannot drift.
 
-/// Java `Character.isWhitespace` for a single character. Rust's Unicode
-/// `is_whitespace` additionally includes the non-breaking spaces and U+0085,
-/// which Java excludes; the C0 separators are added explicitly.
-pub(crate) fn java_is_whitespace(character: char) -> bool {
-    matches!(
-        character,
-        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{001C}'..='\u{001F}'
-    ) || (character.is_whitespace()
-        && !matches!(character, '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}'))
-}
+/// Java `Character.isWhitespace` is shared with the other Java-text call
+/// sites; re-exported here so the numeric binding helpers keep one import path.
+pub(crate) use crate::java_text::java_is_whitespace;
 
 /// `StringUtils.trimAllWhitespace`: leading, trailing and in-between Java
 /// whitespace is removed before Spring parses a number.

@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
+use crate::java_text::java_is_blank;
+
 /// Internal function incarnation identity. Defined once here and reused by the later
 /// capacity task; it is never part of a public identifier or metric label.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -24,7 +26,7 @@ pub(crate) enum GenerationError {
 impl FunctionGeneration {
     pub(crate) fn new(function: impl Into<String>, id: u64) -> Result<Self, GenerationError> {
         let function = function.into();
-        if is_java_blank(&function) {
+        if java_is_blank(&function) {
             return Err(GenerationError::BlankFunction);
         }
         if id == 0 {
@@ -53,7 +55,7 @@ impl TicketId {
         attempt: i32,
     ) -> Result<Self, TicketIdError> {
         let execution_id = execution_id.into();
-        if is_java_blank(&execution_id) {
+        if java_is_blank(&execution_id) {
             return Err(TicketIdError::BlankExecutionId);
         }
         if attempt <= 0 {
@@ -350,25 +352,4 @@ impl SchedulingIndex for SharedQueueIndex {
 /// Java `String.compareTo` compares UTF-16 code units, not Rust's UTF-8 byte order.
 fn java_string_cmp(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
-}
-
-/// Java `String.isBlank` semantics: empty or only `Character.isWhitespace` code points.
-fn is_java_blank(value: &str) -> bool {
-    value.chars().all(is_java_whitespace)
-}
-
-fn is_java_whitespace(character: char) -> bool {
-    matches!(
-        character,
-        '\u{0009}'..='\u{000D}'
-            | '\u{001C}'..='\u{001F}'
-            | '\u{0020}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{2006}'
-            | '\u{2008}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{205F}'
-            | '\u{3000}'
-    )
 }

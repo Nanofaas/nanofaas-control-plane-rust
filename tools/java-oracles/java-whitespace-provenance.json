@@ -1,0 +1,14 @@
+{
+  "jdk": "Temurin 25.0.5.1+2",
+  "scope": "Executed JDK Character.isWhitespace(int) over every codepoint 0..0x10ffff. Output lists all positive codepoints. No Spring or HTTP runtime claim.",
+  "generator": "JavaWhitespaceProbe.java",
+  "generatorSha256": "c11cde6ff1151837725cf14ac49c3f6b8fbc48790431f5be4bc551a1af845dd6",
+  "output": "java-whitespace-codepoints.txt",
+  "outputSha256": "20940c9d6421c52600ff2c96f30b4152372c1e4e0932defa32beb7aeea535d3f",
+  "positiveCodepoints": 25,
+  "reproduce": [
+    "javac -d OUT JavaWhitespaceProbe.java",
+    "java -cp OUT JavaWhitespaceProbe"
+  ],
+  "jdkArchiveSha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+}

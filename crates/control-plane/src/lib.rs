@@ -9,6 +9,7 @@ pub(crate) mod catalog_coordinator;
 pub mod config;
 pub(crate) mod idempotency;
 pub mod invocation;
+mod java_text;
 pub mod management;
 pub mod openapi;
 pub(crate) mod rate;
@@ -75,6 +76,10 @@ mod scheduler_switch_tests;
 mod catalog_review;
 
 #[cfg(test)]
+#[path = "../tests/support/notblank_residue.rs"]
+mod notblank_residue;
+
+#[cfg(test)]
 #[path = "../tests/support/rate_clock_review.rs"]
 mod rate_clock_review;
 
@@ -105,3 +110,7 @@ mod scheduler_worker_root_review;
 #[cfg(test)]
 #[path = "../tests/support/scheduler_switch_root_review.rs"]
 mod scheduler_switch_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/notblank_root_review.rs"]
+mod notblank_root_review;

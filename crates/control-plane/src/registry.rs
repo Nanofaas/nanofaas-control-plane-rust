@@ -3,6 +3,7 @@ use crate::config::{
     DEFAULT_FUNCTION_CONCURRENCY, DEFAULT_FUNCTION_MAX_RETRIES, DEFAULT_FUNCTION_QUEUE_SIZE,
     DEFAULT_FUNCTION_TIMEOUT_MS, FunctionDefaults,
 };
+use crate::java_text::java_is_blank;
 use crate::resolve::{ResolvedFunctionSpec, resolve};
 use nanofaas_protocol::{
     ConcurrencyControlConfig, ExecutionMode, FunctionResponse, FunctionSpec, ScalingConfig,
@@ -226,7 +227,7 @@ impl Registry {
                 .spec
                 .name
                 .clone()
-                .filter(|name| !name.trim().is_empty())
+                .filter(|name| !java_is_blank(name))
                 .ok_or(RegistryError::NotFound)?;
             let response = response_for(&entry);
             let entry_bytes = retained_bytes(&response);
