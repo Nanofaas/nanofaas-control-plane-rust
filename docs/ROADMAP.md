@@ -252,3 +252,10 @@ concludere con l’errore precedente invece di lasciare un’esecuzione accodata
 Difetto Java riprodotto sui componenti e segnalato come [#293](https://github.com/Nanofaas/nanofaas/issues/293);
 [proposta e limiti della prova](reviews/2026-12-02-retry-input-preparation.md).
 Nessun nuovo limite, nessun cambiamento SDK; comportamento dipendente non ancora implementato.
+
+
+Il [composer OpenAPI di build](testing/m3-openapi-composition-progress.md) è accettato:
+un solo documento incorporato per selezione dei moduli, overlay verificati contro nove
+osservazioni del plugin originale, 15 test locali dopo revisione indipendente. I documenti
+core e build-metadata restano identici byte per byte; nessuna dipendenza runtime aggiunta.
+È un prerequisito della coda asincrona, non la consegna del modulo. D18 resta in attesa.

@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-02",
+  "status": "accepted_after_independent_review",
+  "baseline": "c920d2d",
+  "scope": "Build-time OpenAPI composition only; no async feature delivery, runtime invocation change, new dependency or footprint claim.",
+  "sourceSha256": {
+    "crates/control-plane/build.rs": "2c858c8dbf728698481b829f393a4477aa8334c44c86ffd00ec9f585c827637a",
+    "crates/control-plane/src/openapi.rs": "8603ff58b19fdd3f43b1f56e1590c4fee27a4af85aaa85f14f1ffacbb5c1a45c",
+    "crates/control-plane/build_support/openapi_composition.rs": "15103fcd0afdf6dd8a11e0a9c60d5030d6c6c2e4f0e8a2fb85a4f7dc132dd0fb",
+    "crates/control-plane/tests/m3_openapi_composition.rs": "f016f6e9b3e607563d5664f07f87ebdcf154cc5f1f66b3839184127e0db6deb4",
+    "crates/control-plane/tests/m3_openapi_composition_root_review.rs": "85df54a2e9aa7d1251ad38944128f8b0bc6ace33b52e7bfdc6899ca65ac60310"
+  },
+  "rootVerification": {
+    "passed": 15,
+    "failed": 0,
+    "composerTests": 6,
+    "originalJavaObservationsCompared": 9,
+    "independentReviewTests": 2,
+    "coreRouteTests": 3,
+    "metadataAndRouteTests": 4,
+    "clippy": [
+      "core all targets -D warnings",
+      "build-metadata all targets -D warnings"
+    ],
+    "fmt": "passed",
+    "sdkFilesChecked": 262,
+    "sdkChanged": 0,
+    "rootToolSession": 53322
+  },
+  "evidenceSha256": {
+    ".local/m3-openapi-composer-agent-actual-red.txt": "a2641d3f6b77af59d65d4b3e7f71aabd43084f2e62cd790de8183f0523fb3ab5",
+    ".local/m3-openapi-composer-root-core.txt": "ce6ed2fa144d50ee4a42fa2009dd39afe0dcdc6bf477d08a615d2090941fe8a3",
+    ".local/m3-openapi-composer-root-metadata.txt": "7466d03e4e4325db949bff1e9a92432dcd01ade198f57d9e023a9cbd086646b6",
+    ".local/m3-openapi-composer-root-clippy-core.txt": "d8736d671096c9e8537a54009eb57b767044556cc279530322ba7e9c49cb4502",
+    ".local/m3-openapi-composer-root-clippy-metadata.txt": "f361014b043a555a6cb4c64678daf94eefbe57634f197e7c4dabd964de7c8119",
+    ".local/m3-openapi-composer-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-openapi-composer-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/m3-openapi-composer-root-focused.txt": "553a7de0408542c693650b4f16fb8bd5ba77406c16ec75be8af5c40340ef63e4"
+  },
+  "generatedDocuments": {
+    "core": {
+      "sha256": "4d287576668abb83e64204c84c436b2df6a28f07a6820d8111ff658fbcbcd32e",
+      "byteIdenticalToPrevious": true
+    },
+    "metadata": {
+      "sha256": "8ea566865bafe93ad2de75b75ddfc2a19f5c5980655925bbc1df7d2114b3df68",
+      "byteIdenticalToPrevious": true
+    }
+  },
+  "limits": [
+    "No full Gradle/plugin or Java HTTP integration claim.",
+    "No full workspace or SDK/TLS runtime probes repeated for build-only change.",
+    "Independent review tests passed first time; no root correctness fix or root behavioral RED claimed.",
+    "ASCII module IDs match Java ordering; no claim of arbitrary Unicode module-ID parity."
+  ]
+}

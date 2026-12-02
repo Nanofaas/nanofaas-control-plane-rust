@@ -1,9 +1,9 @@
 //! Static OpenAPI document for the HTTP API listener.
 //!
 //! The document is a versioned subset of the pinned Java `openapi/core.yaml`,
-//! composed at build time. It is embedded as bytes: the server has no runtime
-//! YAML parser. The optional `build-metadata` module fragment is included only
-//! when that feature is compiled.
+//! composed at build time from the core and the selected module fragments.
+//! It is embedded as bytes: the server has no runtime YAML parser. Build
+//! composition writes exactly one final document for the current selection.
 //!
 //! `GET /openapi.yaml` is itself served but intentionally not listed under
 //! `paths`, matching the Java static-resource contract. Routes under
@@ -14,12 +14,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{StatusCode, header::CONTENT_TYPE};
 use axum::response::Response;
 
-#[cfg(feature = "build-metadata")]
-pub const DOCUMENT: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/openapi-build-metadata.yaml"));
-
-#[cfg(not(feature = "build-metadata"))]
-pub const DOCUMENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi-core.yaml"));
+pub const DOCUMENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi-composed.yaml"));
 
 pub async fn serve() -> Response {
     Response::builder()

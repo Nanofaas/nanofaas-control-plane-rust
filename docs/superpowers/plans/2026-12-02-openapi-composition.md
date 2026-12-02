@@ -1,5 +1,7 @@
 # M3 build-time OpenAPI composition prerequisite
 
+**Accepted:** independent Codex review, 15 focused/route tests, both Clippy profiles, fmt and 262 unchanged SDK hashes. Current core and metadata documents remain byte-identical. [Evidence](../../testing/m3-openapi-composition-progress.md).
+
 The first usable async module needs the operation overlays already used by the pinned Java plugin. Current native composition merges only distinct paths and schemas. Extend the existing build-time mechanism; keep one final embedded document for every selected feature set.
 
 This assignment is independent of pending [D18](../../reviews/2026-12-02-retry-input-preparation.md). It does not enable async-queue or change invocation behavior. DeepSeek implements with explicit xhigh; Codex reviews and verifies. Ordinary implementation choices are delegated by the user.

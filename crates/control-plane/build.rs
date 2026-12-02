@@ -3,8 +3,8 @@
 //! 1. Guard direct Cargo builds: the module features that are enabled must be a
 //!    valid exact selection, and every selected module must be implemented.
 //! 2. Record the actual Cargo profile and optimization level.
-//! 3. Compose the static OpenAPI document from the core subset and, only when
-//!    the build-metadata feature is enabled, its module fragment.
+//! 3. Compose one static OpenAPI document from the core subset and the
+//!    fragments of the currently selected, implemented modules.
 
 use serde_json::Value;
 use std::env;
@@ -17,10 +17,16 @@ use std::path::{Path, PathBuf};
 #[path = "../../xtask/src/modules.rs"]
 mod modules;
 
+// Build-only composition, shared with the contract tests. It is not part of
+// the library module tree.
+#[path = "build_support/openapi_composition.rs"]
+mod openapi_composition;
+
 const IMPLEMENTED_MODULES: &[&str] = &["build-metadata"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_support/openapi_composition.rs");
     println!("cargo:rerun-if-changed=../../xtask/src/modules.rs");
     println!("cargo:rerun-if-changed=../../tests/composition/descriptors");
     for variable in [
@@ -90,20 +96,19 @@ fn compose_openapi() {
     println!("cargo:rerun-if-changed={}", core_path.display());
     let core = read_json(&core_path);
 
-    let core_bytes = serde_json::to_vec_pretty(&core).expect("serialize core OpenAPI document");
-    fs::write(out_dir.join("openapi-core.yaml"), core_bytes).expect("write core OpenAPI document");
-
+    let mut fragments = Vec::new();
     if env::var_os("CARGO_FEATURE_BUILD_METADATA").is_some() {
         let fragment_path = manifest_dir.join("src/openapi/build-metadata.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
-        let fragment = read_json(&fragment_path);
-        let composed = merge_fragment(core, fragment)
-            .unwrap_or_else(|error| panic!("cannot compose OpenAPI fragment: {error}"));
-        let composed_bytes =
-            serde_json::to_vec_pretty(&composed).expect("serialize composed OpenAPI document");
-        fs::write(out_dir.join("openapi-build-metadata.yaml"), composed_bytes)
-            .expect("write composed OpenAPI document");
+        fragments.push(("build-metadata".to_string(), read_json(&fragment_path)));
     }
+
+    let composed = openapi_composition::compose(&core, &fragments)
+        .unwrap_or_else(|error| panic!("cannot compose OpenAPI document: {error}"));
+    let composed_bytes =
+        serde_json::to_vec_pretty(&composed).expect("serialize composed OpenAPI document");
+    fs::write(out_dir.join("openapi-composed.yaml"), composed_bytes)
+        .expect("write composed OpenAPI document");
 }
 
 fn read_json(path: &Path) -> Value {
@@ -111,51 +116,4 @@ fn read_json(path: &Path) -> Value {
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
     serde_json::from_str(&text)
         .unwrap_or_else(|error| panic!("{} is not valid JSON/YAML: {error}", path.display()))
-}
-
-/// Merge a module fragment's `paths` and `components.schemas` into the core
-/// document. Duplicate keys are errors; there is no last-writer-wins behavior.
-fn merge_fragment(mut core: Value, fragment: Value) -> Result<Value, String> {
-    let fragment_object = fragment
-        .as_object()
-        .ok_or_else(|| "module fragment is not an object".to_string())?;
-    let core_object = core
-        .as_object_mut()
-        .ok_or_else(|| "core document is not an object".to_string())?;
-
-    if let Some(fragment_paths) = fragment_object.get("paths") {
-        let fragment_paths = fragment_paths
-            .as_object()
-            .ok_or_else(|| "fragment paths is not an object".to_string())?;
-        let core_paths = core_object
-            .get_mut("paths")
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| "core document has no paths object".to_string())?;
-        for (path, operation) in fragment_paths {
-            if core_paths.insert(path.clone(), operation.clone()).is_some() {
-                return Err(format!("duplicate OpenAPI path {path}"));
-            }
-        }
-    }
-
-    if let Some(fragment_schemas) = fragment_object
-        .get("components")
-        .and_then(|components| components.get("schemas"))
-    {
-        let fragment_schemas = fragment_schemas
-            .as_object()
-            .ok_or_else(|| "fragment schemas is not an object".to_string())?;
-        let core_schemas = core_object
-            .get_mut("components")
-            .and_then(|components| components.get_mut("schemas"))
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| "core document has no schemas object".to_string())?;
-        for (name, schema) in fragment_schemas {
-            if core_schemas.insert(name.clone(), schema.clone()).is_some() {
-                return Err(format!("duplicate OpenAPI schema {name}"));
-            }
-        }
-    }
-
-    Ok(core)
 }
