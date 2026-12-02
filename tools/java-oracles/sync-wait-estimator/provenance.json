@@ -1,0 +1,22 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java",
+  "sha256": "c7f21edb136dcd4fc36a821fc66799e732e63f74111cd26ef70e5a61a18cd05c",
+  "scope": "One unchanged production class, no stand-ins. Sequential component observations only; no concurrency, Spring or HTTP execution.",
+  "driverSha256": "e42961f100b1230ec52d74c544a67ab2020dcbc7e9f268e134a94c83dfb6e26d",
+  "resultsSha256": "0eebfbe03e6393ec4ec110aa93161938e000859562cb62cdc7c8d51c4fd752ac",
+  "observations": 22,
+  "compileOptions": [
+    "-J-Xmx128m",
+    "-J-XX:ActiveProcessorCount=2",
+    "-sourcepath",
+    ""
+  ],
+  "runOptions": [
+    "-Xmx32m",
+    "-XX:ActiveProcessorCount=2"
+  ],
+  "jdk": "Eclipse Temurin 25.0.5.1+2 (existing isolated probe toolchain)",
+  "driver": "WaitEstimatorRootProbe.java",
+  "results": "results.tsv"
+}
