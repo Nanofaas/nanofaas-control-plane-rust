@@ -311,7 +311,12 @@ following accepted NotBlank prerequisite `73dcfe8`. Unifies the production regis
 private capacity allocator without changing physical admission. The production capacity
 composition follows separately; [D17](../../reviews/2026-12-02-direct-generation-admission.md)
 is resolved in favor of Java name-based initial dispatch with resource review. The strict
-initial-identity refusal is not adopted. Next: [production capacity](2026-12-02-production-capacity.md).
+initial-identity refusal is not adopted.
+
+**Task 3b2 accepted (`13f3de6`):** [production capacity](2026-12-02-production-capacity.md)
+now supplies one shared authority to registry, invocation and catalog; 768 workspace tests
+and local SDK/TLS/CLI/catalog checks passed. Next: close the queued-input error contract
+and integrate queued ownership with the existing engine for the first usable async module.
 
 **Files:** `src/invocation.rs`, `src/state.rs`, `src/registry.rs`; new
 `tests/queue_ownership.rs`.
@@ -636,9 +641,8 @@ Remaining genuinely open contracts (not blockers for the index increment):
 1. `max-input-references` failure mapping at queued admission/retry preparation (source
    `prepareForQueue` throw vs warm `INPUT_CAPACITY_EXHAUSTED`): Task 3 source/oracle
    investigation; do not invent a mapping at the identity boundary.
-2. Production capacity integration lock order: the private capacity foundation is accepted,
-   but the live registry/invocation/catalog composition needs separate Task 3b review. No
-   callback under outer locks and no lock across `await`.
+Production capacity lock order was resolved and independently verified in Task 3b2
+(`13f3de6`); keep callbacks outside outer locks when connecting the queue engine.
 
 ## First implementable assignment
 
