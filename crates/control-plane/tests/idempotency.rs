@@ -277,9 +277,9 @@ async fn live_binding_outlives_the_terminal_ttl_and_replays_share_it() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_keys: 1,
-        ttl_ms: 50,
-        sync_outcome_ttl_ms: 50,
-        max_lifetime_ms: 20_000,
+        ttl: Duration::from_millis(50),
+        sync_outcome_ttl: Duration::from_millis(50),
+        max_lifetime: Duration::from_millis(20_000),
         ..Config::default()
     })
     .await;
@@ -450,8 +450,8 @@ async fn keyed_retry_replay_does_not_dispatch_a_third_attempt() {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        retry_initial_backoff_ms: 1,
-        retry_max_backoff_ms: 1,
+        retry_initial_backoff: Duration::from_millis(1),
+        retry_max_backoff: Duration::from_millis(1),
         ..Config::default()
     })
     .await;
@@ -482,7 +482,7 @@ async fn deletion_and_recreation_do_not_clear_a_retained_key_binding() {
     let upstream = FakeUpstream::start(json_upstream()).await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        max_lifetime_ms: 20_000,
+        max_lifetime: Duration::from_millis(20_000),
         ..Config::default()
     })
     .await;
@@ -511,9 +511,9 @@ async fn background_expiry_returns_the_slot_without_requests_or_scrapes() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_keys: 1,
-        ttl_ms: 100,
-        sync_outcome_ttl_ms: 100,
-        max_lifetime_ms: 20_000,
+        ttl: Duration::from_millis(100),
+        sync_outcome_ttl: Duration::from_millis(100),
+        max_lifetime: Duration::from_millis(20_000),
         ..Config::default()
     })
     .await;

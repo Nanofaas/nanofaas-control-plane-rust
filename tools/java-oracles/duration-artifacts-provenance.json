@@ -1,0 +1,12 @@
+[
+  {
+    "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0.jar",
+    "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661",
+    "bytes": 1395854
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0-sources.jar",
+    "sha256": "4565545c01c95d8bbe624ef2d5a473b7523d32114477e0f558b403e23b2b4185",
+    "bytes": 700874
+  }
+]

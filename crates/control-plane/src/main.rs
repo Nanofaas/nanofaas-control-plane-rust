@@ -140,6 +140,21 @@ fn print_usage() {
     println!(
         "  --nanofaas.http-client.max-idle-time-ms MS      Upstream idle-pool timeout (NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS; nonpositive = 30000)."
     );
+    println!(
+        "  --nanofaas.execution-store.ttl DURATION              Readable outcome retention (NANOFAAS_EXECUTIONSTORE_TTL; absent/nonpositive = 5m)."
+    );
+    println!(
+        "  --nanofaas.execution-store.sync-ttl DURATION         Keyless synchronous retention, clamped to ttl (NANOFAAS_EXECUTIONSTORE_SYNCTTL; absent/nonpositive = 30s)."
+    );
+    println!(
+        "  --nanofaas.execution-store.max-lifetime DURATION     Administrative execution lifetime (NANOFAAS_EXECUTIONSTORE_MAXLIFETIME; absent/nonpositive = 30m)."
+    );
+    println!(
+        "  --nanofaas.retry.initial-backoff DURATION            Initial retry delay (NANOFAAS_RETRY_INITIALBACKOFF; absent = 100ms; nonpositive rejected)."
+    );
+    println!(
+        "  --nanofaas.retry.max-backoff DURATION                Maximum retry delay (NANOFAAS_RETRY_MAXBACKOFF; absent = 2s; nonpositive or below initial rejected)."
+    );
     println!();
     println!(
         "Precedence: command line (last occurrence wins, including the Rust aliases above) > environment > defaults."
@@ -150,7 +165,7 @@ fn print_usage() {
     println!("  --help                     Show this help.");
     println!();
     println!(
-        "Unsupported in this build and diagnosed explicitly: duration/retry/ttl properties, function defaults, rate limiting,"
+        "Unsupported in this build and diagnosed explicitly: function defaults, rate limiting,"
     );
     println!(
         "  outbound connect-timeout/pool policy, max-input-references, provider/queue/module settings, Spring/JVM inputs."

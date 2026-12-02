@@ -671,7 +671,7 @@ async fn repeated_keyed_batches_drain_keys_results_and_execution_ownership() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_keys: 8,
-        ttl_ms: 100,
+        ttl: Duration::from_millis(100),
         ..Config::default()
     })
     .await;

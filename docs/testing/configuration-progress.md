@@ -1,13 +1,12 @@
-# M2 Task 5b3a — startup inputs for existing numeric mechanisms
+# M2 Tasks 5b3a/5b3b — startup inputs for existing numeric and duration mechanisms
 
 Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 
-Status: **5b3a independently accepted.** Task 5b3 (all
-recognized configuration inputs) and M2 remain open. This increment maps only
-the twenty canonical keys whose mechanisms already exist in the Rust core. No
-footprint claim is made.
+Status: **5b3a and 5b3b independently accepted.** Task 5b3 (all recognized configuration inputs) and M2 remain
+open. This increment maps twenty-five canonical keys whose mechanisms already
+exist in the Rust core. No footprint claim is made.
 
-## Current 20-key mapping
+## Current 25-key mapping
 
 The canonical environment spellings are exactly those frozen in
 `tests/contracts/m2-scenarios.json`. The historical `rustM1` fields in that
@@ -22,6 +21,11 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.execution-store.max-keys` | `NANOFAAS_EXECUTIONSTORE_MAXKEYS` | `max_keys` | Java `long`; nonpositive -> `100000`; checked `usize` conversion |
 | `nanofaas.execution-store.max-outcomes` | `NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES` | derives `outcome_bytes` only | Java `long`; nonpositive -> `100000`; **no outcome count cap**; checked derivation |
 | `nanofaas.execution-store.max-outcome-bytes` | `NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES` | `outcome_bytes` | Java `long`; nonpositive derives `max-outcomes x 116`; an explicit positive budget ignores `max-outcomes`; checked arithmetic |
+| `nanofaas.execution-store.ttl` | `NANOFAAS_EXECUTIONSTORE_TTL` | `ttl: Duration` | Boot converter; empty -> `null` -> `5m`; zero/negative -> `5m`; positive exact; must fit Java `IdempotencyStore.toNanos` (`i64` nanoseconds) |
+| `nanofaas.execution-store.sync-ttl` | `NANOFAAS_EXECUTIONSTORE_SYNCTTL` | `sync_outcome_ttl: Duration` | Boot converter; empty -> `null` -> `30s`; zero/negative -> `30s`; then clamped to `ttl` at full precision |
+| `nanofaas.execution-store.max-lifetime` | `NANOFAAS_EXECUTIONSTORE_MAXLIFETIME` | `max_lifetime: Duration` | Boot converter; empty -> `null` -> `30m`; zero/negative -> `30m`; positive exact; must fit Java `IdempotencyStore.toNanos` |
+| `nanofaas.retry.initial-backoff` | `NANOFAAS_RETRY_INITIALBACKOFF` | `retry_initial_backoff: Duration` | Boot converter; empty -> `null` -> `100ms`; zero/negative rejected; must be `<=` max |
+| `nanofaas.retry.max-backoff` | `NANOFAAS_RETRY_MAXBACKOFF` | `retry_max_backoff: Duration` | Boot converter; empty -> `null` -> `2s`; zero/negative rejected; must be `>=` initial |
 | `nanofaas.invocation-capacity.ingress-body-bytes` | `NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES` | `ingress_body_bytes`, global JSON codec | Java `long`; positive; `<= i32::MAX`; applies to invocation, registration, PATCH and callback JSON readers |
 | `nanofaas.invocation-capacity.executions-global` | `NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL` | `executions_global` | Java `long`; positive |
 | `nanofaas.invocation-capacity.executions-per-function` | `NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION` | `executions_per_function` | Java `long`; positive; `<=` global |
@@ -37,7 +41,7 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.http-client.max-idle-time-ms` | `NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS` | `http_pool_idle_timeout_ms` | Java nullable `Integer`; empty -> default; nonpositive -> `30000` |
 
 The canonical CLI forms `--<property>=value` and `--<property> value` are
-accepted for these twenty keys, together with `--server.port` and
+accepted for these twenty-five keys, together with `--server.port` and
 `--management.server.port`. All pre-existing Rust flags remain accepted with
 their previous strict semantics.
 
@@ -45,15 +49,21 @@ their previous strict semantics.
 
 - Command line (last occurrence wins, including the existing Rust aliases) >
   environment > defaults. A malformed environment value for a property the
-  command line set is never parsed: for example, `SERVER_PORT=invalid` and
-  `NANOFAAS_EXECUTIONSTORE_MAXKEYS=invalid` are ignored when the matching CLI
+  command line set is never parsed: for example, `SERVER_PORT=invalid`,
+  `NANOFAAS_EXECUTIONSTORE_MAXKEYS=invalid` or
+  `NANOFAAS_EXECUTIONSTORE_TTL=invalid` are ignored when the matching CLI
   inputs are present.
 - Within the command line, the last occurrence wins across aliases:
   `--nanofaas.execution-store.max-keys=9 --max-keys 7` yields `7`, while
   `--max-keys 7 --nanofaas.execution-store.max-keys=0` yields `100000`.
+  Likewise `--nanofaas.execution-store.ttl=2s --ttl-ms=1234` yields
+  `1234 ms`, and the reverse order yields `2 s`.
 - Existing Rust flags stay strict and are never Java-normalized:
   `--max-keys 0` is rejected, whereas the canonical `max-keys=0` becomes
-  `100000`.
+  `100000`. `--ttl-ms`, `--retry-initial-backoff-ms` and
+  `--retry-max-backoff-ms` remain strict positive millisecond aliases; they
+  mark the matching canonical property explicit so a malformed environment
+  value is not parsed.
 - `SERVER_PORT` changes only the port of the existing loopback default address.
   It never widens the bind address. A full `--listen ADDR` overrides it.
   `--server.port` preserves the current address when only the port is set, and
@@ -65,8 +75,67 @@ their previous strict semantics.
 - `--dump-config` parses, normalizes and validates without creating or reading
   the catalog and without binding either socket.
 
+## Duration conversion
+
+The five duration inputs use the actual Spring Boot 4.2.0
+`StringToDurationConverter` grammar and the JDK `Duration.parse` it delegates
+to. The committed 58-case oracle in `tools/java-oracles/duration-corpus.json`
+was executed against `spring-boot-4.2.0.jar` on Temurin 25.0.5.1+2. A second
+134-case review corpus (`duration-review-corpus.json`) extends it without
+modifying the original; both are checked by Rust unit tests. They are
+converter-level evidence, not a full Spring Binder or property-source test.
+
+- An empty source converts to `null`; no whitespace is trimmed. A
+  whitespace-only source is rejected.
+- `SIMPLE`: `^([+-]?\d+)([a-zA-Z]{0,2})$`, a signed `long` integer with an
+  optional case-insensitive `ns`/`us`/`ms`/`s`/`m`/`h`/`d` suffix; an absent
+  suffix means milliseconds. `1.5s` and `1.5ms` are rejected.
+- `ISO8601`: `^[+-]?[pP].*$` delegated to the JDK `PnDTnHnMn.nS` grammar,
+  including signed components, `,` or `.` as the decimal separator, and zero
+  to nine fractional-second digits. `PT1.5S` is valid; `PT1.1234567890S` is
+  not. A bare `P`, `PT`, `P1DT`, `P1W` and `P1M` are rejected.
+- Parsing keeps a signed total in nanoseconds so normalization can distinguish
+  absent, nonpositive and positive values. The JDK `long` component
+  multiplication, intermediate `addExact` grouping and `Long.MIN_VALUE`
+  negation overflow rules are enforced; malformed or out-of-range input fails
+  startup without panicking. Precision is preserved through nanoseconds.
+
 ## Normalization and overflow
 
+- `ExecutionStoreProperties`: absent/empty or nonpositive `ttl`,
+  `sync-ttl` and `max-lifetime` use `5m`, `30s` and `30m`. `sync-ttl` is
+  clamped to `ttl` at full precision. `ttl` and `max-lifetime` must fit Java
+  `IdempotencyStore.toNanos` (`i64` nanoseconds), matching the actual Java
+  constructor's `Duration.toNanos()`; one nanosecond above that bound fails
+  startup. A huge `sync-ttl` is clamped first, so it is accepted when the
+  effective clamped value fits.
+- `RetryProperties`: absent/empty values use `100ms` and `2s`; zero or
+  negative values and `max < initial` fail startup. Retry delays are not
+  bounded by the execution store's nanosecond limit: the existing
+  `RetryBackoff` works on seconds plus nanoseconds and treats an
+  unrepresentable monotonic due time as "never".
+- `Config::normalized` performs the `sync-ttl <= ttl` clamp on native
+  `Duration` values. The five internal fields are `ttl`, `sync_outcome_ttl`,
+  `max_lifetime`, `retry_initial_backoff` and `retry_max_backoff`; there is no
+  duplicate millisecond state.
+- `--dump-config` serializes those fields as native Serde
+  `{"secs": N, "nanos": N}` objects under the same names. The historical
+  `*_ms` names are not emitted for them. The experimental Rust `Config`/dump
+  remains an internal interface, not an SDK contract.
+- `FunctionSpecResolver` deliberately compares the attempt budget with
+  `max_lifetime.toMillis()` (floor): `PT0.001000001S` floors to `1 ms`, so a
+  `1 ms` function budget is rejected. Lifecycle and retention use the exact
+  `Duration`, not the floored milliseconds.
+- Retained outcomes and idempotency bindings use Caffeine 3.3.1 variable
+  expiration, whose `BoundedLocalCache.MAXIMUM_EXPIRY` caps the physical
+  retention at `Long.MAX_VALUE >> 1` nanoseconds. The requested/normalized
+  values remain exact in the configuration dump; only the deadline is capped,
+  matching the actual cache. In-flight execution lifetime uses fixed
+  `expireAfterWrite` and is deliberately not capped to that half-`long`
+  horizon. A checked deadline that still cannot be represented on the
+  monotonic clock is stored as `None` and retained until the byte/count budget
+  evicts it rather than panicking; this safety path does not change normal
+  retention.
 - `ExecutionStoreProperties`: nonpositive `max-keys` and `max-outcomes` use
   `100000`. A nonpositive `max-outcome-bytes` derives
   `normalized max-outcomes x 116` with checked `i64` arithmetic; a positive
@@ -113,10 +182,7 @@ These inventory keys remain explicitly unsupported and fail closed with the
 property name and the next area. They are not silently accepted and are not a
 permanent scope cut:
 
-- Duration/retry/ttl: `nanofaas.retry.initial-backoff`,
-  `nanofaas.retry.max-backoff`, `nanofaas.execution-store.ttl`,
-  `nanofaas.execution-store.sync-ttl`, `nanofaas.execution-store.max-lifetime`,
-  `nanofaas.registry.restore-retry-interval` (next configuration delivery / M4).
+- Provider reconciliation: `nanofaas.registry.restore-retry-interval` (M4).
 - Function defaults: `nanofaas.defaults.timeout-ms`,
   `nanofaas.defaults.concurrency`, `nanofaas.defaults.queue-size`,
   `nanofaas.defaults.max-retries`.
@@ -139,21 +205,28 @@ Unknown `NANOFAAS_*` inputs keep the existing fail-closed diagnostic.
 
 ## Evidence actually run
 
-Codex independently repeated the workspace, lint, formatting and inventory
-checks below after reviewing the implementation. Real CLI (2), TLS (3),
-unchanged Rust SDK (3), Python SDK with callback/retry/idempotency (3), and
-metadata/OpenAPI (4) checks also passed. All 262 SDK hashes are unchanged.
-The final OpenAPI update was verified in core (3) and core+metadata (4). See
-[review findings and evidence](../reviews/2026-12-02-configuration-inputs.md).
-
-Local, offline, pinned toolchain (`1.100.1`):
+Delivered pending Codex acceptance; the following checks were run locally,
+offline, on the pinned toolchain (`1.100.1`). Codex independently repeats the
+workspace, lint, formatting and inventory checks.
 
 ```
-cargo test -p nanofaas-control-plane --test configuration_inputs_review --locked --offline
-# 9 passed
+cargo test -p nanofaas-control-plane --lib boot_duration
+# 8 passed; all 58 original and 134 review converter-oracle cases
+
+cargo test -p nanofaas-control-plane --lib startup_input
+# 21 passed
+
+cargo test -p nanofaas-control-plane --lib resolve::tests
+# 1 passed
+
+cargo test -p nanofaas-control-plane --lib caffeine_expiry
+# 1 passed; Caffeine 3.3.1 variable-expiry horizon
+
+cargo test -p nanofaas-control-plane --test duration_inputs_review
+# 5 passed (four independent tests plus the added store-range check)
 
 cargo test --workspace --locked --offline
-# 388 passed, 2 ignored
+# 412 passed, 2 ignored
 
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 # passed
@@ -166,34 +239,34 @@ python3 scripts/check_contract_inventory.py --source /home/michele/projects/nano
 
 python3 -m unittest discover -s tests -p 'test_contract_inventory*.py'
 # 52 tests passed
+
+python3 -m unittest tests.test_measure_orchestrator
+# 8 tests passed, including historical/precise/invalid dump-shape coverage
 ```
 
-The independent review suite exercises real child processes, not only JSON
-dumps:
+The independent duration suite exercises real child processes and a real
+server:
 
-- canonical environment values produce the expected effective configuration
-  (including `0x7`, internal Java whitespace `"4 096"`, and derived
-  `348` outcome bytes);
-- CLI overrides a malformed lower-priority environment and does not touch the
-  catalog;
-- `--listen`/`--server.port` ordering preserves the address;
-- a 96-byte ingress limit rejects invocation bodies with an empty `413` and
-  rejects oversized registration/PATCH/callback JSON with the
-  `CONTENT_TOO_LARGE` body;
-- a 2 MiB ingress limit admits a 1 MiB-plus registration and callback;
-- a 32 MiB ingress limit validates and raises the drain ceiling;
-- Java `String.trim` and `Locale.ROOT` uppercase are used for the metrics
-  profile, including long-s/dotless-i folding and NBSP/U+2003 rejection;
-- empty nullable HTTP settings use defaults while primitive execution-store and
-  capacity limits reject empty.
+- canonical environment durations preserve nanoseconds and clamp `sync-ttl`
+  exactly;
+- legacy millisecond aliases override an invalid canonical environment and
+  follow last-CLI-wins ordering;
+- store defaults and strict retry rejection are distinguished;
+- `max-lifetime = PT0.001000001S` still rejects a `1 ms` function attempt
+  budget with `400`, because the resolver compares floored milliseconds;
+- store durations one nanosecond above the Java `IdempotencyStore.toNanos`
+  range fail startup, while a huge `sync-ttl` clamps to the valid `ttl` and a
+  huge retry backoff remains accepted.
 
-Unit coverage in `startup_input` (17 tests) and `spring_number` (2 tests)
-covers every one of the twenty keys with defaults, environment overrides, CLI
-overrides, precedence, normalization, overflow and unsupported diagnostics.
+Deterministic unit coverage in `invocation.rs` and `idempotency.rs` checks
+sub-millisecond lifetime/retention boundaries, exact retry durations, sweep
+expiry at an exact `Instant`, the Caffeine variable-expiry cap, and the fixed
+in-flight lifetime outlasting that variable horizon, without wall-clock
+sleeps.
 
 ## Remaining limitations
 
-- Task 5b3 is not complete: only the twenty existing mechanisms are mapped.
+- Task 5b3 is not complete: twenty-five of the recognized inputs are mapped.
 - No aggregate output/delivery byte budget is claimed (Task 5c).
 - `max-input-references` is not implemented; its physical reader cap belongs to
   Task 5c.
@@ -202,4 +275,23 @@ overrides, precedence, normalization, overflow and unsupported diagnostics.
   supersedes it with the ingress limit.
 - The drain ceiling is a Rust-only bounded-read safety limit, not a Java
   property.
+- Store durations above the Java `i64` nanosecond range are rejected at
+  startup. Retry durations above that range remain accepted because the retry
+  policy does not convert them to nanoseconds; an unrepresentable due time is
+  treated as "never".
 - No footprint or memory claim is made for this increment.
+
+## Independent acceptance of 5b3b
+
+Codex independently ran 412 workspace tests (0 failures, 2 ignored), the two
+ignored real CLI tests, three HTTPS probes, three Rust SDK probes and three
+Python SDK probes including callback/retry/idempotency. Fmt and clippy passed;
+52 inventory tests and 8 measurement-orchestrator tests passed. OpenAPI was
+then updated to increment `5b3b` and its three core plus four metadata-enabled
+checks passed. All 262 tracked SDK hashes remain unchanged.
+
+The original 58 converter cases are supplemented by an independent 134-case
+corpus, also reproduced byte for byte with the actual Boot/JDK converter.
+The independent fixed-lifetime regression verifies that live records survive
+the variable-cache horizon and expire at their own exact boundary.
+See [review and limits](../reviews/2026-12-02-duration-inputs.md).

@@ -1188,7 +1188,7 @@ async fn direct_concurrency_saturation_is_an_empty_429_without_leaks() {
 async fn outcomes_expire_and_repeated_cycles_return_owner_maps_to_zero() {
     let upstream = FakeUpstream::start(json_upstream()).await;
     let server = TestServer::start(Config {
-        sync_outcome_ttl_ms: 30,
+        sync_outcome_ttl: Duration::from_millis(30),
         ..experimental()
     })
     .await;
@@ -1220,7 +1220,7 @@ async fn outcome_byte_cap_evicts_the_oldest_outcome() {
     let upstream = FakeUpstream::start(json_upstream()).await;
     let probe = TestServer::start(Config {
         outcome_bytes: usize::MAX,
-        sync_outcome_ttl_ms: 60_000,
+        sync_outcome_ttl: Duration::from_secs(60),
         ..experimental()
     })
     .await;
@@ -1241,7 +1241,7 @@ async fn outcome_byte_cap_evicts_the_oldest_outcome() {
     let cap = weight + weight / 2;
     let server = TestServer::start(Config {
         outcome_bytes: cap,
-        sync_outcome_ttl_ms: 60_000,
+        sync_outcome_ttl: Duration::from_secs(60),
         ..experimental()
     })
     .await;
@@ -1584,7 +1584,7 @@ async fn near_input_shape_limits_clean_up_resources() {
 #[tokio::test]
 async fn configured_max_lifetime_bounds_registration_attempt_budget() {
     let server = TestServer::start(Config {
-        max_lifetime_ms: 1000,
+        max_lifetime: Duration::from_secs(1),
         ..experimental()
     })
     .await;

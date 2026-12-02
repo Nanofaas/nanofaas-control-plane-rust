@@ -551,8 +551,8 @@ async fn retry_eligible_callback_failure_does_not_notify_the_caller() {
     let (release, gate) = watch::channel(false);
     let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
     let server = TestServer::start(Config {
-        retry_initial_backoff_ms: 60_000,
-        retry_max_backoff_ms: 60_000,
+        retry_initial_backoff: Duration::from_secs(60),
+        retry_max_backoff: Duration::from_secs(60),
         ..experimental()
     })
     .await;
@@ -620,8 +620,8 @@ async fn stale_callback_is_ignored_and_queued_next_attempt_is_accepted() {
     let (release, gate) = watch::channel(false);
     let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
     let server = TestServer::start(Config {
-        retry_initial_backoff_ms: 60_000,
-        retry_max_backoff_ms: 60_000,
+        retry_initial_backoff: Duration::from_secs(60),
+        retry_max_backoff: Duration::from_secs(60),
         ..experimental()
     })
     .await;
@@ -692,8 +692,8 @@ async fn terminal_callback_stops_a_pending_retry() {
     let (release, gate) = watch::channel(false);
     let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
     let server = TestServer::start(Config {
-        retry_initial_backoff_ms: 300,
-        retry_max_backoff_ms: 300,
+        retry_initial_backoff: Duration::from_millis(300),
+        retry_max_backoff: Duration::from_millis(300),
         ..experimental()
     })
     .await;
@@ -887,8 +887,8 @@ async fn late_http_after_callback_failure_does_not_terminate_the_retry() {
     let (release, gate) = watch::channel(false);
     let upstream = FakeUpstream::start(gated_upstream(gate, br#""late-http""#)).await;
     let server = TestServer::start(Config {
-        retry_initial_backoff_ms: 60_000,
-        retry_max_backoff_ms: 60_000,
+        retry_initial_backoff: Duration::from_secs(60),
+        retry_max_backoff: Duration::from_secs(60),
         ..experimental()
     })
     .await;
@@ -958,7 +958,7 @@ async fn retry_due_at_or_after_lifetime_is_not_scheduled() {
     })
     .await;
     let server = TestServer::start(Config {
-        max_lifetime_ms: 60_000,
+        max_lifetime: Duration::from_secs(60),
         ..experimental()
     })
     .await;
@@ -1029,8 +1029,8 @@ async fn shutdown_cancels_held_transport_and_pending_retry() {
     let (_release, gate) = watch::channel(false);
     let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
     let server = TestServer::start(Config {
-        retry_initial_backoff_ms: 60_000,
-        retry_max_backoff_ms: 60_000,
+        retry_initial_backoff: Duration::from_secs(60),
+        retry_max_backoff: Duration::from_secs(60),
         ..experimental()
     })
     .await;

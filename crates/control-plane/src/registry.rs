@@ -7,6 +7,7 @@ use nanofaas_protocol::{
     ConcurrencyControlConfig, ExecutionMode, FunctionResponse, FunctionSpec, ScalingConfig,
 };
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// Accounting overhead for one retained registry entry.
 ///
@@ -309,7 +310,7 @@ impl Registry {
         &mut self,
         name: &str,
         request: &FunctionUpdateRequest,
-        max_lifetime_ms: u64,
+        max_lifetime: Duration,
         max_registry_bytes: usize,
     ) -> Result<UpdateResult, RegistryError> {
         let existing = self
@@ -325,7 +326,7 @@ impl Registry {
         }
         let patched = request.apply_to(&existing.entry.spec);
         let resolved =
-            resolve(patched, max_lifetime_ms).map_err(|error| RegistryError::InvalidUpdate {
+            resolve(patched, max_lifetime).map_err(|error| RegistryError::InvalidUpdate {
                 message: error.message,
             })?;
         let entry = CatalogEntry {

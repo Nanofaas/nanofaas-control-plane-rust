@@ -26,8 +26,8 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         // Keep the retry waiting long enough that the delete retires it.
-        retry_initial_backoff_ms: 60_000,
-        retry_max_backoff_ms: 60_000,
+        retry_initial_backoff: Duration::from_secs(60),
+        retry_max_backoff: Duration::from_secs(60),
         ..Config::default()
     })
     .await;

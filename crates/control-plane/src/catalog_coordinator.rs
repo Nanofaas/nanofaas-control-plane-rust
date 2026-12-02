@@ -24,6 +24,7 @@ use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResu
 use crate::resolve::ResolvedFunctionSpec;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
@@ -101,7 +102,7 @@ pub(crate) struct CatalogCoordinator {
     limits: CatalogLimits,
     registry: Arc<Mutex<Registry>>,
     max_registry_bytes: usize,
-    max_lifetime_ms: u64,
+    max_lifetime: Duration,
     serial: tokio::sync::Mutex<()>,
     admission: Arc<Semaphore>,
     inner: Mutex<CoordinatorInner>,
@@ -120,7 +121,7 @@ impl CatalogCoordinator {
         limits: CatalogLimits,
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,
-        max_lifetime_ms: u64,
+        max_lifetime: Duration,
         invocation: Arc<InvocationShared>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -128,7 +129,7 @@ impl CatalogCoordinator {
             limits,
             registry,
             max_registry_bytes,
-            max_lifetime_ms,
+            max_lifetime,
             serial: tokio::sync::Mutex::new(()),
             admission: Arc::new(Semaphore::new(MAX_PENDING_MUTATIONS)),
             inner: Mutex::new(CoordinatorInner::default()),
@@ -296,7 +297,7 @@ impl CatalogCoordinator {
                     let UpdateResult { response, changed } = candidate.update(
                         &name,
                         &request,
-                        self.max_lifetime_ms,
+                        self.max_lifetime,
                         self.max_registry_bytes,
                     )?;
                     if changed {

@@ -1,0 +1,6 @@
+4611686018427387902	variable=true	fixed=true
+4611686018427387903	variable=false	fixed=true
+9223372036854775806	variable=false	fixed=true
+9223372036854775807	variable=false	fixed=false
+store-boundary	9223372036854775807
+store-above-boundary	ArithmeticException

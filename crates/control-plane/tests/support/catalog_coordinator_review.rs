@@ -33,7 +33,7 @@ async fn sequential_mutations_do_not_retain_completed_tasks_without_test_cleanup
         },
         Arc::new(Mutex::new(Registry::new())),
         1024 * 1024,
-        30 * 60 * 1000,
+        std::time::Duration::from_secs(30 * 60),
         crate::invocation::InvocationShared::new(crate::Config {
             experimental_in_memory: true,
             ..crate::Config::default()
@@ -47,7 +47,7 @@ async fn sequential_mutations_do_not_retain_completed_tasks_without_test_cleanup
                 "endpointUrl":"http://127.0.0.1:1/", "maxRetries":0
             }))
             .unwrap(),
-            30 * 60 * 1000,
+            std::time::Duration::from_secs(30 * 60),
         )
         .unwrap();
         coordinator.register(spec).await.unwrap();
@@ -138,7 +138,7 @@ async fn body_started_before_uncertain_commit_cannot_admit_an_invocation_after_i
                 "endpointUrl":"http://127.0.0.1:1/","timeoutMs":100,"maxRetries":0
             }))
             .unwrap(),
-            30 * 60 * 1000,
+            std::time::Duration::from_secs(30 * 60),
         )
         .unwrap()
     };
@@ -222,7 +222,7 @@ async fn blocking_task_panic_after_rename_is_not_reported_as_an_uncommitted_save
             "endpointUrl":"http://127.0.0.1:1/","maxRetries":0
         }))
         .unwrap(),
-        30 * 60 * 1000,
+        std::time::Duration::from_secs(30 * 60),
     )
     .unwrap();
     let result = state.register_function(spec).await;
@@ -292,7 +292,7 @@ async fn server_shutdown_does_not_abandon_catalog_save_at_transport_drain_deadli
                     "endpointUrl":"http://127.0.0.1:1/","maxRetries":0
                 }))
                 .unwrap(),
-                30 * 60 * 1000,
+                std::time::Duration::from_secs(30 * 60),
             )
             .unwrap();
             state.register_function(spec).await

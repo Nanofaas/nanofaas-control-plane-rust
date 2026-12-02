@@ -50,7 +50,7 @@ async fn scraping_an_expired_key_does_not_run_the_maintenance_it_observes() {
     // an unrelated 500 ms tick while we test the metrics endpoint itself.
     let state = crate::state::AppState::new(Config {
         experimental_in_memory: true,
-        max_lifetime_ms: 10_000,
+        max_lifetime: Duration::from_millis(10_000),
         max_keys: 1,
         ..Config::default()
     })

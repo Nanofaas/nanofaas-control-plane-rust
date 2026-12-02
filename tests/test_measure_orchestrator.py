@@ -506,6 +506,50 @@ class MeasurementOrchestratorTest(unittest.TestCase):
             self.assertTrue((output / "artifact-manifest.json").exists())
             self.assertTrue((output / "config-dump.json").exists())
 
+    def test_sync_outcome_ttl_adapter_accepts_historical_and_precise_shapes(self):
+        self.assertEqual(
+            measure_local.effective_sync_outcome_ttl_ms({"sync_outcome_ttl_ms": 30000}),
+            30000.0,
+        )
+        self.assertEqual(
+            measure_local.effective_sync_outcome_ttl_ms(
+                {"sync_outcome_ttl": {"secs": 30, "nanos": 0}}
+            ),
+            30000.0,
+        )
+        self.assertEqual(
+            measure_local.effective_sync_outcome_ttl_ms(
+                {"sync_outcome_ttl": {"secs": 0, "nanos": 500000}}
+            ),
+            0.5,
+        )
+        self.assertEqual(
+            measure_local.effective_sync_outcome_ttl_ms(
+                {"sync_outcome_ttl": {"secs": 1, "nanos": 1}}
+            ),
+            1000.000001,
+        )
+        for invalid in [
+            {},
+            {"sync_outcome_ttl": None},
+            {"sync_outcome_ttl": {"secs": 1}},
+            {"sync_outcome_ttl": {"secs": -1, "nanos": 0}},
+            {"sync_outcome_ttl": {"secs": 0, "nanos": 0}},
+            {"sync_outcome_ttl": {"secs": 1, "nanos": 1_000_000_000}},
+            {"sync_outcome_ttl": {"secs": "1", "nanos": 0}},
+            {"sync_outcome_ttl": {"secs": 1, "nanos": True}},
+            # A malformed precise value does not silently fall back to the
+            # historical field.
+            {"sync_outcome_ttl": "bad", "sync_outcome_ttl_ms": 30000},
+            {"sync_outcome_ttl_ms": 0},
+            {"sync_outcome_ttl_ms": -1},
+            {"sync_outcome_ttl_ms": "30000"},
+            {"sync_outcome_ttl_ms": True},
+        ]:
+            self.assertIsNone(
+                measure_local.effective_sync_outcome_ttl_ms(invalid), invalid
+            )
+
     def test_nonzero_and_malformed_gauges_are_inconclusive_not_zero(self):
         body = (
             "execution_store_size 1\n"

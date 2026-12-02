@@ -28,8 +28,11 @@ The same validated arguments are used for each fresh process. For each trial it:
 5. Runs the fixed-rate workload through the existing
    `measure_support.run_load` helper, which uses one fresh connection per
    request, at most `concurrency` admitted operations and no unbounded queue.
-6. Drains for the actual `sync_outcome_ttl_ms` from the config dump plus a
-   bounded grace. All five gauges must read real zero; missing, malformed or
+6. Drains for the effective keyless synchronous retention from the config
+   dump plus a bounded grace. The adapter accepts both the historical M1
+   integer `sync_outcome_ttl_ms` and the precise `sync_outcome_ttl`
+   `{secs,nanos}` shape, preserving sub-millisecond precision in the drain
+   deadline. All five gauges must read real zero; missing, malformed or
    non-zero values are recorded as inconclusive violations, never as zero.
 
 A separate fresh server then runs the configured load/drain cycles. Owned

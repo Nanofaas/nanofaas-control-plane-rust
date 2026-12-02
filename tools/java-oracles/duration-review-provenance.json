@@ -1,0 +1,11 @@
+{
+  "scope": "Independent 134-case converter review corpus; extends but does not replace the original 58 cases. Actual Spring Boot/JDK converter; not a full Java server.",
+  "artifactsReference": "configuration-provenance.json",
+  "jdk": "Temurin 25.0.5.1+2",
+  "cases": 134,
+  "sha256": {
+    "DurationReviewCorpus.java": "87579774e513d51548d60a23d0f5a9a7b8efbd257a96db17873d78514fcaca5f",
+    "duration-review-corpus.json": "d2da7b881aebda125fc44e01a64a8392e00619257d8988f18fa9bd3f7013ba86",
+    "duration-review-inputs.json": "e77f29623e36a291715a7bafad129725a43b2ccefcb4cc343e75d3f26344b699"
+  }
+}

@@ -114,7 +114,7 @@ impl AppState {
                 catalog_limits,
                 Arc::clone(&registry),
                 config.max_registry_bytes,
-                config.max_lifetime_ms,
+                config.max_lifetime,
                 Arc::clone(&invocation),
             )
         });
@@ -180,10 +180,10 @@ impl AppState {
         if let Some(catalog) = &self.inner.catalog {
             return catalog.update(name, request).await;
         }
-        let max_lifetime_ms = self.inner.config.max_lifetime_ms;
+        let max_lifetime = self.inner.config.max_lifetime;
         let max_registry_bytes = self.inner.config.max_registry_bytes;
         self.with_registry(|registry| {
-            registry.update(name, &request, max_lifetime_ms, max_registry_bytes)
+            registry.update(name, &request, max_lifetime, max_registry_bytes)
         })
         .map(|result| result.response)
         .map_err(MutationError::Registry)
@@ -393,7 +393,7 @@ mod tests {
                 "maxRetries": 0
             }))
             .expect("spec JSON"),
-            30 * 60 * 1000,
+            Duration::from_secs(30 * 60),
         )
         .expect("valid spec")
     }
@@ -407,7 +407,7 @@ mod tests {
                 "maxRetries": 0
             }))
             .expect("spec JSON"),
-            30 * 60 * 1000,
+            Duration::from_secs(30 * 60),
         )
         .expect("valid spec")
     }

@@ -523,8 +523,8 @@ async fn callbacks_advancing_queued_attempts_leave_no_retry_reservation_after_se
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        retry_initial_backoff_ms: 60_000,
-        retry_max_backoff_ms: 60_000,
+        retry_initial_backoff: Duration::from_secs(60),
+        retry_max_backoff: Duration::from_secs(60),
         ..Config::default()
     })
     .await;

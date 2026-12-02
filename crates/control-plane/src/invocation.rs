@@ -844,8 +844,37 @@ struct RetainedOutcome {
     started_at: SystemTime,
     finished_at: SystemTime,
     weight: usize,
-    expires_at: Instant,
+    /// `None` if even the Caffeine-capped retention cannot be added to the
+    /// platform's settlement instant. The byte budget still bounds retention;
+    /// configured store durations are separately validated at startup.
+    expires_at: Option<Instant>,
     sequence: u64,
+}
+
+/// Whether the monotonic lifetime has elapsed. Kept as a separate pure
+/// function so sub-millisecond boundaries can be checked with controlled
+/// instants rather than wall-clock sleeps.
+fn lifetime_elapsed(admitted_at: Instant, now: Instant, lifetime: Duration) -> bool {
+    now.saturating_duration_since(admitted_at) >= lifetime
+}
+
+/// The retention deadline in full precision. The requested retention is
+/// capped at Caffeine's variable-expiry horizon, matching the actual
+/// `Expiry.creating` cache used for outcomes. `None` means the capped deadline
+/// is still not representable on the monotonic clock; the caller retains until
+/// eviction.
+fn expiry_deadline(settled_at: Instant, retention: Duration) -> Option<Instant> {
+    settled_at.checked_add(crate::caffeine_expiry::capped_variable_expiry(retention))
+}
+
+/// The retention class for an outcome. Keyed outcomes are readable and keep
+/// the full ttl; keyless synchronous outcomes keep only the shorter sync ttl.
+fn outcome_retention(idempotency_key: Option<&str>, config: &Config) -> Duration {
+    if idempotency_key.is_some() {
+        config.ttl
+    } else {
+        config.sync_outcome_ttl
+    }
 }
 
 #[derive(Debug)]
@@ -887,12 +916,8 @@ impl InvocationInner {
             concurrency_by_generation: HashMap::new(),
             next_outcome_sequence: 0,
             retry_jobs: 0,
-            idempotency: IdempotencyStore::new(
-                Duration::from_millis(config.max_lifetime_ms),
-                Duration::from_millis(config.ttl_ms),
-                config.max_keys,
-            )
-            .expect("idempotency limits must be validated before construction"),
+            idempotency: IdempotencyStore::new(config.max_lifetime, config.ttl, config.max_keys)
+                .expect("idempotency limits must be validated before construction"),
         }
     }
 }
@@ -955,11 +980,8 @@ impl InvocationShared {
     ) -> Result<Arc<Self>, ClientBuildError> {
         let config = config.normalized();
         let client = build_client(&config).map_err(|_| ClientBuildError)?;
-        let backoff = RetryBackoff::new(
-            Duration::from_millis(config.retry_initial_backoff_ms),
-            Duration::from_millis(config.retry_max_backoff_ms),
-        )
-        .expect("retry backoff configuration must be validated before construction");
+        let backoff = RetryBackoff::new(config.retry_initial_backoff, config.retry_max_backoff)
+            .expect("retry backoff configuration must be validated before construction");
         let inner = InvocationInner::new(&config);
         Ok(Arc::new(Self {
             config,
@@ -1329,9 +1351,7 @@ impl InvocationShared {
         }
         // A submission delayed past the administrative lifetime must not start
         // upstream I/O, even before the maintenance sweep removes the record.
-        if Instant::now().saturating_duration_since(record.admitted_at)
-            >= Duration::from_millis(self.config.max_lifetime_ms)
-        {
+        if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
             return false;
         }
         record.status = "running";
@@ -1396,11 +1416,8 @@ impl InvocationShared {
                 let due = self
                     .backoff
                     .not_before_random(record.attempt, now, answer.retry_hint);
-                let fits_lifetime = retry_fits_lifetime(
-                    due,
-                    record.admitted_at,
-                    Duration::from_millis(self.config.max_lifetime_ms),
-                );
+                let fits_lifetime =
+                    retry_fits_lifetime(due, record.admitted_at, self.config.max_lifetime);
                 if fits_lifetime {
                     // The generation gate and outstanding bound are checked
                     // while the record monitor is held, exactly where Java's
@@ -1549,8 +1566,7 @@ impl InvocationShared {
         let inner = self.lock_inner();
         inner.live.get(execution_id).is_some_and(|record| {
             !record.completed
-                && Instant::now().saturating_duration_since(record.admitted_at)
-                    >= Duration::from_millis(self.config.max_lifetime_ms)
+                && lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime)
         })
     }
 
@@ -1591,9 +1607,7 @@ impl InvocationShared {
         // execution's lifetime: a late timer must not start I/O. It also must
         // not become the previous attempt's failure; maintenance owns the
         // EXECUTION_EXPIRED conclusion.
-        if Instant::now().saturating_duration_since(record.admitted_at)
-            >= Duration::from_millis(self.config.max_lifetime_ms)
-        {
+        if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
             return RetryStart::Expired;
         }
         if !self.gate.is_current(&record.name, record.generation) {
@@ -1624,9 +1638,7 @@ impl InvocationShared {
             }
             // An expired execution is concluded by maintenance as
             // EXECUTION_EXPIRED, never with the previous attempt's answer.
-            if Instant::now().saturating_duration_since(record.admitted_at)
-                >= Duration::from_millis(self.config.max_lifetime_ms)
-            {
+            if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
                 return None;
             }
             let answer = without_cold_start(Arc::new(record.retry_answer.take()?));
@@ -1753,8 +1765,14 @@ impl InvocationShared {
     /// physical transport is bounded by the dispatch deadline and is cancelled
     /// by shutdown, so the administrative lifetime does not apply to it.
     fn sweep(&self) {
-        let now = Instant::now();
-        let max_lifetime = Duration::from_millis(self.config.max_lifetime_ms);
+        self.sweep_at(Instant::now());
+    }
+
+    /// Sweep with a caller-supplied monotonic instant. Production passes
+    /// `Instant::now()`; deterministic tests pass a controlled instant so
+    /// sub-millisecond retention boundaries do not depend on sleeps.
+    fn sweep_at(&self, now: Instant) {
+        let max_lifetime = self.config.max_lifetime;
         let mut inner = self.lock_inner();
         // Expired key bindings release their slots without waiting for a
         // request on that key. The sweep is a bounded scan, not an index.
@@ -1762,7 +1780,7 @@ impl InvocationShared {
         let expired_outcomes: Vec<String> = inner
             .outcomes
             .iter()
-            .filter(|(_, outcome)| outcome.expires_at <= now)
+            .filter(|(_, outcome)| outcome.expires_at.is_some_and(|deadline| deadline <= now))
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired_outcomes {
@@ -1775,8 +1793,7 @@ impl InvocationShared {
             .live
             .iter()
             .filter(|(_, record)| {
-                !record.completed
-                    && now.saturating_duration_since(record.admitted_at) >= max_lifetime
+                !record.completed && lifetime_elapsed(record.admitted_at, now, max_lifetime)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -2443,18 +2460,16 @@ fn publish_terminal(
             .mark_terminal(name, key, execution_id, settled_at);
     }
     release_logical_execution(inner, name, logical_released);
-    let (archived, ttl_ms) = if idempotency_key.is_some() {
+    let archived = if idempotency_key.is_some() {
         // A readable keyed outcome keeps the full answer, shared through the
         // same Arc the waiters received.
-        (Arc::clone(answer), config.ttl_ms)
+        Arc::clone(answer)
     } else {
         // A keyless synchronous outcome is compact: its body already reached
         // the caller on its own connection.
-        (
-            Arc::new(answer.compact_for_keyless()),
-            config.sync_outcome_ttl_ms,
-        )
+        Arc::new(answer.compact_for_keyless())
     };
+    let retention = outcome_retention(idempotency_key, config);
     let weight = outcome_weight(execution_id, &archived);
     if weight <= config.outcome_bytes {
         let sequence = inner.next_outcome_sequence;
@@ -2468,7 +2483,7 @@ fn publish_terminal(
                 started_at,
                 finished_at,
                 weight,
-                expires_at: settled_at + Duration::from_millis(ttl_ms),
+                expires_at: expiry_deadline(settled_at, retention),
                 sequence,
             },
         );
@@ -3355,8 +3370,8 @@ mod tests {
         let shared = InvocationShared::new(Config {
             experimental_in_memory: true,
             outcome_bytes: cap,
-            max_lifetime_ms: 50,
-            sync_outcome_ttl_ms: 60_000,
+            max_lifetime: Duration::from_millis(50),
+            sync_outcome_ttl: Duration::from_secs(60),
             ..Config::default()
         })
         .expect("client");
@@ -3373,7 +3388,7 @@ mod tests {
                     started_at: now,
                     finished_at: now,
                     weight: success_weight,
-                    expires_at: Instant::now() + Duration::from_secs(60),
+                    expires_at: Some(Instant::now() + Duration::from_secs(60)),
                     sequence: 0,
                 },
             );
@@ -3693,7 +3708,7 @@ mod tests {
     async fn administrative_expiry_releases_logical_execution_before_physical_ownership() {
         let shared = InvocationShared::new(Config {
             experimental_in_memory: true,
-            max_lifetime_ms: 50,
+            max_lifetime: Duration::from_millis(50),
             ..Config::default()
         })
         .expect("client");
@@ -3768,6 +3783,131 @@ mod tests {
         assert!(!retry_fits_lifetime(None, admitted_at, lifetime));
     }
 
+    #[test]
+    fn lifetime_and_retention_keep_sub_millisecond_precision() {
+        let base = Instant::now();
+        let lifetime = Duration::from_nanos(1_000_001);
+        assert!(!lifetime_elapsed(
+            base,
+            base + Duration::from_nanos(1_000_000),
+            lifetime
+        ));
+        assert!(lifetime_elapsed(
+            base,
+            base + Duration::from_nanos(1_000_001),
+            lifetime
+        ));
+
+        let config = Config {
+            sync_outcome_ttl: Duration::from_nanos(1_500_000),
+            ttl: Duration::from_nanos(2_500_000),
+            ..Config::default()
+        };
+        assert_eq!(
+            outcome_retention(None, &config),
+            Duration::from_nanos(1_500_000)
+        );
+        assert_eq!(
+            outcome_retention(Some("key"), &config),
+            Duration::from_nanos(2_500_000)
+        );
+    }
+
+    #[test]
+    fn configured_sub_millisecond_retry_durations_are_preserved() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            retry_initial_backoff: Duration::from_nanos(500),
+            retry_max_backoff: Duration::from_nanos(1_000),
+            ..Config::default()
+        })
+        .expect("client");
+        assert_eq!(shared.backoff.initial(), Duration::from_nanos(500));
+        assert_eq!(shared.backoff.maximum(), Duration::from_nanos(1_000));
+    }
+
+    #[test]
+    fn sweep_expires_at_the_exact_sub_millisecond_boundary() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let settled = Instant::now();
+        let ttl = Duration::from_nanos(1_500_000);
+        let answer = Arc::new(TerminalAnswer::error("E_TEST", "x".to_string(), None));
+        let weight = outcome_weight("precise", &answer);
+        {
+            let mut inner = shared.lock_inner();
+            insert_outcome(
+                &mut inner,
+                &shared.config,
+                "precise".to_string(),
+                RetainedOutcome {
+                    answer,
+                    started_at: SystemTime::now(),
+                    finished_at: SystemTime::now(),
+                    weight,
+                    expires_at: expiry_deadline(settled, ttl),
+                    sequence: 0,
+                },
+            );
+        }
+        shared.sweep_at(settled + Duration::from_nanos(1_499_999));
+        assert_eq!(shared.snapshot().outcomes, 1);
+        shared.sweep_at(settled + ttl);
+        assert_eq!(shared.snapshot().outcomes, 0);
+    }
+
+    #[test]
+    fn outcome_retention_is_capped_at_the_caffeine_variable_horizon() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let settled = Instant::now();
+        let answer = Arc::new(TerminalAnswer::error("E_TEST", "x".to_string(), None));
+        let weight = outcome_weight("capped", &answer);
+        let capped = crate::caffeine_expiry::MAXIMUM_VARIABLE_EXPIRY;
+        let capped_deadline = settled
+            .checked_add(capped)
+            .expect("the Caffeine horizon is representable");
+        let expires_at = expiry_deadline(settled, Duration::from_secs(u64::MAX));
+        assert_eq!(expires_at, Some(capped_deadline));
+        {
+            let mut inner = shared.lock_inner();
+            insert_outcome(
+                &mut inner,
+                &shared.config,
+                "capped".to_string(),
+                RetainedOutcome {
+                    answer,
+                    started_at: SystemTime::now(),
+                    finished_at: SystemTime::now(),
+                    weight,
+                    expires_at,
+                    sequence: 0,
+                },
+            );
+        }
+        shared.sweep_at(
+            capped_deadline
+                .checked_sub(Duration::from_nanos(1))
+                .expect("the horizon boundary is representable"),
+        );
+        assert_eq!(shared.snapshot().outcomes, 1);
+        shared.sweep_at(capped_deadline);
+        assert_eq!(shared.snapshot().outcomes, 0);
+        // The in-flight lifetime uses fixed `expireAfterWrite`, not the
+        // variable-expiry horizon, and remains unbounded here.
+        assert!(retry_fits_lifetime(
+            Some(settled),
+            settled,
+            Duration::from_secs(u64::MAX)
+        ));
+    }
+
     /// Administrative expiry retires a waiting retry: the logical execution is
     /// released, the retry job is reclaimed and the caller receives
     /// EXECUTION_EXPIRED instead of a stale failed attempt.
@@ -3775,9 +3915,9 @@ mod tests {
     async fn administrative_expiry_retires_a_waiting_retry() {
         let shared = InvocationShared::new(Config {
             experimental_in_memory: true,
-            max_lifetime_ms: 50,
-            retry_initial_backoff_ms: 60_000,
-            retry_max_backoff_ms: 60_000,
+            max_lifetime: Duration::from_millis(50),
+            retry_initial_backoff: Duration::from_secs(60),
+            retry_max_backoff: Duration::from_secs(60),
             ..Config::default()
         })
         .expect("client");

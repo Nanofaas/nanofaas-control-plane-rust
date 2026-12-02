@@ -490,11 +490,13 @@ impl IdempotencyStore {
     }
 }
 
-/// A deadline on the monotonic clock. An unrepresentable deadline is `None`
-/// and never expires within the representable monotonic domain; the count cap
+/// A deadline on the monotonic clock. The requested retention is capped at
+/// Caffeine's variable-expiry horizon, matching the custom `Expiry` used by
+/// the actual idempotency cache. An unrepresentable deadline is `None` and
+/// never expires within the representable monotonic domain; the count cap
 /// still bounds retained entries.
 fn deadline(now: Instant, retention: Duration) -> Option<Instant> {
-    now.checked_add(retention)
+    now.checked_add(crate::caffeine_expiry::capped_variable_expiry(retention))
 }
 
 #[cfg(test)]
@@ -1070,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unrepresentable_deadline_is_effectively_never_expired() {
+    fn a_huge_lifetime_is_capped_at_the_caffeine_variable_horizon() {
         let t0 = Instant::now();
         let mut store = IdempotencyStore::new(Duration::from_secs(u64::MAX), TTL, 1)
             .expect("a huge but positive lifetime is accepted");
@@ -1078,9 +1080,19 @@ mod tests {
             panic!("expected a claim");
         };
 
-        let far_future = t0 + Duration::from_secs(100 * 365 * 24 * 60 * 60);
-        assert_eq!(store.sweep(far_future), 0);
+        // The actual Caffeine variable-expiry cache caps the duration at
+        // `Long.MAX_VALUE >> 1` nanoseconds; a 100-year advance is still
+        // inside that horizon.
+        let hundred_years = t0 + Duration::from_secs(100 * 365 * 24 * 60 * 60);
+        assert_eq!(store.sweep(hundred_years), 0);
         assert_eq!(store.occupied(), 1);
+
+        let past_horizon = t0
+            .checked_add(crate::caffeine_expiry::MAXIMUM_VARIABLE_EXPIRY)
+            .and_then(|deadline| deadline.checked_add(Duration::from_secs(1)))
+            .expect("the capped horizon is representable");
+        assert_eq!(store.sweep(past_horizon), 1);
+        assert_eq!(store.occupied(), 0);
     }
 
     #[test]

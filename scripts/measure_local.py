@@ -378,6 +378,35 @@ def wait_for_readiness(process, management_port, deadline_seconds, stderr_path=N
     raise RuntimeError(f"readiness deadline exceeded; last error: {last_error}")
 
 
+def effective_sync_outcome_ttl_ms(config_dump):
+    """Return the keyless synchronous retention in milliseconds.
+
+    Accepts both the historical M1 integer ``sync_outcome_ttl_ms`` and the
+    precise ``sync_outcome_ttl`` object (``{"secs": N, "nanos": N}``) exposed
+    by the current configuration dump. Sub-millisecond values are carried as a
+    float to avoid integer truncation in the existing float-based drain timer;
+    the Rust configuration and runtime retain exact ``Duration`` values. This
+    Python harness does not promise arbitrary-precision timing. ``None`` means
+    the dump did not report a positive, well-formed value.
+    """
+    if "sync_outcome_ttl" in config_dump:
+        precise = config_dump.get("sync_outcome_ttl")
+        if not isinstance(precise, dict):
+            return None
+        secs = precise.get("secs")
+        nanos = precise.get("nanos")
+        if type(secs) is not int or type(nanos) is not int:
+            return None
+        if secs < 0 or not 0 <= nanos < 1_000_000_000:
+            return None
+        milliseconds = secs * 1000.0 + nanos / 1_000_000.0
+        return milliseconds if milliseconds > 0 else None
+    legacy = config_dump.get("sync_outcome_ttl_ms")
+    if type(legacy) is int and legacy > 0:
+        return float(legacy)
+    return None
+
+
 def wait_for_drain(management_port, process, ttl_ms, grace_seconds, poll_seconds=0.1):
     deadline = time.monotonic() + ttl_ms / 1000.0 + grace_seconds
     started = time.monotonic()
@@ -921,9 +950,12 @@ def execute(arguments, artifact, output, settings, nominal):
             raise RuntimeError("--dump-config api_listen does not match the requested address")
         if config_dump.get("management_listen") != f"127.0.0.1:{management_port}":
             raise RuntimeError("--dump-config management_listen does not match the requested address")
-        ttl_ms = config_dump.get("sync_outcome_ttl_ms")
-        if type(ttl_ms) is not int or ttl_ms <= 0:
-            raise RuntimeError("--dump-config did not report a positive sync_outcome_ttl_ms")
+        ttl_ms = effective_sync_outcome_ttl_ms(config_dump)
+        if ttl_ms is None:
+            raise RuntimeError(
+                "--dump-config did not report a positive sync outcome retention "
+                "(sync_outcome_ttl or historical sync_outcome_ttl_ms)"
+            )
 
         upstream = start_upstream(
             input_object,

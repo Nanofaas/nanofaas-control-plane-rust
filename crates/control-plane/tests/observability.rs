@@ -55,8 +55,11 @@ fn dump_config_reports_effective_values_without_binding_ports() {
     assert_eq!(value["metrics_profile"], "soak");
     assert_eq!(value["experimental_in_memory"], true);
     assert_eq!(value["input_bytes_global"], 134_217_728);
-    assert_eq!(value["ttl_ms"], 300_000);
-    assert_eq!(value["sync_outcome_ttl_ms"], 30_000);
+    assert_eq!(value["ttl"], serde_json::json!({"secs": 300, "nanos": 0}));
+    assert_eq!(
+        value["sync_outcome_ttl"],
+        serde_json::json!({"secs": 30, "nanos": 0})
+    );
     assert_eq!(value["max_keys"], 100_000);
     assert_eq!(value["max_response_body_bytes"], 16 * 1024 * 1024);
 }
@@ -77,7 +80,10 @@ fn dump_config_reports_idempotency_limits() {
         String::from_utf8_lossy(&result.stderr)
     );
     let value: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(value["ttl_ms"], 1234);
+    assert_eq!(
+        value["ttl"],
+        serde_json::json!({"secs": 1, "nanos": 234_000_000})
+    );
     assert_eq!(value["max_keys"], 7);
 }
 
@@ -286,7 +292,7 @@ async fn scraping_metrics_does_not_perform_retention_maintenance() {
     // not silently repair it and make a load/drain measurement look healthy.
     let state = AppState::new(Config {
         experimental_in_memory: true,
-        sync_outcome_ttl_ms: 10,
+        sync_outcome_ttl: Duration::from_millis(10),
         ..Config::default()
     })
     .await

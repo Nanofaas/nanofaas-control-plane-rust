@@ -223,3 +223,109 @@ Final independent acceptance passed 388 workspace tests, real CLI/TLS/unchanged
 SDK integration, metadata composition, fmt/clippy and inventory validation.
 See [configuration evidence](../../testing/configuration-progress.md).
 Next: 5b3b duration inputs with exact precision; Task 5c remains open.
+
+### Task 5b3b — precise duration inputs
+
+Map the five canonical execution-store/retry duration properties next. Preserve
+Spring's simple integer units and ISO duration precision with native Rust
+`Duration` for the effective values. Migrate the five internal millisecond
+configuration fields; keep existing millisecond CLI flags as aliases. The
+experimental configuration dump uses exact `{secs,nanos}` values under the new
+duration field names. The local measurement tool must accept both this shape
+and the historical M1 millisecond fields, without rerunning the long benchmark.
+
+Use the executed 58-case Boot/JDK converter oracle, source-specific null and
+nonpositive normalization, exact sync-TTL clamping and positive ordered retry
+bounds. Keep the Java resolver's deliberate millisecond-floor comparison for
+function attempt budgets while retaining sub-millisecond precision elsewhere.
+Check every deadline operation for overflow; do not introduce a guessed time
+limit or silently truncate values. Verify actual expiry and retry behavior with
+controlled Instants and real local integration, not flaky sub-millisecond sleeps.
+
+Four independent process tests specify precision, aliases/precedence,
+normalization and the resolver comparison. The first targeted RED is recorded
+before implementation. No SDK changes, new runtime dependencies, configuration
+framework, function-default/rate/pool implementation or footprint claim belongs
+to this delivery.
+
+Delivered pending independent acceptance: the five canonical keys map to
+native `Duration` fields (`ttl`, `sync_outcome_ttl`, `max_lifetime`,
+`retry_initial_backoff`, `retry_max_backoff`) and the dump exposes exact
+`{secs,nanos}`. The Boot/JDK converter grammar is covered by the committed
+58-case oracle; `sync-ttl` clamps at full precision; store `ttl`/`max-lifetime`
+must fit Java `IdempotencyStore.toNanos`; retry bounds stay positive and
+ordered. The resolver keeps the Java millisecond-floor comparison. Retention
+deadlines use checked `Instant` arithmetic and keep an unrepresentable
+deadline as `None` until byte eviction instead of panicking. `measure_local.py`
+reads both the historical M1 integer and the precise duration shape. Local
+checks passed: 8 parser tests (58 original plus 134 review oracle cases), 21
+startup-input tests, 1 resolver test, 1 Caffeine variable-expiry horizon test,
+5 independent duration-process tests, 412 workspace tests (2 ignored), clippy,
+fmt, the 72-key inventory and 52 contract-inventory tests. Task 5b3, Task 5c and M2 remain open; no footprint
+claim is made.
+
+### Task 5c diagnostic evidence collected during 5b3b
+
+A bounded local slow-consumer probe on the accepted `2714d5a` debug core binary
+reproduced the delivery ownership gap: twelve 8 MiB responses were held by
+clients that read only HTTP headers. All live execution, input and waiter gauges
+were zero, while RSS was approximately 183 MiB (idle approximately 14 MiB).
+Closing those clients reduced RSS to approximately 23 MiB; health remained UP
+and the owned test server exited cleanly. The process retained only twelve
+compact keyless outcomes. This is diagnostic evidence, not a release footprint
+measurement or a comparison with Java; development activity was not isolated.
+The local script/report are `.local/m2-task5c-slow-consumer-precheck.py` and
+`.json`; the frozen binary SHA-256 is
+`260fd69293830a1d89dbec797a7f83721f95ee41e61f3cff7af10d8b8b9886e8`.
+
+The existing response wrapper already borrows `TerminalAnswer`; the remaining
+allocation is serialization into a separate body for every caller and retention
+by the transport. A delivery-only cap must not merely move unaccounted source
+answers into a waiting queue. Before selecting edge admission/backpressure,
+cover both source/decoded output and serialized bytes, including text escape
+expansion, shared outcomes and retry failures. No new error/admission policy is
+accepted by this diagnostic alone.
+
+A second diagnostic used the same idempotency key for all twelve slow clients:
+one upstream dispatch and one retained 8 MiB result still produced approximately
+127 MiB RSS, falling to approximately 31 MiB after the clients closed. This
+isolates repeated serialization of an already-shared answer. The local script
+and report use the `m2-task5c-slow-consumer-keyed-precheck` prefix. A bounded weak
+cache of encoded bodies while deliveries are active is a candidate for a first
+ownership improvement without new public refusal semantics. It must preserve
+fresh-versus-archived status differences and release bytes only after the last
+transport-held frame disappears. Its measured benefit would not, by itself,
+close the aggregate budget work for distinct results.
+
+### Independent acceptance of Task 5b3b — 2026-12-02
+
+Codex accepts the precise duration delivery after independent code review,
+412 workspace tests (0 failures, 2 ignored), both ignored real CLI tests,
+HTTPS 3, Rust SDK 3, Python SDK 3 with callback/retry/idempotency,
+OpenAPI core 3 and metadata-enabled 4, fmt/clippy, inventory, 52 inventory
+unit tests and 8 measurement-orchestrator tests. All 262 SDK file hashes
+remain unchanged. The original 58-case oracle plus the independent 134-case
+oracle both reproduce byte for byte; the Caffeine controlled-ticker probe
+pins variable versus fixed expiry. See the duration review for scope/limits.
+Task 5b3 as a whole remains open.
+
+### Task 5c1 — active delivery serialization sharing
+
+Codex prioritizes this before the remaining configuration inputs because the
+same-key slow-consumer diagnostic proves a material memory multiplier.
+Share one encoded invocation envelope while its HTTP deliveries remain alive,
+using a small bounded weak map in AppState, native reference-counted buffer
+ownership and the existing serde serializer. Preserve fresh versus archived
+status fields, IDs, JSON bytes, headers and expiry; leave execution-status GET
+separate. No new public refusal/admission policy, configuration knobs or
+runtime dependencies. Weak metadata must be bounded and must not keep encoded
+bodies alive once the final transport-held byte frame is dropped. A Body EOF
+alone is not proof that its bytes were released.
+
+Tests cover simultaneous waiters/replay, distinct IDs, status0 versus null,
+cache eviction, disconnected clients, and byte frames surviving Body drop.
+Re-run the same bounded local slow-client diagnostic on a frozen debug core
+binary after review, including the distinct-result case; record hashes and
+RSS with its limitations. The result is a measured ownership improvement,
+not full aggregate byte accounting or final release footprint. Source outputs,
+retry failures and distinct-result admission remain Task 5c2.

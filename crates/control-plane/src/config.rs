@@ -1,6 +1,7 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const DEFAULT_API_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8080);
@@ -31,13 +32,13 @@ pub const DEFAULT_RETAINED_INPUT_MAX_DEPTH: usize = 32;
 pub const DEFAULT_RETAINED_INPUT_MAX_ENTRIES: usize = 16_384;
 pub const DEFAULT_RETAINED_INPUT_MAX_NODES: usize = 65_536;
 pub const DEFAULT_RETAINED_INPUT_MAX_BYTES: usize = 1_048_576;
-pub const DEFAULT_MAX_LIFETIME_MS: u64 = 30 * 60 * 1000;
+pub const DEFAULT_MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// Java `nanofaas.execution-store.ttl`: retention of a readable outcome and of
 /// its idempotency-key tombstone. Five minutes.
-pub const DEFAULT_TTL_MS: u64 = 5 * 60 * 1000;
+pub const DEFAULT_TTL: Duration = Duration::from_secs(5 * 60);
 /// Java `nanofaas.execution-store.sync-ttl`: retention of a keyless synchronous
 /// outcome only.
-pub const DEFAULT_SYNC_OUTCOME_TTL_MS: u64 = 30_000;
+pub const DEFAULT_SYNC_OUTCOME_TTL: Duration = Duration::from_secs(30);
 /// Java `nanofaas.execution-store.max-keys`: the bounded idempotency-key slots.
 pub const DEFAULT_MAX_KEYS: usize = 100_000;
 pub const DEFAULT_OUTCOME_BYTES: usize = 11_600_000;
@@ -51,8 +52,8 @@ pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 // Retry policy. The Java `RetryProperties` defaults are 100 ms and 2 s; the
 // direct retry scheduler's `maxOutstanding` is
 // `RETRY_POOL_MAX_SIZE + RETRY_POOL_QUEUE_CAPACITY` = 8 + 256 = 264.
-pub const DEFAULT_RETRY_INITIAL_BACKOFF_MS: u64 = 100;
-pub const DEFAULT_RETRY_MAX_BACKOFF_MS: u64 = 2_000;
+pub const DEFAULT_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(100);
+pub const DEFAULT_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(2);
 pub const DEFAULT_RETRY_MAX_OUTSTANDING: usize = 264;
 
 /// Experimental control-plane configuration.
@@ -96,11 +97,11 @@ pub struct Config {
     pub retained_input_max_entries: usize,
     pub retained_input_max_nodes: usize,
     pub retained_input_max_bytes: usize,
-    pub max_lifetime_ms: u64,
+    pub max_lifetime: Duration,
     /// Keyed-outcome and idempotency-key terminal retention. Separate from the
     /// shorter keyless synchronous retention.
-    pub ttl_ms: u64,
-    pub sync_outcome_ttl_ms: u64,
+    pub ttl: Duration,
+    pub sync_outcome_ttl: Duration,
     /// Bound on idempotency-key bindings; one slot per entry.
     pub max_keys: usize,
     pub outcome_bytes: usize,
@@ -111,9 +112,9 @@ pub struct Config {
     pub max_connections: usize,
     pub shutdown_drain_ms: u64,
     /// Initial retry delay; the Java `nanofaas.retry.initial-backoff` default.
-    pub retry_initial_backoff_ms: u64,
+    pub retry_initial_backoff: Duration,
     /// Maximum retry delay; the Java `nanofaas.retry.max-backoff` default.
-    pub retry_max_backoff_ms: u64,
+    pub retry_max_backoff: Duration,
     /// Bound on executions waiting for or dispatching a retry. The Java direct
     /// scheduler fixes this at 264 (`8 + 256`); it is explicit here so the
     /// bound is testable and cannot grow without an accepted change.
@@ -152,9 +153,9 @@ impl Default for Config {
             retained_input_max_entries: DEFAULT_RETAINED_INPUT_MAX_ENTRIES,
             retained_input_max_nodes: DEFAULT_RETAINED_INPUT_MAX_NODES,
             retained_input_max_bytes: DEFAULT_RETAINED_INPUT_MAX_BYTES,
-            max_lifetime_ms: DEFAULT_MAX_LIFETIME_MS,
-            ttl_ms: DEFAULT_TTL_MS,
-            sync_outcome_ttl_ms: DEFAULT_SYNC_OUTCOME_TTL_MS,
+            max_lifetime: DEFAULT_MAX_LIFETIME,
+            ttl: DEFAULT_TTL,
+            sync_outcome_ttl: DEFAULT_SYNC_OUTCOME_TTL,
             max_keys: DEFAULT_MAX_KEYS,
             outcome_bytes: DEFAULT_OUTCOME_BYTES,
             max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
@@ -163,8 +164,8 @@ impl Default for Config {
             http_pool_max_hosts: DEFAULT_HTTP_POOL_MAX_HOSTS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             shutdown_drain_ms: DEFAULT_SHUTDOWN_DRAIN_MS,
-            retry_initial_backoff_ms: DEFAULT_RETRY_INITIAL_BACKOFF_MS,
-            retry_max_backoff_ms: DEFAULT_RETRY_MAX_BACKOFF_MS,
+            retry_initial_backoff: DEFAULT_RETRY_INITIAL_BACKOFF,
+            retry_max_backoff: DEFAULT_RETRY_MAX_BACKOFF,
             retry_max_outstanding: DEFAULT_RETRY_MAX_OUTSTANDING,
         }
     }
@@ -175,6 +176,7 @@ pub enum ConfigError {
     AmbiguousCatalogMode,
     InvalidCatalogPath,
     InvalidLimit(&'static str),
+    DurationOutOfRange(&'static str),
     InvalidRetryOrdering,
     ClientBuild,
 }
@@ -190,9 +192,13 @@ impl fmt::Display for ConfigError {
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
             }
+            Self::DurationOutOfRange(name) => write!(
+                formatter,
+                "invalid duration {name}: exceeds the Java nanosecond range used by the execution store"
+            ),
             Self::InvalidRetryOrdering => write!(
                 formatter,
-                "invalid retry configuration: retry_max_backoff_ms must be greater than or equal to retry_initial_backoff_ms"
+                "invalid retry configuration: retry_max_backoff must be greater than or equal to retry_initial_backoff"
             ),
             Self::ClientBuild => {
                 write!(formatter, "failed to build the upstream HTTP client")
@@ -208,8 +214,8 @@ impl Config {
     /// synchronous retention longer than the readable-outcome ttl is reduced to
     /// that ttl, because nothing can read it for longer.
     pub fn normalized(mut self) -> Self {
-        if self.sync_outcome_ttl_ms > self.ttl_ms {
-            self.sync_outcome_ttl_ms = self.ttl_ms;
+        if self.sync_outcome_ttl > self.ttl {
+            self.sync_outcome_ttl = self.ttl;
         }
         self
     }
@@ -264,20 +270,42 @@ impl Config {
             }
         }
         for (name, value) in [
-            ("max_lifetime_ms", self.max_lifetime_ms),
-            ("ttl_ms", self.ttl_ms),
-            ("sync_outcome_ttl_ms", self.sync_outcome_ttl_ms),
+            ("max_lifetime", self.max_lifetime),
+            ("ttl", self.ttl),
+            ("sync_outcome_ttl", self.sync_outcome_ttl),
+            ("retry_initial_backoff", self.retry_initial_backoff),
+            ("retry_max_backoff", self.retry_max_backoff),
+        ] {
+            if value.is_zero() {
+                return Err(ConfigError::InvalidLimit(name));
+            }
+        }
+        for (name, value) in [
             ("http_pool_idle_timeout_ms", self.http_pool_idle_timeout_ms),
             ("shutdown_drain_ms", self.shutdown_drain_ms),
-            ("retry_initial_backoff_ms", self.retry_initial_backoff_ms),
-            ("retry_max_backoff_ms", self.retry_max_backoff_ms),
         ] {
             if value == 0 {
                 return Err(ConfigError::InvalidLimit(name));
             }
         }
-        if self.retry_max_backoff_ms < self.retry_initial_backoff_ms {
+        if self.retry_max_backoff < self.retry_initial_backoff {
             return Err(ConfigError::InvalidRetryOrdering);
+        }
+        // Java `IdempotencyStore` converts `maxLifetime` and `ttl` with
+        // `Duration.toNanos()`, whose `long` result must not overflow. The
+        // same bound applies to the clamped sync retention because it cannot
+        // exceed the ttl. Retry delays deliberately stay unbounded here:
+        // `RetryBackoff` works on seconds plus nanos and treats an
+        // unrepresentable `Instant` as "never".
+        let nanosecond_limit = i64::MAX as u128;
+        for (name, value) in [
+            ("ttl", self.ttl),
+            ("sync_outcome_ttl", self.sync_outcome_ttl),
+            ("max_lifetime", self.max_lifetime),
+        ] {
+            if value.as_nanos() > nanosecond_limit {
+                return Err(ConfigError::DurationOutOfRange(name));
+            }
         }
         // Java `InvocationCapacityProperties.validate`: the WebFlux codec limit
         // is a signed 32-bit integer, and a retained input must fit inside the

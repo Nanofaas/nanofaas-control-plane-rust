@@ -89,3 +89,99 @@ server or a test of environment-property precedence. Rust process tests verify
 its own environment and CLI precedence separately. The Java classes are compiled
 only into the temporary oracle directory; the reference checkout and SDKs are
 unchanged.
+
+## Duration conversion
+
+`DurationCorpus.java` calls the actual Spring Boot 4.2.0
+`StringToDurationConverter` (and therefore the JDK `Duration.parse` it
+delegates to) for 58 simple/ISO cases. It is converter-level evidence, not a
+full Binder or a property-source precedence test. The committed
+`duration-corpus.json` records the exact `{seconds,nanos}` results and the
+`absent` result for an empty source; `duration-provenance.json` records the
+binary artifact hashes, generator hash and case count.
+
+Use the binary `spring-boot-4.2.0.jar` identified by
+`duration-provenance.json` and the JDK recorded there. The class must be
+compiled into the converter's package to reach the package-private converter.
+Include only binary JARs in the classpath; source JARs are provenance/reference
+material and must not be on javac's classpath. Compile with `-sourcepath ''` so
+javac never implicitly compiles sources from the classpath:
+
+```sh
+oracle_dir=/tmp/nanofaas-duration-oracle
+mkdir -p "$oracle_dir"
+cp /path/to/spring-boot-4.2.0.jar /path/to/spring-core-7.1.0.jar \
+  /path/to/commons-logging-1.3.5.jar "$oracle_dir"/
+oracle_cp="$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  tools/java-oracles/DurationCorpus.java tools/java-oracles/DurationReviewCorpus.java
+java -Xmx32m -cp "$oracle_cp:$oracle_dir" \
+  org.springframework.boot.convert.DurationCorpus > "$oracle_dir/duration-corpus.json"
+cmp tools/java-oracles/duration-corpus.json "$oracle_dir/duration-corpus.json"
+```
+
+The Java reference sources (`StringToDurationConverter.java`,
+`DurationStyle.java`, `JdkDuration.java`) stay untracked and unchanged. Rust
+unit tests consume the committed corpus and additionally cover the
+source-specific store/retry normalization; real process tests check CLI,
+environment and precedence behavior.
+
+## Caffeine variable-expiry horizon
+
+`ExpiryHorizonProbe.java` runs the actual Caffeine 3.3.1 caches with a
+controlled `AtomicLong` ticker. It distinguishes variable expiration
+(`Expiry.creating`, used for retained outcomes and idempotency bindings) from
+fixed `expireAfterWrite` (used for in-flight executions). The committed
+`expiry-horizon-results.tsv` confirms Caffeine's
+`BoundedLocalCache.MAXIMUM_EXPIRY = Long.MAX_VALUE >> 1` cap for variable
+expiry, while fixed expiry is not capped to that half-`long` horizon. It also
+checks the JDK `Duration.toNanos()` boundary (`Long.MAX_VALUE` succeeds,
+one nanosecond more throws). This is cache-expiration evidence, not a full
+Java server or a benchmark.
+
+Use the binary `caffeine-3.3.1.jar` identified by
+`expiry-horizon-provenance.json`; include only binary JARs in the classpath:
+
+```sh
+oracle_dir=/tmp/nanofaas-caffeine-oracle
+mkdir -p "$oracle_dir"
+cp /path/to/caffeine-3.3.1.jar "$oracle_dir"/
+javac -sourcepath '' -d "$oracle_dir" \
+  -cp "$oracle_dir/caffeine-3.3.1.jar" \
+  tools/java-oracles/ExpiryHorizonProbe.java
+java -Xmx32m -cp "$oracle_dir/caffeine-3.3.1.jar:$oracle_dir" \
+  ExpiryHorizonProbe > "$oracle_dir/expiry-horizon-results.tsv"
+cmp tools/java-oracles/expiry-horizon-results.tsv "$oracle_dir/expiry-horizon-results.tsv"
+```
+
+The Rust core applies this single source-defined cap only to variable-expiry
+retention. In-flight lifetimes keep the fixed-expiry behavior.
+
+### Independent duration review corpus
+
+`DurationReviewCorpus.java` accepts the strings from
+`duration-review-inputs.json` as separate command-line arguments and calls the
+same actual converter. Its 134-case output is `duration-review-corpus.json`;
+this supplements the original 58 cases without modifying them. It covers
+optional ISO components, signs, invalid ordering, fractions and overflow.
+`duration-review-provenance.json` records hashes; the binary dependency hashes
+are in `configuration-provenance.json`. Both corpora were reproduced byte for
+byte and are checked by Rust unit tests. This is finite converter coverage,
+not proof of every possible input or full Spring startup.
+
+After compiling both generators with the classpath above, use Python to pass
+inputs verbatim (including whitespace) without shell expansion:
+
+```python
+import json, os, subprocess
+from pathlib import Path
+root = Path("tools/java-oracles")
+# Set this to the binary-only oracle_cp plus the javac output directory.
+classpath = os.environ["DURATION_ORACLE_CLASSPATH"]
+inputs = json.loads((root / "duration-review-inputs.json").read_text())
+actual = subprocess.check_output([
+    "java", "-Xmx32m", "-cp", classpath,
+    "org.springframework.boot.convert.DurationReviewCorpus", *inputs,
+])
+assert actual == (root / "duration-review-corpus.json").read_bytes()
+```

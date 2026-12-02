@@ -50,18 +50,26 @@ La consegna **M2 Task 5b3a** (accettata dopo verifica indipendente) riconosce
 venti input canonici Java per i meccanismi già esistenti: le due porte, il
 percorso del catalogo, i profili metriche `basic`/`soak`, i tre limiti
 dell'execution store, gli undici limiti di invocation-capacity (escluso
-`max-input-references`) e la dimensione/idle timeout del client HTTP. Sono
-accettate sia le forme `--nanofaas.<property>=value` sia
+`max-input-references`) e la dimensione/idle timeout del client HTTP. Il
+successivo **M2 Task 5b3b** (accettato dopo verifica indipendente)
+aggiunge i cinque input di durata canonici: `ttl`, `sync-ttl` e `max-lifetime`
+dell'execution store, più `initial-backoff` e `max-backoff` del retry. Il
+convertitore Spring Boot/JDK preserva i nanosecondi; `sync-ttl` viene limitato
+a `ttl` alla precisione piena, i valori dello store devono rientrare nel range
+`long` di nanosecondi usato da Java, e i flag Rust `--ttl-ms`,
+`--retry-initial-backoff-ms` e `--retry-max-backoff-ms` restano alias stretti
+in millisecondi. Sono accettate sia le forme `--nanofaas.<property>=value` sia
 `--nanofaas.<property> value`, oltre a `--server.port` e
 `--management.server.port`; precedenza CLI (ultima occorrenza, alias inclusi) >
 ambiente > default. I valori canonici applicano la normalizzazione Java,
 mentre i flag Rust preesistenti mantengono la validazione stretta. Il limite canonico di
 ingress si applica anche ai corpi JSON di registrazione, PATCH e callback.
 `--dump-config` riporta i valori effettivi senza leggere il catalogo o aprire
-porte. Gli altri input dell'inventario — durate/retry/ttl, default di funzione,
-rate limiting, policy del pool in uscita, `max-input-references`, provider, coda,
-moduli e impostazioni Spring/JVM — restano diagnosticati esplicitamente come non
-supportati in questo incremento: Task 5b3 e M2 restano aperti. Vedere
+porte, con le durate nella forma esatta `{secs,nanos}`. Gli altri input
+dell'inventario — default di funzione, rate limiting, policy del pool in
+uscita, `max-input-references`, provider, coda, moduli e impostazioni
+Spring/JVM — restano diagnosticati esplicitamente come non supportati in questo
+incremento: Task 5b3 e M2 restano aperti. Vedere
 [avanzamento configurazione](docs/testing/configuration-progress.md).
 
 Per la modalità volatile esplicita (test, nessun accesso al disco):

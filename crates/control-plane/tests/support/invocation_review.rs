@@ -78,7 +78,7 @@ async fn a_late_terminal_publication_cannot_replace_the_first_outcome() {
 async fn elapsed_lifetime_expires_despite_a_future_public_timestamp_and_late_answer() {
     let shared = InvocationShared::new(Config {
         experimental_in_memory: true,
-        max_lifetime_ms: 50,
+        max_lifetime: Duration::from_millis(50),
         ..Config::default()
     })
     .unwrap();
@@ -121,3 +121,24 @@ mod idempotency_lifecycle_review;
 
 #[path = "catalog_delete_review.rs"]
 mod catalog_delete_review;
+
+#[tokio::test]
+async fn fixed_live_lifetime_outlasts_variable_cache_horizon() {
+    // Exact boundaries from the independently executed Caffeine ticker probe.
+    let full = Duration::from_nanos(i64::MAX as u64);
+    let horizon = Duration::from_nanos((i64::MAX as u64) >> 1);
+    let shared = InvocationShared::new(Config {
+        experimental_in_memory: true,
+        max_lifetime: full,
+        ..Config::default()
+    })
+    .unwrap();
+    assert!(publish(&shared, "long-live", SystemTime::now()));
+    let admitted = shared.lock_inner().live["long-live"].admitted_at;
+    shared.sweep_at(admitted + horizon);
+    assert!(shared.lock_inner().live.contains_key("long-live"));
+    shared.sweep_at(admitted + full - Duration::from_nanos(1));
+    assert!(shared.lock_inner().live.contains_key("long-live"));
+    shared.sweep_at(admitted + full);
+    assert!(!shared.lock_inner().live.contains_key("long-live"));
+}

@@ -1,0 +1,19 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/com/github/ben-manes/caffeine/caffeine/3.3.1/caffeine-3.3.1.jar",
+      "bytes": 1090905,
+      "sha256": "1f916d052a3f8c0c10951f343f043f176ff2d3c2f9e380e15f0be673c5e67c48"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/com/github/ben-manes/caffeine/caffeine/3.3.1/caffeine-3.3.1-sources.jar",
+      "sha256": "b1c9e864d31e0faf8fdc9a7b846a4c931969fd7dec64d141286e5ee84ff514b1",
+      "bytes": 883332
+    }
+  ],
+  "generatorSha256": "b9de1dfbde6eadb75c017ee3a13b9ef2f13b2a958f80247ea38672164c599cf8",
+  "outputSha256": "667200431754f2067733bfff666e8303310d42908f98bc191b601dbe471cd412",
+  "scope": "Actual Caffeine fixed/variable cache expiration with controlled ticker and JDK Duration.toNanos boundary; not a full Java server."
+}

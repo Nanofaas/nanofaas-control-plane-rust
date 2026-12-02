@@ -4,7 +4,7 @@ use super::*;
 fn expired_record() -> Arc<InvocationShared> {
     let shared = InvocationShared::new(Config {
         experimental_in_memory: true,
-        max_lifetime_ms: 100,
+        max_lifetime: Duration::from_millis(100),
         ..Config::default()
     })
     .unwrap();

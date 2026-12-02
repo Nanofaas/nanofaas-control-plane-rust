@@ -3,6 +3,7 @@ use nanofaas_protocol::{
     ResourceSpec, ScalingConfig, ScalingStrategy,
 };
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 pub const DEFAULT_TIMEOUT_MS: i32 = 30_000;
 pub const DEFAULT_CONCURRENCY: i32 = 4;
@@ -209,7 +210,7 @@ fn cpu_fits_digits(value: &serde_json::Number) -> bool {
 /// before the experimental capability refusal.
 pub fn resolve(
     spec: FunctionSpec,
-    execution_max_lifetime_ms: u64,
+    execution_max_lifetime: Duration,
 ) -> Result<ResolvedFunctionSpec, ResolveError> {
     let name = spec.name.ok_or_else(|| ResolveError {
         message: "name is required".to_string(),
@@ -224,7 +225,11 @@ pub fn resolve(
     let timeout_ms = spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let max_retries = spec.max_retries.unwrap_or(DEFAULT_MAX_RETRIES);
     let budget_ms = i64::from(timeout_ms) * (i64::from(max_retries) + 1);
-    let max_lifetime_ms = i64::try_from(execution_max_lifetime_ms).unwrap_or(i64::MAX);
+    // Java `FunctionSpecResolver` deliberately compares the attempt budget
+    // with `maxLifetime.toMillis()`, which floors sub-millisecond precision.
+    // A `Duration` whose millisecond value does not fit `long` saturates here
+    // instead of panicking; Java's `toMillis()` would throw instead.
+    let max_lifetime_ms = i64::try_from(execution_max_lifetime.as_millis()).unwrap_or(i64::MAX);
     if budget_ms >= max_lifetime_ms {
         return Err(ResolveError {
             message: format!(
@@ -314,4 +319,48 @@ pub fn capability_refusal(spec: &ResolvedFunctionSpec) -> Option<CapabilityUnava
         message: "Capability unavailable in experimental M1".to_string(),
         capability: "execution-mode".to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn one_millisecond_budget() -> FunctionSpec {
+        serde_json::from_value(json!({
+            "name": "floor",
+            "image": "unused",
+            "executionMode": "LOCAL",
+            "timeoutMs": 1,
+            "maxRetries": 0
+        }))
+        .expect("spec JSON")
+    }
+
+    #[test]
+    fn attempt_budget_uses_the_java_millisecond_floor() {
+        // 1.000001 ms floors to 1 ms, so a 1 ms budget does not fit.
+        let error = resolve(one_millisecond_budget(), Duration::from_nanos(1_000_001))
+            .expect_err("must reject");
+        assert!(
+            error.message.contains("must be shorter"),
+            "{}",
+            error.message
+        );
+        // Exactly 1 ms also floors to 1 ms and rejects.
+        assert!(resolve(one_millisecond_budget(), Duration::from_millis(1)).is_err());
+        // 1.000001 seconds floors to 1000 ms, so a 1 ms budget fits.
+        assert!(
+            resolve(
+                one_millisecond_budget(),
+                Duration::from_nanos(1_000_000_001)
+            )
+            .is_ok()
+        );
+        // Sub-millisecond max lifetime floors to 0 ms and rejects any budget.
+        assert!(resolve(one_millisecond_budget(), Duration::from_nanos(999_999)).is_err());
+        // A millisecond value that does not fit `long` saturates instead of
+        // panicking; Java's `toMillis()` would throw.
+        assert!(resolve(one_millisecond_budget(), Duration::from_secs(u64::MAX)).is_ok());
+    }
 }

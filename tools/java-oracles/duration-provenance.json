@@ -1,0 +1,20 @@
+{
+  "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0.jar",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661",
+      "bytes": 1395854
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0-sources.jar",
+      "sha256": "4565545c01c95d8bbe624ef2d5a473b7523d32114477e0f558b403e23b2b4185",
+      "bytes": 700874
+    }
+  ],
+  "generatorSha256": "98f9c1c38e4ac54c735fafc57fb2679a21ac243332fe976bded5f27d643728af",
+  "corpusSha256": "23a287999444e1ac9bce449a97a04fc3cc308b67b20f902e77c00cf4a2b310b6",
+  "cases": 58,
+  "scope": "Actual StringToDurationConverter, not full Spring Binder/property-source precedence"
+}

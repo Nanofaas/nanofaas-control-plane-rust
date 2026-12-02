@@ -3,7 +3,7 @@
 //! The Java control plane binds canonical properties from command-line
 //! arguments, the environment, `application.yml` and property-class defaults,
 //! in that order. This build has no `application.yml`: the defaults live in
-//! [`Config`]. The twenty canonical keys mapped here are the inputs whose
+//! [`Config`]. The twenty-five canonical keys mapped here are the inputs whose
 //! mechanisms already exist in the Rust core. Every other inventory key stays
 //! explicitly unsupported and is diagnosed by name; none is silently accepted.
 //!
@@ -12,11 +12,16 @@
 //! fall back to their defaults when nonpositive, while the invocation-capacity
 //! limits stay strict and are validated by [`Config::validate`].
 
-use crate::config::{Config, DEFAULT_MAX_KEYS, MetricsProfile};
+use crate::boot_duration::{ParsedDuration, parse as parse_boot_duration};
+use crate::config::{
+    Config, DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
+    DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, MetricsProfile,
+};
 use crate::spring_number::{spring_integer, spring_long};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Java `ExecutionStoreProperties.DEFAULT_MAX_OUTCOMES`; only used to derive
 /// the default outcome byte budget when `max-outcome-bytes` is nonpositive.
@@ -28,7 +33,7 @@ const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
 /// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
 const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
 
-/// The twenty canonical properties whose mechanisms exist in this build.
+/// The twenty-five canonical properties whose mechanisms exist in this build.
 /// Each row is `(canonical property, canonical environment spelling)`.
 const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("server.port", "SERVER_PORT"),
@@ -99,6 +104,23 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
         "nanofaas.http-client.max-idle-time-ms",
         "NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS",
     ),
+    (
+        "nanofaas.execution-store.ttl",
+        "NANOFAAS_EXECUTIONSTORE_TTL",
+    ),
+    (
+        "nanofaas.execution-store.sync-ttl",
+        "NANOFAAS_EXECUTIONSTORE_SYNCTTL",
+    ),
+    (
+        "nanofaas.execution-store.max-lifetime",
+        "NANOFAAS_EXECUTIONSTORE_MAXLIFETIME",
+    ),
+    (
+        "nanofaas.retry.initial-backoff",
+        "NANOFAAS_RETRY_INITIALBACKOFF",
+    ),
+    ("nanofaas.retry.max-backoff", "NANOFAAS_RETRY_MAXBACKOFF"),
 ];
 
 /// Inventory keys recognized but not implemented in this increment. They fail
@@ -116,34 +138,9 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         area: "the fixed management router (health, liveness, readiness, prometheus)",
     },
     UnsupportedInput {
-        property: "nanofaas.retry.initial-backoff",
-        env: "NANOFAAS_RETRY_INITIALBACKOFF",
-        area: "duration inputs (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.retry.max-backoff",
-        env: "NANOFAAS_RETRY_MAXBACKOFF",
-        area: "duration inputs (next configuration delivery)",
-    },
-    UnsupportedInput {
         property: "nanofaas.registry.restore-retry-interval",
         env: "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
         area: "provider reconciliation (M4)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.execution-store.ttl",
-        env: "NANOFAAS_EXECUTIONSTORE_TTL",
-        area: "duration inputs (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.execution-store.sync-ttl",
-        env: "NANOFAAS_EXECUTIONSTORE_SYNCTTL",
-        area: "duration inputs (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.execution-store.max-lifetime",
-        env: "NANOFAAS_EXECUTIONSTORE_MAXLIFETIME",
-        area: "duration inputs (next configuration delivery)",
     },
     UnsupportedInput {
         property: "nanofaas.invocation-capacity.max-input-references",
@@ -516,13 +513,17 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
                 }
                 "retry-initial-backoff-ms" => {
                     let value = required_value(args, &mut index, inline, name)?;
-                    state.config.retry_initial_backoff_ms =
-                        parse_positive_u64("--retry-initial-backoff-ms", value)?;
+                    state.config.retry_initial_backoff = Duration::from_millis(parse_positive_u64(
+                        "--retry-initial-backoff-ms",
+                        value,
+                    )?);
+                    state.explicit.insert("nanofaas.retry.initial-backoff");
                 }
                 "retry-max-backoff-ms" => {
                     let value = required_value(args, &mut index, inline, name)?;
-                    state.config.retry_max_backoff_ms =
-                        parse_positive_u64("--retry-max-backoff-ms", value)?;
+                    state.config.retry_max_backoff =
+                        Duration::from_millis(parse_positive_u64("--retry-max-backoff-ms", value)?);
+                    state.explicit.insert("nanofaas.retry.max-backoff");
                 }
                 "retry-max-outstanding" => {
                     let value = required_value(args, &mut index, inline, name)?;
@@ -531,7 +532,9 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
                 }
                 "ttl-ms" => {
                     let value = required_value(args, &mut index, inline, name)?;
-                    state.config.ttl_ms = parse_positive_u64("--ttl-ms", value)?;
+                    state.config.ttl =
+                        Duration::from_millis(parse_positive_u64("--ttl-ms", value)?);
+                    state.explicit.insert("nanofaas.execution-store.ttl");
                 }
                 "max-keys" => {
                     let value = required_value(args, &mut index, inline, name)?;
@@ -671,6 +674,24 @@ fn apply_canonical_value(
         }
         "nanofaas.http-client.max-idle-time-ms" => {
             state.http_max_idle_ms = parse_nullable_int(source, value, DEFAULT_HTTP_MAX_IDLE_MS)?;
+        }
+        "nanofaas.execution-store.ttl" => {
+            state.config.ttl = parse_store_duration(source, value, DEFAULT_TTL)?;
+        }
+        "nanofaas.execution-store.sync-ttl" => {
+            state.config.sync_outcome_ttl =
+                parse_store_duration(source, value, DEFAULT_SYNC_OUTCOME_TTL)?;
+        }
+        "nanofaas.execution-store.max-lifetime" => {
+            state.config.max_lifetime = parse_store_duration(source, value, DEFAULT_MAX_LIFETIME)?;
+        }
+        "nanofaas.retry.initial-backoff" => {
+            state.config.retry_initial_backoff =
+                parse_retry_duration(source, value, DEFAULT_RETRY_INITIAL_BACKOFF)?;
+        }
+        "nanofaas.retry.max-backoff" => {
+            state.config.retry_max_backoff =
+                parse_retry_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
         }
         _ => {
             return Err(format!(
@@ -915,6 +936,42 @@ fn parse_positive_usize(option: &str, value: &str) -> Result<usize, String> {
     }
 }
 
+/// Java `ExecutionStoreProperties`: an absent, zero or negative duration uses
+/// the constructor default. A positive duration keeps its exact precision.
+fn parse_store_duration(source: &str, value: &str, default: Duration) -> Result<Duration, String> {
+    match parse_boot_duration(value) {
+        Ok(ParsedDuration::Absent) => Ok(default),
+        Ok(ParsedDuration::Nanos(nanos)) if nanos <= 0 => Ok(default),
+        Ok(ParsedDuration::Nanos(nanos)) => Ok(positive_duration(nanos)),
+        Err(()) => Err(format!("{source} is not a valid duration, got {value}")),
+    }
+}
+
+/// Java `RetryProperties`: an absent duration uses the constructor default,
+/// while a zero or negative duration fails the `RetryBackoff` constructor.
+fn parse_retry_duration(source: &str, value: &str, default: Duration) -> Result<Duration, String> {
+    match parse_boot_duration(value) {
+        Ok(ParsedDuration::Absent) => Ok(default),
+        Ok(ParsedDuration::Nanos(nanos)) if nanos > 0 => Ok(positive_duration(nanos)),
+        Ok(ParsedDuration::Nanos(_)) => Err(format!(
+            "{source} requires a positive duration, got {value}"
+        )),
+        Err(()) => Err(format!("{source} is not a valid duration, got {value}")),
+    }
+}
+
+/// Converts the parser's signed total to a native positive `Duration`. The
+/// parser already enforces the JDK's `long`-seconds range, so the conversions
+/// cannot fail for a positive value; the checked conversions keep the invariant
+/// explicit rather than relying on an unchecked cast.
+fn positive_duration(nanos: i128) -> Duration {
+    let seconds = u64::try_from(nanos / 1_000_000_000)
+        .expect("parser bounds positive durations to the JDK long-seconds range");
+    let subsec_nanos = u32::try_from(nanos % 1_000_000_000)
+        .expect("parser normalizes the sub-second part to 0..1e9");
+    Duration::new(seconds, subsec_nanos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_the_twenty_canonical_properties() {
+    fn defaults_match_the_twenty_five_canonical_properties() {
         let config = parse_ok(&[], &[]);
         assert_eq!(config.api_listen, "127.0.0.1:8080".parse().unwrap());
         assert_eq!(config.management_listen, "127.0.0.1:8081".parse().unwrap());
@@ -966,6 +1023,11 @@ mod tests {
             config.http_pool_idle_timeout_ms,
             crate::config::DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS
         );
+        assert_eq!(config.ttl, Duration::from_secs(5 * 60));
+        assert_eq!(config.sync_outcome_ttl, Duration::from_secs(30));
+        assert_eq!(config.max_lifetime, Duration::from_secs(30 * 60));
+        assert_eq!(config.retry_initial_backoff, Duration::from_millis(100));
+        assert_eq!(config.retry_max_backoff, Duration::from_secs(2));
     }
 
     #[test]
@@ -1011,6 +1073,11 @@ mod tests {
                 ),
                 ("NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB", "2"),
                 ("NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS", "1234"),
+                ("NANOFAAS_EXECUTIONSTORE_TTL", "2s"),
+                ("NANOFAAS_EXECUTIONSTORE_SYNCTTL", "1s"),
+                ("NANOFAAS_EXECUTIONSTORE_MAXLIFETIME", "10m"),
+                ("NANOFAAS_RETRY_INITIALBACKOFF", "500us"),
+                ("NANOFAAS_RETRY_MAXBACKOFF", "3ms"),
             ],
         );
         assert_eq!(config.api_listen, "127.0.0.1:18090".parse().unwrap());
@@ -1035,6 +1102,11 @@ mod tests {
         assert_eq!(config.retained_input_max_bytes, 1024);
         assert_eq!(config.max_response_body_bytes, 2 * 1024 * 1024);
         assert_eq!(config.http_pool_idle_timeout_ms, 1234);
+        assert_eq!(config.ttl, Duration::from_secs(2));
+        assert_eq!(config.sync_outcome_ttl, Duration::from_secs(1));
+        assert_eq!(config.max_lifetime, Duration::from_secs(10 * 60));
+        assert_eq!(config.retry_initial_backoff, Duration::from_nanos(500_000));
+        assert_eq!(config.retry_max_backoff, Duration::from_nanos(3_000_000));
     }
 
     #[test]
@@ -1071,6 +1143,14 @@ mod tests {
                 "--nanofaas.http-client.max-in-memory-size-mb",
                 "2",
                 "--nanofaas.http-client.max-idle-time-ms=1234",
+                "--nanofaas.execution-store.ttl",
+                "PT1.000000001S",
+                "--nanofaas.execution-store.sync-ttl=500ms",
+                "--nanofaas.execution-store.max-lifetime",
+                "3m",
+                "--nanofaas.retry.initial-backoff=250us",
+                "--nanofaas.retry.max-backoff",
+                "1ms",
             ],
             &[],
         );
@@ -1096,6 +1176,11 @@ mod tests {
         assert_eq!(config.retained_input_max_bytes, 1024);
         assert_eq!(config.max_response_body_bytes, 2 * 1024 * 1024);
         assert_eq!(config.http_pool_idle_timeout_ms, 1234);
+        assert_eq!(config.ttl, Duration::new(1, 1));
+        assert_eq!(config.sync_outcome_ttl, Duration::from_millis(500));
+        assert_eq!(config.max_lifetime, Duration::from_secs(180));
+        assert_eq!(config.retry_initial_backoff, Duration::from_nanos(250_000));
+        assert_eq!(config.retry_max_backoff, Duration::from_nanos(1_000_000));
     }
 
     #[test]
@@ -1418,10 +1503,16 @@ mod tests {
         let unknown = parse_err(&[], &[("NANOFAAS_UNKNOWN_SETTING", "1")]);
         assert!(unknown.contains("NANOFAAS_UNKNOWN_SETTING"), "{unknown}");
 
-        let ttl = parse_err(&[], &[("NANOFAAS_EXECUTIONSTORE_TTL", "1s")]);
-        assert!(ttl.contains("NANOFAAS_EXECUTIONSTORE_TTL"), "{ttl}");
-        assert!(ttl.contains("nanofaas.execution-store.ttl"), "{ttl}");
-        assert!(ttl.contains("duration"), "{ttl}");
+        let restore = parse_err(&[], &[("NANOFAAS_REGISTRY_RESTORERETRYINTERVAL", "1s")]);
+        assert!(
+            restore.contains("NANOFAAS_REGISTRY_RESTORERETRYINTERVAL"),
+            "{restore}"
+        );
+        assert!(
+            restore.contains("nanofaas.registry.restore-retry-interval"),
+            "{restore}"
+        );
+        assert!(restore.contains("M4"), "{restore}");
 
         let pool = parse_err(&[], &[("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "500")]);
         assert!(
@@ -1455,9 +1546,12 @@ mod tests {
 
     #[test]
     fn unsupported_canonical_cli_properties_are_diagnosed() {
-        let ttl = parse_err(&["--nanofaas.execution-store.ttl=5m"], &[]);
-        assert!(ttl.contains("nanofaas.execution-store.ttl"), "{ttl}");
-        assert!(ttl.contains("duration"), "{ttl}");
+        let restore = parse_err(&["--nanofaas.registry.restore-retry-interval=5m"], &[]);
+        assert!(
+            restore.contains("nanofaas.registry.restore-retry-interval"),
+            "{restore}"
+        );
+        assert!(restore.contains("M4"), "{restore}");
 
         let references = parse_err(
             &["--nanofaas.invocation-capacity.max-input-references", "64"],
@@ -1489,16 +1583,164 @@ mod tests {
         );
         assert!(config.experimental_in_memory);
         assert_eq!(config.catalog_max_bytes, 100);
-        assert_eq!(config.retry_initial_backoff_ms, 5);
-        assert_eq!(config.retry_max_backoff_ms, 10);
+        assert_eq!(config.retry_initial_backoff, Duration::from_millis(5));
+        assert_eq!(config.retry_max_backoff, Duration::from_millis(10));
         assert_eq!(config.retry_max_outstanding, 3);
-        assert_eq!(config.ttl_ms, 1234);
+        assert_eq!(config.ttl, Duration::from_millis(1234));
 
         assert!(parse_err(&["--max-keys=0"], &[]).contains("--max-keys"));
         assert!(parse_err(&["--ttl-ms", "0"], &[]).contains("--ttl-ms"));
         assert!(
             parse_err(&["--retry-max-outstanding", "0"], &[]).contains("--retry-max-outstanding")
         );
+    }
+
+    #[test]
+    fn canonical_duration_normalization_matches_the_java_properties() {
+        let defaults = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_TTL", "-1ns"),
+                ("NANOFAAS_EXECUTIONSTORE_SYNCTTL", "0"),
+                ("NANOFAAS_EXECUTIONSTORE_MAXLIFETIME", ""),
+                ("NANOFAAS_RETRY_INITIALBACKOFF", ""),
+                ("NANOFAAS_RETRY_MAXBACKOFF", ""),
+            ],
+        );
+        assert_eq!(defaults.ttl, Duration::from_secs(5 * 60));
+        assert_eq!(defaults.sync_outcome_ttl, Duration::from_secs(30));
+        assert_eq!(defaults.max_lifetime, Duration::from_secs(30 * 60));
+        assert_eq!(defaults.retry_initial_backoff, Duration::from_millis(100));
+        assert_eq!(defaults.retry_max_backoff, Duration::from_secs(2));
+
+        // The sync ttl clamp preserves the ttl's sub-millisecond precision.
+        let clamped = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_TTL", "PT1.000000001S"),
+                ("NANOFAAS_EXECUTIONSTORE_SYNCTTL", "2s"),
+            ],
+        );
+        assert_eq!(clamped.ttl, Duration::new(1, 1));
+        assert_eq!(clamped.sync_outcome_ttl, Duration::new(1, 1));
+
+        // A ttl shorter than the default sync ttl clamps the default too.
+        let short_ttl = parse_ok(&[], &[("NANOFAAS_EXECUTIONSTORE_TTL", "1ms")]);
+        assert_eq!(short_ttl.sync_outcome_ttl, Duration::from_millis(1));
+    }
+
+    #[test]
+    fn retry_durations_are_strict_and_ordered() {
+        for (key, value) in [
+            ("NANOFAAS_RETRY_INITIALBACKOFF", "0ns"),
+            ("NANOFAAS_RETRY_INITIALBACKOFF", "-1ns"),
+            ("NANOFAAS_RETRY_MAXBACKOFF", "0"),
+            ("NANOFAAS_RETRY_MAXBACKOFF", "-1us"),
+        ] {
+            let error = parse_err(&[], &[(key, value)]);
+            assert!(error.contains(key), "{key}={value}: {error}");
+        }
+
+        let unordered = parse_err(&[], &[("NANOFAAS_RETRY_MAXBACKOFF", "50ms")]);
+        assert!(unordered.contains("retry_max_backoff"), "{unordered}");
+
+        let ordered = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_RETRY_INITIALBACKOFF", "50ms"),
+                ("NANOFAAS_RETRY_MAXBACKOFF", "50ms"),
+            ],
+        );
+        assert_eq!(ordered.retry_initial_backoff, Duration::from_millis(50));
+        assert_eq!(ordered.retry_max_backoff, Duration::from_millis(50));
+    }
+
+    #[test]
+    fn duration_syntax_and_ranges_fail_closed() {
+        for (key, value) in [
+            ("NANOFAAS_EXECUTIONSTORE_TTL", "1.5s"),
+            ("NANOFAAS_EXECUTIONSTORE_TTL", "1w"),
+            ("NANOFAAS_EXECUTIONSTORE_TTL", " 1s"),
+            ("NANOFAAS_EXECUTIONSTORE_TTL", "9223372036854775808s"),
+            ("NANOFAAS_EXECUTIONSTORE_TTL", "PT9223372036854775808S"),
+            ("NANOFAAS_RETRY_INITIALBACKOFF", "0x10ms"),
+        ] {
+            let error = parse_err(&[], &[(key, value)]);
+            assert!(error.contains(key), "{key}={value}: {error}");
+        }
+
+        // The JDK nanosecond maximum remains exact rather than rounded.
+        let huge = parse_ok(
+            &[],
+            &[("NANOFAAS_EXECUTIONSTORE_TTL", "9223372036854775807ns")],
+        );
+        assert_eq!(huge.ttl, Duration::new(9_223_372_036, 854_775_807));
+
+        // Java `IdempotencyStore` converts ttl and max-lifetime with
+        // `Duration.toNanos()`, so one nanosecond above the `long` maximum is
+        // rejected at startup. A huge sync ttl is first clamped to the ttl.
+        for (key, value, field) in [
+            (
+                "NANOFAAS_EXECUTIONSTORE_TTL",
+                "PT9223372036.854775808S",
+                "ttl",
+            ),
+            (
+                "NANOFAAS_EXECUTIONSTORE_MAXLIFETIME",
+                "PT9223372036.854775808S",
+                "max_lifetime",
+            ),
+            ("NANOFAAS_EXECUTIONSTORE_TTL", "9223372036854775807s", "ttl"),
+        ] {
+            let error = parse_err(&[], &[(key, value)]);
+            assert!(
+                error.contains(field) && error.contains("nanosecond"),
+                "{key}={value}: {error}"
+            );
+        }
+        let clamped = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_SYNCTTL", "9223372036854775807s"),
+                ("NANOFAAS_RETRY_MAXBACKOFF", "9223372036854775807s"),
+            ],
+        );
+        assert_eq!(clamped.sync_outcome_ttl, Duration::from_secs(5 * 60));
+        assert_eq!(
+            clamped.retry_max_backoff,
+            Duration::from_secs(9_223_372_036_854_775_807)
+        );
+    }
+
+    #[test]
+    fn canonical_and_legacy_duration_aliases_follow_last_cli_wins() {
+        let canonical_last = parse_ok(&["--ttl-ms=1234", "--nanofaas.execution-store.ttl=2s"], &[]);
+        assert_eq!(canonical_last.ttl, Duration::from_secs(2));
+
+        let legacy_last = parse_ok(&["--nanofaas.execution-store.ttl=2s", "--ttl-ms=1234"], &[]);
+        assert_eq!(legacy_last.ttl, Duration::from_millis(1234));
+
+        let retry = parse_ok(
+            &[
+                "--nanofaas.retry.initial-backoff=1s",
+                "--retry-initial-backoff-ms=5",
+            ],
+            &[],
+        );
+        assert_eq!(retry.retry_initial_backoff, Duration::from_millis(5));
+
+        // A malformed lower-priority environment is never parsed when an alias
+        // set the property.
+        let overridden = parse_ok(
+            &["--ttl-ms=1234", "--retry-initial-backoff-ms=5"],
+            &[
+                ("NANOFAAS_EXECUTIONSTORE_TTL", "invalid"),
+                ("NANOFAAS_RETRY_INITIALBACKOFF", "invalid"),
+            ],
+        );
+        assert_eq!(overridden.ttl, Duration::from_millis(1234));
+        assert_eq!(overridden.retry_initial_backoff, Duration::from_millis(5));
+        assert_eq!(overridden.sync_outcome_ttl, Duration::from_millis(1234));
     }
 
     #[test]

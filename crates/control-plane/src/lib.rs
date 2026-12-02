@@ -1,6 +1,8 @@
 pub mod api;
+pub(crate) mod boot_duration;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
+pub(crate) mod caffeine_expiry;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
 pub mod config;
