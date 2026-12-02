@@ -1,6 +1,6 @@
 # M3 Task 3b1 — Shared generation identity allocation
 
-2026-12-02. Root-authorized bounded implementation after accepted `73dcfe8`.
+2026-12-02. Accepted after independent review on baseline `73dcfe8` plus the implementation plan.
 DeepSeek implements with explicit `xhigh`; Codex independently reviews and verifies.
 This task does not depend on pending D17 and must not implement its proposed refusal.
 
@@ -66,3 +66,10 @@ errors. Do not call this production capacity integration, module availability, f
 improvement or M3 completion. The next step installs supplied identities into the shared
 capacity authority at committed catalog mutations; D17 still controls initial dispatch
 behavior and remains pending until the user answers.
+
+## Acceptance
+
+[Root evidence](../../testing/m3-generation-ids-progress.md): 760 workspace tests passed,
+zero failures, three pre-existing ignored, Clippy/fmt/inventory, 262 unchanged SDK hashes,
+HTTPS/TLS/CLI/SDK process checks. Allocation is shared; production capacity integration
+remains next, with D17 still awaiting the user's decision.

@@ -1339,6 +1339,11 @@ fn mutation_error_response(error: MutationError) -> Response {
             "SERVICE_UNAVAILABLE",
             "Function registry byte capacity exceeded",
         ),
+        MutationError::Registry(RegistryError::GenerationExhausted) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Function generation identifiers exhausted",
+        ),
         MutationError::Registry(RegistryError::NotFound) | MutationError::NotFound => not_found(),
         MutationError::Registry(RegistryError::Pending { name, reason }) => {
             function_application_pending(&name, &reason)
@@ -1688,5 +1693,23 @@ mod tests {
             .expect_err("transport failure wins over the collected oversize");
         assert_eq!(error, BodyReadError::Malformed);
         assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn generation_exhaustion_maps_to_service_unavailable() {
+        let response =
+            mutation_error_response(MutationError::Registry(RegistryError::GenerationExhausted));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("JSON body");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "error": "SERVICE_UNAVAILABLE",
+                "message": "Function generation identifiers exhausted",
+            })
+        );
     }
 }

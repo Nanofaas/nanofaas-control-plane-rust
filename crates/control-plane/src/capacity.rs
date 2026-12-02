@@ -24,14 +24,9 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::scheduler::FunctionGeneration;
-
-/// Process-wide, not per registry: a generation minted by one registry must never
-/// compare equal to one minted by another.
-static NEXT_GENERATION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityError {
@@ -738,14 +733,10 @@ fn validate_function(function: &str) -> Result<(), CapacityError> {
         .map_err(|_| CapacityError::BlankFunction)
 }
 
-/// Mints a positive process-wide generation id. `try_update` fails at `u64::MAX`
-/// instead of wrapping, so exhaustion is reported rather than silently reusing an id.
+/// Mints a positive process-wide generation id from the shared checked
+/// allocator. Exhaustion is reported rather than wrapping or reusing an id.
 fn mint_generation(function: &str) -> Result<FunctionGeneration, CapacityError> {
-    let id = NEXT_GENERATION_ID
-        .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-            current.checked_add(1)
-        })
-        .map_err(|_| CapacityError::GenerationExhausted)?;
+    let id = crate::generation::allocate().ok_or(CapacityError::GenerationExhausted)?;
     FunctionGeneration::new(function, id).map_err(|_| CapacityError::BlankFunction)
 }
 

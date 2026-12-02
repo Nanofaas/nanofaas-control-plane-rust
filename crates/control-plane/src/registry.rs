@@ -82,6 +82,8 @@ pub enum RegistryError {
     Duplicate,
     CountCapacity,
     ByteCapacity,
+    /// The checked process-wide generation allocator reached `u64::MAX`.
+    GenerationExhausted,
     NotFound,
     Pending {
         name: String,
@@ -106,6 +108,9 @@ impl std::fmt::Display for RegistryError {
                 write!(formatter, "function registry count capacity exceeded")
             }
             Self::ByteCapacity => write!(formatter, "function registry byte capacity exceeded"),
+            Self::GenerationExhausted => {
+                write!(formatter, "Function generation identifiers exhausted")
+            }
             Self::NotFound => write!(formatter, "function not found"),
             Self::Pending { name, reason } => write!(
                 formatter,
@@ -200,7 +205,6 @@ impl FunctionUpdateRequest {
 pub struct Registry {
     functions: BTreeMap<String, RegisteredFunction>,
     bytes: usize,
-    next_generation: u64,
 }
 
 impl Registry {
@@ -238,7 +242,8 @@ impl Registry {
             if total_bytes > max_registry_bytes {
                 return Err(RegistryError::ByteCapacity);
             }
-            registry.next_generation = registry.next_generation.wrapping_add(1);
+            let generation =
+                crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
             registry.functions.insert(
                 name,
                 RegisteredFunction {
@@ -246,7 +251,7 @@ impl Registry {
                     entry,
                     response,
                     bytes: entry_bytes,
-                    generation: registry.next_generation,
+                    generation,
                 },
             );
             registry.bytes = total_bytes;
@@ -291,8 +296,7 @@ impl Registry {
         if total_bytes > max_registry_bytes {
             return Err(RegistryError::ByteCapacity);
         }
-        self.next_generation = self.next_generation.wrapping_add(1);
-        let generation = self.next_generation;
+        let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
         self.functions.insert(
             spec.name.clone(),
             RegisteredFunction {

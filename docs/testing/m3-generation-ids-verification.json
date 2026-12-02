@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-02",
+  "entry_baseline": "08fbe34",
+  "scope": "Shared process-wide checked generation allocation only",
+  "root_results": {
+    "workspace_passed": 760,
+    "workspace_failed": 0,
+    "workspace_ignored": 3,
+    "workspace_suites": 60,
+    "library_passed": 410,
+    "clippy_exit": 0,
+    "fmt_exit": 0,
+    "inventory": [
+      40,
+      15,
+      72
+    ],
+    "https_cases": 3,
+    "tls_deadline_cases": 2,
+    "sdk_rust_cases": 3,
+    "sdk_python_retry_callback_keyed_cases": 3,
+    "cli_process_tests": 2,
+    "metadata_openapi_tests": 4
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "agent_red": {
+    "passed": 3,
+    "failed": 2,
+    "note": "Filter includes one pre-existing capacity test; genuine independent-registry and cloned-candidate duplicate IDs before implementation."
+  },
+  "root_review": "Added separate restore identity coverage; inspected shared source and candidate purity. No additional product fix or independent RED claimed.",
+  "core_debug_binary_sha256": "dcfa7f0cc9c18fa5a16c538a6288f5d4b1406ac7d14fbf41f97be03a008cec9e",
+  "source_sha256": {
+    "crates/control-plane/src/generation.rs": "52737f544ae0ea3e466681c0c5c7975d650dfa45f8ef3bad8839b3bf389d439f",
+    "crates/control-plane/src/lib.rs": "1e7e4fa18be07fb4c2e290576f034ab050166382d203c41686b80ce7bd6f974f",
+    "crates/control-plane/src/registry.rs": "e227400501c6b89c2ac19cfbe49da3fdcdd79f7ee238f078ad6b76f664f2691d",
+    "crates/control-plane/src/capacity.rs": "6dfeb377b12ca61c01267b5452ac55e85345d38c776bd8c9e31c09d9f5530882",
+    "crates/control-plane/src/api.rs": "a4c8a1a57f950a22357ccdfd687c80a227e77396cd325523a02be7cf801d0386",
+    "crates/control-plane/tests/support/generation_ids.rs": "98cf2f7175457655eb27af3e0176d2d41e2b43f9b1095fe78ae27dc5ba66f586",
+    "crates/control-plane/tests/support/generation_ids_root_review.rs": "fe93019f6479e9b8a50491f28de25e1656810c9bcefa740215cd9cb36aae60b7"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-generation-ids-root-workspace.txt": "20c4380e93cc4e6c1a8ab016bb0750d95a2ff626276987d3649352830586a22f",
+    ".local/m3-generation-ids-root-clippy.txt": "1e8d2d774a59176bfa0ca939ca88b4f2201047b8b1af6d448b6bf1ab34573ded",
+    ".local/m3-generation-ids-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-generation-ids-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-generation-ids-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/m3-generation-ids-root-core-build.txt": "8f6fa859bfcccd65acb84ee2e9b79f4b288e23daf356b271ca75bbfa78846bcf",
+    ".local/m3-generation-ids-root-https.txt": "7153ec50759b00535e4ee13119afa07343322bce1200f144f21a1c67027948e7",
+    ".local/m3-generation-ids-root-tls-deadline.txt": "0a574173967981f06d3fca25241e9f4c1c4d263327fb7892583b814db5b4436e",
+    ".local/m3-generation-ids-root-sdk-rust.txt": "c412e767c535d83d41dbcbcb6824417a0eeb96799c91c1750f965e4e73472c97",
+    ".local/m3-generation-ids-root-sdk-python.txt": "f9d3a8bb92dc808a60e5b65a4abf2359f4438dbaee6f96b19e0f8f13855fca27",
+    ".local/m3-generation-ids-root-cli.txt": "de98d750235c6ee45044edd07e9732d8378afa407e88b2ac0697676caa061c36",
+    ".local/m3-generation-ids-root-metadata.txt": "c9bd47e5fe3efbca985bf3e4a1135ea15c67925cbfed6b1ab5dac39ee8268111",
+    ".local/m3-generation-ids-agent-red.txt": "078a5820bb036daa14224e49e793d15c3c93ed5845514e73fe659a89ead08966"
+  },
+  "limitations": [
+    "D17 initial direct admission remains pending and unchanged",
+    "No production capacity/queue integration",
+    "No release footprint or full Java HTTP execution",
+    "Exhaustion tested with isolated local counters, never by resetting the global allocator"
+  ]
+}

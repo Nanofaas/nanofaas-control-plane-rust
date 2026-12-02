@@ -7,6 +7,7 @@ pub(crate) mod caffeine_expiry;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
 pub mod config;
+mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;
 mod java_text;
@@ -80,6 +81,10 @@ mod catalog_review;
 mod notblank_residue;
 
 #[cfg(test)]
+#[path = "../tests/support/generation_ids.rs"]
+mod generation_ids;
+
+#[cfg(test)]
 #[path = "../tests/support/rate_clock_review.rs"]
 mod rate_clock_review;
 
@@ -114,3 +119,7 @@ mod scheduler_switch_root_review;
 #[cfg(test)]
 #[path = "../tests/support/notblank_root_review.rs"]
 mod notblank_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/generation_ids_root_review.rs"]
+mod generation_ids_root_review;

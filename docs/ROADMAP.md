@@ -230,3 +230,9 @@ registrazione, catalogo e callback condividono il controllo Java, senza modifica
 751 test workspace passati e verifiche locali HTTPS/CLI/SDK completate; il confronto del
 predicato copre tutti i caratteri Unicode validi. Questa correzione rimuove un rischio di
 validazione incoerente prima dell’integrazione della capacità M3, senza chiudere M2.
+
+L’[allocazione condivisa delle identità M3 Task 3b1](testing/m3-generation-ids-progress.md)
+è accettata dopo 760 test workspace e verifiche locali HTTPS/CLI/SDK. Registro e base di
+capacità usano un unico contatore controllato; le copie temporanee del catalogo non
+duplicano il contatore. Non è ancora l’integrazione della capacità nel server: D17 rimane
+in attesa per il comportamento del primo dispatch durante DELETE/ricreazione concorrenti.
