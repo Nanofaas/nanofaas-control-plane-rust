@@ -82,8 +82,11 @@ No SDK/TLS/full runtime rerun is needed while the module remains test-only.
 
 ## Slice 2 — TLS and complete pool policies, still private
 
-Add TLS with the existing platform verifier/trust semantics. `HttpConnector`
-handles DNS and TCP, with a TCP-only connect timeout. Apply a separate 10-second
+Add TLS with the existing platform verifier/trust semantics. Resolve through
+Tokio `lookup_host`, then connect each address sequentially with the full TCP
+timeout per attempt. Hyper-util's default Happy Eyeballs can create two sockets
+inside one reservation, so it cannot establish the physical cap. Do not divide
+the timeout by address count. DNS stays outside the TCP timer. Apply a separate 10-second
 handshake timeout after TCP connection, using `tokio_rustls::TlsConnector` if
 necessary: `HttpsConnector` has no public TLS-only timeout hook. Reuse
 `hyper_rustls::MaybeHttpsStream` and its configuration extension rather than
@@ -146,7 +149,7 @@ Measure a clean release artifact; keep smoke evidence distinct from nominal
 footprint acceptance. Report source-inferred Java behavior separately from
 executed local integration.
 
-Remaining investigation: exact Java multi-address TCP timeout policy compared
-with HttpConnector's division across resolved addresses. Preserve the existing
+Address ordering remains resolver/platform dependent; source verification is
+not a claim of identical DNS timing. Preserve the existing
 platform trust store; do not claim JVM trust-store equivalence. No HTTP/2,
 proxy, custom parser, SDK edits, deployment or remote application tests.

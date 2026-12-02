@@ -97,9 +97,15 @@ The older version mentioned in a Java comment is not the dependency authority.
   Maximum lifetime does not forcibly interrupt an active request.
 
 These are source-verified claims, not an executed full Java server oracle.
-Java multi-address TCP timeout timing remains to compare with HttpConnector's
-per-address division; neither source inspection nor a single-address test
-establishes identical timing.
+Reactor Netty `TransportConnector:155-180,226-264,284` retries resolved addresses
+sequentially with unchanged channel options; Netty `AbstractNioChannel:305-318`
+applies the full timeout to each channel. Hyper-util instead divides its timeout
+and can run two Happy Eyeballs connects concurrently. A single pool reservation
+would then cover two connecting sockets. Use standard Tokio DNS lookup followed
+by sequential single-address connects, each with the full TCP timeout. DNS is
+outside that timer; the overall function deadline still bounds the operation.
+Source verification does not establish identical resolver address ordering or
+wall-clock timing across platforms.
 
 ### Acquisition keys versus retirement grouping
 
@@ -153,7 +159,7 @@ verification and SSL_CERT_FILE/SSL_CERT_DIR tests, without claiming JVM trust
 store equivalence. No redirects, proxies or HTTP/2 are introduced.
 
 A timeout around `HttpsConnector` would include DNS/TCP as well as TLS. For a
-separate handshake budget, connect through `HttpConnector` first, then await
+separate handshake budget, connect through the sequential Tokio helper first, then await
 `tokio_rustls::TlsConnector` under the 10-second timer. The already-locked
 `hyper_rustls::MaybeHttpsStream` and configuration extension avoid custom IO
 wrappers and preserve platform trust. The outer function budget still spans
