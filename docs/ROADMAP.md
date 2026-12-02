@@ -245,3 +245,10 @@ Un solo registro sostituisce il precedente contatore di concorrenza; D17 mantien
 primo dispatch per nome e retry per identità logica. La revisione ha corretto una
 notifica sotto lock e rimosso due adattatori superflui. Gli SDK sono invariati.
 Prossimo incremento: ownership degli input in coda e integrazione del motore.
+
+
+D18 proposta in attesa: se il retain dell’input impedisce la preparazione di un retry,
+concludere con l’errore precedente invece di lasciare un’esecuzione accodata senza lavoro.
+Difetto Java riprodotto sui componenti e segnalato come [#293](https://github.com/Nanofaas/nanofaas/issues/293);
+[proposta e limiti della prova](reviews/2026-12-02-retry-input-preparation.md).
+Nessun nuovo limite, nessun cambiamento SDK; comportamento dipendente non ancora implementato.
