@@ -1,7 +1,7 @@
 # M2 outbound HTTP pool implementation plan
 
 Status: Route B selected by Codex under the user's architecture delegation;
-implementation pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+Slice 1 accepted as a private test-only foundation; later slices pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 Root review supersedes the proposed spawned-driver/guard-handoff design.
 Reference: [architecture and source evidence](../../reviews/2026-12-02-outbound-http-pool-options.md).
 
@@ -41,6 +41,9 @@ Keep this distinction in tests, including HTTP/HTTPS on the same explicit port.
 Per-destination caps do not establish an aggregate physical or RSS bound.
 
 ## Slice 1 — private HTTP pool foundation
+
+Accepted after [independent review and fixes](../../testing/http-pool-foundation-progress.md):
+19 pool tests, 210 library tests, clippy/fmt/inventory and 262 unchanged SDK hashes.
 
 Scope: `#[cfg(test)]` module `http_pool.rs`, its test support and required locked
 dev dependencies/features. No production dispatch or configuration changes.

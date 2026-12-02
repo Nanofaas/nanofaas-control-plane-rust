@@ -29,6 +29,13 @@ pub use server::{bind_listeners, serve_with_shutdown};
 pub use state::{AppState, AppStateError};
 
 #[cfg(test)]
+mod http_pool;
+
+#[cfg(test)]
+#[path = "../tests/support/http_pool_fixture.rs"]
+mod http_pool_fixture;
+
+#[cfg(test)]
 mod scheduler;
 
 #[cfg(test)]
@@ -42,3 +49,7 @@ mod rate_clock_review;
 #[cfg(test)]
 #[path = "../tests/support/scheduler_index_policy.rs"]
 mod scheduler_index_policy;
+
+#[cfg(test)]
+#[path = "../tests/support/http_pool_root_review.rs"]
+mod http_pool_root_review;

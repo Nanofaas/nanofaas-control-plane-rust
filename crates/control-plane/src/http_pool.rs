@@ -1,0 +1,1521 @@
+//! Private, cfg(test) HTTP/1.1 pool foundation for the inline-driver design.
+//!
+//! This module is intentionally not wired into production dispatch. It proves
+//! per-destination physical ownership, bounded pending acquisition and inline
+//! driver lifetime before the next slice integrates it.
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use http_body_util::Full;
+use hyper::Request;
+use hyper::body::Incoming;
+use hyper::client::conn::http1::{Connection, SendRequest};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Scheme {
+    Http,
+    Https,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DestinationKey {
+    scheme: Scheme,
+    host: String,
+    port: u16,
+}
+
+impl DestinationKey {
+    pub(crate) fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) fn host_header(&self) -> String {
+        match (self.scheme, self.port) {
+            (Scheme::Http, 80) | (Scheme::Https, 443) => self.host.clone(),
+            _ => format!("{}:{}", self.host, self.port),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Endpoint {
+    key: DestinationKey,
+    path_and_query: String,
+}
+
+impl Endpoint {
+    pub(crate) fn parse(endpoint: &str) -> Result<Self, PoolError> {
+        let url =
+            url::Url::parse(endpoint).map_err(|error| PoolError::InvalidUrl(error.to_string()))?;
+        let scheme = match url.scheme() {
+            "http" => Scheme::Http,
+            "https" => Scheme::Https,
+            other => return Err(PoolError::UnsupportedScheme(other.to_string())),
+        };
+        let host = match url.host() {
+            Some(url::Host::Domain(domain)) => domain.to_string(),
+            Some(url::Host::Ipv4(address)) => address.to_string(),
+            Some(url::Host::Ipv6(address)) => format!("[{}]", address),
+            None => return Err(PoolError::InvalidUrl("endpoint has no host".to_string())),
+        };
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| PoolError::InvalidUrl("endpoint has no port".to_string()))?;
+        let path_and_query = match url.query() {
+            Some(query) => format!("{}?{}", url.path(), query),
+            None => url.path().to_string(),
+        };
+        Ok(Self {
+            key: DestinationKey { scheme, host, port },
+            path_and_query,
+        })
+    }
+
+    pub(crate) fn key(&self) -> &DestinationKey {
+        &self.key
+    }
+
+    pub(crate) fn path_and_query(&self) -> &str {
+        &self.path_and_query
+    }
+
+    pub(crate) fn host_header(&self) -> String {
+        self.key.host_header()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PoolConfig {
+    pub(crate) max_connections: usize,
+    pub(crate) pending_max: usize,
+    pub(crate) acquire_timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PoolError {
+    InvalidUrl(String),
+    UnsupportedScheme(String),
+    HttpsUnsupported,
+    Closed,
+    PendingLimit,
+    Timeout,
+    Connect(String),
+    Transport(String),
+    DriverClosed,
+    UploadUnfinished,
+}
+
+pub(crate) struct HttpPool {
+    config: PoolConfig,
+    destinations: Mutex<HashMap<DestinationKey, Arc<DestinationPool>>>,
+    closed: AtomicBool,
+}
+
+impl HttpPool {
+    pub(crate) fn new(config: PoolConfig) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            destinations: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) async fn acquire(&self, endpoint: &str) -> Result<Lease, PoolError> {
+        let endpoint = Endpoint::parse(endpoint)?;
+        if endpoint.key().scheme() == Scheme::Https {
+            return Err(PoolError::HttpsUnsupported);
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(PoolError::Closed);
+        }
+        let pool = self.destination(endpoint.key())?;
+        pool.acquire(endpoint).await
+    }
+
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let destinations: Vec<Arc<DestinationPool>> = {
+            let map = self
+                .destinations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.values().cloned().collect()
+        };
+        for destination in destinations {
+            destination.close();
+        }
+    }
+
+    pub(crate) fn destination_count(&self) -> usize {
+        self.destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub(crate) fn physical(&self, key: &DestinationKey) -> usize {
+        self.with_state(key, DestinationState::physical)
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn active(&self, key: &DestinationKey) -> usize {
+        self.with_state(key, |state| state.active).unwrap_or(0)
+    }
+
+    pub(crate) fn idle(&self, key: &DestinationKey) -> usize {
+        self.with_state(key, |state| state.idle.len()).unwrap_or(0)
+    }
+
+    pub(crate) fn pending(&self, key: &DestinationKey) -> usize {
+        self.with_state(key, |state| state.pending.len())
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn connecting(&self, key: &DestinationKey) -> usize {
+        self.with_state(key, |state| state.connecting).unwrap_or(0)
+    }
+
+    pub(crate) fn closing(&self, key: &DestinationKey) -> usize {
+        self.with_state(key, |state| state.closing).unwrap_or(0)
+    }
+
+    fn destination(&self, key: &DestinationKey) -> Result<Arc<DestinationPool>, PoolError> {
+        let mut map = self
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // close() publishes closure before taking this same map lock. This
+        // check fences creation even if acquire's optimistic check ran earlier.
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(PoolError::Closed);
+        }
+        Ok(map
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(DestinationPool::new(key.clone(), self.config)))
+            .clone())
+    }
+
+    fn with_state<T>(
+        &self,
+        key: &DestinationKey,
+        read: impl FnOnce(&DestinationState) -> T,
+    ) -> Option<T> {
+        let map = self
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let destination = map.get(key)?;
+        let state = destination
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some(read(&state))
+    }
+}
+
+struct Entry {
+    sender: SendRequest<Full<Bytes>>,
+    driver: Pin<Box<Connection<TokioIo<TcpStream>, Full<Bytes>>>>,
+}
+
+impl Entry {
+    async fn poll_closed(&mut self) -> bool {
+        let mut driver = self.driver.as_mut();
+        std::future::poll_fn(|cx| match driver.as_mut().poll(cx) {
+            Poll::Ready(_) => Poll::Ready(true),
+            Poll::Pending => Poll::Ready(false),
+        })
+        .await
+    }
+}
+
+struct DestinationPool {
+    key: DestinationKey,
+    config: PoolConfig,
+    state: Mutex<DestinationState>,
+    next_waiter_id: AtomicU64,
+}
+
+struct DestinationState {
+    active: usize,
+    idle: Vec<Entry>,
+    connecting: usize,
+    closing: usize,
+    pending: VecDeque<PendingWaiter>,
+    closed: bool,
+}
+
+impl DestinationState {
+    fn physical(&self) -> usize {
+        self.active + self.idle.len() + self.connecting + self.closing
+    }
+}
+
+struct PendingWaiter {
+    id: u64,
+    tx: oneshot::Sender<Result<Grant, PoolError>>,
+}
+
+enum Grant {
+    Entry(GrantedEntry),
+    Permit(ConnectPermit),
+}
+
+struct GrantedEntry {
+    pool: Arc<DestinationPool>,
+    entry: Option<Entry>,
+}
+
+impl GrantedEntry {
+    fn into_entry(mut self) -> Entry {
+        self.entry.take().expect("granted entry must be present")
+    }
+}
+
+impl Drop for GrantedEntry {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            self.pool.close_active_entry(entry);
+        }
+    }
+}
+
+struct ConnectPermit {
+    pool: Arc<DestinationPool>,
+    used: bool,
+}
+
+impl Drop for ConnectPermit {
+    fn drop(&mut self) {
+        if self.used {
+            return;
+        }
+        let grants = {
+            let mut state = self
+                .pool
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.connecting = state.connecting.saturating_sub(1);
+            self.pool.take_grants_locked(&mut state)
+        };
+        self.pool.send_grants(grants);
+    }
+}
+
+struct PendingGuard {
+    pool: Arc<DestinationPool>,
+    id: u64,
+    armed: bool,
+}
+
+impl PendingGuard {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self
+            .pool
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(position) = state.pending.iter().position(|waiter| waiter.id == self.id) {
+            state.pending.remove(position);
+        }
+    }
+}
+
+enum AcquireAction {
+    Checkout(Entry),
+    Connect,
+    Wait(u64, oneshot::Receiver<Result<Grant, PoolError>>),
+}
+
+enum ReleaseAction {
+    Idle,
+    Grant(PendingWaiter, GrantedEntry),
+    Close(Entry),
+}
+
+impl DestinationPool {
+    fn new(key: DestinationKey, config: PoolConfig) -> Self {
+        Self {
+            key,
+            config,
+            state: Mutex::new(DestinationState {
+                active: 0,
+                idle: Vec::new(),
+                connecting: 0,
+                closing: 0,
+                pending: VecDeque::new(),
+                closed: false,
+            }),
+            next_waiter_id: AtomicU64::new(1),
+        }
+    }
+
+    async fn acquire(self: &Arc<Self>, endpoint: Endpoint) -> Result<Lease, PoolError> {
+        loop {
+            let action = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if state.closed {
+                    return Err(PoolError::Closed);
+                }
+                state.pending.retain(|waiter| !waiter.tx.is_closed());
+                if !state.pending.is_empty() {
+                    if state.pending.len() >= self.config.pending_max {
+                        return Err(PoolError::PendingLimit);
+                    }
+                    let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
+                    let (tx, rx) = oneshot::channel();
+                    state.pending.push_back(PendingWaiter { id, tx });
+                    AcquireAction::Wait(id, rx)
+                } else if let Some(entry) = state.idle.pop() {
+                    state.active += 1;
+                    AcquireAction::Checkout(entry)
+                } else if state.physical() < self.config.max_connections {
+                    state.connecting += 1;
+                    AcquireAction::Connect
+                } else {
+                    if state.pending.len() >= self.config.pending_max {
+                        return Err(PoolError::PendingLimit);
+                    }
+                    let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
+                    let (tx, rx) = oneshot::channel();
+                    state.pending.push_back(PendingWaiter { id, tx });
+                    AcquireAction::Wait(id, rx)
+                }
+            };
+
+            match action {
+                AcquireAction::Checkout(mut entry) => {
+                    if entry.poll_closed().await {
+                        self.close_active_entry(entry);
+                        continue;
+                    }
+                    return Ok(Lease::new(Arc::clone(self), endpoint, entry));
+                }
+                AcquireAction::Connect => {
+                    let permit = ConnectPermit {
+                        pool: Arc::clone(self),
+                        used: false,
+                    };
+                    return self.finish_connect(endpoint, permit).await;
+                }
+                AcquireAction::Wait(id, rx) => {
+                    let guard = PendingGuard {
+                        pool: Arc::clone(self),
+                        id,
+                        armed: true,
+                    };
+                    match tokio::time::timeout(self.config.acquire_timeout, rx).await {
+                        Ok(Ok(Ok(Grant::Entry(granted)))) => {
+                            guard.disarm();
+                            let entry = granted.into_entry();
+                            return Ok(Lease::new(Arc::clone(self), endpoint, entry));
+                        }
+                        Ok(Ok(Ok(Grant::Permit(permit)))) => {
+                            guard.disarm();
+                            return self.finish_connect(endpoint, permit).await;
+                        }
+                        Ok(Ok(Err(error))) => {
+                            guard.disarm();
+                            return Err(error);
+                        }
+                        Ok(Err(_)) => {
+                            guard.disarm();
+                            return Err(PoolError::Closed);
+                        }
+                        Err(_) => {
+                            drop(guard);
+                            return Err(PoolError::Timeout);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn finish_connect(
+        self: &Arc<Self>,
+        endpoint: Endpoint,
+        permit: ConnectPermit,
+    ) -> Result<Lease, PoolError> {
+        let pool = Arc::clone(&permit.pool);
+        match connect(&self.key).await {
+            Ok(entry) => {
+                let mut permit = permit;
+                let mut state = pool
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.connecting = state.connecting.saturating_sub(1);
+                state.active += 1;
+                let closed = state.closed;
+                drop(state);
+                permit.used = true;
+                if closed {
+                    // Keep the new socket counted until its IO is dropped.
+                    pool.close_active_entry(entry);
+                    return Err(PoolError::Closed);
+                }
+                Ok(Lease::new(pool, endpoint, entry))
+            }
+            Err(error) => {
+                drop(permit);
+                Err(error)
+            }
+        }
+    }
+
+    fn close_active_entry(self: &Arc<Self>, entry: Entry) {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.active = state.active.saturating_sub(1);
+            state.closing += 1;
+        }
+        drop(entry);
+        let grants = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closing = state.closing.saturating_sub(1);
+            self.take_grants_locked(&mut state)
+        };
+        self.send_grants(grants);
+    }
+
+    fn release_reusable(self: &Arc<Self>, entry: Entry) {
+        let action = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.active = state.active.saturating_sub(1);
+            if state.closed {
+                state.closing += 1;
+                ReleaseAction::Close(entry)
+            } else if let Some(waiter) = state.pending.pop_front() {
+                state.active += 1;
+                ReleaseAction::Grant(
+                    waiter,
+                    GrantedEntry {
+                        pool: Arc::clone(self),
+                        entry: Some(entry),
+                    },
+                )
+            } else {
+                state.idle.push(entry);
+                ReleaseAction::Idle
+            }
+        };
+
+        match action {
+            ReleaseAction::Idle => {}
+            ReleaseAction::Grant(waiter, granted) => {
+                send_grant(waiter, Grant::Entry(granted));
+            }
+            ReleaseAction::Close(entry) => {
+                drop(entry);
+                let grants = {
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.closing = state.closing.saturating_sub(1);
+                    self.take_grants_locked(&mut state)
+                };
+                self.send_grants(grants);
+            }
+        }
+    }
+
+    fn close(self: &Arc<Self>) {
+        let (idle, pending) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.closed {
+                return;
+            }
+            state.closed = true;
+            let idle = std::mem::take(&mut state.idle);
+            let pending: Vec<PendingWaiter> = state.pending.drain(..).collect();
+            state.closing += idle.len();
+            (idle, pending)
+        };
+        let idle_count = idle.len();
+        drop(idle);
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closing = state.closing.saturating_sub(idle_count);
+        }
+        for waiter in pending {
+            let _ = waiter.tx.send(Err(PoolError::Closed));
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .closed
+    }
+
+    fn take_grants_locked(
+        self: &Arc<Self>,
+        state: &mut DestinationState,
+    ) -> Vec<(PendingWaiter, Grant)> {
+        let mut grants = Vec::new();
+        while !state.closed
+            && !state.pending.is_empty()
+            && state.physical() < self.config.max_connections
+        {
+            let waiter = state.pending.pop_front().expect("checked pending");
+            if let Some(entry) = state.idle.pop() {
+                state.active += 1;
+                grants.push((
+                    waiter,
+                    Grant::Entry(GrantedEntry {
+                        pool: Arc::clone(self),
+                        entry: Some(entry),
+                    }),
+                ));
+            } else {
+                state.connecting += 1;
+                grants.push((
+                    waiter,
+                    Grant::Permit(ConnectPermit {
+                        pool: Arc::clone(self),
+                        used: false,
+                    }),
+                ));
+            }
+        }
+        grants
+    }
+
+    fn send_grants(&self, grants: Vec<(PendingWaiter, Grant)>) {
+        for (waiter, grant) in grants {
+            send_grant(waiter, grant);
+        }
+    }
+}
+
+fn send_grant(waiter: PendingWaiter, grant: Grant) {
+    if let Err(value) = waiter.tx.send(Ok(grant))
+        && let Ok(grant) = value
+    {
+        drop(grant);
+    }
+}
+
+pub(crate) struct Lease {
+    pool: Arc<DestinationPool>,
+    endpoint: Endpoint,
+    entry: Option<Entry>,
+    reusable: bool,
+    upload_finished: bool,
+}
+
+impl Lease {
+    fn new(pool: Arc<DestinationPool>, endpoint: Endpoint, entry: Entry) -> Self {
+        Self {
+            pool,
+            endpoint,
+            entry: Some(entry),
+            reusable: false,
+            upload_finished: false,
+        }
+    }
+
+    pub(crate) fn key(&self) -> &DestinationKey {
+        self.endpoint.key()
+    }
+
+    pub(crate) fn path_and_query(&self) -> &str {
+        self.endpoint.path_and_query()
+    }
+
+    pub(crate) fn host_header(&self) -> String {
+        self.endpoint.host_header()
+    }
+
+    pub(crate) async fn exchange<F, Fut, T>(
+        &mut self,
+        request: Request<Full<Bytes>>,
+        upload: Arc<AtomicBool>,
+        handler: F,
+    ) -> Result<T, PoolError>
+    where
+        F: FnOnce(hyper::Response<Incoming>) -> Fut,
+        Fut: Future<Output = Result<T, PoolError>>,
+    {
+        // Cancellation must not leave the success state of an earlier exchange.
+        self.reusable = false;
+        self.upload_finished = false;
+        let mut driver_finished = false;
+        let result = {
+            let entry = self.entry.as_mut().ok_or(PoolError::Closed)?;
+            let sender = &mut entry.sender;
+            let driver = entry.driver.as_mut();
+            let exchange = async {
+                sender
+                    .ready()
+                    .await
+                    .map_err(|error| PoolError::Transport(error.to_string()))?;
+                let response = sender
+                    .send_request(request)
+                    .await
+                    .map_err(|error| PoolError::Transport(error.to_string()))?;
+                handler(response).await
+            };
+            tokio::pin!(exchange);
+            tokio::select! {
+                biased;
+                result = &mut exchange => result,
+                done = driver => {
+                    driver_finished = true;
+                    let _ = done;
+                    // The peer may close after writing a complete response.
+                    // Give the buffered exchange one more poll before treating
+                    // driver completion as fatal.
+                    tokio::select! {
+                        biased;
+                        result = &mut exchange => result,
+                        _ = tokio::time::sleep(Duration::ZERO) => Err(PoolError::DriverClosed),
+                    }
+                }
+            }
+        };
+        self.upload_finished = upload.load(Ordering::SeqCst);
+        if result.is_ok() && self.upload_finished && !driver_finished {
+            let entry = self.entry.as_mut().expect("exchange retains its entry");
+            // The handler may abandon Incoming. Advance Hyper after the handler
+            // returns so it observes that cancellation or completed body, then
+            // require readiness in both protocol directions. Never wait here:
+            // an early response may come from a peer that refuses the upload.
+            self.reusable = std::future::poll_fn(|cx| {
+                if entry.driver.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(false);
+                }
+                Poll::Ready(entry.sender.is_ready())
+            })
+            .await;
+        }
+        result
+    }
+
+    pub(crate) fn upload_finished(&self) -> bool {
+        self.upload_finished
+    }
+
+    pub(crate) fn release(mut self) -> Result<(), PoolError> {
+        let Some(entry) = self.entry.take() else {
+            return Ok(());
+        };
+        let reusable = self.reusable && self.upload_finished;
+        let closed = self.pool.is_closed();
+        if reusable && !closed {
+            self.pool.release_reusable(entry);
+            Ok(())
+        } else {
+            self.pool.close_active_entry(entry);
+            if closed {
+                Err(PoolError::Closed)
+            } else if !self.upload_finished {
+                Err(PoolError::UploadUnfinished)
+            } else {
+                // A completed response can validly close its connection. The
+                // answer remains successful even though the socket isn't reused.
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            self.pool.close_active_entry(entry);
+        }
+    }
+}
+
+async fn connect_addresses(
+    addresses: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<TcpStream, PoolError> {
+    let mut last_error = "DNS returned no addresses".to_string();
+    // One allocation owns at most one connecting socket. Java retries addresses
+    // sequentially with the complete TCP timeout for each, not a divided budget.
+    for address in addresses {
+        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => {
+                stream
+                    .set_nodelay(true)
+                    .map_err(|error| PoolError::Connect(error.to_string()))?;
+                return Ok(stream);
+            }
+            Ok(Err(error)) => last_error = error.to_string(),
+            Err(_) => last_error = format!("TCP connection to {address} timed out"),
+        }
+    }
+    Err(PoolError::Connect(last_error))
+}
+
+async fn connect(key: &DestinationKey) -> Result<Entry, PoolError> {
+    // URL stores IPv6 hosts with brackets; lookup_host expects the IP literal.
+    let host = key
+        .host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(&key.host);
+    let addresses = tokio::net::lookup_host((host, key.port))
+        .await
+        .map_err(|error| PoolError::Connect(error.to_string()))?;
+    let stream = connect_addresses(addresses).await?;
+    let (sender, driver) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|error| PoolError::Connect(error.to_string()))?;
+    Ok(Entry {
+        sender,
+        driver: Box::pin(driver),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_pool_fixture::{Fixture, Mode};
+    use http_body_util::BodyExt;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::watch;
+
+    struct Payload {
+        bytes: Box<[u8]>,
+        dropped: Arc<AtomicBool>,
+        physical_at_drop: Option<(Arc<HttpPool>, DestinationKey, Arc<AtomicUsize>)>,
+    }
+
+    impl AsRef<[u8]> for Payload {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+            if let Some((pool, key, physical)) = &self.physical_at_drop {
+                physical.store(pool.physical(key), Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn tracked_body(
+        size: usize,
+        dropped: Arc<AtomicBool>,
+        physical_at_drop: Option<(Arc<HttpPool>, DestinationKey, Arc<AtomicUsize>)>,
+    ) -> Bytes {
+        Bytes::from_owner(Payload {
+            bytes: vec![b'x'; size].into_boxed_slice(),
+            dropped,
+            physical_at_drop,
+        })
+    }
+
+    fn pool(max_connections: usize, pending_max: usize, acquire_timeout_ms: u64) -> Arc<HttpPool> {
+        HttpPool::new(PoolConfig {
+            max_connections,
+            pending_max,
+            acquire_timeout: Duration::from_millis(acquire_timeout_ms),
+        })
+    }
+
+    fn build_request(lease: &Lease, body: Bytes) -> Request<Full<Bytes>> {
+        Request::builder()
+            .method("POST")
+            .uri(lease.path_and_query())
+            .header("host", lease.host_header())
+            .body(Full::new(body))
+            .expect("valid request")
+    }
+
+    async fn collect_response(
+        response: hyper::Response<Incoming>,
+    ) -> Result<(u16, Vec<u8>), PoolError> {
+        let status = response.status().as_u16();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|error| PoolError::Transport(error.to_string()))?
+            .to_bytes()
+            .to_vec();
+        Ok((status, body))
+    }
+
+    async fn exchange_ok(
+        lease: &mut Lease,
+        body: Bytes,
+        witness: Arc<AtomicBool>,
+    ) -> (u16, Vec<u8>) {
+        let request = build_request(lease, body);
+        lease
+            .exchange(request, witness, collect_response)
+            .await
+            .expect("exchange must succeed")
+    }
+
+    async fn wait_path(fixture: &Fixture, path: &str) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if fixture.paths().iter().any(|seen| seen == path) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("fixture must receive the request");
+    }
+
+    async fn wait_eofs(fixture: &Fixture, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if fixture.eofs() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("fixture must observe peer EOF");
+    }
+
+    async fn poll_pending<F>(future: &mut F)
+    where
+        F: Future + Unpin,
+    {
+        tokio::select! {
+            _ = future => panic!("pending acquire unexpectedly completed"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+    }
+
+    async fn wait_closes(fixture: &Fixture, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if fixture.closes() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("fixture must close the connection");
+    }
+
+    #[test]
+    fn destination_key_normalizes_and_separates() {
+        let endpoint = Endpoint::parse("http://EXAMPLE.com/a/b?x=1").unwrap();
+        assert_eq!(endpoint.key().scheme(), Scheme::Http);
+        assert_eq!(endpoint.key().host(), "example.com");
+        assert_eq!(endpoint.key().port(), 80);
+        assert_eq!(endpoint.path_and_query(), "/a/b?x=1");
+
+        let idn = Endpoint::parse("http://bücher.example:8080/").unwrap();
+        assert_eq!(idn.key().host(), "xn--bcher-kva.example");
+        assert_eq!(idn.key().port(), 8080);
+
+        let https = Endpoint::parse("https://example.com/").unwrap();
+        assert_eq!(https.key().scheme(), Scheme::Https);
+        assert_eq!(https.key().port(), 443);
+
+        let ipv6 = Endpoint::parse("http://[::1]:8080/").unwrap();
+        assert_eq!(ipv6.key().host(), "[::1]");
+        assert_eq!(ipv6.key().host_header(), "[::1]:8080");
+
+        let http_same_port = Endpoint::parse("http://host:8080/").unwrap();
+        let https_same_port = Endpoint::parse("https://host:8080/").unwrap();
+        assert_ne!(http_same_port.key(), https_same_port.key());
+
+        assert!(matches!(
+            Endpoint::parse("ftp://example.com/"),
+            Err(PoolError::UnsupportedScheme(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn https_is_explicitly_unsupported() {
+        let pool = pool(1, 1, 100);
+        assert!(matches!(
+            pool.acquire("https://127.0.0.1:9/").await,
+            Err(PoolError::HttpsUnsupported)
+        ));
+        assert_eq!(pool.destination_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn sequential_requests_reuse_one_socket() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(1, 1, 1_000);
+        let mut key = None;
+        for path in ["/one", "/two"] {
+            let mut lease = pool.acquire(&fixture.url(path)).await.unwrap();
+            key = Some(lease.key().clone());
+            let dropped = Arc::new(AtomicBool::new(false));
+            let body = tracked_body(0, Arc::clone(&dropped), None);
+            let (status, output) = exchange_ok(&mut lease, body, dropped.clone()).await;
+            assert_eq!(status, 200);
+            assert_eq!(output, b"ok");
+            assert!(dropped.load(Ordering::SeqCst));
+            lease.release().unwrap();
+        }
+        let key = key.unwrap();
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(pool.physical(&key), 1);
+        assert_eq!(pool.idle(&key), 1);
+        assert_eq!(pool.pending(&key), 0);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cap_one_held_response_queues_then_reuses_socket() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let first_request =
+            build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
+        let first_task = tokio::spawn(async move {
+            let result = first
+                .exchange(first_request, first_dropped, collect_response)
+                .await;
+            (first, result)
+        });
+        wait_path(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let mut second = Box::pin(pool.acquire(&second_url));
+        poll_pending(&mut second).await;
+        assert_eq!(pool.active(&key), 1);
+        assert_eq!(pool.pending(&key), 1);
+        assert_eq!(fixture.accepts(), 1);
+
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = first_task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+
+        let mut second_lease = second.await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        let (status, output) = exchange_ok(&mut second_lease, body, dropped.clone()).await;
+        assert_eq!(status, 200);
+        assert_eq!(output, b"ok");
+        assert!(dropped.load(Ordering::SeqCst));
+        second_lease.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(pool.idle(&key), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pending_limit_rejects_third_without_connecting() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let first_request =
+            build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
+        let first_task = tokio::spawn(async move {
+            let result = first
+                .exchange(first_request, first_dropped, collect_response)
+                .await;
+            (first, result)
+        });
+        wait_path(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let mut second = Box::pin(pool.acquire(&second_url));
+        poll_pending(&mut second).await;
+        assert_eq!(pool.pending(&key), 1);
+
+        assert!(matches!(
+            pool.acquire(&fixture.url("/third")).await,
+            Err(PoolError::PendingLimit)
+        ));
+        assert_eq!(fixture.accepts(), 1);
+
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = first_task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+        drop(second);
+        assert_eq!(pool.pending(&key), 0);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pending_timeout_removes_queue_entry() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 1, 50);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let first_request =
+            build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
+        let first_task = tokio::spawn(async move {
+            let result = first
+                .exchange(first_request, first_dropped, collect_response)
+                .await;
+            (first, result)
+        });
+        wait_path(&fixture, "/first").await;
+
+        assert!(matches!(
+            pool.acquire(&fixture.url("/second")).await,
+            Err(PoolError::Timeout)
+        ));
+        assert_eq!(pool.pending(&key), 0);
+
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = first_task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+
+        let mut third = pool.acquire(&fixture.url("/third")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut third, body, dropped).await;
+        third.release().unwrap();
+        assert_eq!(fixture.accepts(), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pending_cancellation_removes_queue_entry() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let first_request =
+            build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
+        let first_task = tokio::spawn(async move {
+            let result = first
+                .exchange(first_request, first_dropped, collect_response)
+                .await;
+            (first, result)
+        });
+        wait_path(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let second = pool.acquire(&second_url);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), second)
+                .await
+                .is_err()
+        );
+        assert_eq!(pool.pending(&key), 0);
+
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = first_task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+
+        let mut third = pool.acquire(&fixture.url("/third")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut third, body, dropped).await;
+        third.release().unwrap();
+        assert_eq!(fixture.accepts(), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fifo_prevents_newcomer_stealing() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 2, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let first_request =
+            build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
+        let first_task = tokio::spawn(async move {
+            let result = first
+                .exchange(first_request, first_dropped, collect_response)
+                .await;
+            (first, result)
+        });
+        wait_path(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let third_url = fixture.url("/third");
+        let mut second = Box::pin(pool.acquire(&second_url));
+        let mut third = Box::pin(pool.acquire(&third_url));
+        poll_pending(&mut second).await;
+        poll_pending(&mut third).await;
+        assert_eq!(pool.pending(&key), 2);
+
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = first_task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+
+        let mut second_lease = second.await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut second_lease, body, dropped).await;
+        assert_eq!(pool.pending(&key), 1);
+        second_lease.release().unwrap();
+
+        let mut third_lease = third.await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut third_lease, body, dropped).await;
+        third_lease.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(fixture.paths(), vec!["/first", "/second", "/third"]);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn grant_then_receiver_drop_reclaims_slot() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let first_request =
+            build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
+        let first_task = tokio::spawn(async move {
+            let result = first
+                .exchange(first_request, first_dropped, collect_response)
+                .await;
+            (first, result)
+        });
+        wait_path(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let mut second = Box::pin(pool.acquire(&second_url));
+        poll_pending(&mut second).await;
+        assert_eq!(pool.pending(&key), 1);
+
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = first_task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+        // The release granted the entry to the pending receiver; dropping the
+        // receiver must close it and reclaim the physical slot.
+        drop(second);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        assert_eq!(pool.active(&key), 0);
+        assert_eq!(pool.idle(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.closing(&key), 0);
+        assert_eq!(pool.physical(&key), 0);
+
+        let mut third = pool.acquire(&fixture.url("/third")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut third, body, dropped).await;
+        third.release().unwrap();
+        assert_eq!(fixture.accepts(), 2);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn active_cancellation_closes_peer_tcp() {
+        let fixture = Fixture::start(Mode::HoldNoResponse).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut lease = pool.acquire(&fixture.url("/cancel")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = build_request(&lease, tracked_body(0, Arc::clone(&dropped), None));
+        let mut exchange = Box::pin(lease.exchange(request, dropped, collect_response));
+        tokio::select! {
+            _ = &mut exchange => panic!("unexpected response"),
+            _ = wait_path(&fixture, "/cancel") => {}
+        }
+        drop(exchange);
+        drop(lease);
+        wait_eofs(&fixture, 1).await;
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(pool.physical(&key), 0);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn early_response_releases_payload_before_accounting() {
+        let fixture = Fixture::start(Mode::EarlyResponseNoDrain).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut lease = pool.acquire(&fixture.url("/early")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let physical_at_drop = Arc::new(AtomicUsize::new(usize::MAX));
+        let body = tracked_body(
+            8 * 1024 * 1024,
+            Arc::clone(&dropped),
+            Some((
+                Arc::clone(&pool),
+                key.clone(),
+                Arc::clone(&physical_at_drop),
+            )),
+        );
+        let request = build_request(&lease, body);
+        let (status, output) = lease
+            .exchange(request, dropped.clone(), collect_response)
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(output, b"ok");
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "payload must still be retained after the early response"
+        );
+        assert!(!lease.upload_finished());
+
+        assert!(matches!(lease.release(), Err(PoolError::UploadUnfinished)));
+        assert!(dropped.load(Ordering::SeqCst));
+        assert_eq!(
+            physical_at_drop.load(Ordering::SeqCst),
+            1,
+            "payload must drop while the entry is still counted"
+        );
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.idle(&key), 0);
+
+        let mut next = pool.acquire(&fixture.url("/next")).await.unwrap();
+        let next_dropped = Arc::new(AtomicBool::new(false));
+        let next_body = tracked_body(0, Arc::clone(&next_dropped), None);
+        exchange_ok(&mut next, next_body, next_dropped).await;
+        next.release().unwrap();
+        assert_eq!(fixture.accepts(), 2);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn idle_peer_close_forces_new_connection() {
+        let fixture = Fixture::start(Mode::CloseAfterResponse).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut first, body, dropped).await;
+        first.release().unwrap();
+        wait_closes(&fixture, 1).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        let mut second = pool.acquire(&fixture.url("/second")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut second, body, dropped).await;
+        second.release().unwrap();
+        assert_eq!(fixture.accepts(), 2);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn destination_ports_are_isolated() {
+        let first_fixture = Fixture::start(Mode::Normal).await;
+        let second_fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut first = pool.acquire(&first_fixture.url("/first")).await.unwrap();
+        let mut second = pool.acquire(&second_fixture.url("/second")).await.unwrap();
+        assert_ne!(first.key(), second.key());
+        assert_eq!(pool.destination_count(), 2);
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut first, body, dropped).await;
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut second, body, dropped).await;
+
+        assert_eq!(pool.physical(first.key()), 1);
+        assert_eq!(pool.physical(second.key()), 1);
+        assert_eq!(first_fixture.accepts(), 1);
+        assert_eq!(second_fixture.accepts(), 1);
+
+        first.release().unwrap();
+        second.release().unwrap();
+        first_fixture.shutdown().await;
+        second_fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn close_pool_fails_new_and_pending_and_drops_idle_only() {
+        let idle_fixture = Fixture::start(Mode::Normal).await;
+        let (release_tx, release_rx) = watch::channel(false);
+        let held_fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool(1, 1, 1_000);
+
+        let mut idle_lease = pool.acquire(&idle_fixture.url("/idle")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body = tracked_body(0, Arc::clone(&dropped), None);
+        exchange_ok(&mut idle_lease, body, dropped).await;
+        idle_lease.release().unwrap();
+
+        let mut active = pool.acquire(&held_fixture.url("/active")).await.unwrap();
+        let held_key = active.key().clone();
+        let active_dropped = Arc::new(AtomicBool::new(false));
+        let active_request =
+            build_request(&active, tracked_body(0, Arc::clone(&active_dropped), None));
+        let active_task = tokio::spawn(async move {
+            let result = active
+                .exchange(active_request, active_dropped, collect_response)
+                .await;
+            (active, result)
+        });
+        wait_path(&held_fixture, "/active").await;
+
+        let pending_url = held_fixture.url("/pending");
+        let mut pending = Box::pin(pool.acquire(&pending_url));
+        poll_pending(&mut pending).await;
+        assert_eq!(pool.pending(&held_key), 1);
+
+        pool.close();
+        assert!(matches!(
+            pool.acquire(&idle_fixture.url("/new")).await,
+            Err(PoolError::Closed)
+        ));
+        assert!(matches!(pending.await, Err(PoolError::Closed)));
+        wait_eofs(&idle_fixture, 1).await;
+        assert_eq!(
+            held_fixture.eofs(),
+            0,
+            "borrowed active connection stays open"
+        );
+
+        release_tx.send(true).unwrap();
+        let (active_lease, active_result) = active_task.await.unwrap();
+        active_result.unwrap();
+        drop(active_lease);
+        wait_eofs(&held_fixture, 1).await;
+
+        assert_eq!(idle_fixture.accepts(), 1);
+        assert_eq!(held_fixture.accepts(), 1);
+        idle_fixture.shutdown().await;
+        held_fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn no_background_ghost_connect_after_completed_requests() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(1, 1, 1_000);
+        let mut key = None;
+        for path in ["/one", "/two", "/three"] {
+            let mut lease = pool.acquire(&fixture.url(path)).await.unwrap();
+            key = Some(lease.key().clone());
+            let dropped = Arc::new(AtomicBool::new(false));
+            let body = tracked_body(0, Arc::clone(&dropped), None);
+            exchange_ok(&mut lease, body, dropped).await;
+            lease.release().unwrap();
+        }
+        let key = key.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        assert_eq!(pool.physical(&key), 1);
+        fixture.shutdown().await;
+    }
+    #[test]
+    fn closure_between_initial_check_and_destination_lookup_creates_no_pool() {
+        let pool = pool(1, 1, 1_000);
+        let endpoint = Endpoint::parse("http://127.0.0.1:8080/close-race").unwrap();
+        // Model the interleaving in acquire: its initial optimistic check
+        // passed, then close ran before the destination map was locked.
+        assert!(!pool.closed.load(Ordering::SeqCst));
+        pool.close();
+        let _lookup = pool.destination(endpoint.key());
+        assert_eq!(
+            pool.destination_count(),
+            0,
+            "close must fence creation under the map lock"
+        );
+    }
+
+    #[tokio::test]
+    async fn sequential_address_fallback_reaches_first_available_listener() {
+        // Reserve a local port without listening: refusal is deterministic,
+        // and no other process can acquire this first address during the test.
+        let refused = tokio::net::TcpSocket::new_v4().unwrap();
+        refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_address = listener.local_addr().unwrap();
+        let stream = connect_addresses([refused.local_addr().unwrap(), live_address])
+            .await
+            .expect("fall back after first address refuses");
+        assert_eq!(stream.peer_addr().unwrap(), live_address);
+        assert!(stream.nodelay().unwrap());
+        let (accepted, _) = listener.accept().await.unwrap();
+        drop(stream);
+        drop(accepted);
+        assert!(matches!(
+            connect_addresses([]).await,
+            Err(PoolError::Connect(_))
+        ));
+    }
+}
