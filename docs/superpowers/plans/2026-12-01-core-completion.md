@@ -672,12 +672,11 @@ The 12-message case retains 96 MiB of text and observes 117.61 MiB RSS while que
 13.77 MiB after callbacks. This is source 53ab66a, not complete-M2 acceptance.
 Actual retry-start/replacement and aggregate policy remain open.
 
-### Task 5c2f — share the retained retry answer (next)
+### Task 5c2f — share the retained retry answer (accepted)
 
-`conclude_attempt` receives an Arc but currently clones its inner TerminalAnswer
-into the pending retry, copying large error/header strings. Store the existing
-Arc instead. First reproduce the eager copy with a backing-pointer regression;
-then preserve refusal/retirement error fields and copy-on-write cold metadata.
-Existing retries, callback fencing and release transitions must keep passing.
-No new limits, error codes, profile or aggregate-memory claim. Verify focused
-retry tests, workspace/clippy/fmt and unchanged SDK probes before acceptance.
+The pending retry now shares its failed TerminalAnswer through Arc. The actual
+eager-copy regression failed before implementation; refusal/retirement preserve
+fields and copy-on-write cold metadata, and ownership-release transitions pass.
+Independent acceptance: 602 workspace tests, clippy/fmt/inventory, unchanged SDK
+hashes and local Python/Rust SDK probes. See [evidence](../../testing/retry-answer-sharing-progress.md).
+No new limits, error codes, profile or aggregate-memory claim. M2 remains open.

@@ -1,0 +1,35 @@
+{
+  "baseline": "0f8e983",
+  "date": "2026-12-02",
+  "workspace": {
+    "passed": 602,
+    "failed": 0,
+    "ignored": 3,
+    "suites": 59
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "source_sha256": {
+    "crates/control-plane/src/invocation.rs": "f25b616c91c88614e0ade5102f0cd88d9a3cb4a9da446c5e49eed8ff0dc3a2c8",
+    "crates/control-plane/tests/support/retry_review.rs": "5face14a1a9d546d7b36c518de9326a562b2ffa796240347d208a8a5f4d069d1",
+    "crates/control-plane/tests/support/catalog_delete_review.rs": "df4517e4d4c29cc638d3e09d79446860fbbc7d13c3d61b80bbcff4520b31a738"
+  },
+  "local_evidence_sha256": {
+    ".local/retry-answer-sharing-root-build.txt": "90c2919c0759cb2c049811e927e517e4034c6b96435b168ffb950a5928ae93f6",
+    ".local/retry-answer-sharing-root-clippy.txt": "7875614f37ef4c6c690e9ad2258e5be6bd52954ea6c64036964a5f6dbd6715be",
+    ".local/retry-answer-sharing-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/retry-answer-sharing-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/retry-answer-sharing-root-python.txt": "f9d3a8bb92dc808a60e5b65a4abf2359f4438dbaee6f96b19e0f8f13855fca27",
+    ".local/retry-answer-sharing-root-rust.txt": "c412e767c535d83d41dbcbcb6824417a0eeb96799c91c1750f965e4e73472c97",
+    ".local/retry-answer-sharing-root-sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/retry-answer-sharing-root-workspace.txt": "14379a6e0d8365995e0a307b4ce366fe06d0492709f19fae58af2a8c10c96ee0"
+  },
+  "core_debug_binary_sha256": "788b36b84ee6e7e6c329c4fecd0dfb69d7181be160cd76896f3e894a568ace1f",
+  "limitations": [
+    "No release or RSS measurement",
+    "Not an aggregate memory bound"
+  ]
+}

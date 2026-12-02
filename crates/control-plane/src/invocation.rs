@@ -806,8 +806,10 @@ struct LiveExecution {
     task: Option<JoinHandle<()>>,
     /// Monotonic eligibility of the next attempt, set when a retry is prepared.
     retry_due: Option<Instant>,
-    /// The failed answer that triggered the pending retry.
-    retry_answer: Option<TerminalAnswer>,
+    /// The failed answer that triggered the pending retry. Shared with the
+    /// attempt that produced it so large error and header strings are not
+    /// eagerly copied under the record lock.
+    retry_answer: Option<Arc<TerminalAnswer>>,
     /// Wakes the execution coordinator after a callback prepares, replaces or
     /// terminates a retry.
     retry_wake: Arc<Notify>,
@@ -1602,7 +1604,7 @@ impl InvocationShared {
                     if generation_current && has_retry_slot {
                         record.attempt = record.attempt.saturating_add(1);
                         record.retry_due = due;
-                        record.retry_answer = Some(answer.as_ref().clone());
+                        record.retry_answer = Some(Arc::clone(answer));
                         record.status = "queued";
                         if !replaces_pending {
                             inner.retry_jobs += 1;
@@ -1812,7 +1814,7 @@ impl InvocationShared {
             if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
                 return None;
             }
-            let answer = without_cold_start(Arc::new(record.retry_answer.take()?));
+            let answer = without_cold_start(record.retry_answer.take()?);
             record.retry_due.take()?;
             record.completed = true;
             let name = record.name.clone();
@@ -1887,7 +1889,7 @@ impl InvocationShared {
                 let Some(answer) = record.retry_answer.take() else {
                     continue;
                 };
-                let answer = without_cold_start(Arc::new(answer));
+                let answer = without_cold_start(answer);
                 record.retry_due = None;
                 record.completed = true;
                 let name = record.name.clone();
@@ -3378,9 +3380,9 @@ fn cold_start_metadata(cold_start: bool, init_duration_ms: Option<i64>) -> (bool
 /// no init duration.
 fn without_cold_start(mut answer: Arc<TerminalAnswer>) -> Arc<TerminalAnswer> {
     if answer.cold_start || answer.init_duration_ms.is_some() {
-        // An owned retry answer is moved into its Arc before this call, so
-        // clearing metadata does not clone its potentially large error body.
-        // The direct shared-answer path still preserves other readers.
+        // Unique ownership clears metadata without copying the error body.
+        // If another reader still shares the answer, copy-on-write preserves
+        // that reader's original cold metadata.
         let metadata = Arc::make_mut(&mut answer);
         metadata.cold_start = false;
         metadata.init_duration_ms = None;
@@ -4645,11 +4647,11 @@ mod tests {
             let record = inner.live.get_mut("retry-expired").unwrap();
             record.attempt = 2;
             record.retry_due = Some(Instant::now() + Duration::from_secs(30));
-            record.retry_answer = Some(TerminalAnswer::error(
+            record.retry_answer = Some(Arc::new(TerminalAnswer::error(
                 "RETRY_ME",
                 "first".to_string(),
                 Some(503),
-            ));
+            )));
             record.admitted_at = Instant::now() - Duration::from_secs(1);
             inner.retry_jobs = 1;
         }

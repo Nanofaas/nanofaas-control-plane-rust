@@ -159,3 +159,8 @@ La [configurazione del pool Slice 4](testing/http-pool-configuration-progress.md
 clippy/fmt/inventario e SDK invariati. Sono conclusi trasporto, lifecycle,
 metriche e configurazione del pool; restano i budget aggregati, il profilo edge
 e la misura completa M2.
+
+La [condivisione degli errori trattenuti per retry](testing/retry-answer-sharing-progress.md)
+è accettata dopo revisione indipendente: 602 test workspace, verifiche statiche
+e integrazioni locali SDK. Elimina una copia anticipata; non riduce il volume
+dei messaggi distinti né chiude i budget aggregati di M2.

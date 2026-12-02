@@ -70,11 +70,11 @@ async fn canceled_delete_caller_does_not_leave_its_retry_waiting() {
         let record = inner.live.get_mut("pending-delete").unwrap();
         record.attempt = 2;
         record.retry_due = Some(Instant::now() + Duration::from_secs(60));
-        record.retry_answer = Some(TerminalAnswer::error(
+        record.retry_answer = Some(Arc::new(TerminalAnswer::error(
             "EXTERNAL_ERROR",
             "previous".into(),
             Some(503),
-        ));
+        )));
         inner.retry_jobs = 1;
     }
     let pause = TestPause::new();
@@ -166,11 +166,11 @@ async fn a_retry_cannot_start_after_its_delete_has_an_uncertain_commit() {
         let record = inner.live.get_mut("pending-uncertain-delete").unwrap();
         record.attempt = 2;
         record.retry_due = Some(Instant::now());
-        record.retry_answer = Some(TerminalAnswer::error(
+        record.retry_answer = Some(Arc::new(TerminalAnswer::error(
             "EXTERNAL_ERROR",
             "previous".into(),
             Some(503),
-        ));
+        )));
         inner.retry_jobs = 1;
     }
     state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterRename);
