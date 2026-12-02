@@ -1,0 +1,27 @@
+[
+  {
+    "url": "https://repo.maven.apache.org/maven2/io/projectreactor/reactor-bom/2026.0.0/reactor-bom-2026.0.0.pom",
+    "sha256": "e85926b33cc7cec8f3a0dd9037ca5703ed77955f3c5149d397aa9e61114da34e",
+    "bytes": 4602
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/io/projectreactor/netty/reactor-netty-core/1.4.0/reactor-netty-core-1.4.0-sources.jar",
+    "sha256": "a720df5bdf6d4b8faf7933343dd182955f67a06096bab7b1c4b5a1279b286231",
+    "bytes": 257979
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/io/projectreactor/netty/reactor-netty-http/1.4.0/reactor-netty-http-1.4.0-sources.jar",
+    "sha256": "cbb4eea09849fc61bdfa54c327a52a9951d903383a072b1f96e5935811de9883",
+    "bytes": 406682
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/io/netty/netty-handler/4.2.20.Final/netty-handler-4.2.20.Final-sources.jar",
+    "sha256": "b86221a443145d7a3ef2fbf202aab4bb1857e9662c64cf85ba1c5ba835019fd0",
+    "bytes": 413257
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/io/projectreactor/addons/reactor-pool/1.3.0/reactor-pool-1.3.0-sources.jar",
+    "sha256": "6847da19dba12d2f3d9c2369cfc03d3831961bf52d04400364e24b4976a90157",
+    "bytes": 57230
+  }
+]

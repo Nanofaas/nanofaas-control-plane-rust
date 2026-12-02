@@ -98,3 +98,5 @@ Task 5c2d: il limite API esistente è ora configurabile con
 La preparazione dei contratti M3 procede senza dichiarare chiusi i residui M2.
 
 La [misura intermedia M2](testing/m2-core-checkpoint-footprint.md) del core `8e63f8c` rileva 7,60 MiB di eseguibile e 6,70 MiB di picco RSS nel protocollo breve. È un controllo diagnostico, non la chiusura M2 o una nuova misura nominale.
+
+Per il pool HTTP è scelto il [pool proprietario su Hyper/Rustls](reviews/2026-12-02-outbound-http-pool-options.md), con driver posseduto direttamente e senza task separati per connessione. Il [piano](superpowers/plans/2026-12-02-outbound-http-pool.md) mantiene la prima fondazione solo nei test; gli otto input restano rifiutati finché i relativi effetti non sono implementati.
