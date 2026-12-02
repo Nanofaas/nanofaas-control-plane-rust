@@ -3,7 +3,7 @@
 //! The Java control plane binds canonical properties from command-line
 //! arguments, the environment, `application.yml` and property-class defaults,
 //! in that order. This build has no `application.yml`: the defaults live in
-//! [`Config`]. The twenty-seven canonical keys mapped here are the inputs whose
+//! [`Config`]. The thirty-one canonical keys mapped here are the inputs whose
 //! mechanisms already exist in the Rust core. Every other inventory key stays
 //! explicitly unsupported and is diagnosed by name; none is silently accepted.
 //!
@@ -33,7 +33,7 @@ const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
 /// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
 const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
 
-/// The twenty-seven canonical properties whose mechanisms exist in this build.
+/// The thirty-one canonical properties whose mechanisms exist in this build.
 /// Each row is `(canonical property, canonical environment spelling)`.
 const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("server.port", "SERVER_PORT"),
@@ -41,6 +41,22 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.registry.path", "NANOFAAS_REGISTRY_PATH"),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
     ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
+    (
+        "nanofaas.defaults.timeout-ms",
+        "NANOFAAS_DEFAULTS_TIMEOUTMS",
+    ),
+    (
+        "nanofaas.defaults.concurrency",
+        "NANOFAAS_DEFAULTS_CONCURRENCY",
+    ),
+    (
+        "nanofaas.defaults.queue-size",
+        "NANOFAAS_DEFAULTS_QUEUESIZE",
+    ),
+    (
+        "nanofaas.defaults.max-retries",
+        "NANOFAAS_DEFAULTS_MAXRETRIES",
+    ),
     (
         "nanofaas.execution-store.max-keys",
         "NANOFAAS_EXECUTIONSTORE_MAXKEYS",
@@ -146,26 +162,6 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.registry.restore-retry-interval",
         env: "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
         area: "provider reconciliation (M4)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.defaults.timeout-ms",
-        env: "NANOFAAS_DEFAULTS_TIMEOUTMS",
-        area: "configurable function defaults (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.defaults.concurrency",
-        env: "NANOFAAS_DEFAULTS_CONCURRENCY",
-        area: "configurable function defaults (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.defaults.queue-size",
-        env: "NANOFAAS_DEFAULTS_QUEUESIZE",
-        area: "configurable function defaults (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.defaults.max-retries",
-        env: "NANOFAAS_DEFAULTS_MAXRETRIES",
-        area: "configurable function defaults (next configuration delivery)",
     },
     UnsupportedInput {
         property: "nanofaas.http-client.connect-timeout-ms",
@@ -633,6 +629,21 @@ fn apply_canonical_value(
             // positive-capacity limits and must not fail startup.
             state.config.rate_max_per_second = parse_int(source, value)?;
         }
+        "nanofaas.defaults.timeout-ms" => {
+            // Java `FunctionDefaults` fields are primitive `int`s. The shared
+            // Spring converter accepts signed decimal/hexadecimal forms; D13
+            // bounds are enforced by `Config::validate` with the property name.
+            state.config.function_defaults.timeout_ms = parse_int(source, value)?;
+        }
+        "nanofaas.defaults.concurrency" => {
+            state.config.function_defaults.concurrency = parse_int(source, value)?;
+        }
+        "nanofaas.defaults.queue-size" => {
+            state.config.function_defaults.queue_size = parse_int(source, value)?;
+        }
+        "nanofaas.defaults.max-retries" => {
+            state.config.function_defaults.max_retries = parse_int(source, value)?;
+        }
         "nanofaas.execution-store.max-keys" => {
             state.max_keys = KeyBudget::Canonical(parse_long(source, value)?);
         }
@@ -1011,13 +1022,17 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_the_twenty_seven_canonical_properties() {
+    fn defaults_match_the_canonical_properties() {
         let config = parse_ok(&[], &[]);
         assert_eq!(config.api_listen, "127.0.0.1:8080".parse().unwrap());
         assert_eq!(config.management_listen, "127.0.0.1:8081".parse().unwrap());
         assert_eq!(config.catalog_path, PathBuf::from(DEFAULT_CATALOG_PATH));
         assert_eq!(config.metrics_profile, MetricsProfile::Basic);
         assert_eq!(config.rate_max_per_second, 1_000_000);
+        assert_eq!(config.function_defaults.timeout_ms, 30_000);
+        assert_eq!(config.function_defaults.concurrency, 4);
+        assert_eq!(config.function_defaults.queue_size, 100);
+        assert_eq!(config.function_defaults.max_retries, 3);
         assert_eq!(config.max_keys, 100_000);
         assert_eq!(config.outcome_bytes, 11_600_000);
         assert_eq!(config.ingress_body_bytes, 1_048_576);
@@ -1057,6 +1072,10 @@ mod tests {
                 ),
                 ("NANOFAAS_METRICS_PROFILE", " SoAk "),
                 ("NANOFAAS_RATE_MAXPERSECOND", "0x10"),
+                ("NANOFAAS_DEFAULTS_TIMEOUTMS", "0x10"),
+                ("NANOFAAS_DEFAULTS_CONCURRENCY", " 7 "),
+                ("NANOFAAS_DEFAULTS_QUEUESIZE", "#9"),
+                ("NANOFAAS_DEFAULTS_MAXRETRIES", "2"),
                 ("NANOFAAS_EXECUTIONSTORE_MAXKEYS", "7"),
                 ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "3"),
                 ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES", "1000"),
@@ -1125,6 +1144,10 @@ mod tests {
         assert_eq!(config.retry_initial_backoff, Duration::from_nanos(500_000));
         assert_eq!(config.retry_max_backoff, Duration::from_nanos(3_000_000));
         assert_eq!(config.rate_max_per_second, 16);
+        assert_eq!(config.function_defaults.timeout_ms, 16);
+        assert_eq!(config.function_defaults.concurrency, 7);
+        assert_eq!(config.function_defaults.queue_size, 9);
+        assert_eq!(config.function_defaults.max_retries, 2);
     }
 
     #[test]
@@ -1138,6 +1161,12 @@ mod tests {
                 "/tmp/nanofaas-config/catalog.json",
                 "--nanofaas.metrics.profile= SoAk ",
                 "--nanofaas.rate.max-per-second=-7",
+                "--nanofaas.defaults.timeout-ms",
+                "1111",
+                "--nanofaas.defaults.concurrency=6",
+                "--nanofaas.defaults.queue-size",
+                "12",
+                "--nanofaas.defaults.max-retries=2",
                 "--nanofaas.execution-store.max-keys",
                 "7",
                 "--nanofaas.execution-store.max-outcomes=3",
@@ -1204,6 +1233,99 @@ mod tests {
         assert_eq!(config.retry_initial_backoff, Duration::from_nanos(250_000));
         assert_eq!(config.retry_max_backoff, Duration::from_nanos(1_000_000));
         assert_eq!(config.rate_max_per_second, -7);
+        assert_eq!(config.function_defaults.timeout_ms, 1111);
+        assert_eq!(config.function_defaults.concurrency, 6);
+        assert_eq!(config.function_defaults.queue_size, 12);
+        assert_eq!(config.function_defaults.max_retries, 2);
+    }
+
+    #[test]
+    fn function_defaults_are_signed_java_ints_with_d13_bounds() {
+        // The shared Spring converter accepts signed decimal/hexadecimal
+        // forms; zero/negative pass conversion but fail D13 validation.
+        for (input, expected) in [
+            ("1", 1),
+            ("0x10", 16),
+            (" 0x10 ", 16),
+            ("2147483647", i32::MAX),
+        ] {
+            let config = parse_ok(&[], &[("NANOFAAS_DEFAULTS_TIMEOUTMS", input)]);
+            assert_eq!(config.function_defaults.timeout_ms, expected, "{input:?}");
+        }
+
+        // Signed conversion itself accepts negative decimal/hexadecimal values;
+        // D13 then rejects them with the canonical property name.
+        for (input, expected) in [("-1", -1), ("-0x10", -16)] {
+            let parsed = parse(
+                &[],
+                &Environment::from_pairs(&[("NANOFAAS_DEFAULTS_TIMEOUTMS", input)]),
+            )
+            .expect("signed Java int conversion");
+            assert_eq!(
+                parsed.config.function_defaults.timeout_ms, expected,
+                "{input:?}"
+            );
+            assert!(parsed.config.validate().is_err(), "{input:?}");
+        }
+
+        // Empty, whitespace-only, malformed and out-of-range values fail the
+        // conversion and name the environment source.
+        for input in ["", " ", "2147483648", "0x80000000", "not-an-int"] {
+            let error = parse_err(&[], &[("NANOFAAS_DEFAULTS_TIMEOUTMS", input)]);
+            assert!(
+                error.contains("NANOFAAS_DEFAULTS_TIMEOUTMS"),
+                "{input:?}: {error}"
+            );
+        }
+
+        // D13: timeout/concurrency/queueSize >= 1; maxRetries >= 0.
+        for (key, value, property) in [
+            (
+                "NANOFAAS_DEFAULTS_TIMEOUTMS",
+                "0",
+                "nanofaas.defaults.timeout-ms",
+            ),
+            (
+                "NANOFAAS_DEFAULTS_CONCURRENCY",
+                "0",
+                "nanofaas.defaults.concurrency",
+            ),
+            (
+                "NANOFAAS_DEFAULTS_QUEUESIZE",
+                "0",
+                "nanofaas.defaults.queue-size",
+            ),
+            (
+                "NANOFAAS_DEFAULTS_MAXRETRIES",
+                "-1",
+                "nanofaas.defaults.max-retries",
+            ),
+        ] {
+            let error = parse_err(&[], &[(key, value)]);
+            assert!(
+                error.contains(property),
+                "{key}={value}: the error must name {property}: {error}"
+            );
+        }
+
+        let zero_retries = parse_ok(&[], &[("NANOFAAS_DEFAULTS_MAXRETRIES", "0")]);
+        assert_eq!(zero_retries.function_defaults.max_retries, 0);
+
+        // CLI > environment; last CLI occurrence wins, and a malformed
+        // lower-priority environment value is never parsed when the CLI set it.
+        let config = parse_ok(
+            &[
+                "--nanofaas.defaults.timeout-ms=1111",
+                "--nanofaas.defaults.timeout-ms",
+                "1234",
+            ],
+            &[("NANOFAAS_DEFAULTS_TIMEOUTMS", "invalid")],
+        );
+        assert_eq!(config.function_defaults.timeout_ms, 1234);
+
+        // An explicit CLI value still fails D13 validation.
+        let error = parse_err(&["--nanofaas.defaults.concurrency=0"], &[]);
+        assert!(error.contains("nanofaas.defaults.concurrency"), "{error}");
     }
 
     #[test]

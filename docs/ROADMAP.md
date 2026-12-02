@@ -24,7 +24,7 @@ Il [sottopiano code/scheduler](superpowers/plans/2026-12-02-queue-scheduler.md) 
 fondazioni indipendenti mentre M2 resta aperta. Gli [indici M3-1](testing/m3-index-progress.md)
 sono accettati dopo 191 test della libreria e confronto con 26 casi Java reali: compilati
 solo nei test, non rendono ancora disponibili i moduli. Autoscaler e concurrency-control
-restano consegne successive di M3. Pool HTTP, default delle funzioni, budget di memoria
+restano consegne successive di M3. Pool HTTP, budget di memoria
 aggregati e misura completa del core restano da chiudere in M2.
 
 ## Matrice iniziale di copertura
@@ -76,7 +76,7 @@ L'inventario iniziale raggruppa le aree; prima di assegnare un'area si espandono
 | D10 | Nomi degli header nel JSON di risposta in minuscolo | Approvato dall'utente il 2026-12-01: client HTTP standard, valori invariati; differenza esplicita rispetto al casing originale Java, SDK invariati |
 | D11 | Identità della chiave come coppia funzione/chiave | Corregge le collisioni della concatenazione Java con `:`; scostamento documentato nel contratto e verificato con funzioni distinte |
 | D12 | Sette charset per i corpi `text/plain` EXTERNAL | Approvato dall’utente il 2026-12-01: UTF-8, US-ASCII, ISO-8859-1, UTF-16/LE/BE e windows-1252; gli altri producono errore esplicito. [Decisione e prove](reviews/2026-12-01-text-charset-scope.md); Task 5b2 implementato e accettato il 2026-12-01 dopo verifica indipendente contro l’oracolo Netty ([avanzamento](testing/text-charset-progress.md)) |
-| D13 | Validazione dei quattro default funzione all’avvio | Approvata dall’utente il 2026-12-02: timeout/concurrency/queueSize ≥ 1, maxRetries ≥ 0; errore con il nome della proprietà. Default validi e SDK invariati; [decisione](reviews/2026-12-02-function-default-validation.md). Implementazione da completare |
+| D13 | Validazione dei quattro default funzione all’avvio | Approvata dall’utente il 2026-12-02: timeout/concurrency/queueSize ≥ 1, maxRetries ≥ 0; errore con il nome della proprietà. Default validi e SDK invariati; [decisione](reviews/2026-12-02-function-default-validation.md). Implementazione accettata: 545 test workspace, prove locali CLI/TLS/SDK e 28 casi Binder Java; [evidenza](testing/function-defaults-progress.md) |
 
 Le decisioni si aggiornano qui con motivo e impatto; un cambio pubblico sostanziale viene riportato all'utente prima di implementarlo.
 
@@ -112,3 +112,7 @@ Pool privato: anche scadenza, durata massima e riuso FIFO accettati dopo review
 ([evidenza](testing/http-pool-expiry-progress.md)); manutenzione e integrazione restano aperte.
 La crescita del buffer upstream ora rispetta la capacità richiesta configurata
 ([Task 5c2e](testing/response-buffer-progress.md)), senza dichiarare chiusi i budget aggregati.
+
+I [default configurabili Task 5b3d](testing/function-defaults-progress.md) sono accettati:
+31 proprietà canoniche mappate, rifiuto all’avvio dei valori invalidi secondo D13,
+precedenza dei campi espliciti e persistenza delle specifiche già risolte.

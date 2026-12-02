@@ -99,6 +99,18 @@ fn print_usage() {
         "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."
     );
     println!(
+        "  --nanofaas.defaults.timeout-ms N       Default function timeout (NANOFAAS_DEFAULTS_TIMEOUTMS; Java int; must be >= 1)."
+    );
+    println!(
+        "  --nanofaas.defaults.concurrency N      Default function concurrency (NANOFAAS_DEFAULTS_CONCURRENCY; Java int; must be >= 1)."
+    );
+    println!(
+        "  --nanofaas.defaults.queue-size N       Default function queue size (NANOFAAS_DEFAULTS_QUEUESIZE; Java int; must be >= 1)."
+    );
+    println!(
+        "  --nanofaas.defaults.max-retries N      Default additional retries (NANOFAAS_DEFAULTS_MAXRETRIES; Java int; must be >= 0)."
+    );
+    println!(
         "  --nanofaas.execution-store.max-keys N             Keyed binding slots (NANOFAAS_EXECUTIONSTORE_MAXKEYS; nonpositive = 100000)."
     );
     println!(
@@ -173,10 +185,10 @@ fn print_usage() {
     );
     println!("  --help                     Show this help.");
     println!();
-    println!("Unsupported in this build and diagnosed explicitly: function defaults,");
     println!(
-        "  outbound connect-timeout/pool policy, provider/queue/module settings, Spring/JVM inputs."
+        "Unsupported in this build and diagnosed explicitly: outbound connect-timeout/pool policy,"
     );
+    println!("  provider/queue/module settings, Spring/JVM inputs.");
     println!(
         "Unknown NANOFAAS_* environment inputs are rejected; NANOFAAS_JAVA_ROOT is a development-only reference path."
     );

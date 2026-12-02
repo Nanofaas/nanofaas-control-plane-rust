@@ -57,12 +57,44 @@ pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 /// every invocation without failing startup.
 pub const DEFAULT_RATE_MAX_PER_SECOND: i32 = 1_000_000;
 
+// Java `nanofaas.defaults` (`FunctionDefaults`). The resolver applies these to
+// omitted function fields; explicit request fields always win. D13 deliberately
+// validates them at startup even though the Java record itself does not.
+pub const DEFAULT_FUNCTION_TIMEOUT_MS: i32 = 30_000;
+pub const DEFAULT_FUNCTION_CONCURRENCY: i32 = 4;
+pub const DEFAULT_FUNCTION_QUEUE_SIZE: i32 = 100;
+pub const DEFAULT_FUNCTION_MAX_RETRIES: i32 = 3;
+
 // Retry policy. The Java `RetryProperties` defaults are 100 ms and 2 s; the
 // direct retry scheduler's `maxOutstanding` is
 // `RETRY_POOL_MAX_SIZE + RETRY_POOL_QUEUE_CAPACITY` = 8 + 256 = 264.
 pub const DEFAULT_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(100);
 pub const DEFAULT_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(2);
 pub const DEFAULT_RETRY_MAX_OUTSTANDING: usize = 264;
+
+/// Java `nanofaas.defaults`: values substituted by the resolver when a
+/// function registration omits `timeoutMs`, `concurrency`, `queueSize` or
+/// `maxRetries`. This is the single source of those defaults; explicit request
+/// fields continue to win. The record itself carries no Java validation, but
+/// D13 requires the startup layer to reject invalid configured values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct FunctionDefaults {
+    pub timeout_ms: i32,
+    pub concurrency: i32,
+    pub queue_size: i32,
+    pub max_retries: i32,
+}
+
+impl Default for FunctionDefaults {
+    fn default() -> Self {
+        Self {
+            timeout_ms: DEFAULT_FUNCTION_TIMEOUT_MS,
+            concurrency: DEFAULT_FUNCTION_CONCURRENCY,
+            queue_size: DEFAULT_FUNCTION_QUEUE_SIZE,
+            max_retries: DEFAULT_FUNCTION_MAX_RETRIES,
+        }
+    }
+}
 
 /// Experimental control-plane configuration.
 ///
@@ -93,6 +125,8 @@ pub struct Config {
     /// A signed Java `int`; nonpositive values are valid configuration that
     /// refuses invocations. It is deliberately not a positive-capacity limit.
     pub rate_max_per_second: i32,
+    /// Java `nanofaas.defaults`: resolver fallbacks for omitted function fields.
+    pub function_defaults: FunctionDefaults,
 
     /// Largest accepted `:invoke`/`:enqueue` body. Checked before parsing.
     pub ingress_body_bytes: usize,
@@ -159,6 +193,7 @@ impl Default for Config {
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
+            function_defaults: FunctionDefaults::default(),
             ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
             ingress_drain_bytes: DEFAULT_INGRESS_DRAIN_BYTES,
             executions_global: DEFAULT_EXECUTIONS_GLOBAL,
@@ -195,6 +230,10 @@ pub enum ConfigError {
     AmbiguousCatalogMode,
     InvalidCatalogPath,
     InvalidLimit(&'static str),
+    InvalidFunctionDefault {
+        property: &'static str,
+        minimum: i32,
+    },
     ConnectionLimitOutOfRange,
     DurationOutOfRange(&'static str),
     InvalidRetryOrdering,
@@ -212,6 +251,10 @@ impl fmt::Display for ConfigError {
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
             }
+            Self::InvalidFunctionDefault { property, minimum } => write!(
+                formatter,
+                "invalid {property}: must be greater than or equal to {minimum}"
+            ),
             Self::ConnectionLimitOutOfRange => write!(
                 formatter,
                 "invalid max_connections (--max-api-connections): must not exceed {}",
@@ -258,6 +301,36 @@ impl Config {
         }
         if self.max_connections > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(ConfigError::ConnectionLimitOutOfRange);
+        }
+        // D13: the Java `FunctionDefaults` record has no validation, but the
+        // Rust startup path applies the same bounds as explicit request fields
+        // and names the canonical property in the error. The timeout/retry
+        // budget against max-lifetime remains a per-resolved-function check.
+        for (property, value, minimum) in [
+            (
+                "nanofaas.defaults.timeout-ms",
+                self.function_defaults.timeout_ms,
+                1,
+            ),
+            (
+                "nanofaas.defaults.concurrency",
+                self.function_defaults.concurrency,
+                1,
+            ),
+            (
+                "nanofaas.defaults.queue-size",
+                self.function_defaults.queue_size,
+                1,
+            ),
+            (
+                "nanofaas.defaults.max-retries",
+                self.function_defaults.max_retries,
+                0,
+            ),
+        ] {
+            if value < minimum {
+                return Err(ConfigError::InvalidFunctionDefault { property, minimum });
+            }
         }
         for (name, value) in [
             ("max_functions", self.max_functions),

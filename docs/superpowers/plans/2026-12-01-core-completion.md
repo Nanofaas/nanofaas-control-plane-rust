@@ -568,7 +568,7 @@ Root has reproduced current wrong 404s against the frozen server and executed
 the actual pinned Hibernate validator on 15 null/empty/Unicode cases. DeepSeek
 implements focused regressions and minimal corrections; SDKs/Java stay intact.
 Codex independently reviews process responses and integration checks. Keep this
-separate from function-default validation, which still awaits a user answer.
+separate from function-default validation, approved as D13 and delivered in Task 5b3d below.
 
 Delivery: invoke/enqueue names and GET execution IDs now apply the pinned
 `@NotBlank` constraint with Hibernate Validator 9.1.6.Final `String.isBlank`
@@ -641,5 +641,13 @@ six ingress tests, 531 workspace tests, clippy/fmt/inventory and real local
 production HTTPS/Rust SDK/Python SDK probes passed. See [evidence and limits](../../testing/response-buffer-progress.md).
 No aggregate memory or RSS improvement claim; those tasks remain open.
 
-Function-default validation is approved as D13; its implementation is now
-unblocked. Preserve per-function timeout/retry budget checks after resolution.
+### Task 5b3d — configured function defaults (accepted)
+
+D13 startup bounds implemented for all four canonical keys. Explicit function
+fields win; the timeout/retry budget is checked after per-function resolution,
+not at startup. Resolved persistent specs retain their values across restart.
+Independent checks: 12 process tests (including all defaults at i32::MAX),
+545 workspace tests, clippy/fmt/inventory, CLI/TLS/Rust SDK/Python SDK and
+build-metadata/OpenAPI. The 28-case actual Java Binder oracle reproduces byte
+for byte; 262 SDK file hashes unchanged. See [evidence](../../testing/function-defaults-progress.md).
+Task 5b3 and M2 remain open for remaining configuration and memory work.

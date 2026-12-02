@@ -83,10 +83,16 @@ catturato vuoto (`:invoke` o `%3Ainvoke`) è comunque un'invocazione, i parametr
 matrix letterali (`;v=1`) sono rimossi da ogni segmento RAW prima della
 percent-decodifica, mentre `%3B` resta parte del nome e la query non viene
 toccata. Registrazione, callback, gestione e probe non consumano la quota. Gli
-altri input dell'inventario — default di funzione, policy del pool in uscita,
+altri input dell'inventario — policy del pool in uscita,
 provider, coda, moduli e impostazioni Spring/JVM — restano diagnosticati
 esplicitamente come non supportati: Task 5b3 e M2 restano aperti. Vedere
 [avanzamento configurazione](docs/testing/configuration-progress.md).
+
+La consegna **M2 Task 5b3d** aggiunge i quattro `nanofaas.defaults`
+(timeout, concorrenza, dimensione coda e retry): 31 proprietà canoniche supportate.
+I default invalidi sono rifiutati all’avvio secondo D13; zero retry resta valido.
+I campi espliciti prevalgono e le funzioni già salvate conservano i valori risolti.
+Vedere [prove e compatibilità](docs/testing/function-defaults-progress.md).
 
 La consegna **M2 Task 5b3c2** è accettata dopo verifica indipendente:
 aggiunge `nanofaas.invocation-capacity.max-input-references` /

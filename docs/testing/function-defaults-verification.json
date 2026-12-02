@@ -1,0 +1,104 @@
+{
+  "date": "2026-12-02",
+  "baseline": "0c25687",
+  "testedSourceSha256": {
+    "crates/control-plane/src/api.rs": "8dfbba518579c669de75955baf675e3a54f075a73cdfff686bc32a59f7405fb6",
+    "crates/control-plane/src/catalog_coordinator.rs": "9c40704b81ddfda3274d7ecb898936c5fde0d459e5dcf515b0087912bc276f99",
+    "crates/control-plane/src/config.rs": "c9dbea67db8303d9efd3d10c52e17488821060fcf7601d3c0fc7d7eb7779ce9e",
+    "crates/control-plane/src/main.rs": "cf43d7e9b48c34587de9469d06312c70ab811fe25b9a02bcbe8e396f2b07f588",
+    "crates/control-plane/src/registry.rs": "a1b7a99f00dd424e70ba52fcc5126f919d0c017ff4f6dfb1ced0917cf79c85ab",
+    "crates/control-plane/src/resolve.rs": "54bd0ed86575783bd77c7f4d273e79379df4274666dc00618a4580a02dd55c1f",
+    "crates/control-plane/src/startup_input.rs": "9bf5b8d43bfa08f637b8b73df8e0b00d2816ee78dc27b7c9cc213840689e40cd",
+    "crates/control-plane/src/state.rs": "77cd4e1c56044fa561dddbb0eebda747c2dc71d67b53ad8aa2cfedf755a19b2c",
+    "crates/control-plane/tests/support/catalog_coordinator_review.rs": "8eead45bb2ba1164072f41d15d0ca934c426b4476c66c160598ecd9fca983bb8",
+    "crates/control-plane/tests/support/catalog_delete_review.rs": "99855156a630db196f7662b56f89d96302b3be568073ac028203b1f18c749c0a",
+    "crates/control-plane/tests/function_defaults.rs": "cdc87f2b7306c4c2d7e3345e5fc33c179df2005015946af5f0d6aa841ca5a07b"
+  },
+  "workspace": {
+    "passed": 545,
+    "failed": 0,
+    "ignored": 3
+  },
+  "cli": {
+    "passed": 2,
+    "failed": 0,
+    "ignored": 0
+  },
+  "buildMetadataAndOpenapi": {
+    "passed": 4,
+    "failed": 0,
+    "ignored": 0
+  },
+  "clippy": "pass, all targets, -D warnings",
+  "fmt": "pass",
+  "inventory": {
+    "contracts": 40,
+    "m2Scenarios": 15,
+    "historicalKeys": 72,
+    "currentCanonicalKeys": 31
+  },
+  "sdkFilesUnchanged": 262,
+  "javaBinderRowsIndependentlyReproduced": 28,
+  "https": [
+    {
+      "case": "trusted",
+      "status": 200
+    },
+    {
+      "case": "untrusted",
+      "status": 502
+    },
+    {
+      "case": "wrong-host",
+      "status": 502
+    }
+  ],
+  "rustSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "pythonSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 200,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 404,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 500,
+      "replayDispatched": false
+    }
+  ],
+  "limits": [
+    "No full Java server run",
+    "No footprint or aggregate memory claim",
+    "D13 intentionally rejects invalid defaults accepted by Java binding"
+  ]
+}

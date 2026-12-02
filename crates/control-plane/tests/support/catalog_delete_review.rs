@@ -44,6 +44,7 @@ async fn canceled_delete_caller_does_not_leave_its_retry_waiting() {
             "endpointUrl":"http://127.0.0.1:1/","maxRetries":1
         }))
         .unwrap(),
+        crate::config::FunctionDefaults::default(),
         std::time::Duration::from_secs(30 * 60),
     )
     .unwrap();
@@ -139,6 +140,7 @@ async fn a_retry_cannot_start_after_its_delete_has_an_uncertain_commit() {
             "endpointUrl":"http://127.0.0.1:1/","maxRetries":1
         }))
         .unwrap(),
+        crate::config::FunctionDefaults::default(),
         std::time::Duration::from_secs(30 * 60),
     )
     .unwrap();

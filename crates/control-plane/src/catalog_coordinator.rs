@@ -19,6 +19,7 @@
 //!   Readiness reports DOWN.
 
 use crate::catalog::{Catalog, CatalogLimits, CatalogRejection, CatalogSaveError};
+use crate::config::FunctionDefaults;
 use crate::invocation::InvocationShared;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
@@ -103,6 +104,9 @@ pub(crate) struct CatalogCoordinator {
     registry: Arc<Mutex<Registry>>,
     max_registry_bytes: usize,
     max_lifetime: Duration,
+    /// Configured resolver defaults for omitted PATCH fields. Stored resolved
+    /// specs carry explicit values, so this never rewrites existing entries.
+    function_defaults: FunctionDefaults,
     serial: tokio::sync::Mutex<()>,
     admission: Arc<Semaphore>,
     inner: Mutex<CoordinatorInner>,
@@ -122,6 +126,7 @@ impl CatalogCoordinator {
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,
         max_lifetime: Duration,
+        function_defaults: FunctionDefaults,
         invocation: Arc<InvocationShared>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -130,6 +135,7 @@ impl CatalogCoordinator {
             registry,
             max_registry_bytes,
             max_lifetime,
+            function_defaults,
             serial: tokio::sync::Mutex::new(()),
             admission: Arc::new(Semaphore::new(MAX_PENDING_MUTATIONS)),
             inner: Mutex::new(CoordinatorInner::default()),
@@ -297,6 +303,7 @@ impl CatalogCoordinator {
                     let UpdateResult { response, changed } = candidate.update(
                         &name,
                         &request,
+                        self.function_defaults,
                         self.max_lifetime,
                         self.max_registry_bytes,
                     )?;

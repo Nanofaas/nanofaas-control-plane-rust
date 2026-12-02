@@ -168,7 +168,11 @@ async fn register(
             .into_response();
     }
 
-    let resolved = match resolve(spec, state.config().max_lifetime) {
+    let resolved = match resolve(
+        spec,
+        state.config().function_defaults,
+        state.config().max_lifetime,
+    ) {
         Ok(resolved) => resolved,
         Err(error) => {
             return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &error.message);

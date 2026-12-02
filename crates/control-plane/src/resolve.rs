@@ -1,14 +1,10 @@
+use crate::config::FunctionDefaults;
 use nanofaas_protocol::{
     CapabilityUnavailable, ExecutionMode, FunctionResponse, FunctionSpec, ResourceQuantity,
     ResourceSpec, ScalingConfig, ScalingStrategy,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
-
-pub const DEFAULT_TIMEOUT_MS: i32 = 30_000;
-pub const DEFAULT_CONCURRENCY: i32 = 4;
-pub const DEFAULT_QUEUE_SIZE: i32 = 100;
-pub const DEFAULT_MAX_RETRIES: i32 = 3;
 
 const SUPPORTED_INTERNAL_SCALING_METRICS: [&str; 3] = ["queue_depth", "in_flight", "rps"];
 
@@ -205,11 +201,17 @@ fn cpu_fits_digits(value: &serde_json::Number) -> bool {
 
 /// Applies the Java `FunctionSpecResolver` defaults relevant to this slice.
 ///
+/// `defaults` is the configured `nanofaas.defaults` value; it is only used for
+/// fields the request omitted. Explicit fields always win. The timeout/retry
+/// budget against `execution_max_lifetime` is checked after resolution, never
+/// at startup: a request may override a large but otherwise-valid default.
+///
 /// EXTERNAL keeps a nullable `scalingConfig` exactly as supplied. DEPLOYMENT
 /// scaling is validated because an invalid DEPLOYMENT request is malformed
 /// before the experimental capability refusal.
 pub fn resolve(
     spec: FunctionSpec,
+    defaults: FunctionDefaults,
     execution_max_lifetime: Duration,
 ) -> Result<ResolvedFunctionSpec, ResolveError> {
     let name = spec.name.ok_or_else(|| ResolveError {
@@ -222,8 +224,8 @@ pub fn resolve(
     if execution_mode == ExecutionMode::Deployment {
         validate_deployment_scaling(spec.scaling_config.as_ref())?;
     }
-    let timeout_ms = spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    let max_retries = spec.max_retries.unwrap_or(DEFAULT_MAX_RETRIES);
+    let timeout_ms = spec.timeout_ms.unwrap_or(defaults.timeout_ms);
+    let max_retries = spec.max_retries.unwrap_or(defaults.max_retries);
     let budget_ms = i64::from(timeout_ms) * (i64::from(max_retries) + 1);
     // Java `FunctionSpecResolver` deliberately compares the attempt budget
     // with `maxLifetime.toMillis()`, which floors sub-millisecond precision.
@@ -244,8 +246,8 @@ pub fn resolve(
         env: spec.env.unwrap_or_default(),
         resources: spec.resources,
         timeout_ms,
-        concurrency: spec.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
-        queue_size: spec.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
+        concurrency: spec.concurrency.unwrap_or(defaults.concurrency),
+        queue_size: spec.queue_size.unwrap_or(defaults.queue_size),
         max_retries,
         endpoint_url: spec.endpoint_url,
         execution_mode,
@@ -337,30 +339,125 @@ mod tests {
         .expect("spec JSON")
     }
 
+    fn defaults() -> FunctionDefaults {
+        FunctionDefaults::default()
+    }
+
     #[test]
     fn attempt_budget_uses_the_java_millisecond_floor() {
         // 1.000001 ms floors to 1 ms, so a 1 ms budget does not fit.
-        let error = resolve(one_millisecond_budget(), Duration::from_nanos(1_000_001))
-            .expect_err("must reject");
+        let error = resolve(
+            one_millisecond_budget(),
+            defaults(),
+            Duration::from_nanos(1_000_001),
+        )
+        .expect_err("must reject");
         assert!(
             error.message.contains("must be shorter"),
             "{}",
             error.message
         );
         // Exactly 1 ms also floors to 1 ms and rejects.
-        assert!(resolve(one_millisecond_budget(), Duration::from_millis(1)).is_err());
+        assert!(
+            resolve(
+                one_millisecond_budget(),
+                defaults(),
+                Duration::from_millis(1)
+            )
+            .is_err()
+        );
         // 1.000001 seconds floors to 1000 ms, so a 1 ms budget fits.
         assert!(
             resolve(
                 one_millisecond_budget(),
+                defaults(),
                 Duration::from_nanos(1_000_000_001)
             )
             .is_ok()
         );
         // Sub-millisecond max lifetime floors to 0 ms and rejects any budget.
-        assert!(resolve(one_millisecond_budget(), Duration::from_nanos(999_999)).is_err());
+        assert!(
+            resolve(
+                one_millisecond_budget(),
+                defaults(),
+                Duration::from_nanos(999_999)
+            )
+            .is_err()
+        );
         // A millisecond value that does not fit `long` saturates instead of
         // panicking; Java's `toMillis()` would throw.
-        assert!(resolve(one_millisecond_budget(), Duration::from_secs(u64::MAX)).is_ok());
+        assert!(
+            resolve(
+                one_millisecond_budget(),
+                defaults(),
+                Duration::from_secs(u64::MAX)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn omitted_fields_use_the_configured_defaults_and_explicit_fields_win() {
+        let configured = FunctionDefaults {
+            timeout_ms: 4321,
+            concurrency: 6,
+            queue_size: 12,
+            max_retries: 2,
+        };
+        let lifetime = Duration::from_secs(30 * 60);
+
+        let omitted: FunctionSpec = serde_json::from_value(json!({
+            "name": "omitted",
+            "image": "unused",
+            "executionMode": "LOCAL"
+        }))
+        .expect("spec JSON");
+        let resolved = resolve(omitted.clone(), configured, lifetime).expect("valid spec");
+        assert_eq!(resolved.timeout_ms, 4321);
+        assert_eq!(resolved.concurrency, 6);
+        assert_eq!(resolved.queue_size, 12);
+        assert_eq!(resolved.max_retries, 2);
+
+        let explicit: FunctionSpec = serde_json::from_value(json!({
+            "name": "explicit",
+            "image": "unused",
+            "executionMode": "LOCAL",
+            "timeoutMs": 5000,
+            "concurrency": 1,
+            "queueSize": 2,
+            "maxRetries": 1
+        }))
+        .expect("spec JSON");
+        let resolved = resolve(explicit, configured, lifetime).expect("valid spec");
+        assert_eq!(resolved.timeout_ms, 5000);
+        assert_eq!(resolved.concurrency, 1);
+        assert_eq!(resolved.queue_size, 2);
+        assert_eq!(resolved.max_retries, 1);
+
+        // A default that would violate the per-function budget is rejected at
+        // resolution, not when the configuration is validated.
+        let oversized = FunctionDefaults {
+            timeout_ms: 1_800_000,
+            max_retries: 0,
+            ..configured
+        };
+        let error = resolve(omitted, oversized, Duration::from_secs(30 * 60))
+            .expect_err("default budget must be checked after resolution");
+        assert!(
+            error.message.contains("must be shorter"),
+            "{}",
+            error.message
+        );
+
+        // An explicit value can override the otherwise-invalid default.
+        let override_spec: FunctionSpec = serde_json::from_value(json!({
+            "name": "override",
+            "image": "unused",
+            "executionMode": "LOCAL",
+            "timeoutMs": 1,
+            "maxRetries": 0
+        }))
+        .expect("spec JSON");
+        assert!(resolve(override_spec, oversized, Duration::from_secs(30 * 60)).is_ok());
     }
 }

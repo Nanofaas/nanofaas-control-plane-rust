@@ -1,12 +1,12 @@
-# M2 Tasks 5b3a–5b3c2 — numeric inputs, durations, rate limit and reader cap
+# M2 Tasks 5b3a–5b3d — numeric inputs, durations, rate, readers and defaults
 
 Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 
-Status: **5b3a, 5b3b, 5b3c1 and 5b3c2 independently accepted for the current direct scheduler.** Task 5b3 (all recognized configuration
-inputs) and M2 remain open. This increment maps twenty-seven canonical keys
+Status: **5b3a, 5b3b, 5b3c1, 5b3c2 and 5b3d independently accepted for the current direct scheduler.** Task 5b3 (all recognized configuration
+inputs) and M2 remain open. This increment maps thirty-one canonical keys
 whose mechanisms already exist in the Rust core. No footprint claim is made.
 
-## Current 27-key mapping
+## Current 31-key mapping
 
 The canonical environment spellings are exactly those frozen in
 `tests/contracts/m2-scenarios.json`. The historical `rustM1` fields in that
@@ -19,6 +19,10 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.registry.path` | `NANOFAAS_REGISTRY_PATH` | `catalog_path` | CLI path wins over the environment; explicit path plus volatile mode is rejected |
 | `nanofaas.metrics.profile` | `NANOFAAS_METRICS_PROFILE` | `metrics_profile` | Java `String.trim` (chars `<= U+0020`) then `Locale.ROOT` uppercase; `basic`/`soak`; `advanced` is explicitly unavailable |
 | `nanofaas.rate.max-per-second` | `NANOFAAS_RATE_MAXPERSECOND` | `rate_max_per_second: i32` | Java `int`; no normalization; zero and negative are valid and refuse invocations at admission; global fixed epoch-second window |
+| `nanofaas.defaults.timeout-ms` | `NANOFAAS_DEFAULTS_TIMEOUTMS` | `function_defaults.timeout_ms` | Java `int`; D13 startup bound `>= 1`; explicit function values win |
+| `nanofaas.defaults.concurrency` | `NANOFAAS_DEFAULTS_CONCURRENCY` | `function_defaults.concurrency` | Java `int`; D13 startup bound `>= 1`; explicit function values win |
+| `nanofaas.defaults.queue-size` | `NANOFAAS_DEFAULTS_QUEUESIZE` | `function_defaults.queue_size` | Java `int`; D13 startup bound `>= 1`; explicit function values win |
+| `nanofaas.defaults.max-retries` | `NANOFAAS_DEFAULTS_MAXRETRIES` | `function_defaults.max_retries` | Java `int`; D13 startup bound `>= 0`; explicit function values win |
 | `nanofaas.execution-store.max-keys` | `NANOFAAS_EXECUTIONSTORE_MAXKEYS` | `max_keys` | Java `long`; nonpositive -> `100000`; checked `usize` conversion |
 | `nanofaas.execution-store.max-outcomes` | `NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES` | derives `outcome_bytes` only | Java `long`; nonpositive -> `100000`; **no outcome count cap**; checked derivation |
 | `nanofaas.execution-store.max-outcome-bytes` | `NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES` | `outcome_bytes` | Java `long`; nonpositive derives `max-outcomes x 116`; an explicit positive budget ignores `max-outcomes`; checked arithmetic |
@@ -43,7 +47,7 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.http-client.max-idle-time-ms` | `NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS` | `http_pool_idle_timeout_ms` | Java nullable `Integer`; empty -> default; nonpositive -> `30000` |
 
 The canonical CLI forms `--<property>=value` and `--<property> value` are
-accepted for these twenty-seven keys, together with `--server.port` and
+accepted for these thirty-one keys, together with `--server.port` and
 `--management.server.port`. All pre-existing Rust flags remain accepted with
 their previous strict semantics.
 
@@ -333,9 +337,6 @@ property name and the next area. They are not silently accepted and are not a
 permanent scope cut:
 
 - Provider reconciliation: `nanofaas.registry.restore-retry-interval` (M4).
-- Function defaults: `nanofaas.defaults.timeout-ms`,
-  `nanofaas.defaults.concurrency`, `nanofaas.defaults.queue-size`,
-  `nanofaas.defaults.max-retries`.
 - Outbound pool policy: `nanofaas.http-client.connect-timeout-ms`,
   `max-connections`, `pending-acquire-max-count`,
   `pending-acquire-timeout-ms`, `max-life-time-ms`, `eviction-interval-ms`,
@@ -587,3 +588,12 @@ Acceptance covers the physical-reader cap in the current direct scheduler.
 The queued-reference/retry differences described above remain open for M3;
 this is not full queue compatibility or an aggregate memory bound. No complete
 Java server or new release-footprint measurement was run for this increment.
+
+## Configurable function defaults (5b3d)
+
+The four `nanofaas.defaults` keys bring the current mapping to 31. D13 requires
+startup rejection for timeout/concurrency/queue-size below 1 or max-retries
+below 0. Explicit function fields win, the combined timeout/retry budget is
+checked only after resolution, and stored resolved specs survive default changes.
+See [independent acceptance](function-defaults-progress.md) for the 12 process
+tests, 545-test workspace run, local CLI/TLS/SDK checks and 28-case Java oracle.

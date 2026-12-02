@@ -1,8 +1,9 @@
 use crate::catalog::CatalogEntry;
-use crate::resolve::{
-    DEFAULT_CONCURRENCY, DEFAULT_MAX_RETRIES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT_MS,
-    ResolvedFunctionSpec, resolve,
+use crate::config::{
+    DEFAULT_FUNCTION_CONCURRENCY, DEFAULT_FUNCTION_MAX_RETRIES, DEFAULT_FUNCTION_QUEUE_SIZE,
+    DEFAULT_FUNCTION_TIMEOUT_MS, FunctionDefaults,
 };
+use crate::resolve::{ResolvedFunctionSpec, resolve};
 use nanofaas_protocol::{
     ConcurrencyControlConfig, ExecutionMode, FunctionResponse, FunctionSpec, ScalingConfig,
 };
@@ -310,6 +311,7 @@ impl Registry {
         &mut self,
         name: &str,
         request: &FunctionUpdateRequest,
+        defaults: FunctionDefaults,
         max_lifetime: Duration,
         max_registry_bytes: usize,
     ) -> Result<UpdateResult, RegistryError> {
@@ -325,10 +327,11 @@ impl Registry {
             });
         }
         let patched = request.apply_to(&existing.entry.spec);
-        let resolved =
-            resolve(patched, max_lifetime).map_err(|error| RegistryError::InvalidUpdate {
+        let resolved = resolve(patched, defaults, max_lifetime).map_err(|error| {
+            RegistryError::InvalidUpdate {
                 message: error.message,
-            })?;
+            }
+        })?;
         let entry = CatalogEntry {
             spec: resolved.to_function_spec(),
             deployment_metadata: existing.entry.deployment_metadata.clone(),
@@ -470,10 +473,10 @@ pub(crate) fn response_for(entry: &CatalogEntry) -> FunctionResponse {
         command: spec.command.clone().unwrap_or_default(),
         env: spec.env.clone().unwrap_or_default(),
         resources: spec.resources.clone(),
-        timeout_ms: spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
-        concurrency: spec.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
-        queue_size: spec.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
-        max_retries: spec.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
+        timeout_ms: spec.timeout_ms.unwrap_or(DEFAULT_FUNCTION_TIMEOUT_MS),
+        concurrency: spec.concurrency.unwrap_or(DEFAULT_FUNCTION_CONCURRENCY),
+        queue_size: spec.queue_size.unwrap_or(DEFAULT_FUNCTION_QUEUE_SIZE),
+        max_retries: spec.max_retries.unwrap_or(DEFAULT_FUNCTION_MAX_RETRIES),
         endpoint_url: metadata
             .effective_endpoint_url
             .clone()

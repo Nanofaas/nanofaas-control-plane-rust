@@ -1,0 +1,28 @@
+timeout-ms=	ERROR BindException
+timeout-ms= 	ERROR BindException
+timeout-ms=0	FunctionDefaults[timeoutMs=0, concurrency=4, queueSize=100, maxRetries=3]
+timeout-ms=-1	FunctionDefaults[timeoutMs=-1, concurrency=4, queueSize=100, maxRetries=3]
+timeout-ms=1	FunctionDefaults[timeoutMs=1, concurrency=4, queueSize=100, maxRetries=3]
+timeout-ms=0x10	FunctionDefaults[timeoutMs=16, concurrency=4, queueSize=100, maxRetries=3]
+timeout-ms=2147483648	ERROR BindException
+concurrency=	ERROR BindException
+concurrency= 	ERROR BindException
+concurrency=0	FunctionDefaults[timeoutMs=30000, concurrency=0, queueSize=100, maxRetries=3]
+concurrency=-1	FunctionDefaults[timeoutMs=30000, concurrency=-1, queueSize=100, maxRetries=3]
+concurrency=1	FunctionDefaults[timeoutMs=30000, concurrency=1, queueSize=100, maxRetries=3]
+concurrency=0x10	FunctionDefaults[timeoutMs=30000, concurrency=16, queueSize=100, maxRetries=3]
+concurrency=2147483648	ERROR BindException
+queue-size=	ERROR BindException
+queue-size= 	ERROR BindException
+queue-size=0	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=0, maxRetries=3]
+queue-size=-1	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=-1, maxRetries=3]
+queue-size=1	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=1, maxRetries=3]
+queue-size=0x10	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=16, maxRetries=3]
+queue-size=2147483648	ERROR BindException
+max-retries=	ERROR BindException
+max-retries= 	ERROR BindException
+max-retries=0	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=100, maxRetries=0]
+max-retries=-1	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=100, maxRetries=-1]
+max-retries=1	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=100, maxRetries=1]
+max-retries=0x10	FunctionDefaults[timeoutMs=30000, concurrency=4, queueSize=100, maxRetries=16]
+max-retries=2147483648	ERROR BindException

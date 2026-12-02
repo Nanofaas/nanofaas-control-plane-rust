@@ -1,6 +1,6 @@
 # Decisione — validazione dei default delle funzioni
 
-Stato: approvata dall’utente il 2026-12-02; implementazione ancora da completare.
+Stato: approvata dall’utente il 2026-12-02; implementazione accettata dopo revisione indipendente e prove locali.
 Riferimento Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 
 Il record Java `FunctionDefaults` non valida i quattro numeri configurati.
@@ -31,5 +31,7 @@ rifiutare le invocazioni come in Java.
 Lo scostamento è il momento del rifiuto: una configurazione Java permissiva
 con valori invalidi per una funzione non avvierebbe il server Rust. L'alternativa
 è conservare il binding permissivo e riprodurre le conseguenze runtime.
-Il probe e i suoi hash sono in `.local/java-probes/function-defaults-*` e
-`FunctionDefaultsProbe.java`; verranno versionati con la relativa consegna.
+Il [probe versionato](../../tools/java-oracles/FunctionDefaultsProbe.java) e i
+[suoi hash](../../tools/java-oracles/function-defaults-provenance.json) documentano
+i 28 casi riprodotti indipendentemente. La [consegna](../testing/function-defaults-progress.md)
+include 12 prove di processo e 545 test workspace passati, con SDK invariati.

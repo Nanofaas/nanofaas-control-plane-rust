@@ -1,0 +1,13 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+  "sourceSha256": "dafe0cc198636258ddb08b416e2aa0123edaf9c1b9e4fbc1e260e6c7b19647f8",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifactReference": "configuration-provenance.json",
+  "generator": "FunctionDefaultsProbe.java",
+  "generatorSha256": "530cece7764cd59a328cb97256583e3f6f7cb5678122e0ba435e28fd207c87b7",
+  "output": "function-defaults-results.tsv",
+  "outputSha256": "4e3678688d48bfb597b4fe88ba3ab1c17800baf186cb6f087a0e2e582eb32641",
+  "cases": 28,
+  "scope": "Actual Spring Boot 4.2.0 Binder with MapConfigurationPropertySource and the pinned FunctionDefaults record; it shows the Java record accepts zero and negative values and rejects empty/out-of-int values. Not a full Java server, not environment-property precedence, and not a Jakarta validation oracle. Rust D13 deliberately rejects nonpositive timeout/concurrency/queue-size and negative max-retries at startup; zero retries remains valid."
+}

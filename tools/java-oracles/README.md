@@ -221,6 +221,44 @@ The Rust deterministic limiter tests reproduce this output byte for byte in
 `tests/support/rate_clock_review.rs`. The probe does not exercise the Java HTTP
 filter, controller or server.
 
+## Function defaults binding
+
+`FunctionDefaultsProbe.java` runs the actual Spring Boot 4.2.0 `Binder` against
+the pinned `FunctionDefaults` record for the four `nanofaas.defaults` fields. Its
+28 lines cover empty, whitespace-only, zero, negative, positive, hexadecimal and
+`Integer.MAX_VALUE + 1` inputs. The executed Java record accepts zero and
+negative values because it has no validation; empty and out-of-`int` inputs fail
+binding. This is binding-level evidence, not a full Java server or environment
+precedence. Under D13, Rust rejects nonpositive timeout/concurrency/queue-size
+and negative max-retries at startup; zero retries remains valid. the accepted default values and explicit-request precedence match.
+`function-defaults-provenance.json` records the pinned source, generator and
+output hashes, the JDK and the artifact reference.
+
+Use the binary JARs listed in `configuration-provenance.json` and the JDK
+recorded there. Include only binary JARs in the classpath and compile with
+`-sourcepath ''` so javac never implicitly compiles sources from the classpath:
+
+```sh
+oracle_dir=/tmp/nanofaas-defaults-oracle
+mkdir -p "$oracle_dir"
+cp /path/to/spring-boot-4.2.0.jar /path/to/spring-core-7.1.0.jar \
+  /path/to/spring-beans-7.1.0.jar /path/to/spring-context-7.1.0.jar \
+  /path/to/spring-expression-7.1.0.jar /path/to/commons-logging-1.3.5.jar "$oracle_dir"/
+oracle_cp="$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/spring-beans-7.1.0.jar:$oracle_dir/spring-context-7.1.0.jar:$oracle_dir/spring-expression-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar"
+git -C ../nanofaas show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java \
+  > "$oracle_dir/FunctionDefaults.java"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  "$oracle_dir/FunctionDefaults.java" \
+  tools/java-oracles/FunctionDefaultsProbe.java
+java -Xmx32m -cp "$oracle_cp:$oracle_dir" FunctionDefaultsProbe \
+  > "$oracle_dir/function-defaults-results.tsv"
+cmp tools/java-oracles/function-defaults-results.tsv "$oracle_dir/function-defaults-results.tsv"
+```
+
+The Rust process tests in `tests/function_defaults.rs` cover its own CLI,
+environment and precedence behavior, startup rejection before binding/catalog
+access, and the resolver's per-function budget check.
+
 ## Hibernate Validator `@NotBlank`
 
 `NotBlankProbe.java` calls the actual pinned Hibernate Validator 9.1.6.Final
