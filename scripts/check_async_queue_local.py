@@ -261,7 +261,7 @@ def check_queue(binary, root):
         return {'case': 'bounded-queue-drain-and-readable-ttl', 'accepted': total,
                 'upstreamCalls': count[0], 'held': held, 'drained': sample,
                 'rssAtCheckpointsBytes': {'before': before, 'queued': queued_rss, 'afterExpiry': rss(pid)},
-                'scope': 'Debug process checkpoints, not sampled peak RSS or a release/edge benchmark.'}
+                'scope': 'Process checkpoints, not sampled peak RSS or an edge benchmark; build profile is established separately from artifact provenance.'}
 
 
 

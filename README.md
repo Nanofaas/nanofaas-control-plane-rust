@@ -21,7 +21,9 @@ Il primo incremento [async-queue](docs/testing/m3-async-queue-progress.md) è
 accettato dopo revisione indipendente: `:enqueue`, retry nella coda, callback,
 idempotenza, archivio asincrono leggibile e drenaggio delle risorse. Non aggiunge
 dipendenze e resta disabilitato nel core. M3 e la parità delle metriche della coda
-restano aperti.
+restano aperti. La [prova release breve con async-queue](docs/testing/m3-async-queue-release-diagnostic.md)
+misura **7,42 MiB di eseguibile** e **5,63–6,25 MiB RSS nei tre checkpoint** di
+una coda di 16 invocazioni: non è una misura del picco o del port completo.
 
 ## Avvio della slice attuale
 
