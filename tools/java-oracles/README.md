@@ -500,3 +500,26 @@ These diagnostics record Java behavior; they are not required Rust conformance
 expectations. The ordinary rows cover reservation/lease separation, future work,
 expiry equality, failed submit, removal during acquisition, blocked reservations,
 removal, one-shot draining and disposal. Each fixture starts a fresh engine.
+
+## Engine hot switching (2026-12-02)
+
+`EngineSwitchProbe.java` adds 24 observations to the same pinned engine sources
+and four explicit stand-ins, reusing only the `EnginePassProbe` fixture helper.
+`engine-switch-provenance.json` pins that base provenance and the new probe/output.
+The runner extracts and hash-checks the actual Java sources again in an empty
+scratch directory:
+
+```bash
+python3 tools/java-oracles/run_engine_pass_probe.py --probe switch \
+  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --output /tmp/nanofaas-switch-probe-empty
+```
+
+Both switch directions preserve ready/delayed work, invalidate an uncommitted
+claim (including an away-and-back switch), and preserve already committed work
+and retry publication. Invalid targets do not notify the observer; an observer
+failure does not undo a successful switch. A 10,001-reservation switch is refused
+with `TEMPORARY_CAP`, while requesting the current strategy remains a no-op.
+A controlled monotonic supplier forces `TIMEOUT`; the original queued work still
+executes. These are synchronous engine observations, not worker/HTTP/provider
+integration, real capacity accounting, a benchmark or automatic Rust conformance.

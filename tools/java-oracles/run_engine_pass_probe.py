@@ -9,6 +9,7 @@ import subprocess
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--probe", choices=("pass", "switch"), default="pass")
     parser.add_argument("--java-repo", type=Path, required=True)
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -33,6 +34,12 @@ def main():
     inputs = manifest["fixtures"] + [{
         "path": manifest["generator"], "sha256": manifest["generatorSha256"],
     }]
+    switch_manifest = None
+    if args.probe == "switch":
+        switch_manifest = json.loads((root / "engine-switch-provenance.json").read_text())
+        if hashlib.sha256((root / switch_manifest["sourceProvenance"]).read_bytes()).hexdigest() != switch_manifest["sourceProvenanceSha256"]:
+            raise RuntimeError("base provenance hash mismatch")
+        inputs.append({"path": switch_manifest["generator"], "sha256": switch_manifest["generatorSha256"]})
     for item in inputs:
         data = (root / item["path"]).read_bytes()
         if hashlib.sha256(data).hexdigest() != item["sha256"]:
@@ -43,14 +50,16 @@ def main():
         "-sourcepath", "", "-d", str(classes),
         *map(str, sorted(sources.glob("*.java"))),
     ], check=True)
+    probe_class = "EngineSwitchProbe" if switch_manifest else "EnginePassProbe"
     result = subprocess.check_output([
         str(args.jdk / "bin/java"), "-Xmx32m", "-XX:ActiveProcessorCount=2",
-        "-cp", str(classes), "it.unimib.datai.nanofaas.execution.EnginePassProbe",
+        "-cp", str(classes), "it.unimib.datai.nanofaas.execution." + probe_class,
     ])
     (args.output / "results.tsv").write_bytes(result)
-    if result != (root / manifest["results"]).read_bytes():
+    expected = switch_manifest or manifest
+    if result != (root / expected["results"]).read_bytes():
         raise RuntimeError("probe output differs from tracked observations")
-    print("28 observations reproduced (24 ordinary, 4 deadline diagnostics)")
+    print("24 switch observations reproduced" if switch_manifest else "28 observations reproduced (24 ordinary, 4 deadline diagnostics)")
 
 
 if __name__ == "__main__":
