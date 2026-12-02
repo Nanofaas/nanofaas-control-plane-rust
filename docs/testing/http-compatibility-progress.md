@@ -92,12 +92,11 @@ hex signs, Java non-breaking-space handling in the encoding header, and the
   4,503-case Netty oracle and is independently accepted; see
   [text charset progress](text-charset-progress.md).
 - Task 5b3 maps 27 canonical inputs, including the accepted global rate limiter
-  and the delivered physical reader cap; the remaining configuration is still
+  and the accepted physical reader cap; the remaining configuration is still
   open. See [configuration progress](configuration-progress.md).
-- Blank function names after rate admission still need Java method-validation
-  alignment: Rust currently reaches lookup404, while Java declares `@NotBlank`.
-  The rate filter itself now recognizes empty captures correctly; see
-  [rate review](../reviews/2026-12-02-rate-limiter.md).
+- Blank invocation names and execution-status IDs now follow the pinned
+  `@NotBlank` method validation; see Task 5b4 below and
+  [invocation method validation review](../reviews/2026-12-02-invocation-method-validation.md).
 - Task 5c aggregate resource ownership and complete-M2 measurements remain open.
 - Codex also executed the exact Netty buffer-encoding operation used by
   `HttpHeadersEncoder` and Spring's real conversion service. Reproducible probes
@@ -124,3 +123,76 @@ Final real-process checks also passed: trusted/untrusted/wrong-host HTTPS,
 three unchanged Rust SDK cases, three Python SDK cases with callbacks/retries/
 keyed replay, both CLI process tests, and four core+metadata/OpenAPI tests.
 These checks validate this increment, not a completed M2 memory bound.
+
+## Task 5b4 — invocation method validation (independently accepted)
+
+The pinned `InvocationController` declares `@Validated` and
+`@PathVariable @NotBlank(message="Function name is required")` on both
+`invokeSync` and `invokeAsync`, plus
+`@PathVariable @NotBlank(message="Execution ID is required")` on
+`getExecution`. `GlobalExceptionHandler.handleConstraintViolation` strips the
+method prefix from the property path, so the Rust responses are the same
+`400 VALIDATION_ERROR` shape as the existing callback-ID validation:
+`Request validation failed` with `name: Function name is required` or
+`executionId: Execution ID is required`.
+
+The actual pinned Hibernate Validator 9.1.6.Final `NotBlankValidator` was
+executed on 15 null/empty/Unicode cases (`tools/java-oracles/NotBlankProbe.java`,
+`notblank-results.tsv`, `notblank-provenance.json`). It delegates to Java
+`String.isBlank`; the Rust implementation reuses `java_is_whitespace`. U+0085,
+NBSP/U+00A0, U+2007 and U+202F are not blank; U+001C, U+1680, U+2003, U+2028
+and U+3000 are blank. An empty captured path segment (`:invoke`/`:enqueue` and
+the already-accepted encoded-colon mapping) reaches the constraint; an empty
+GET path segment remains an unmatched 404.
+
+Source-derived ordering in `invokeSync`:
+
+- Outer ingress/rate filters keep precedence: declared or streamed oversize is
+  413 and rate refusal is an empty 429 before validation. The accepted matrix,
+  query and empty-capture routing is unchanged.
+- Media selection (415) remains before controller validation.
+- An empty required `@RequestBody byte[]` is the framework's missing-body
+  error and keeps the existing `BAD_REQUEST` path; method constraints are not
+  evaluated for it.
+- For a nonempty body, `@RequestHeader Integer X-Timeout-Ms` conversion runs
+  before method validation and before the controller's manual JSON parse. A
+  conversion failure is `BAD_REQUEST` `Type mismatch.` and wins over a blank
+  name and malformed JSON.
+- Method constraints run before `read(body)`: a blank name and/or an
+  out-of-range timeout produce `VALIDATION_ERROR` before malformed-JSON,
+  missing-input or `null`-input checks. Combined name+range details are tested
+  as an unordered set because the Java source collects a `Set`.
+- `invokeAsync` binds no typed timeout header, so `X-Timeout-Ms` is ignored
+  there; its name constraint still runs before the manual JSON parse.
+
+Focused regressions in `crates/control-plane/tests/invocation_method_validation.rs`
+cover valid/invalid Unicode names for invoke/enqueue, empty captures, GET
+status, rate/declared/chunked oversize priority, nonempty malformed JSON with
+invalid conversion or range, missing input with a blank name, combined
+constraints, nonblank missing 404, and the ignored enqueue timeout. The root
+independent process suite `http_method_validation_review.rs` also passes.
+
+Checks run locally: focused 6 tests; `http_headers_review` (5),
+`lifecycle_capacity` (20), `local_dispatch` (9), `rate_inputs_review` (2) and
+`rate_limit` (8); full workspace **478 passed, 0 failed, 2 ignored** (the two
+ordinary real-CLI tests; the passing count includes the root review suite); fmt and clippy
+clean. No new dependency, config flag, status code, framework or routing
+change was introduced. SDKs and the Java checkout were not modified.
+
+Ordering gap recorded: the source shows argument values are collected as a
+reactive `Mono.zip` in parameter order, with body at index 1 and timeout at
+index 4, then method validation runs. The empty-body-versus-header-conversion
+tie keeps the existing Rust body-first behavior. Parameter order alone does
+not prove precedence between asynchronous argument-resolution errors; no
+full Java controller/server oracle was run for this combined tie.
+
+
+Independent acceptance: Codex ran 478 workspace tests (zero failures, two
+ordinary CLI ignores), 48 focused HTTP/lifecycle checks, both real CLI tests,
+three TLS cases, three unchanged Rust SDK cases, three Python SDK cases with
+callback/retry/idempotency and four metadata-enabled tests. Fmt, clippy and
+source inventory passed; all 262 SDK hashes remain unchanged. The two new
+independent process tests exercise the Unicode matrix and conversion/constraint
+ordering. Source/artifact/generator/output hashes of the executed validator
+oracle were independently verified. The simultaneous empty-body/header-error
+case above remains explicitly unproven against a complete Java controller.

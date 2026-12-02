@@ -360,6 +360,38 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if !supported_json_content_type(&headers) {
         return unsupported_media_type();
     }
+    // Spring resolves the raw `@RequestBody byte[]` before method validation:
+    // an empty body is the framework's missing-body error, preserved below as
+    // the existing BAD_REQUEST path. For a nonempty body, typed header
+    // conversion and the `@Validated` constraints run before the controller's
+    // manual JSON parse. A failed `X-Timeout-Ms` conversion is an
+    // argument-resolution error and wins over constraints and JSON parsing.
+    let mut timeout_override = None;
+    if !body.is_empty() {
+        let mut details = Vec::new();
+        match caller_timeout_ms(&headers) {
+            Ok(value) => timeout_override = value,
+            Err(TimeoutHeaderError::Conversion) => {
+                return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Type mismatch.");
+            }
+            Err(error) => {
+                let message = match error {
+                    TimeoutHeaderError::BelowMinimum => "X-Timeout-Ms must be at least 1",
+                    TimeoutHeaderError::AboveMaximum => "X-Timeout-Ms must be at most 300000",
+                    TimeoutHeaderError::Conversion => unreachable!("handled above"),
+                };
+                details.push(format!("timeoutMs: {message}"));
+            }
+        }
+        if java_is_blank(&name) {
+            details.push("name: Function name is required".to_string());
+        }
+        // The source collects constraint violations in a Set; no ordering is
+        // claimed for the combined details.
+        if !details.is_empty() {
+            return validation_error(details);
+        }
+    }
     let ingress: IngressInvocation<'_> = match serde_json::from_slice(&body) {
         Ok(ingress) => ingress,
         Err(_) => return bad_request(),
@@ -373,22 +405,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let (metadata, _) = match ingress.string_maps() {
         Ok(maps) => maps,
         Err(_) => return bad_request(),
-    };
-    let timeout_override = match caller_timeout_ms(&headers) {
-        Ok(value) => value,
-        // A failed Spring conversion is a `ServerWebInputException`, not a
-        // Bean Validation range failure.
-        Err(TimeoutHeaderError::Conversion) => {
-            return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Type mismatch.");
-        }
-        Err(error) => {
-            let message = match error {
-                TimeoutHeaderError::BelowMinimum => "X-Timeout-Ms must be at least 1",
-                TimeoutHeaderError::AboveMaximum => "X-Timeout-Ms must be at most 300000",
-                TimeoutHeaderError::Conversion => unreachable!("handled above"),
-            };
-            return validation_error(vec![format!("timeoutMs: {message}")]);
-        }
     };
 
     let (dispatch, generation) = match state.dispatch_lookup(&name) {
@@ -713,6 +729,13 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
     if !supported_json_content_type(&headers) {
         return unsupported_media_type();
     }
+    // `invokeAsync` binds no typed timeout header, so `X-Timeout-Ms` is ignored
+    // here. For a nonempty body the `@Validated` name constraint still runs
+    // before the controller's manual JSON parse; an empty body remains the
+    // framework's missing-body error.
+    if !body.is_empty() && java_is_blank(&name) {
+        return validation_error(vec!["name: Function name is required".to_string()]);
+    }
     let ingress: IngressInvocation<'_> = match serde_json::from_slice(&body) {
         Ok(ingress) => ingress,
         Err(_) => return bad_request(),
@@ -739,6 +762,12 @@ async fn get_execution(
     State(state): State<AppState>,
     Path(execution_id): Path<String>,
 ) -> Response {
+    // `InvocationController.getExecution` declares `@PathVariable @NotBlank`.
+    // An empty path segment never reaches this handler (the route does not
+    // match); an encoded blank segment does.
+    if java_is_blank(&execution_id) {
+        return validation_error(vec!["executionId: Execution ID is required".to_string()]);
+    }
     // Every request consults the outcome store first. A cache hit can never
     // resurrect an expired/evicted outcome or a completed record whose outcome
     // was declined, because this lookup happens before the delivery cache.
@@ -1239,6 +1268,15 @@ fn supported_json_content_type(headers: &HeaderMap) -> bool {
         return false;
     };
     kind == "application" && (subtype == "json" || subtype.ends_with("+json"))
+}
+
+/// Java `String.isBlank`: true for an empty string and for strings containing
+/// only `Character.isWhitespace` code points. Hibernate Validator 9.1.6.Final
+/// `NotBlankValidator` delegates to exactly this predicate, so this reuses the
+/// existing Java-whitespace helper rather than Rust's `trim`/`is_whitespace`
+/// approximation (which would wrongly reject NBSP, U+2007 and U+202F).
+fn java_is_blank(value: &str) -> bool {
+    value.chars().all(java_is_whitespace)
 }
 
 fn input_required() -> Response {

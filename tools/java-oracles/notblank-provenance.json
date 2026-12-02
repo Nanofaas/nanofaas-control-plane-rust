@@ -1,0 +1,43 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "sources": [
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationController.java",
+      "sha256": "faeabf649d3fa9224bdb3facfcc3cd2268a0e44ce7d999719020d30fa84ee22c"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/GlobalExceptionHandler.java",
+      "sha256": "e27fe978b3130239d7ad54ec4f753efa0821597e6127e48edf26731924873304"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/ApiErrorResponses.java",
+      "sha256": "c2913301c42ce1a1576a091bd1a617ecc1fe62d6b96dfef927a63ae8521059c6"
+    },
+    {
+      "path": "org/hibernate/validator/internal/constraintvalidators/bv/NotBlankValidator.java",
+      "artifact": "hibernate-validator-9.1.6.Final-sources.jar",
+      "sha256": "dd1e85e961bd33d052c1b7cfc751581a16053e44c291c6c2510fc04f4578dfe4"
+    }
+  ],
+  "artifacts": [
+    {
+      "file": "hibernate-validator-9.1.6.Final.jar",
+      "url": "https://repo.maven.apache.org/maven2/org/hibernate/validator/hibernate-validator/9.1.6.Final/hibernate-validator-9.1.6.Final.jar",
+      "sha256": "cfd28c001c726db7a4ff68c25c8cfe4cf85af067cb068fca539c33d492339ff6"
+    },
+    {
+      "file": "jakarta.validation-api-3.1.1.jar",
+      "url": "https://repo.maven.apache.org/maven2/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar",
+      "sha256": "63ce00156388c365f3ac1be71fcfaf114682fc0c452020b5df6e7ec236e142ab"
+    },
+    {
+      "file": "hibernate-validator-9.1.6.Final-sources.jar",
+      "url": "https://repo.maven.apache.org/maven2/org/hibernate/validator/hibernate-validator/9.1.6.Final/hibernate-validator-9.1.6.Final-sources.jar",
+      "sha256": "a902ba93ade0bf65794cd7abbc97dc21627455e0f56883c977f44dc9da07bd1d"
+    }
+  ],
+  "generatorSha256": "8f072ffb92edf3b8469fcc95be6decaa3acdba67534f712c6f435b720ce94d52",
+  "outputSha256": "fac6fceff4a32ff2397d34e294f65e1a6d98b0b0cd93a149822884ea42dc1d24",
+  "scope": "Actual pinned Hibernate Validator 9.1.6.Final NotBlankValidator with jakarta.validation-api 3.1.1; validator-level evidence, not a full Spring controller or HTTP server"
+}

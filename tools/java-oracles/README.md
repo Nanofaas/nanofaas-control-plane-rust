@@ -221,6 +221,37 @@ The Rust deterministic limiter tests reproduce this output byte for byte in
 `tests/support/rate_clock_review.rs`. The probe does not exercise the Java HTTP
 filter, controller or server.
 
+## Hibernate Validator `@NotBlank`
+
+`NotBlankProbe.java` calls the actual pinned Hibernate Validator 9.1.6.Final
+`NotBlankValidator` with `jakarta.validation-api` 3.1.1. Its 15 cases show that
+the validator delegates to Java `String.isBlank`: null, empty, ASCII/C0 spaces,
+U+1680, U+2003, U+2028 and U+3000 are rejected, while U+0085, NBSP (U+00A0),
+U+2007, U+202F and nonblank strings are accepted. It is validator-level
+evidence, not a full Spring controller or HTTP server. The pinned controller,
+exception-handler and error-response source hashes are in
+`notblank-provenance.json`, together with the artifact and probe hashes.
+
+Use the two binary JARs recorded there; include only binary JARs in the
+classpath and compile with `-sourcepath ''` so javac never implicitly compiles
+sources from the classpath:
+
+```sh
+oracle_dir=/tmp/nanofaas-notblank-oracle
+mkdir -p "$oracle_dir"
+cp /path/to/hibernate-validator-9.1.6.Final.jar \
+  /path/to/jakarta.validation-api-3.1.1.jar "$oracle_dir"/
+oracle_cp="$oracle_dir/hibernate-validator-9.1.6.Final.jar:$oracle_dir/jakarta.validation-api-3.1.1.jar"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  tools/java-oracles/NotBlankProbe.java
+java -Xmx32m -cp "$oracle_cp:$oracle_dir" NotBlankProbe \
+  > "$oracle_dir/notblank-results.tsv"
+cmp tools/java-oracles/notblank-results.tsv "$oracle_dir/notblank-results.tsv"
+```
+
+The Rust API reuses `java_is_whitespace` for the same predicate and exercises
+the 15 cases through real HTTP in `invocation_method_validation`.
+
 ## Invocation path matching
 
 `InvocationPathProbe.java` runs the actual Spring 7.1 `PathPatternParser` on the

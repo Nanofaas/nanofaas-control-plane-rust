@@ -1,0 +1,15 @@
+null	false
+empty	false
+U+0020	false
+U+0009	false
+U+001C	false
+U+0085	true
+U+00A0	true
+U+1680	false
+U+2003	false
+U+2007	true
+U+2028	false
+U+202F	true
+U+3000	false
+U+0078	true
+U+0020 U+0078 U+0020	true

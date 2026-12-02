@@ -77,3 +77,9 @@ Task 5c2c: crescita e rilascio del buffer di ingresso verificati con 470 test
 workspace e integrazioni CLI/TLS/SDK. Il confronto locale prima/dopo non mostra
 una riduzione RSS significativa; non chiude il budget aggregato. Vedere
 [prove e limiti](testing/ingress-buffer-progress.md).
+
+
+Task 5b4: validazione di nomi/ID blank e ordine di conversione degli header
+accettati dopo 478 test workspace e integrazioni CLI/TLS/SDK. Oracolo reale
+Hibernate su 15 casi Unicode; il caso combinato body vuoto/header malformato
+resta un limite esplicito ([revisione](reviews/2026-12-02-invocation-method-validation.md)).

@@ -552,3 +552,52 @@ hashes unchanged. The bounded before/after diagnostics did not demonstrate an
 RSS reduction (1MiB bodies:62.12→62.38MiB;600000-byte bodies:47.12→46.77MiB).
 Accept the requested-capacity correction, not an aggregate memory/footprint
 claim. See docs/testing/ingress-buffer-progress.md and its diagnostic JSON.
+
+
+### Task 5b4 — invocation method validation (independently accepted)
+
+Close the source-derived gap left by Task 5b3c1: reject blank invocation names
+and execution-status IDs using Hibernate Validator's Java `String.isBlank`
+semantics. Rate refusal remains before method validation. For nonempty bodies,
+typed timeout-header conversion and method constraints precede the controller's
+manual JSON parsing. Empty required bodies and transport/codec failures remain
+framework errors before method invocation. Do not invent ordering for the Java
+set of combined constraint violations. Reuse existing validation helpers.
+
+Root has reproduced current wrong 404s against the frozen server and executed
+the actual pinned Hibernate validator on 15 null/empty/Unicode cases. DeepSeek
+implements focused regressions and minimal corrections; SDKs/Java stay intact.
+Codex independently reviews process responses and integration checks. Keep this
+separate from function-default validation, which still awaits a user answer.
+
+Delivery: invoke/enqueue names and GET execution IDs now apply the pinned
+`@NotBlank` constraint with Hibernate Validator 9.1.6.Final `String.isBlank`
+semantics, reusing `java_is_whitespace`. Blank names return the Java
+`VALIDATION_ERROR` body with `name: Function name is required`; blank GET IDs
+return `executionId: Execution ID is required`. Empty captures and
+encoded-colon invocations reach validation; an empty GET path segment remains
+an unmatched 404. Rate/ingress/media precedence is preserved. For nonempty
+bodies, typed `X-Timeout-Ms` conversion wins over constraints and manual JSON
+parsing; conversion failure returns `BAD_REQUEST` `Type mismatch.`. Method
+constraints precede the controller's JSON/input checks; combined name+range
+details are tested as an unordered set. Enqueue ignores the timeout header.
+Empty required bodies keep the existing framework `BAD_REQUEST` path.
+The actual pinned validator oracle and hashes are tracked in
+`tools/java-oracles/notblank-*`. Focused regressions (6) cover Unicode,
+empty captures, GET status, refusal priority, malformed JSON with invalid
+conversion/range, missing input with a blank name, combined constraints and the
+ignored enqueue timeout. Existing HTTP suites pass; workspace **478 passed,
+0 failed, 2 ignored** (two ordinary CLI tests, including the root independent
+review suite); fmt and clippy clean. The empty-body-versus-header-conversion
+tie preserves the existing Rust body-first behavior. Parameter order in a
+reactive zip does not alone prove asynchronous error precedence; no full Java
+controller/server oracle was run for that combined tie. No new dependency, config flag, status code, framework or routing change.
+See [HTTP compatibility progress](../../testing/http-compatibility-progress.md)
+and [invocation method validation review](../../reviews/2026-12-02-invocation-method-validation.md).
+
+
+Task 5b4 accepted after Codex independently ran 478 workspace tests, 48 focused
+HTTP/lifecycle checks, real CLI/TLS/unchanged SDK integrations and metadata
+checks; fmt/clippy/inventory passed and 262 SDK hashes are unchanged. The
+simultaneous empty-body/header-error tie remains explicitly unproven, not a
+claimed Java-equivalence result.
