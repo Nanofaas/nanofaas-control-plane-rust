@@ -1,0 +1,142 @@
+{
+  "kind": "local frozen-debug-binary terminal GET diagnostic, not release footprint",
+  "date": "2026-12-02",
+  "baselineCommit": "c3bfd31",
+  "implementationBase": "c3bfd31 plus reviewed Task5c2a",
+  "platform": "Linux-6.8.12-32-pve-x86_64-with-glibc2.36",
+  "method": "One retained keyed 8 MiB result, twelve slow GET readers; headers read, response bodies held then sockets closed. One upstream request per run.",
+  "limits": [
+    "One run per binary, not a statistical benchmark",
+    "Host activity was not isolated",
+    "RSS includes allocator state and transient buffers",
+    "No aggregate memory budget or full M2 acceptance is claimed"
+  ],
+  "runs": [
+    {
+      "case": "before",
+      "reportSha256": "fd752b2147f1f38563b02f9849346369782c229f1e3bd88b7f5fe1f6ccebff7b",
+      "sourceRef": "c3bfd31",
+      "binarySha256": "5a94eb88cd861209630563e7335f93864a136f550f698a02ed7d2a843667cdb0",
+      "scriptSha256": "00fd61dec0901bda857bece11afd27df6c86920b9fbde7989c95b9b4c5296943",
+      "clients": 12,
+      "outputBytesPerInvocation": 8388608,
+      "clientReceiveBufferRequested": 4096,
+      "metadataRouteStatus": 404,
+      "beforeStatusReads": {
+        "VmRSS": 31481856,
+        "VmHWM": 39649280
+      },
+      "whileResponseBodiesHeld": {
+        "memory": {
+          "VmRSS": 132382720,
+          "VmHWM": 132382720
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "healthStatus": 200
+      },
+      "afterClientClose": {
+        "memory": {
+          "VmRSS": 31670272,
+          "VmHWM": 131796992
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        }
+      },
+      "upstreamRequests": 1,
+      "success": true,
+      "serverExitCode": 0,
+      "responseStatuses": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ]
+    },
+    {
+      "case": "after",
+      "reportSha256": "ee417273ada014a05b6cd79c6b59d2dd1e165e28bd51a6b6ad59647960b0be35",
+      "sourceRef": "c3bfd31 plus reviewed Task5c2a",
+      "binarySha256": "d1b8e03a11c6f90d3bf1f56e0c672201824152e9292fbb5f35dcf8691512098f",
+      "scriptSha256": "00fd61dec0901bda857bece11afd27df6c86920b9fbde7989c95b9b4c5296943",
+      "clients": 12,
+      "outputBytesPerInvocation": 8388608,
+      "clientReceiveBufferRequested": 4096,
+      "metadataRouteStatus": 404,
+      "beforeStatusReads": {
+        "VmRSS": 31219712,
+        "VmHWM": 39321600
+      },
+      "whileResponseBodiesHeld": {
+        "memory": {
+          "VmRSS": 39620608,
+          "VmHWM": 39620608
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "healthStatus": 200
+      },
+      "afterClientClose": {
+        "memory": {
+          "VmRSS": 31227904,
+          "VmHWM": 39321600
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        }
+      },
+      "upstreamRequests": 1,
+      "success": true,
+      "serverExitCode": 0,
+      "responseStatuses": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ]
+    }
+  ]
+}

@@ -1,14 +1,14 @@
 use crate::catalog_coordinator::MutationError;
 use crate::invocation::{
-    AdmissionError, DispatchInput, IngressInvocation, KeyedLookup, TerminalAnswer, TerminalState,
-    TimeoutHeaderError, archived_status_code, caller_timeout_ms, filtered_caller_headers,
-    header_name, header_value, parse_dispatch_attempt, spring_string_header, trace_id,
-    upstream_body, validate_input, waiter_timeout_response,
+    AdmissionError, DispatchInput, ExecutionStatusSnapshot, IngressInvocation, KeyedLookup,
+    TerminalAnswer, TerminalState, TimeoutHeaderError, archived_status_code, caller_timeout_ms,
+    filtered_caller_headers, header_name, header_value, parse_dispatch_attempt,
+    spring_string_header, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
 use crate::spring_number::java_is_whitespace;
-use crate::state::{AppState, DeliveryBodyKey};
+use crate::state::{AppState, DeliveryBodyKey, DeliveryViewKey};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -739,9 +739,54 @@ async fn get_execution(
     State(state): State<AppState>,
     Path(execution_id): Path<String>,
 ) -> Response {
-    match state.invocation().status(&execution_id) {
-        Some(status) => (StatusCode::OK, Json(status)).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    // Every request consults the outcome store first. A cache hit can never
+    // resurrect an expired/evicted outcome or a completed record whose outcome
+    // was declined, because this lookup happens before the delivery cache.
+    let Some(snapshot) = state.invocation().status_snapshot(&execution_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match &snapshot {
+        ExecutionStatusSnapshot::Live { .. } => {
+            // Live status mutates; only the terminal view may be shared.
+            (StatusCode::OK, Json(snapshot.view())).into_response()
+        }
+        ExecutionStatusSnapshot::Terminal { .. } => {
+            // The terminal answer is immutable, so one encoded status envelope
+            // is shared while any delivery still holds its bytes. The view is
+            // serialized outside the invocation lock and shares the retained
+            // output/error/header/encoding values without cloning them.
+            let encoded = state.encoded_delivery_body(
+                DeliveryBodyKey {
+                    execution_id: execution_id.clone(),
+                    view: DeliveryViewKey::TerminalExecutionStatus,
+                },
+                || serde_json::to_vec(&snapshot.view()),
+            );
+            match encoded {
+                Ok(bytes) => {
+                    // Matches axum's `Json` response: the same serde bytes and
+                    // the same `application/json` content type.
+                    let mut response = Response::new(Body::from(bytes));
+                    response
+                        .headers_mut()
+                        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                    response
+                }
+                // Preserve the old outer `(StatusCode::OK, Json(status))`
+                // response: it overrides Json's status even on serialization
+                // error. The current validated JSON/string fields do not
+                // introduce a new fallible payload representation here.
+                Err(error) => (
+                    StatusCode::OK,
+                    [(
+                        CONTENT_TYPE,
+                        HeaderValue::from_static("text/plain; charset=utf-8"),
+                    )],
+                    error.to_string(),
+                )
+                    .into_response(),
+            }
+        }
     }
 }
 
@@ -939,7 +984,7 @@ fn invoke_response(
     let encoded = state.encoded_delivery_body(
         DeliveryBodyKey {
             execution_id: execution_id.to_string(),
-            status_code,
+            view: DeliveryViewKey::Invocation(status_code),
         },
         || serde_json::to_vec(&payload),
     );

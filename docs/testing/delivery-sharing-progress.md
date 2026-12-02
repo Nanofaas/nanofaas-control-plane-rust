@@ -1,9 +1,11 @@
-# M2 Task 5c1 — shared encoded invocation bodies
+# M2 Task 5c — delivery serialization sharing
 
 Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 
-Status: **independently accepted.** This increment shares
-encoded invocation POST envelopes only. Task 5c2 (aggregate ownership for
+Status: **Task 5c1 independently accepted; Task 5c2a delivered pending
+independent acceptance.** Task 5c1 shares encoded invocation POST envelopes.
+Task 5c2a shares encoded terminal execution-status GET envelopes and removes
+payload clones from the invocation lock. Task 5c2 (aggregate ownership for
 distinct outputs and transient buffers) and Task 5c remain open, as does M2. No
 complete-M2 or final edge-footprint claim is made.
 
@@ -112,3 +114,108 @@ python3 scripts/check_slow_delivery_local.py --binary /path/to/core-debug \
   `into_boxed_slice`; logical byte length does not account for those.
 - This does not close Task 5c or M2, and it does not certify the final edge
   footprint.
+
+## M2 Task 5c2a — terminal execution-status delivery sharing
+
+Status: **independently accepted on 2026-12-02.** Only
+`GET /v1/executions/{id}` terminal HTTP 200 responses are shared. The wire
+schema, timestamps, null fields and HTTP status are unchanged.
+
+### Behavior
+
+- `InvocationShared::status_snapshot` performs the existing sweep and then takes
+  the lifecycle lock once. A terminal snapshot clones the retained
+  `Arc<TerminalAnswer>` and copies `started_at`/`finished_at`; a live snapshot
+  copies the `&'static str` status and start time. No output, error, header or
+  encoding value is cloned under that lock.
+- The borrowed `ExecutionStatusView` is serialized with serde outside the
+  lifecycle lock. Its field order matches the public `ExecutionStatus`, so the
+  encoded bytes are unchanged. Archived `statusCode` 0 and `initDurationMs` -1
+  still map to null, cold-start metadata and the keyless compact output are
+  preserved, and all null fields are emitted.
+- The existing bounded weak delivery cache now keys by
+  `DeliveryViewKey::Invocation(effective_status)` or
+  `DeliveryViewKey::TerminalExecutionStatus`. The invocation and status schemas
+  for the same execution therefore never share a body. A terminal GET miss is
+  serialized once while the cache mutex is held; the lifecycle lock is not held
+  during serialization.
+- Every GET consults and sweeps the outcome store before touching the cache, so
+  an expired or evicted outcome, or a callback-completed record whose outcome
+  was declined, still returns 404 even while an older transport frame is held.
+  Live status is never cached because it mutates.
+- The owned `status` DTO convenience remains for the public API and internal
+  tests, but it derives from the same snapshot and runs its deep conversion
+  outside the lock. HTTP does not use it.
+- No new dependency, custom JSON encoder, admission policy, aggregate budget or
+  protocol-wide `Arc` conversion was added.
+
+### Tests
+
+The root independent public-router test was functionally RED on baseline
+`c3bfd31`: a second terminal GET allocated a separate body while the first
+transport frame survived. It is now GREEN and also protects POST/GET envelope
+separation and eviction 404 with held frames. A separate harness compile error
+in the initial root test (`max_outcomes`) was corrected to `outcome_bytes` and
+is not counted as functional RED.
+
+Local checks after implementation: `cargo test --workspace --locked` (451
+passed, 0 failed, 2 ignored), metadata-enabled `openapi_routes`/`build_metadata`
+(4 passed), `cargo fmt --all -- --check` and
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`.
+The new unit tests cover terminal snapshot `Arc`/output-allocation sharing,
+live-to-terminal transitions, completed-record-without-outcome and deterministic
+expiry, plus the distinct invocation/status cache keys. Existing cold-start,
+callback, lifecycle and local wire tests remain green.
+
+### Limits
+
+- Sharing reduces repeated terminal status serialization only. Distinct source
+  outputs, decoding/encoding transient buffers, retry-failure retention,
+  registry/header/key metadata, admission and allocator slack still require the
+  aggregate budget work of Task 5c2.
+- The cache stores weak metadata and the shared encoded buffer is exactly the
+  logical envelope length; process RSS still includes allocator slack and the
+  transient serialization buffer on a miss.
+- The root precheck is debug diagnostic evidence, not a release footprint
+  measurement. No final M2 or edge-footprint claim is made.
+
+### Independent acceptance and frozen-binary diagnostic
+
+Codex reviewed the snapshot, cache identity and store-before-cache ordering.
+The owned convenience DTO now derives from the same borrowed field view,
+avoiding duplicated null/sentinel conversion logic. The pre-existing outer
+HTTP 200 handling of the serialization-error branch is preserved.
+
+After these review changes: **451 workspace tests passed**, zero failed, two
+ordinary CLI ignores. Both real CLI tests, three TLS probes, three Rust SDK
+cases and three Python SDK cases with callbacks/retries/idempotency passed.
+Fmt, clippy, inventory and four metadata-enabled tests passed. All 262 SDK hashes
+are unchanged. The independent held-frame test also checks keyed replay 410
+after eviction while an old GET frame remains alive.
+
+The same diagnostic script compared two frozen debug core binaries, with one
+8 MiB keyed result and twelve slow GET readers:
+
+| Point | Before | After |
+|---|---:|---:|
+| Before GET readers | 30.02 MiB | 29.77 MiB |
+| While response bodies are held | 126.25 MiB | 37.79 MiB |
+| After closing clients | 30.20 MiB | 29.78 MiB |
+
+Both runs made one upstream request, returned twelve HTTP 200 responses, kept
+health 200 and live/input/waiter gauges at zero, and exited cleanly. The
+[diagnostic record](status-delivery-diagnostic.json) includes binary/script/report
+hashes, raw RSS snapshots and limits. These are one-shot diagnostics with
+unisolated host activity, not release footprint or statistical evidence.
+
+```sh
+python3 scripts/check_slow_delivery_local.py --binary /path/to/frozen-core-debug \
+  --status --report /tmp/status-delivery.json --source-ref SOURCE_LABEL
+```
+
+Incomplete ingress bodies remain outside canonical-input accounting: a
+separate local diagnostic with a 1 MiB canonical budget and 32 held, nearly
+1 MiB HTTP bodies observed 13.27→62.20 MiB RSS, returning 14.24 MiB after close.
+This confirms a separate ingress-buffer budget is still needed; output sharing
+does not cover those buffers. The management connection-isolation fix is also
+still pending. Neither finding is counted as a completed change here.

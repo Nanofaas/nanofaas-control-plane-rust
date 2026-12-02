@@ -63,10 +63,13 @@ def main():
     parser.add_argument('--clients', type=int, default=12)
     parser.add_argument('--payload-bytes', type=int, default=8 * 1024 * 1024)
     parser.add_argument('--distinct', action='store_true', help='Use separate unkeyed executions')
+    parser.add_argument('--status', action='store_true', help='Read one retained execution status instead of invoking')
     parser.add_argument('--source-ref', default='unspecified', help='Source label supplied by the caller')
     args = parser.parse_args()
     if not 1 <= args.clients <= 32 or not 1 <= args.payload_bytes <= 12 * 1024 * 1024:
         parser.error('Probe bounds: 1..32 clients, 1..12 MiB payload per client')
+    if args.status and (args.distinct or args.payload_bytes > 8 * 1024 * 1024):
+        parser.error('Status probe requires one keyed result of at most 8 MiB')
     if args.report.exists():
         parser.error('Report already exists; choose a fresh path')
     binary = args.binary.resolve(strict=True)
@@ -97,9 +100,26 @@ def main():
             report['metadataRouteStatus'] = http_request(api, 'GET', '/modules/build-metadata')[0]
             status, body = http_request(api, 'POST', '/v1/functions', json.dumps({'name': 'slow-reader', 'image': 'unused', 'executionMode': 'EXTERNAL', 'endpointUrl': f'http://127.0.0.1:{upstream.server_port}/', 'concurrency': args.clients, 'timeoutMs': 60000, 'maxRetries': 0}).encode())
             assert status == 201, (status, body)
-            request_body = b'{"input":1}'
-            key_header = '' if args.distinct else 'Idempotency-Key: slow-reader-key\r\n'
-            request = f'POST /v1/functions/slow-reader:invoke HTTP/1.1\r\nHost: 127.0.0.1:{api}\r\nContent-Type: application/json\r\n{key_header}Content-Length: {len(request_body)}\r\nConnection: close\r\n\r\n'.encode() + request_body
+            if args.status:
+                seed = http.client.HTTPConnection('127.0.0.1', api, timeout=30)
+                try:
+                    seed.request('POST', '/v1/functions/slow-reader:invoke', b'{"input":1}', {'Content-Type':'application/json','Idempotency-Key':'status-probe'})
+                    result = seed.getresponse()
+                    assert result.status == 200
+                    selected = json.loads(result.read())
+                    execution_id = selected['executionId']
+                    assert len(selected['output']) == args.payload_bytes
+                    del selected
+                finally:
+                    seed.close()
+                report['beforeStatusReads'] = memory(child.pid)
+                report['mode'] = 'terminal-status'
+                request = f'GET /v1/executions/{execution_id} HTTP/1.1\r\nHost: 127.0.0.1:{api}\r\nConnection: close\r\n\r\n'.encode()
+            else:
+                report['mode'] = 'invocation'
+                request_body = b'{"input":1}'
+                key_header = '' if args.distinct else 'Idempotency-Key: slow-reader-key\r\n'
+                request = f'POST /v1/functions/slow-reader:invoke HTTP/1.1\r\nHost: 127.0.0.1:{api}\r\nContent-Type: application/json\r\n{key_header}Content-Length: {len(request_body)}\r\nConnection: close\r\n\r\n'.encode() + request_body
             for _ in range(args.clients):
                 sock = socket.socket()
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)

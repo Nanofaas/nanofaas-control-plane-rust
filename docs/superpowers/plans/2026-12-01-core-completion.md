@@ -396,19 +396,50 @@ Independent acceptance: 445 workspace tests, two real CLI tests, TLS and both
 unchanged SDK integrations passed; fmt, clippy, inventory and metadata checks
 passed. See [rate review](../../reviews/2026-12-02-rate-limiter.md).
 
-### Task 5c2a — terminal execution-status delivery sharing
+### Task 5c2a — terminal execution-status delivery sharing (accepted)
 
-Next bounded increment: share encoded terminal GET responses while preserving
-live status changes, wire fields and outcome expiry/eviction. Snapshot an
-`Arc<TerminalAnswer>` under the invocation lock and serialize a borrowed view
-outside it. Use the existing bounded weak delivery cache with distinct GET
-and invocation envelope keys. Every lookup must still check the outcome store;
-a held response must not revive an expired/evicted result. No new dependency
-or aggregate admission policy. Independent held-frame/eviction tests and a
-frozen-binary slow-reader diagnostic are required.
+Bounded increment: share encoded terminal GET responses while preserving live
+status changes, wire fields and outcome expiry/eviction. `status_snapshot`
+takes the lifecycle lock once, clones the retained `Arc<TerminalAnswer>` and
+copies the timestamps; the borrowed serde view is serialized after the lock is
+released. The existing bounded weak delivery cache gains an explicit
+`Invocation(effectiveStatus)` versus `TerminalExecutionStatus` view key, so the
+two schemas can never collide. Every GET consults/sweeps the outcome store
+before the cache, live status is never cached, and a completed physically
+draining record without an outcome remains a 404. No new dependency, custom
+encoder, aggregate admission policy or wire change was introduced.
 
-The local precheck observed 126.2 MiB RSS with twelve slow GET readers of one
-8 MiB result, falling to 30.1 MiB after close. This is debug diagnostic evidence,
-not a release footprint claim. API/management connection isolation is a
-separate follow-up: a local probe confirmed that 1,024 held API connections
-currently reset health requests; releasing them restores health200.
+Tests: a held terminal frame survives Body EOF/drop and a later GET shares its
+allocation; POST and GET for the same execution keep distinct envelopes and
+cache keys; live status changes to the terminal view; eviction/expiry returns
+404 even while an old frame is held; archived status0/init-1/null fields,
+cold-start metadata and the keyless compact payload keep the previous bytes;
+and a large text snapshot shares the retained output allocation. The existing
+ownership tests are preserved.
+
+Accepted state: root's independent public-router test was functionally RED on
+baseline `c3bfd31` (the second terminal GET allocated a separate body while the
+first transport frame survived) and is now GREEN. Workspace tests, fmt, clippy
+and the metadata-enabled OpenAPI tests passed locally. This is a delivery
+sharing increment, not aggregate byte accounting: distinct outputs, transient
+buffers, retry-failure retention and admission remain Task 5c2 work. The
+precheck observed 126.2 MiB RSS with twelve slow GET readers of one 8 MiB
+result, falling to 30.1 MiB after close; it is debug diagnostic evidence, not a
+release footprint claim. API/management connection isolation is a separate
+follow-up: a local probe confirmed that 1,024 held API connections currently
+reset health requests; releasing them restores health200.
+
+Independent final acceptance: 451 workspace tests, real CLI/TLS/unchanged SDK
+integrations, fmt/clippy/inventory/metadata checks passed. The frozen-debug
+GET diagnostic fell from 126.25 to 37.79 MiB while twelve readers held one 8 MiB
+result, returning 29.78 MiB after close. See
+[status diagnostic](../../testing/status-delivery-diagnostic.json).
+
+- [ ] Isolate API and management connection permits with a finite dedicated
+  probe ceiling; prove both directions of saturation and prompt excess refusal.
+- [ ] Bound incomplete ingress buffering separately from canonical retained
+  input. The local 32-socket diagnostic observed 13.27→62.20 MiB RSS while the
+  canonical-input gauge remained zero despite a 1 MiB configured canonical
+  budget. Release oversized buffers during drain and avoid speculative full
+  Content-Length allocation at header receipt. Preserve or explicitly document
+  admission/refusal ordering; this is not solved by output sharing.

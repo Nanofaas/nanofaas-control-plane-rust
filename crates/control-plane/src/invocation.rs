@@ -969,6 +969,111 @@ impl std::fmt::Debug for InvocationShared {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientBuildError;
 
+/// Lifecycle snapshot of one public execution-status lookup.
+///
+/// It is taken under the invocation lock and owns only cheap handles: a
+/// terminal snapshot clones the `Arc<TerminalAnswer>` and copies the timestamps.
+/// The output, error, headers and encoding are never cloned under that lock;
+/// serialization runs after it is released.
+#[derive(Debug)]
+pub(crate) enum ExecutionStatusSnapshot {
+    Live {
+        execution_id: String,
+        status: &'static str,
+        started_at: SystemTime,
+    },
+    Terminal {
+        execution_id: String,
+        answer: Arc<TerminalAnswer>,
+        started_at: SystemTime,
+        finished_at: SystemTime,
+    },
+}
+
+/// Borrowed serialization view for `GET /v1/executions/{id}`.
+///
+/// Field order matches `ExecutionStatus` so the encoded bytes are unchanged:
+/// every field, including nulls, is serialized.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExecutionStatusView<'a> {
+    execution_id: &'a str,
+    status: &'a str,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    output: Option<&'a OutputValue>,
+    error: Option<&'a ErrorInfo>,
+    cold_start: bool,
+    init_duration_ms: Option<i64>,
+    status_code: Option<i32>,
+    headers: Option<&'a BTreeMap<String, String>>,
+    encoding: Option<&'a str>,
+}
+
+impl ExecutionStatusSnapshot {
+    /// Builds the borrowed wire view outside the invocation lock. Timestamps
+    /// are copied as values under the lock and formatted here.
+    pub(crate) fn view(&self) -> ExecutionStatusView<'_> {
+        match self {
+            Self::Live {
+                execution_id,
+                status,
+                started_at,
+            } => ExecutionStatusView {
+                execution_id,
+                status,
+                started_at: Some(format_rfc3339(*started_at)),
+                finished_at: None,
+                output: None,
+                error: None,
+                cold_start: false,
+                init_duration_ms: None,
+                status_code: None,
+                headers: None,
+                encoding: None,
+            },
+            Self::Terminal {
+                execution_id,
+                answer,
+                started_at,
+                finished_at,
+            } => ExecutionStatusView {
+                execution_id,
+                status: answer.state.as_str(),
+                started_at: Some(format_rfc3339(*started_at)),
+                finished_at: Some(format_rfc3339(*finished_at)),
+                output: answer.output.as_ref(),
+                error: answer.error.as_ref(),
+                cold_start: answer.cold_start,
+                init_duration_ms: archived_init_duration_ms(answer.init_duration_ms),
+                status_code: archived_status_code(answer.status_code),
+                headers: answer.headers.as_ref(),
+                encoding: answer.encoding.as_deref(),
+            },
+        }
+    }
+
+    /// Owned conversion for the public `status` convenience API. It runs after
+    /// the lifecycle lock is released; HTTP deliveries use [`Self::view`]
+    /// instead.
+    pub(crate) fn into_owned(self) -> ExecutionStatus {
+        let view = self.view();
+        ExecutionStatus {
+            execution_id: view.execution_id.to_owned(),
+            status: view.status.to_owned(),
+            started_at: view.started_at,
+            finished_at: view.finished_at,
+            output: view.output.cloned(),
+            error: view.error.cloned(),
+            cold_start: view.cold_start,
+            init_duration_ms: view.init_duration_ms,
+            status_code: view.status_code,
+            headers: view.headers.cloned(),
+            encoding: view.encoding.map(str::to_owned),
+        }
+    }
+}
+
 impl InvocationShared {
     pub fn new(config: Config) -> Result<Arc<Self>, ClientBuildError> {
         Self::with_gate(config, Arc::new(AllowAllGenerations))
@@ -1871,48 +1976,40 @@ impl InvocationShared {
         }
     }
 
-    pub fn status(&self, execution_id: &str) -> Option<ExecutionStatus> {
+    /// Snapshots the public status lifecycle under one lock acquisition.
+    ///
+    /// The archived outcome is the public terminal view. A callback-settled
+    /// record may still be physically draining in `live`; it must not leak a
+    /// "running" status after the outcome was selected. A settled record whose
+    /// outcome was declined or evicted has no public status, matching Java's
+    /// removal from `inFlight`.
+    pub(crate) fn status_snapshot(&self, execution_id: &str) -> Option<ExecutionStatusSnapshot> {
         self.sweep();
         let inner = self.lock_inner();
-        // The archived outcome is the public terminal view. A callback-settled
-        // record may still be physically draining in `live`; it must not leak a
-        // "running" status after the outcome was selected.
         if let Some(outcome) = inner.outcomes.get(execution_id) {
-            return Some(ExecutionStatus {
+            return Some(ExecutionStatusSnapshot::Terminal {
                 execution_id: execution_id.to_string(),
-                status: outcome.answer.state.as_str().to_string(),
-                started_at: Some(format_rfc3339(outcome.started_at)),
-                finished_at: Some(format_rfc3339(outcome.finished_at)),
-                output: outcome.answer.output.clone(),
-                error: outcome.answer.error.clone(),
-                cold_start: outcome.answer.cold_start,
-                init_duration_ms: archived_init_duration_ms(outcome.answer.init_duration_ms),
-                status_code: archived_status_code(outcome.answer.status_code),
-                headers: outcome.answer.headers.clone(),
-                encoding: outcome.answer.encoding.clone(),
+                answer: Arc::clone(&outcome.answer),
+                started_at: outcome.started_at,
+                finished_at: outcome.finished_at,
             });
         }
-        if let Some(record) = inner.live.get(execution_id) {
-            // A settled record whose outcome was declined or evicted has no
-            // public status, matching Java's removal from `inFlight`.
-            if record.completed {
-                return None;
-            }
-            return Some(ExecutionStatus {
-                execution_id: execution_id.to_string(),
-                status: record.status.to_string(),
-                started_at: Some(format_rfc3339(record.started_at)),
-                finished_at: None,
-                output: None,
-                error: None,
-                cold_start: false,
-                init_duration_ms: None,
-                status_code: None,
-                headers: None,
-                encoding: None,
-            });
+        let record = inner.live.get(execution_id)?;
+        if record.completed {
+            return None;
         }
-        None
+        Some(ExecutionStatusSnapshot::Live {
+            execution_id: execution_id.to_string(),
+            status: record.status,
+            started_at: record.started_at,
+        })
+    }
+
+    /// Owned public DTO convenience. The deep conversion runs after the
+    /// lifecycle lock is released and is not used by the HTTP delivery path.
+    pub fn status(&self, execution_id: &str) -> Option<ExecutionStatus> {
+        self.status_snapshot(execution_id)
+            .map(ExecutionStatusSnapshot::into_owned)
     }
 
     pub(crate) fn sweep_now(&self) {
@@ -3250,6 +3347,206 @@ mod tests {
         let time = UNIX_EPOCH + Duration::from_secs(1_767_225_600);
         let formatted = format_rfc3339(time);
         assert_eq!(formatted, "2026-01-01T00:00:00.000000000Z");
+    }
+
+    /// A terminal status snapshot shares the retained answer instead of
+    /// cloning its output, error, headers or encoding under the lock.
+    #[tokio::test]
+    async fn terminal_status_snapshot_shares_the_retained_answer_allocation() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let started = SystemTime::now();
+        let finished = started + Duration::from_millis(1);
+        let large = "snapshot-output-".repeat(65_536);
+        let answer = Arc::new(TerminalAnswer {
+            state: TerminalState::Success,
+            output: Some(OutputValue::Json(Value::String(large.clone()))),
+            error: Some(ErrorInfo {
+                code: None,
+                message: None,
+            }),
+            status_code: Some(0),
+            headers: Some(BTreeMap::from([("x-test".to_string(), "v".to_string())])),
+            encoding: Some("base64".to_string()),
+            cold_start: true,
+            init_duration_ms: Some(-1),
+            retry_hint: None,
+        });
+        {
+            let mut inner = shared.lock_inner();
+            insert_outcome(
+                &mut inner,
+                &shared.config,
+                "snapshot".to_string(),
+                RetainedOutcome {
+                    answer: Arc::clone(&answer),
+                    started_at: started,
+                    finished_at: finished,
+                    weight: outcome_weight("snapshot", &answer),
+                    expires_at: Some(Instant::now() + Duration::from_secs(60)),
+                    sequence: 0,
+                },
+            );
+        }
+
+        let snapshot = shared.status_snapshot("snapshot").expect("terminal");
+        let ExecutionStatusSnapshot::Terminal {
+            answer: snapshot_answer,
+            ..
+        } = &snapshot
+        else {
+            panic!("an archived outcome must be a terminal snapshot");
+        };
+        assert!(
+            Arc::ptr_eq(snapshot_answer, &answer),
+            "the snapshot must share the retained TerminalAnswer"
+        );
+        let (snapshot_ptr, original_ptr) =
+            match (snapshot_answer.output.as_ref(), answer.output.as_ref()) {
+                (
+                    Some(OutputValue::Json(Value::String(snapshot_value))),
+                    Some(OutputValue::Json(Value::String(original_value))),
+                ) => (snapshot_value.as_ptr(), original_value.as_ptr()),
+                _ => panic!("expected a text output"),
+            };
+        assert_eq!(
+            snapshot_ptr, original_ptr,
+            "the snapshot must not deep-clone a text output"
+        );
+
+        // Every archived null/sentinel and the full field set are preserved,
+        // and the borrowed view serializes exactly like the owned DTO.
+        let view: Value = serde_json::to_value(snapshot.view()).unwrap();
+        assert_eq!(view["executionId"], "snapshot");
+        assert_eq!(view["status"], "success");
+        assert_eq!(view["output"], large);
+        assert_eq!(
+            view["error"],
+            serde_json::json!({"code": null, "message": null})
+        );
+        assert_eq!(view["statusCode"], Value::Null);
+        assert_eq!(view["coldStart"], true);
+        assert_eq!(view["initDurationMs"], Value::Null);
+        assert_eq!(view["headers"], serde_json::json!({"x-test": "v"}));
+        assert_eq!(view["encoding"], "base64");
+        assert!(view["startedAt"].is_string());
+        assert!(view["finishedAt"].is_string());
+        let owned = shared.status("snapshot").expect("owned status");
+        assert_eq!(
+            serde_json::to_vec(&snapshot.view()).unwrap(),
+            serde_json::to_vec(&owned).unwrap(),
+            "the borrowed view must keep the owned status wire bytes"
+        );
+    }
+
+    /// Live status is snapshotted without entering the delivery cache and
+    /// changes when the execution reaches its terminal outcome.
+    #[tokio::test]
+    async fn status_snapshot_follows_live_then_terminal_state() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "live-then-terminal",
+            "fn",
+            1,
+            0,
+            SystemTime::now(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            waiter,
+        ));
+        let queued = shared.status_snapshot("live-then-terminal").unwrap();
+        let queued: Value = serde_json::to_value(queued.view()).unwrap();
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(queued["finishedAt"], Value::Null);
+        assert_eq!(queued["output"], Value::Null);
+
+        assert!(shared.begin_attempt("live-then-terminal", 1));
+        let running = shared.status_snapshot("live-then-terminal").unwrap();
+        let running: Value = serde_json::to_value(running.view()).unwrap();
+        assert_eq!(running["status"], "running");
+
+        let _ = shared.complete_task("live-then-terminal", None, &TerminalAnswer::success());
+        let terminal = shared.status_snapshot("live-then-terminal").unwrap();
+        assert!(matches!(terminal, ExecutionStatusSnapshot::Terminal { .. }));
+        let terminal: Value = serde_json::to_value(terminal.view()).unwrap();
+        assert_eq!(terminal["status"], "success");
+        assert!(terminal["finishedAt"].is_string());
+    }
+
+    /// A settled record whose outcome was evicted or declined is not revived
+    /// as a live "running" status while its transport drains.
+    #[tokio::test]
+    async fn status_snapshot_does_not_revive_a_completed_record_without_outcome() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "draining",
+            "fn",
+            1,
+            0,
+            SystemTime::now(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            waiter,
+        ));
+        let _ = shared.complete_task("draining", None, &TerminalAnswer::success());
+        assert_eq!(
+            shared.snapshot().outcomes,
+            1,
+            "the fixture must archive an outcome first"
+        );
+        {
+            let mut inner = shared.lock_inner();
+            inner.outcomes.remove("draining");
+            inner.outcome_order.clear();
+        }
+        assert!(
+            shared.status_snapshot("draining").is_none(),
+            "a completed draining record without an outcome has no public status"
+        );
+        assert!(shared.status("draining").is_none());
+    }
+
+    /// Expiry removes the outcome before the snapshot is built; no cached or
+    /// stale lifecycle state can survive the sweep.
+    #[tokio::test]
+    async fn status_snapshot_does_not_return_an_expired_outcome() {
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .expect("client");
+        let now = SystemTime::now();
+        let answer = Arc::new(TerminalAnswer::success());
+        {
+            let mut inner = shared.lock_inner();
+            insert_outcome(
+                &mut inner,
+                &shared.config,
+                "expired-snapshot".to_string(),
+                RetainedOutcome {
+                    answer,
+                    started_at: now,
+                    finished_at: now,
+                    weight: 1,
+                    expires_at: Some(Instant::now() - Duration::from_secs(1)),
+                    sequence: 0,
+                },
+            );
+        }
+        assert!(shared.status_snapshot("expired-snapshot").is_none());
     }
 
     #[test]

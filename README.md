@@ -91,13 +91,22 @@ i corpi JSON codificati delle risposte `:invoke` tra waiter iniziali e replay
 keyed dello stesso terminale immutabile. Una mappa nativa limitata a 128 voci di
 metadati in `AppState` conserva solo riferimenti deboli a un buffer di lunghezza
 esatta, posseduto da `Bytes::from_owner` finché una consegna HTTP lo trattiene;
-il GET dello stato esecuzione resta invariato e non cambiano limiti pubblici,
+in questo primo incremento il GET dello stato restava invariato. Non cambiano limiti pubblici,
 errori di ammissione o dipendenze. La condivisione riduce solo le serializzazioni
 ripetute: output distinti, buffer transitori di decodifica/codifica, retention
 dei retry falliti e metadati di registro/header/chiavi richiedono ancora il
 budget aggregato di Task 5c2. Task 5c e M2 restano aperti e nessun footprint
 edge finale è certificato. Vedere
 [condivisione delle consegne](docs/testing/delivery-sharing-progress.md).
+
+**M2 Task 5c2a** è accettata: anche le risposte terminali di
+`GET /v1/executions/{id}` condividono la serializzazione, verificando prima
+l'archivio a ogni lettura. Scadenza/evizione continuano a produrre 404 e lo
+stato in corso resta dinamico. La prova debug con dodici lettori GET lenti
+di un risultato da 8 MiB è scesa da 126,25 a 37,79 MiB RSS; 451 test workspace e
+integrazioni CLI/TLS/SDK passano. Restano budget aggregati, buffer di ingresso
+e isolamento delle connessioni management; nessun footprint finale è
+certificato. [Prova e limiti](docs/testing/status-delivery-diagnostic.json).
 
 Per la modalità volatile esplicita (test, nessun accesso al disco):
 

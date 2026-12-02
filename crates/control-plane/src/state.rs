@@ -46,16 +46,32 @@ impl From<ConfigError> for AppStateError {
 /// encoded allocations live exactly as long as an HTTP delivery owns them.
 pub(crate) const DELIVERY_BODY_CACHE_CAPACITY: usize = 128;
 
-/// Identity of one serialized invocation envelope.
+/// Which public envelope a shared delivery body belongs to.
 ///
-/// Execution ids are unique and never reused. The effective status is part of
-/// the key because the fresh view keeps a callback status of 0 while the
-/// archived view maps it to null; every other envelope field comes from the
-/// same immutable first-terminal `TerminalAnswer`.
+/// A terminal execution can be observed through two different schemas: the
+/// `:invoke` response and `GET /v1/executions/{id}`. They must never share an
+/// encoded body, so the view is an explicit part of the cache key rather than
+/// an implicit assumption about the status code.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum DeliveryViewKey {
+    /// Invocation response; the effective status distinguishes the fresh
+    /// callback view (which may keep 0) from the archived view (which maps it
+    /// to null).
+    Invocation(Option<i32>),
+    /// `GET /v1/executions/{id}` terminal status envelope. Only terminal
+    /// snapshots may use this key; live status is mutable and never cached.
+    TerminalExecutionStatus,
+}
+
+/// Identity of one serialized delivery envelope.
+///
+/// Execution ids are unique and never reused. The view is part of the key
+/// because the same immutable terminal answer is serialized with different
+/// fields and timestamps for invocation and status deliveries.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeliveryBodyKey {
     pub(crate) execution_id: String,
-    pub(crate) status_code: Option<i32>,
+    pub(crate) view: DeliveryViewKey,
 }
 
 /// Exact-sized encoded envelope. `Bytes::from_owner` shares this owner with
@@ -875,7 +891,14 @@ mod tests {
     fn delivery_key(execution_id: &str, status_code: Option<i32>) -> DeliveryBodyKey {
         DeliveryBodyKey {
             execution_id: execution_id.to_string(),
-            status_code,
+            view: DeliveryViewKey::Invocation(status_code),
+        }
+    }
+
+    fn terminal_delivery_key(execution_id: &str) -> DeliveryBodyKey {
+        DeliveryBodyKey {
+            execution_id: execution_id.to_string(),
+            view: DeliveryViewKey::TerminalExecutionStatus,
         }
     }
 
@@ -938,6 +961,37 @@ mod tests {
         );
         assert_eq!(fresh.as_ref(), br#"{"statusCode":0}"#);
         assert_eq!(archived.as_ref(), br#"{"statusCode":null}"#);
+        assert_eq!(state.delivery_body_cache_len(), 2);
+    }
+
+    #[tokio::test]
+    async fn delivery_cache_distinguishes_invocation_from_terminal_status() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        // The same execution id with the same effective status still has two
+        // schemas: the invocation envelope and the terminal status envelope.
+        let invocation = state
+            .encoded_delivery_body(delivery_key("same-id", None), || {
+                Ok::<_, ()>(br#"{"executionId":"same-id","status":"success"}"#.to_vec())
+            })
+            .unwrap();
+        let terminal = state
+            .encoded_delivery_body(terminal_delivery_key("same-id"), || {
+                Ok::<_, ()>(
+                    br#"{"executionId":"same-id","status":"success","startedAt":"x"}"#.to_vec(),
+                )
+            })
+            .unwrap();
+
+        assert_ne!(
+            invocation.as_ptr(),
+            terminal.as_ptr(),
+            "invocation and status envelopes must not share a cached body"
+        );
         assert_eq!(state.delivery_body_cache_len(), 2);
     }
 
