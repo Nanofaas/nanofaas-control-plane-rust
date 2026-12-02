@@ -65,11 +65,25 @@ ambiente > default. I valori canonici applicano la normalizzazione Java,
 mentre i flag Rust preesistenti mantengono la validazione stretta. Il limite canonico di
 ingress si applica anche ai corpi JSON di registrazione, PATCH e callback.
 `--dump-config` riporta i valori effettivi senza leggere il catalogo o aprire
-porte, con le durate nella forma esatta `{secs,nanos}`. Gli altri input
-dell'inventario — default di funzione, rate limiting, policy del pool in
-uscita, `max-input-references`, provider, coda, moduli e impostazioni
-Spring/JVM — restano diagnosticati esplicitamente come non supportati in questo
-incremento: Task 5b3 e M2 restano aperti. Vedere
+porte, con le durate nella forma esatta `{secs,nanos}`. La consegna successiva
+**M2 Task 5b3c1** (accettata dopo revisione indipendente) aggiunge
+`nanofaas.rate.max-per-second` / `NANOFAAS_RATE_MAXPERSECOND`: un intero Java
+con segno, default `1_000_000`, con precedenza CLI > ambiente > default. Zero e
+valori negativi sono configurazione valida e rifiutano le invocazioni senza
+bloccare l'avvio. Il limite è GLOBALE, una finestra fissa di secondi epoch
+condivisa da tutte le funzioni, non un token bucket né un limite per funzione;
+il rifiuto è un `429` vuoto con `Retry-After: 1` deciso prima del parsing JSON
+e della ricerca nel catalogo, con drenaggio del corpo entro il limite di
+ingress e `413` per i corpi dichiarati o trasmessi oltre il limite. Si applica
+solo a `POST /v1/functions/{name}:invoke` e `:enqueue`, anche con i due punti
+percent-encoded; il matching segue il `PathPattern` Spring 7.1 eseguito: un nome
+catturato vuoto (`:invoke` o `%3Ainvoke`) è comunque un'invocazione, i parametri
+matrix letterali (`;v=1`) sono rimossi da ogni segmento RAW prima della
+percent-decodifica, mentre `%3B` resta parte del nome e la query non viene
+toccata. Registrazione, callback, gestione e probe non consumano la quota. Gli altri input dell'inventario — default di funzione, policy del pool
+in uscita, `max-input-references`, provider, coda, moduli e impostazioni
+Spring/JVM — restano diagnosticati esplicitamente come non supportati: Task 5b3
+e M2 restano aperti. Vedere
 [avanzamento configurazione](docs/testing/configuration-progress.md).
 
 La consegna **M2 Task 5c1** (accettata dopo verifica indipendente) condivide

@@ -84,8 +84,18 @@ async fn served_document_is_the_versioned_m1_subset() {
         "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
     );
     assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 5b3b is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "5b3b");
+    // M2 Task 5b3c1 is distinguished from the remaining M2 work.
+    assert_eq!(document["x-nanofaas-m2"]["increment"], "5b3c1");
+    assert!(
+        document["x-nanofaas-m2"]["implemented"]
+            .as_array()
+            .expect("implemented")
+            .iter()
+            .any(|value| value
+                .as_str()
+                .is_some_and(|text| text.contains("GLOBAL fixed epoch-second rate limiter"))),
+        "the global rate limiter must be listed as implemented"
+    );
     let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
         .as_array()
         .expect("supportedCapabilities");

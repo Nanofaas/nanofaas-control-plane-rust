@@ -1,0 +1,16 @@
+initial-1	true
+initial-2	true
+initial-3	true
+initial-4	false
+rollback	false
+rollback-raised-limit	true
+rollback-full	false
+fresh-zero	false
+raised-one-after-fresh-zero	false
+raised-two-after-fresh-zero	true
+fresh-negative	false
+raised-one-after-fresh-negative	false
+fresh-positive	true
+fresh-positive-full	false
+contended-5000	10
+contended-5001	10

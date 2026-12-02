@@ -1,12 +1,12 @@
-# M2 Tasks 5b3a/5b3b — startup inputs for existing numeric and duration mechanisms
+# M2 Tasks 5b3a–5b3c1 — numeric inputs, durations and global rate limit
 
 Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 
-Status: **5b3a and 5b3b independently accepted.** Task 5b3 (all recognized configuration inputs) and M2 remain
-open. This increment maps twenty-five canonical keys whose mechanisms already
-exist in the Rust core. No footprint claim is made.
+Status: **5b3a, 5b3b and 5b3c1 independently accepted.** Task 5b3 (all recognized configuration inputs) and M2
+remain open. This increment maps twenty-six canonical keys whose mechanisms
+already exist in the Rust core. No footprint claim is made.
 
-## Current 25-key mapping
+## Current 26-key mapping
 
 The canonical environment spellings are exactly those frozen in
 `tests/contracts/m2-scenarios.json`. The historical `rustM1` fields in that
@@ -18,6 +18,7 @@ The canonical environment spellings are exactly those frozen in
 | `management.server.port` | `MANAGEMENT_SERVER_PORT` | `management_listen` port | Same as `server.port` |
 | `nanofaas.registry.path` | `NANOFAAS_REGISTRY_PATH` | `catalog_path` | CLI path wins over the environment; explicit path plus volatile mode is rejected |
 | `nanofaas.metrics.profile` | `NANOFAAS_METRICS_PROFILE` | `metrics_profile` | Java `String.trim` (chars `<= U+0020`) then `Locale.ROOT` uppercase; `basic`/`soak`; `advanced` is explicitly unavailable |
+| `nanofaas.rate.max-per-second` | `NANOFAAS_RATE_MAXPERSECOND` | `rate_max_per_second: i32` | Java `int`; no normalization; zero and negative are valid and refuse invocations at admission; global fixed epoch-second window |
 | `nanofaas.execution-store.max-keys` | `NANOFAAS_EXECUTIONSTORE_MAXKEYS` | `max_keys` | Java `long`; nonpositive -> `100000`; checked `usize` conversion |
 | `nanofaas.execution-store.max-outcomes` | `NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES` | derives `outcome_bytes` only | Java `long`; nonpositive -> `100000`; **no outcome count cap**; checked derivation |
 | `nanofaas.execution-store.max-outcome-bytes` | `NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES` | `outcome_bytes` | Java `long`; nonpositive derives `max-outcomes x 116`; an explicit positive budget ignores `max-outcomes`; checked arithmetic |
@@ -41,7 +42,7 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.http-client.max-idle-time-ms` | `NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS` | `http_pool_idle_timeout_ms` | Java nullable `Integer`; empty -> default; nonpositive -> `30000` |
 
 The canonical CLI forms `--<property>=value` and `--<property> value` are
-accepted for these twenty-five keys, together with `--server.port` and
+accepted for these twenty-six keys, together with `--server.port` and
 `--management.server.port`. All pre-existing Rust flags remain accepted with
 their previous strict semantics.
 
@@ -176,6 +177,77 @@ and callback JSON readers:
   keeps its historical registration bound; the canonical startup path
   supersedes it with the ingress limit.
 
+## Global rate limiter (Task 5b3c1)
+
+`nanofaas.rate.max-per-second` / `NANOFAAS_RATE_MAXPERSECOND` is a signed Java
+`int`, default `1_000_000`. The canonical CLI forms and the existing
+CLI > environment > default precedence apply; a malformed environment value is
+never parsed when the CLI set the property, and the last CLI occurrence wins.
+Zero and negative values are valid configuration: they refuse invocations and
+do not fail startup. They are deliberately excluded from the positive-capacity
+validation.
+
+The limiter is one GLOBAL fixed epoch-second window shared by every function,
+not a per-function limit, token bucket or sliding window. A native mutex-guarded
+window/count pair is the equivalent of the source's packed CAS state:
+
+- a rollover happens only when `now > window`; a retrograde clock is not a
+  rollover and does not reset the count;
+- a fresh window stores count 1 before deciding, so a nonpositive limit refuses
+  the request but leaves the count at 1; raising the limit within that window
+  still refuses at limit 1 and admits only when it exceeds 1;
+- a same-window refusal leaves the count unchanged;
+- the effective limit and the epoch-second clock are read once per decision;
+- count arithmetic is bounded by `i32::MAX`, so the increment cannot overflow.
+
+The production clock is `SystemTime` epoch seconds. Deterministic unit tests
+drive window boundaries, rollback, nonpositive fresh windows and concurrent
+contention without sleeping across real second boundaries. The executed pinned
+Java `RateLimiter` probe is reproduced byte for byte by
+`tests/support/rate_clock_review.rs`; it is a class-level clock/contention
+probe, not a full Java HTTP server.
+
+HTTP scope is only `POST /v1/functions/{name}:invoke` and
+`POST /v1/functions/{name}:enqueue`, including a percent-encoded colon.
+Registration, list, get, delete, callback, management and health routes are
+unaffected. The decision happens before catalog lookup and JSON parsing, so an
+admitted decision is consumed even when the JSON is malformed or the function is
+missing. The source filters are outer to the controller; the existing catalog
+fail-closed checks still run before any dispatch or mutation.
+
+Path matching follows the executed pinned Spring 7.1 `PathPattern` probe in
+`tools/java-oracles/InvocationPathProbe.java`, not a guessed segment rule:
+
+- the mixed capture-plus-literal segment `{name}:invoke` uses the `(.*)`
+  capture, so `/v1/functions/:invoke` and `/v1/functions/%3Ainvoke` match with an
+  empty captured name and are rate-refused like any other invocation;
+- literal matrix parameters are stripped from each RAW path segment before
+  percent-decoding and matching: `foo:invoke;v=1` matches name `foo`, and
+  `v1;v=1/functions/...` matches the literal `v1` base segment;
+- a semicolon in the middle of a raw segment is also a matrix separator:
+  `foo;bar:invoke` has segment value `foo`, so the `:invoke` suffix is absent and
+  the path is not an invocation route;
+- an encoded `%3B` is not a matrix separator: `foo%3Bbar:invoke` matches name
+  `foo;bar`, and `%2F` decodes inside the captured name;
+- the query string is preserved unchanged; a semicolon there is never stripped.
+
+The native implementation normalizes the API request URI before the inner Axum
+router matches it, using the existing `tower::ServiceExt::map_request` and
+`http::Uri`/`PathAndQuery` types. It allocates only when a raw path segment
+contains a literal semicolon, leaves encoded semicolons and the query alone, and
+leaves an unrebuildable URI untouched rather than panicking. This closes an
+existing API path-compatibility gap uncovered by the filter port; it is
+source-derived from the pinned matcher, not a custom routing framework.
+
+A refused request drains its body without collecting JSON or payload bytes,
+within the ingress bound. The first overflowing frame stops the drain and yields
+the outer ingress filter's empty 413; a declared `Content-Length` above the
+ingress limit is also 413 before rate admission. A fully drained refusal is an
+empty 429 with `Retry-After: 1`; a malformed transport body follows the existing
+explicit 400 path and never panics. Retries and internal callbacks are not HTTP
+invoke/enqueue requests and never consume the quota. No new runtime dependency
+or generic filter framework is introduced.
+
 ## Unsupported in this increment
 
 These inventory keys remain explicitly unsupported and fail closed with the
@@ -186,7 +258,6 @@ permanent scope cut:
 - Function defaults: `nanofaas.defaults.timeout-ms`,
   `nanofaas.defaults.concurrency`, `nanofaas.defaults.queue-size`,
   `nanofaas.defaults.max-retries`.
-- Rate limiting: `nanofaas.rate.max-per-second` (M2/M3).
 - Outbound pool policy: `nanofaas.http-client.connect-timeout-ms`,
   `max-connections`, `pending-acquire-max-count`,
   `pending-acquire-timeout-ms`, `max-life-time-ms`, `eviction-interval-ms`,
@@ -264,9 +335,66 @@ expiry at an exact `Instant`, the Caffeine variable-expiry cap, and the fixed
 in-flight lifetime outlasting that variable horizon, without wall-clock
 sleeps.
 
+### Task 5b3c1 local checks
+
+```
+cargo test -p nanofaas-control-plane --lib rate
+# 9 passed: six deterministic limiter tests plus the two independent
+# Java-probe clock/contention comparisons (the pinned probe output is
+# reproduced byte for byte) and the signed startup-input test
+
+cargo test -p nanofaas-control-plane --lib startup_input
+# 22 passed
+
+cargo test -p nanofaas-control-plane --lib api::tests
+# 4 passed: per-segment literal matrix stripping, encoded-semicolon
+# preservation, query preservation and unchanged non-matrix URIs
+
+cargo test -p nanofaas-control-plane --test rate_inputs_review
+# 2 passed: signed process dump/precedence and zero-rate HTTP scope with
+# empty captured names, literal/encoded matrix parameters, base-segment
+# matrix parameters, ingress precedence, bounded chunked drain and keep-alive
+
+cargo test -p nanofaas-control-plane --test rate_limit
+# 8 passed: malformed JSON below the limit, percent-encoded enqueue,
+# malformed transport 400 without panic, empty-name invocation matching,
+# literal/encoded matrix-parameter semantics, query preservation, and
+# default-rate LOCAL invocation
+
+cargo test -p nanofaas-control-plane --test openapi_routes
+# 3 passed
+
+cargo test --workspace --locked --offline
+# 445 passed, 2 ignored
+
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+# passed
+
+cargo fmt --all -- --check
+# passed
+
+python3 scripts/check_contract_inventory.py --source /home/michele/projects/nanofaas
+# verified 40 contract case(s), 15 M2 scenario(s), 72 configuration key(s)
+# with RateLimitWebFilter, InvocationPaths and their tests newly pinned
+
+python3 -m unittest discover -s tests -p 'test_contract_inventory*.py'
+# 52 tests passed
+```
+
+The deterministic limiter tests cover the limit/sixth-refusal and next-window
+boundary, retrograde clocks, same-window refusal leaving the count unchanged,
+fresh-window count 1 under nonpositive limits, raising a limit within the same
+window, and concurrent admission never exceeding the limit. The independent
+`rate_clock_review` module is a class-level clock/contention probe, not a full
+Java HTTP server. The independent `InvocationPathProbe` oracle executes the
+pinned Spring 7.1 `PathPattern` itself against the raw path matrix; its
+expectations are covered by the process and HTTP regressions above. Neither
+probe is a full Java control-plane server, and the real-process review is
+likewise not an independent acceptance of this delivery.
+
 ## Remaining limitations
 
-- Task 5b3 is not complete: twenty-five of the recognized inputs are mapped.
+- Task 5b3 is not complete: twenty-six of the recognized inputs are mapped.
 - No aggregate output/delivery byte budget is claimed (Task 5c).
 - `max-input-references` is not implemented; its physical reader cap belongs to
   Task 5c.
@@ -295,3 +423,13 @@ corpus, also reproduced byte for byte with the actual Boot/JDK converter.
 The independent fixed-lifetime regression verifies that live records survive
 the variable-cache horizon and expire at their own exact boundary.
 See [review and limits](../reviews/2026-12-02-duration-inputs.md).
+
+## Independent acceptance of 5b3c1
+
+Codex independently verified 445 workspace tests (zero failures, two ordinary
+CLI ignores), both real CLI tests, three TLS cases, three unchanged Rust SDK
+cases and three Python SDK cases with callbacks/retries/keyed replay. Fmt,
+clippy, the source inventory and four metadata-enabled tests passed. All 262
+SDK hashes are unchanged. The empty-capture routing regression was reproduced
+RED and passed after the source-derived correction. See the
+[review and residual validation gap](../reviews/2026-12-02-rate-limiter.md).

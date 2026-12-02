@@ -48,6 +48,10 @@ pub const DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 32;
 pub const DEFAULT_HTTP_POOL_MAX_HOSTS: usize = 128;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
+/// Java `nanofaas.rate.max-per-second`: a GLOBAL fixed epoch-second admission
+/// limit. It is a signed `int`; zero and negative values are valid and refuse
+/// every invocation without failing startup.
+pub const DEFAULT_RATE_MAX_PER_SECOND: i32 = 1_000_000;
 
 // Retry policy. The Java `RetryProperties` defaults are 100 ms and 2 s; the
 // direct retry scheduler's `maxOutstanding` is
@@ -81,6 +85,10 @@ pub struct Config {
     /// and is rejected when combined with an explicit catalog path.
     pub experimental_in_memory: bool,
     pub metrics_profile: MetricsProfile,
+    /// GLOBAL per-epoch-second admission limit for the HTTP invocation routes.
+    /// A signed Java `int`; nonpositive values are valid configuration that
+    /// refuses invocations. It is deliberately not a positive-capacity limit.
+    pub rate_max_per_second: i32,
 
     /// Largest accepted `:invoke`/`:enqueue` body. Checked before parsing.
     pub ingress_body_bytes: usize,
@@ -141,6 +149,7 @@ impl Default for Config {
             catalog_max_bytes: DEFAULT_CATALOG_MAX_BYTES,
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
+            rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
             ingress_drain_bytes: DEFAULT_INGRESS_DRAIN_BYTES,
             executions_global: DEFAULT_EXECUTIONS_GLOBAL,

@@ -93,6 +93,9 @@ fn print_usage() {
         "  --nanofaas.metrics.profile P       basic or soak (NANOFAAS_METRICS_PROFILE); advanced is not implemented."
     );
     println!(
+        "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."
+    );
+    println!(
         "  --nanofaas.execution-store.max-keys N             Keyed binding slots (NANOFAAS_EXECUTIONSTORE_MAXKEYS; nonpositive = 100000)."
     );
     println!(
@@ -164,9 +167,7 @@ fn print_usage() {
     );
     println!("  --help                     Show this help.");
     println!();
-    println!(
-        "Unsupported in this build and diagnosed explicitly: function defaults, rate limiting,"
-    );
+    println!("Unsupported in this build and diagnosed explicitly: function defaults,");
     println!(
         "  outbound connect-timeout/pool policy, max-input-references, provider/queue/module settings, Spring/JVM inputs."
     );

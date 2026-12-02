@@ -1,0 +1,10 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/RateLimiter.java",
+  "sourceSha256": "702f5bfa3f65766bbc3cf45de092fa8c05439efb3cb5489918feb5d7f3fda874",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifactReference": "configuration-provenance.json",
+  "generatorSha256": "69e093245d9c348cb9d4b45dd6da79feb7e248b91273f38e95eb57d748e720d7",
+  "outputSha256": "d3afaa17b397719edaaf2f3b5f3b1b68c73b3e261ae074fab5f3b55d77d8afa1",
+  "scope": "Actual pinned RateLimiter with controlled clock and thread contention; not a full Java server"
+}

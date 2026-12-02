@@ -3,7 +3,7 @@
 //! The Java control plane binds canonical properties from command-line
 //! arguments, the environment, `application.yml` and property-class defaults,
 //! in that order. This build has no `application.yml`: the defaults live in
-//! [`Config`]. The twenty-five canonical keys mapped here are the inputs whose
+//! [`Config`]. The twenty-six canonical keys mapped here are the inputs whose
 //! mechanisms already exist in the Rust core. Every other inventory key stays
 //! explicitly unsupported and is diagnosed by name; none is silently accepted.
 //!
@@ -33,13 +33,14 @@ const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
 /// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
 const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
 
-/// The twenty-five canonical properties whose mechanisms exist in this build.
+/// The twenty-six canonical properties whose mechanisms exist in this build.
 /// Each row is `(canonical property, canonical environment spelling)`.
 const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("server.port", "SERVER_PORT"),
     ("management.server.port", "MANAGEMENT_SERVER_PORT"),
     ("nanofaas.registry.path", "NANOFAAS_REGISTRY_PATH"),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
+    ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
     (
         "nanofaas.execution-store.max-keys",
         "NANOFAAS_EXECUTIONSTORE_MAXKEYS",
@@ -166,11 +167,6 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.defaults.max-retries",
         env: "NANOFAAS_DEFAULTS_MAXRETRIES",
         area: "configurable function defaults (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.rate.max-per-second",
-        env: "NANOFAAS_RATE_MAXPERSECOND",
-        area: "global rate limiting (M2/M3)",
     },
     UnsupportedInput {
         property: "nanofaas.http-client.connect-timeout-ms",
@@ -626,6 +622,13 @@ fn apply_canonical_value(
         "nanofaas.metrics.profile" => {
             state.config.metrics_profile = parse_configured_metrics(source, value)?;
         }
+        "nanofaas.rate.max-per-second" => {
+            // Java `RateLimiter.maxPerSecond` is a primitive `int` with no
+            // constructor validation: zero and negative values are accepted
+            // and refuse invocations at admission time. They are not
+            // positive-capacity limits and must not fail startup.
+            state.config.rate_max_per_second = parse_int(source, value)?;
+        }
         "nanofaas.execution-store.max-keys" => {
             state.max_keys = KeyBudget::Canonical(parse_long(source, value)?);
         }
@@ -999,12 +1002,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_the_twenty_five_canonical_properties() {
+    fn defaults_match_the_twenty_six_canonical_properties() {
         let config = parse_ok(&[], &[]);
         assert_eq!(config.api_listen, "127.0.0.1:8080".parse().unwrap());
         assert_eq!(config.management_listen, "127.0.0.1:8081".parse().unwrap());
         assert_eq!(config.catalog_path, PathBuf::from(DEFAULT_CATALOG_PATH));
         assert_eq!(config.metrics_profile, MetricsProfile::Basic);
+        assert_eq!(config.rate_max_per_second, 1_000_000);
         assert_eq!(config.max_keys, 100_000);
         assert_eq!(config.outcome_bytes, 11_600_000);
         assert_eq!(config.ingress_body_bytes, 1_048_576);
@@ -1042,6 +1046,7 @@ mod tests {
                     "/tmp/nanofaas-config/catalog.json",
                 ),
                 ("NANOFAAS_METRICS_PROFILE", " SoAk "),
+                ("NANOFAAS_RATE_MAXPERSECOND", "0x10"),
                 ("NANOFAAS_EXECUTIONSTORE_MAXKEYS", "7"),
                 ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "3"),
                 ("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES", "1000"),
@@ -1107,6 +1112,7 @@ mod tests {
         assert_eq!(config.max_lifetime, Duration::from_secs(10 * 60));
         assert_eq!(config.retry_initial_backoff, Duration::from_nanos(500_000));
         assert_eq!(config.retry_max_backoff, Duration::from_nanos(3_000_000));
+        assert_eq!(config.rate_max_per_second, 16);
     }
 
     #[test]
@@ -1119,6 +1125,7 @@ mod tests {
                 "--nanofaas.registry.path",
                 "/tmp/nanofaas-config/catalog.json",
                 "--nanofaas.metrics.profile= SoAk ",
+                "--nanofaas.rate.max-per-second=-7",
                 "--nanofaas.execution-store.max-keys",
                 "7",
                 "--nanofaas.execution-store.max-outcomes=3",
@@ -1181,6 +1188,7 @@ mod tests {
         assert_eq!(config.max_lifetime, Duration::from_secs(180));
         assert_eq!(config.retry_initial_backoff, Duration::from_nanos(250_000));
         assert_eq!(config.retry_max_backoff, Duration::from_nanos(1_000_000));
+        assert_eq!(config.rate_max_per_second, -7);
     }
 
     #[test]
@@ -1210,6 +1218,45 @@ mod tests {
             &[],
         );
         assert_eq!(canonical_last.max_keys, 100_000);
+    }
+
+    #[test]
+    fn signed_rate_limit_accepts_zero_negative_hex_and_cli_precedence() {
+        // Java `RateLimiter.maxPerSecond` is a signed primitive `int`: zero and
+        // negative values are valid and refuse at admission, not at startup.
+        for (input, expected) in [
+            ("0", 0),
+            ("-1", -1),
+            ("-0x2", -2),
+            ("0x10", 16),
+            ("2147483647", i32::MAX),
+        ] {
+            let config = parse_ok(&[], &[("NANOFAAS_RATE_MAXPERSECOND", input)]);
+            assert_eq!(config.rate_max_per_second, expected, "{input}");
+        }
+
+        // CLI > environment, last CLI occurrence wins, and a malformed
+        // lower-priority environment value is never parsed when the CLI set it.
+        let config = parse_ok(
+            &[
+                "--nanofaas.rate.max-per-second=9",
+                "--nanofaas.rate.max-per-second",
+                "-2",
+            ],
+            &[("NANOFAAS_RATE_MAXPERSECOND", "invalid")],
+        );
+        assert_eq!(config.rate_max_per_second, -2);
+
+        // An empty source converts to null for Spring's converter; a primitive
+        // `int` property cannot bind it. Out-of-range and malformed values also
+        // fail startup.
+        for input in ["", "2147483648", "not-an-int"] {
+            let error = parse_err(&[], &[("NANOFAAS_RATE_MAXPERSECOND", input)]);
+            assert!(
+                error.contains("NANOFAAS_RATE_MAXPERSECOND"),
+                "{input:?}: {error}"
+            );
+        }
     }
 
     #[test]

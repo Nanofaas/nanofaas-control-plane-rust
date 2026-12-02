@@ -1,0 +1,12 @@
+[
+  "/v1/functions/:invoke",
+  "/v1/functions/foo:invoke",
+  "/v1/functions/foo%3Ainvoke",
+  "/v1/functions/%3Ainvoke",
+  "/v1/functions/foo:invoke/",
+  "/v1/functions/foo;bar:invoke",
+  "/v1/functions/foo:invoke;bar=1",
+  "/v1/functions/foo%3Bbar:invoke",
+  "/v1/functions/foo%2Fbar:invoke",
+  "/v1/functions/foo:invoke;bar=%3Aenqueue"
+]

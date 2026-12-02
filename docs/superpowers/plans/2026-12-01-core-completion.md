@@ -341,3 +341,74 @@ bounded diagnostics, not release footprint or aggregate accounting. The latter
 case still has96MiBdatafloor. Evidence and limits are in
 [delivery sharing](../../testing/delivery-sharing-progress.md). Task5c2 remains
 open; next implementation resumes the remaining canonical configuration.
+
+### Task 5b3c1 — canonical global rate limiter (accepted)
+
+Implement `nanofaas.rate.max-per-second` / `NANOFAAS_RATE_MAXPERSECOND`,
+CLI > environment > default1_000_000. It is a signed Java int; zero and
+negative limits intentionally refuse invocations and must not fail startup.
+Use a native atomically protected epoch-second window/count, not a token
+bucket or per-function limiter. Clock rollover only when now > previous;
+read limit/clock once per decision. Preserve source fresh-window count1 even
+when a nonpositive limit refuses the request.
+
+Scope is POST invoke/enqueue paths, including percent-encoded suffixes; other
+API and management routes are unaffected. Apply before body parsing and
+controller logic. Declared oversized bodies win with413 before rate admission;
+streamed oversize detected while draining a refused request also yields413.
+Rate refusal drains within the ingress bound without collecting/decoding a
+JSON body, then returns empty429 with Retry-After1. No unbounded drain, new
+runtime dependency or custom middleware framework. Preserve catalog
+fail-closed safety and verify filter-order behavior against source.
+
+Tests: deterministic window boundaries/rollback/contention; signed config,
+precedence and invalid inputs; real HTTP rate0 scope, encoded paths,
+malformed-body refusal, oversized-body precedence and bounded drain. Full
+compatibility checks remain required. Function-default policy is a separate
+pending clarification, so its four keys remain unsupported in this assignment.
+
+Accepted after independent verification: the startup layer recognizes the
+twenty-sixth canonical key with Java `int` conversion and CLI > environment >
+default precedence, and `Config.rate_max_per_second` is exposed accurately by
+`--dump-config`. A native mutex-guarded epoch-second window/count is GLOBAL,
+rolls over only when `now > window`, does not reset on a retrograde clock,
+stores fresh-window count 1 even for a nonpositive limit, and leaves the count
+unchanged on a same-window refusal. The HTTP gate runs only for POST
+`:invoke`/`:enqueue`, before catalog lookup and JSON parsing. Source-derived
+path matching uses the executed pinned Spring 7.1 `PathPattern` probe: a
+mixed capture-plus-literal segment matches an empty captured name
+(`:invoke`/`%3Ainvoke`), literal matrix parameters are stripped from every raw
+segment before percent-decoding, an encoded `%3B` remains part of the name, and
+the query is preserved unchanged. A declared oversized body is 413 before
+admission, a refused
+body is drained within the ingress bound without collecting JSON, and a
+streamed overflow while draining is 413. A fully drained refusal is an empty
+429 with `Retry-After: 1`; malformed transport follows the existing 400 path.
+Registration, callback, management and health routes are unaffected, and
+retries/callbacks never consume the quota. Deterministic unit tests reproduce
+the executed pinned Java `RateLimiter` probe byte for byte; real-process tests
+cover signed startup values, zero-rate HTTP scope, ingress ordering, bounded
+drain and keep-alive after a drained refusal. No new dependency, admission
+policy, function-default change or footprint claim is included. See
+[configuration progress](../../testing/configuration-progress.md).
+
+Independent acceptance: 445 workspace tests, two real CLI tests, TLS and both
+unchanged SDK integrations passed; fmt, clippy, inventory and metadata checks
+passed. See [rate review](../../reviews/2026-12-02-rate-limiter.md).
+
+### Task 5c2a — terminal execution-status delivery sharing
+
+Next bounded increment: share encoded terminal GET responses while preserving
+live status changes, wire fields and outcome expiry/eviction. Snapshot an
+`Arc<TerminalAnswer>` under the invocation lock and serialize a borrowed view
+outside it. Use the existing bounded weak delivery cache with distinct GET
+and invocation envelope keys. Every lookup must still check the outcome store;
+a held response must not revive an expired/evicted result. No new dependency
+or aggregate admission policy. Independent held-frame/eviction tests and a
+frozen-binary slow-reader diagnostic are required.
+
+The local precheck observed 126.2 MiB RSS with twelve slow GET readers of one
+8 MiB result, falling to 30.1 MiB after close. This is debug diagnostic evidence,
+not a release footprint claim. API/management connection isolation is a
+separate follow-up: a local probe confirmed that 1,024 held API connections
+currently reset health requests; releasing them restores health200.

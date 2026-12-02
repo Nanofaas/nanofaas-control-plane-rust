@@ -2,6 +2,7 @@ use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 use crate::config::{Config, ConfigError};
 use crate::invocation::{GenerationGate, InvocationShared, InvocationSnapshot};
+use crate::rate::RateLimiter;
 use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
 use crate::resolve::ResolvedFunctionSpec;
 use axum::body::Bytes;
@@ -158,6 +159,10 @@ struct AppStateInner {
     /// Weak shared envelopes for invocation POST responses. Bounded metadata,
     /// no strong body retention.
     delivery_bodies: Mutex<DeliveryBodyCache>,
+    /// One GLOBAL fixed epoch-second limiter shared by every function and every
+    /// HTTP invocation request. Retries and callbacks are not HTTP invocations
+    /// and never consume its quota.
+    rate_limiter: RateLimiter,
 }
 
 impl AppState {
@@ -217,12 +222,17 @@ impl AppState {
                 background: Mutex::new(None),
                 catalog,
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
+                rate_limiter: RateLimiter::now(),
             }),
         })
     }
 
     pub fn config(&self) -> &Config {
         &self.inner.config
+    }
+
+    pub(crate) fn rate_limiter(&self) -> &RateLimiter {
+        &self.inner.rate_limiter
     }
 
     pub fn registry_stats(&self) -> RegistryStats {

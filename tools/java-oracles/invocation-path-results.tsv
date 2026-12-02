@@ -1,0 +1,10 @@
+/v1/functions/:invoke	MATCH name=
+/v1/functions/foo:invoke	MATCH name=foo
+/v1/functions/foo%3Ainvoke	MATCH name=foo
+/v1/functions/%3Ainvoke	MATCH name=
+/v1/functions/foo:invoke/	NO_MATCH
+/v1/functions/foo;bar:invoke	NO_MATCH
+/v1/functions/foo:invoke;bar=1	MATCH name=foo
+/v1/functions/foo%3Bbar:invoke	MATCH name=foo;bar
+/v1/functions/foo%2Fbar:invoke	MATCH name=foo/bar
+/v1/functions/foo:invoke;bar=%3Aenqueue	MATCH name=foo

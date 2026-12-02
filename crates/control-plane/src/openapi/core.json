@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency, durable-catalog and LOCAL identity-dispatch increments, and capabilities explicitly refused with 501. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL and LOCAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. LOCAL registration needs no endpoint, and LOCAL invocation returns the canonical input as the output without contacting endpointUrl or runtimeCommand. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT provider application, the asynchronous queue and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency, durable-catalog and LOCAL identity-dispatch increments, and capabilities explicitly refused with 501. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL and LOCAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. LOCAL registration needs no endpoint, and LOCAL invocation returns the canonical input as the output without contacting endpointUrl or runtimeCommand. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT provider application, the asynchronous queue and replica routes remain unavailable. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. A GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second) guards only POST :invoke and :enqueue before JSON parsing: a refusal is an empty 429 with Retry-After: 1, while a declared or streamed oversized body remains the outer filter's empty 413. Invocation path matching follows the pinned Spring PathPattern: literal matrix parameters are stripped from each raw segment before percent-decoding, an encoded %3B remains part of the captured name, an empty captured name still matches the mixed capture-plus-literal suffix, and the query string is preserved. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -45,10 +45,11 @@
     "management": "Health and probe routes live on the management listener and are intentionally excluded from this API document."
   },
   "x-nanofaas-m2": {
-    "increment": "5b3b",
-    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch, D12 text charsets and twenty-five canonical startup inputs; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
+    "increment": "5b3c1",
+    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch, D12 text charsets, twenty-six canonical startup inputs and the GLOBAL rate limiter; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
     "implemented": [
-      "Twenty-five canonical startup properties/environment inputs with CLI precedence, checked normalization, nanosecond-precise store/retry durations and a shared JSON body limit for registration, PATCH and callback; remaining settings are explicitly unsupported",
+      "GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second, NANOFAAS_RATE_MAXPERSECOND) for POST :invoke/:enqueue before JSON parsing; signed int with zero/negative limits refusing invocations without failing startup; empty 429 with Retry-After: 1 after a bounded, non-collecting body drain; declared and streamed oversized bodies remain 413; Spring PathPattern matrix-parameter and empty-capture semantics preserved before routing",
+      "Twenty-six canonical startup properties/environment inputs with CLI precedence, checked normalization, nanosecond-precise store/retry durations, a shared JSON body limit for registration, PATCH and callback, and the GLOBAL rate limit; remaining settings are explicitly unsupported",
       "D12: seven declared text/plain charsets with Java/Netty replacement and BOM behavior; unsupported declared plaintext charsets return EXTERNAL_ERROR HTTP 502",
       "LOCAL registration needs no endpoint and reports requested/effective LOCAL",
       "LOCAL invocation returns the canonical raw input lexeme as the output; arbitrary-precision numbers, nested objects/arrays and every scalar survive unchanged",
@@ -466,7 +467,7 @@
             }
           },
           "429": {
-            "description": "Admission quota exhausted, direct-dispatch saturation, or idempotency maxKeys exhausted by a new key. Quota failures carry Retry-After: 1 and InvocationQuotaError; saturation and the key budget return an empty body. A replay of an existing key is served even at key saturation.",
+            "description": "Global per-second rate limit exhausted, admission quota exhausted, direct-dispatch saturation, or idempotency maxKeys exhausted by a new key. A rate refusal is decided before catalog lookup and JSON parsing and returns an empty body with Retry-After: 1; it also applies to malformed JSON and missing functions. Quota failures carry Retry-After: 1 and InvocationQuotaError; saturation and the key budget return an empty body. A replay of an existing key is served even at key saturation.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before retrying, when the overload is retryable.",
@@ -555,6 +556,17 @@
           },
           "501": {
             "description": "The async-queue module is not part of this build, so the asynchronous path is unavailable. The response body is empty."
+          },
+          "429": {
+            "description": "The GLOBAL per-second rate limit is exhausted. The decision is made before catalog lookup and JSON parsing, so malformed JSON and missing functions also return this empty body with Retry-After: 1. A declared or streamed body over the ingress limit remains 413.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }

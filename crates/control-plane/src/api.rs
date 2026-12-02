@@ -13,8 +13,10 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::Uri;
 use axum::http::{
     HeaderMap, HeaderValue, StatusCode, header::CONTENT_LENGTH, header::CONTENT_TYPE,
+    uri::PathAndQuery,
 };
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -27,10 +29,12 @@ use nanofaas_protocol::{
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::oneshot;
+use tower::ServiceExt;
 
 /// The global JSON codec limit. Java `InvocationCapacityConfiguration` applies
 /// the canonical ingress limit to every JSON reader, not only to invocation
@@ -70,7 +74,72 @@ pub fn router(state: AppState) -> Router {
         "/modules/build-metadata",
         get(crate::build_metadata::describe),
     );
-    router.with_state(state)
+    let router = router.with_state(state);
+    // Spring's `PathContainer` strips literal matrix parameters from every raw
+    // path segment before percent-decoding and pattern matching. Axum routes on
+    // the raw path, so normalize the URI before the inner router sees it. This
+    // outer fallback preserves the public `Router` return type and lets Axum
+    // perform its standard percent decoding and extraction.
+    Router::new().fallback_service(router.map_request(normalize_matrix_parameters))
+}
+
+/// Spring's `PathContainer` splits each raw path segment at its first literal
+/// `;` and discards the matrix parameters before percent-decoding. This keeps
+/// `%3B` inside the segment value: `foo%3Bbar:invoke` retains `foo;bar` as the
+/// captured name, while `foo:invoke;v=1` becomes `foo:invoke`. The path is only
+/// rebuilt when a literal semicolon exists, so ordinary requests borrow the
+/// original string.
+fn strip_matrix_parameters(raw_path: &str) -> Cow<'_, str> {
+    if !raw_path.contains(';') {
+        return Cow::Borrowed(raw_path);
+    }
+    let mut normalized = String::with_capacity(raw_path.len());
+    for (index, segment) in raw_path.split('/').enumerate() {
+        if index > 0 {
+            normalized.push('/');
+        }
+        match segment.split_once(';') {
+            Some((value, _)) => normalized.push_str(value),
+            None => normalized.push_str(segment),
+        }
+    }
+    Cow::Owned(normalized)
+}
+
+/// Rewrites a request URI so the inner Axum router matches Spring's
+/// matrix-parameter semantics. Only the raw path is normalized; the query is
+/// appended unchanged. A URI that cannot be rebuilt is left untouched rather
+/// than panicking on untrusted input.
+fn normalize_matrix_parameters(request: Request) -> Request {
+    let Some(path_and_query) = request.uri().path_and_query() else {
+        return request;
+    };
+    let raw_path = path_and_query.path();
+    if !raw_path.contains(';') {
+        return request;
+    }
+    let normalized_path = strip_matrix_parameters(raw_path);
+    let mut rebuilt = String::with_capacity(
+        normalized_path.len() + path_and_query.query().map_or(0, |query| query.len() + 1),
+    );
+    rebuilt.push_str(&normalized_path);
+    if let Some(query) = path_and_query.query() {
+        rebuilt.push('?');
+        rebuilt.push_str(query);
+    }
+    let Ok(new_path_and_query) = PathAndQuery::from_maybe_shared(rebuilt) else {
+        // The normalized path is a prefix of an already-valid raw path, so a
+        // parse failure is unexpected; leave the request unchanged.
+        return request;
+    };
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some(new_path_and_query);
+    let Ok(uri) = Uri::from_parts(parts) else {
+        return request;
+    };
+    let (mut parts, body) = request.into_parts();
+    parts.uri = uri;
+    Request::from_parts(parts, body)
 }
 
 async fn register(
@@ -180,18 +249,89 @@ async fn update_function(
 
 /// `POST /v1/functions/{name}:invoke` and `:enqueue` share the same path
 /// segment as the management routes; the action suffix selects the handler.
+///
+/// The ingress/rate gate runs here, outside the controller logic: the source's
+/// `IngressBodyLimitWebFilter` has the highest precedence, and the rate filter
+/// runs before catalog lookup and JSON parsing. Other methods and the
+/// registration/list/get/delete/callback/management routes never reach it.
+///
+/// The pinned Spring matcher uses a mixed capture-plus-literal segment
+/// (`{name}:invoke`) whose regex capture is `(.*)`, so an empty captured name
+/// matches (`/v1/functions/:invoke`). The matrix-parameter normalization above
+/// removes literal `;...` suffixes per raw segment before this handler runs;
+/// encoded `%3B` stays part of the decoded name.
 async fn function_post(
     State(state): State<AppState>,
     Path(name): Path<String>,
     request: Request,
 ) -> Response {
-    if let Some(function_name) = name.strip_suffix(":invoke") {
-        return invoke(state, function_name.to_string(), request).await;
+    let (function_name, invoke_request) = if let Some(function_name) = name.strip_suffix(":invoke")
+    {
+        (function_name, true)
+    } else if let Some(function_name) = name.strip_suffix(":enqueue") {
+        (function_name, false)
+    } else {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    };
+    let request = match ingress_and_rate_gate(&state, request).await {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    if invoke_request {
+        invoke(state, function_name.to_string(), request).await
+    } else {
+        enqueue(state, function_name.to_string(), request).await
     }
-    if let Some(function_name) = name.strip_suffix(":enqueue") {
-        return enqueue(state, function_name.to_string(), request).await;
+}
+
+/// Applies the outer ingress/rate filters before body parsing or controller
+/// lookup.
+///
+/// Ordering follows the pinned Java filters:
+/// 1. `IngressBodyLimitWebFilter` (`HIGHEST_PRECEDENCE`) refuses a declared
+///    oversized body with an empty 413 before the rate filter decides.
+/// 2. `RateLimitWebFilter` makes one GLOBAL admission decision. An admitted
+///    request proceeds even if its JSON or function is invalid: the decision is
+///    already consumed.
+/// 3. A refused request is drained under the ingress bound without collecting
+///    or parsing its payload. A streamed body that crosses the bound while
+///    draining is the outer filter's empty 413, not a 429. A transport error
+///    follows the existing explicit 400 path; it never panics.
+async fn ingress_and_rate_gate(
+    state: &AppState,
+    request: Request,
+) -> Result<Request, Box<Response>> {
+    let config = state.config();
+    if declared_content_length(&request)
+        .is_some_and(|declared| declared > config.ingress_body_bytes as u64)
+    {
+        return Err(Box::new(StatusCode::PAYLOAD_TOO_LARGE.into_response()));
     }
-    StatusCode::METHOD_NOT_ALLOWED.into_response()
+
+    // Read the effective limit once for this decision; `allow` reads the clock
+    // once. Neither is re-read on contention.
+    if state.rate_limiter().allow(config.rate_max_per_second) {
+        return Ok(request);
+    }
+
+    match drain_limited_body(request, config.ingress_body_bytes).await {
+        Ok(()) => Err(Box::new(rate_limited())),
+        Err(BodyReadError::TooLarge) => {
+            Err(Box::new(StatusCode::PAYLOAD_TOO_LARGE.into_response()))
+        }
+        Err(BodyReadError::Malformed) => Err(Box::new(bad_request())),
+    }
+}
+
+/// Empty 429 with `Retry-After: 1`, matching the Java rate filter.
+fn rate_limited() -> Response {
+    let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+    if let Some(name) = header_name("retry-after") {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static("1"));
+    }
+    response
 }
 
 async fn invoke(state: AppState, name: String, request: Request) -> Response {
@@ -941,6 +1081,36 @@ enum BodyReadError {
     Malformed,
 }
 
+/// Parses a trustworthy declared `Content-Length`; an absent or malformed value
+/// is treated as unknown, matching the existing bounded-read behavior.
+fn declared_content_length(request: &Request) -> Option<u64> {
+    request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+/// Drains a refused request body without collecting it. The ingress limit is
+/// enforced as frames arrive; the first overflowing frame stops the drain and
+/// yields the outer filter's 413, so an oversized chunked body cannot turn a
+/// rate refusal into an unbounded read. The frame and body are dropped, so no
+/// JSON or payload buffer is retained.
+async fn drain_limited_body(request: Request, limit: usize) -> Result<(), BodyReadError> {
+    let mut body = request.into_body();
+    let mut total = 0usize;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| BodyReadError::Malformed)?;
+        if let Some(chunk) = frame.data_ref() {
+            total = total.saturating_add(chunk.len());
+            if total > limit {
+                return Err(BodyReadError::TooLarge);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reads an invocation body under the ingress byte limit. An oversized body is
 /// drained (bounded by `drain_limit`) so a chunked HTTP/1.1 connection remains
 /// reusable; past that ceiling the read stops and the connection is closed.
@@ -949,12 +1119,7 @@ async fn read_limited_body(
     limit: usize,
     drain_limit: usize,
 ) -> Result<Vec<u8>, BodyReadError> {
-    let declared = request
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > limit as u64) {
+    if declared_content_length(&request).is_some_and(|length| length > limit as u64) {
         return Err(BodyReadError::TooLarge);
     }
     let mut body = request.into_body();
@@ -1164,4 +1329,73 @@ fn rejection_response(rejection: JsonRejection) -> Response {
         );
     }
     api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid request")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn literal_matrix_parameters_are_stripped_per_raw_segment() {
+        for (raw, expected) in [
+            ("/v1/functions/foo:invoke;v=1", "/v1/functions/foo:invoke"),
+            ("/v1;v=1/functions/foo:invoke", "/v1/functions/foo:invoke"),
+            ("/v1/functions/foo;bar:invoke", "/v1/functions/foo"),
+            (
+                "/v1/functions/foo:invoke;bar=%3Aenqueue",
+                "/v1/functions/foo:invoke",
+            ),
+        ] {
+            assert_eq!(strip_matrix_parameters(raw).as_ref(), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn encoded_semicolon_is_preserved_as_part_of_the_segment_value() {
+        for raw in [
+            "/v1/functions/foo%3Bbar:invoke",
+            "/v1/functions/foo%2Fbar:invoke",
+        ] {
+            assert!(
+                matches!(strip_matrix_parameters(raw), Cow::Borrowed(_)),
+                "{raw}"
+            );
+            assert_eq!(strip_matrix_parameters(raw).as_ref(), raw, "{raw}");
+        }
+    }
+
+    #[test]
+    fn normalization_preserves_the_query_and_encoded_semicolon() {
+        let request = Request::builder()
+            .uri("/v1/functions/foo:invoke;v=1?x=%3B;y=2")
+            .body(Body::empty())
+            .expect("valid test request");
+        let normalized = normalize_matrix_parameters(request);
+        assert_eq!(
+            normalized
+                .uri()
+                .path_and_query()
+                .expect("path and query")
+                .as_str(),
+            "/v1/functions/foo:invoke?x=%3B;y=2"
+        );
+    }
+
+    #[test]
+    fn normalization_leaves_a_uri_without_literal_semicolon_unchanged() {
+        let request = Request::builder()
+            .uri("/v1/functions/foo%3Bbar:invoke?x=1")
+            .body(Body::empty())
+            .expect("valid test request");
+        let normalized = normalize_matrix_parameters(request);
+        assert_eq!(
+            normalized
+                .uri()
+                .path_and_query()
+                .expect("path and query")
+                .as_str(),
+            "/v1/functions/foo%3Bbar:invoke?x=1"
+        );
+    }
 }

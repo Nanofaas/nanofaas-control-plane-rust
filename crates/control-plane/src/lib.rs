@@ -10,6 +10,7 @@ pub(crate) mod idempotency;
 pub mod invocation;
 pub mod management;
 pub mod openapi;
+pub(crate) mod rate;
 pub mod registry;
 pub mod resolve;
 pub mod retry;
@@ -30,3 +31,7 @@ pub use state::{AppState, AppStateError};
 #[cfg(test)]
 #[path = "../tests/support/catalog_review.rs"]
 mod catalog_review;
+
+#[cfg(test)]
+#[path = "../tests/support/rate_clock_review.rs"]
+mod rate_clock_review;

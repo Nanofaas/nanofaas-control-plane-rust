@@ -185,3 +185,80 @@ actual = subprocess.check_output([
 ])
 assert actual == (root / "duration-review-corpus.json").read_bytes()
 ```
+
+## Global rate limiter
+
+`RateLimiterProbe.java` runs the actual pinned `RateLimiter` with a controlled
+`AtomicLong` epoch-second clock and eight-thread contention. Its 16 output lines
+cover initial admissions, a retrograde clock, raised limits within the same
+window, fresh windows with zero and negative limits, and contended admissions
+for two successive windows. It is class-level clock/contention evidence, not a
+full Java HTTP server. `rate-limiter-provenance.json` records the pinned source
+hash, generator/output hashes, JDK and the artifact reference; the binary JARs
+are listed in `configuration-provenance.json`.
+
+`RateLimiter.java` carries Spring annotations, so compile it with the binary
+JARs from `configuration-provenance.json`. Use `-sourcepath ''` so javac never
+implicitly compiles sources from the classpath:
+
+```sh
+oracle_dir=/tmp/nanofaas-rate-oracle
+mkdir -p "$oracle_dir"
+cp /path/to/spring-beans-7.1.0.jar /path/to/spring-context-7.1.0.jar \
+  /path/to/spring-expression-7.1.0.jar /path/to/spring-boot-4.2.0.jar \
+  /path/to/spring-core-7.1.0.jar /path/to/commons-logging-1.3.5.jar "$oracle_dir"/
+oracle_cp="$oracle_dir/spring-beans-7.1.0.jar:$oracle_dir/spring-context-7.1.0.jar:$oracle_dir/spring-expression-7.1.0.jar:$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  ../nanofaas/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/RateLimiter.java \
+  tools/java-oracles/RateLimiterProbe.java
+java -Xmx32m -cp "$oracle_cp:$oracle_dir" \
+  it.unimib.datai.nanofaas.controlplane.service.RateLimiterProbe \
+  > "$oracle_dir/rate-limiter-results.tsv"
+cmp tools/java-oracles/rate-limiter-results.tsv "$oracle_dir/rate-limiter-results.tsv"
+```
+
+The Rust deterministic limiter tests reproduce this output byte for byte in
+`tests/support/rate_clock_review.rs`. The probe does not exercise the Java HTTP
+filter, controller or server.
+
+## Invocation path matching
+
+`InvocationPathProbe.java` runs the actual Spring 7.1 `PathPatternParser` on the
+pinned `InvocationPaths` invoke pattern against the raw paths in
+`invocation-path-inputs.json`. It calls `PathContainer.parsePath` and
+`matchAndExtract`, so literal matrix-parameter stripping, percent-decoding and
+the mixed capture-plus-literal segment are the actual Spring behavior. The
+output distinguishes an empty captured name, encoded semicolons/slashes, matrix
+parameters on captured segments and a trailing slash. Base-segment parameters
+and query preservation are additionally exercised by Rust regression tests. It is matcher-level evidence, not the full filter,
+controller or HTTP server.
+
+`invocation-path-provenance.json` records the pinned `InvocationPaths.java`
+hash, the Spring Web 7.1.0 binary artifact and the input/generator/output
+hashes. Include `spring-web-7.1.0.jar` plus its `spring-core`/`commons-logging`
+dependencies from `configuration-provenance.json`:
+
+```sh
+oracle_dir=/tmp/nanofaas-path-oracle
+mkdir -p "$oracle_dir"
+cp /path/to/spring-web-7.1.0.jar /path/to/spring-core-7.1.0.jar \
+  /path/to/commons-logging-1.3.5.jar "$oracle_dir"/
+oracle_cp="$oracle_dir/spring-web-7.1.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  tools/java-oracles/InvocationPathProbe.java
+PATH_ORACLE_CLASSPATH="$oracle_cp:$oracle_dir" python3 - <<'PY'
+import json, os, subprocess
+from pathlib import Path
+root = Path("tools/java-oracles")
+inputs = json.loads((root / "invocation-path-inputs.json").read_text())
+actual = subprocess.check_output([
+    "java", "-Xmx32m", "-cp", os.environ["PATH_ORACLE_CLASSPATH"],
+    "InvocationPathProbe", *inputs,
+])
+assert actual == (root / "invocation-path-results.tsv").read_bytes()
+PY
+```
+
+The Rust API normalizes literal matrix parameters per raw segment before the
+inner Axum router matches; the source-derived expectations are exercised by the
+`rate_limit` HTTP regressions. This probe does not start the Java control plane.

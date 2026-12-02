@@ -1,0 +1,20 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/api/InvocationPaths.java",
+  "sourceSha256": "5d3b075bf38ab1b914053804bded422d80c8848bcda76f2406beb0887894b0b6",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifacts": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-web/7.1.0/spring-web-7.1.0.jar",
+      "bytes": 2304989,
+      "sha256": "ef4359e641b60aeeb5d3d2cdb0de7d0bad1f37a5f2e47c51b908539475d5f833"
+    }
+  ],
+  "otherArtifactsReference": "configuration-provenance.json",
+  "sha256": {
+    "InvocationPathProbe.java": "ac7262676109f59638af69c77b12ec6a0ad9f349c5cba1946d7197226f614814",
+    "invocation-path-results.tsv": "c7844cb934e406e8f5115c52d8c611ac3f9d993eacccad7eaa44d1e21578e882",
+    "invocation-path-inputs.json": "bd44d3a83a6974fd05a9d6726e612bac1768adb4464d8066f2da6efea5ae0bf8"
+  },
+  "scope": "Actual Spring7.1 PathPattern for the pinned InvocationPaths invoke pattern; not the full filter/controller or Java HTTP server"
+}

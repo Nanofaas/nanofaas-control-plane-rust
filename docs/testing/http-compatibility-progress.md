@@ -91,7 +91,12 @@ hex signs, Java non-breaking-space handling in the encoding header, and the
 - Task 5b2 (declared text charset) is implemented against the executed
   4,503-case Netty oracle and is independently accepted; see
   [text charset progress](text-charset-progress.md).
-- Task 5b3 (recognized configuration inputs) is untouched.
+- Task 5b3 maps 26 canonical inputs, including the accepted global rate limiter;
+  the remaining configuration is still open. See [configuration progress](configuration-progress.md).
+- Blank function names after rate admission still need Java method-validation
+  alignment: Rust currently reaches lookup404, while Java declares `@NotBlank`.
+  The rate filter itself now recognizes empty captures correctly; see
+  [rate review](../reviews/2026-12-02-rate-limiter.md).
 - Task 5c aggregate resource ownership and complete-M2 measurements remain open.
 - Codex also executed the exact Netty buffer-encoding operation used by
   `HttpHeadersEncoder` and Spring's real conversion service. Reproducible probes
