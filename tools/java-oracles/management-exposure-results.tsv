@@ -1,0 +1,36 @@
+ABSENT	true	true	false
+	true	false	false
+IA==	ERROR	IllegalArgumentException
+LA==	ERROR	IllegalArgumentException
+LCw=	ERROR	IllegalArgumentException
+aGVhbHRo	true	false	false
+cHJvbWV0aGV1cw==	false	true	false
+aGVhbHRoLHByb21ldGhldXM=	true	true	false
+Kg==	true	true	true
+bm9uZQ==	false	false	false
+aW5mbw==	false	false	true
+SGVhbHRo	ERROR	IllegalArgumentException
+aGVBTFRI	true	false	false
+SEVBTFRI	ERROR	IllegalArgumentException
+aGVhbHRoLA==	ERROR	IllegalArgumentException
+aGVhbHRoLCxwcm9tZXRoZXVz	ERROR	IllegalArgumentException
+LGhlYWx0aA==	ERROR	IllegalArgumentException
+IGhlYWx0aCAsIHByb21ldGhldXMg	true	true	false
+aGVhbHRoIHByb21ldGhldXM=	ERROR	IllegalArgumentException
+aGVhbHRoO3Byb21ldGhldXM=	ERROR	IllegalArgumentException
+aGUtYWx0aA==	true	false	false
+aGUuYWx0aA==	true	false	false
+aGVhbHRoLio=	ERROR	IllegalArgumentException
+Kio=	ERROR	IllegalArgumentException
+Kiwt	ERROR	IllegalArgumentException
+LQ==	ERROR	IllegalArgumentException
+Lg==	false	false	false
+MWhlYWx0aA==	ERROR	IllegalArgumentException
+aGVfYWx0aA==	ERROR	IllegalArgumentException
+CWhlYWx0aAk=	true	false	false
+wqBoZWFsdGjCoA==	ERROR	IllegalArgumentException
+HGhlYWx0aBw=	true	false	false
+4oCDaGVhbHRo4oCD	ERROR	IllegalArgumentException
+KiAsIGluZm8=	true	true	true
+dHJ1ZQ==	false	false	false
+bnVsbA==	false	false	false

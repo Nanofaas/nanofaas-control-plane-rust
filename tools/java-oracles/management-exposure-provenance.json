@@ -1,0 +1,39 @@
+{
+  "scope": "Actual official Spring Boot4.2 IncludeExcludeEndpointFilter + Binder/StandardEnvironment; two property sources with pinned application default health,prometheus and scalar override. Endpoint matching only, not full server or endpoint availability.",
+  "jdk": "Temurin25.0.5.1+2",
+  "artifacts": {
+    "spring-boot-actuator-4.2.0.jar": "a9eeb9ebcf029ced657842f065e785b8c01b733c84b0a4dfa918788581b3de7f",
+    "spring-boot-actuator-autoconfigure-4.2.0.jar": "4fde0484540303a57cdd7219b1d5472297e37a04475b2dc91f8dc66e3ca34efa",
+    "spring-boot-4.2.0.jar": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661",
+    "spring-core-7.1.0.jar": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a",
+    "spring-context-7.1.0.jar": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33",
+    "spring-beans-7.1.0.jar": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a",
+    "spring-expression-7.1.0.jar": "8f17a06baf7087911469dbcccc723ba4744cf4e5a0af0dc55af5dcb713a9d20e",
+    "commons-logging-1.3.5.jar": "6d7a744e4027649fbb50895df9497d109f98c766a637062fe8d2eabbb3140ba4"
+  },
+  "generator_sha256": "a096c2f97de2cd55a21957b2ba13e964ebd31c3a6997ce230368813a541e17c5",
+  "result_sha256": "ec18b5935bd50099b3c9beed845bee8ed5713acb59480649577a2dd0103a87f5",
+  "cases": 36,
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "generator": "ManagementExposureProbe.java",
+  "output": "management-exposure-results.tsv",
+  "inputEncoding": "First column is Base64 UTF-8 scalar input; ABSENT means no override. Empty first column means empty scalar override.",
+  "endpointIds": [
+    "health",
+    "prometheus",
+    "info"
+  ],
+  "defaultApplicationInclude": "health,prometheus",
+  "bootFallbackInclude": [
+    "health"
+  ],
+  "reproduce": [
+    "javac -sourcepath '' -cp '/cache/binaries/*' -d OUT ManagementExposureProbe.java",
+    "java -Xmx64m -cp '/cache/binaries/*:OUT' ManagementExposureProbe"
+  ],
+  "downloadBase": "https://repo.maven.apache.org/maven2/",
+  "jarSources": {
+    "spring-boot-actuator-4.2.0-sources.jar": "140a10229d91e111a41954fbeed66c50702e9be0383716aef9d49458fc22012a",
+    "spring-boot-actuator-autoconfigure-4.2.0-sources.jar": "b9a3df59bf2ade111aeb0cda4cb19a0ed4f69dd76e45218d21213755c1e1ad73"
+  }
+}

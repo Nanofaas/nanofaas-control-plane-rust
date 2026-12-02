@@ -531,3 +531,19 @@ with Temurin 25.0.5.1+2. `java-whitespace-codepoints.txt` contains all 25 positi
 `java-whitespace-provenance.json` records hashes and commands. The Rust independent test
 compares the shared predicate for every Unicode scalar and checks mixed blank/nonblank
 strings. This supplements the 15 Hibernate NotBlank rows; it does not certify HTTP binding.
+
+## Management exposure matching (preparation only)
+
+`ManagementExposureProbe.java` executes the official Boot 4.2.0
+`IncludeExcludeEndpointFilter` with its real Binder and Environment. The 36 rows in
+`management-exposure-results.tsv` use the pinned application's `health,prometheus` lower
+priority default and a scalar override; input labels are Base64, except `ABSENT`.
+An empty override falls back to Boot's `health` alone; an all-space override or empty CSV
+item fails. Whole `*`, endpoint ID validation, punctuation normalization and ASCII trim
+are observed rather than assumed. Provenance records all eight binary artifact hashes.
+
+Compile/run commands in `management-exposure-provenance.json` require a directory holding
+those listed binaries. `-sourcepath ''` prevents accidental compilation from source JARs.
+The three booleans indicate matching `health`, `prometheus`, `info`; they do not prove the
+endpoints exist in a complete Java server. No endpoint availability, full HTTP behavior,
+CLI/environment alias or Rust configuration support is claimed by this preparation.
