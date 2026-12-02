@@ -306,6 +306,13 @@ change yet; direct mode unchanged.
 
 ### Task 3b — Queued input ownership and invocation integration
 
+**Current bounded increment:** [3b1 shared generation ID allocation](2026-12-02-shared-generation-ids.md),
+following accepted NotBlank prerequisite `73dcfe8`. Unifies the production registry and
+private capacity allocator without changing physical admission. The production capacity
+composition follows separately; [D17](../../reviews/2026-12-02-direct-generation-admission.md)
+is pending for initial dispatch during concurrent deletion/replacement. Do not implement
+that proposed refusal while waiting for the user's decision.
+
 **Files:** `src/invocation.rs`, `src/state.rs`, `src/registry.rs`; new
 `tests/queue_ownership.rs`.
 
