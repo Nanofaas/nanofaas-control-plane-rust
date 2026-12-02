@@ -76,6 +76,15 @@ impl DestinationKey {
     }
 }
 
+/// Function-reference identity. Acquisition pools remain scheme-specific, but
+/// lifecycle references and retirement group by normalized host and effective
+/// port only, matching Java's address-based `disposeWhen` behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReferenceAddress {
+    host: String,
+    port: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Endpoint {
     key: DestinationKey,
@@ -130,6 +139,23 @@ impl Endpoint {
     pub(crate) fn authorization(&self) -> Option<&str> {
         self.authorization.as_deref()
     }
+
+    fn reference_address(&self) -> ReferenceAddress {
+        ReferenceAddress {
+            host: self.key.host.clone(),
+            port: self.key.port,
+        }
+    }
+}
+
+/// D14: reuse the existing HTTP/HTTPS endpoint parser for references. Other
+/// schemes and unparseable values hold no reference; registration and LOCAL
+/// behavior are unchanged.
+fn endpoint_reference(endpoint: Option<&str>) -> Option<ReferenceAddress> {
+    let endpoint = endpoint?;
+    Endpoint::parse(endpoint)
+        .ok()
+        .map(|endpoint| endpoint.reference_address())
 }
 
 /// The locked Reqwest URL-userinfo behavior. A username that is not valid UTF-8
@@ -163,6 +189,18 @@ pub(crate) struct PoolConfig {
     pub(crate) max_connections: usize,
     pub(crate) pending_max: usize,
     pub(crate) acquire_timeout: Duration,
+}
+
+/// One management-scrape snapshot of the CURRENT destination map. Retired
+/// pools removed from the map are excluded even while an old borrowed lease
+/// still owns physical IO; these sums are not a global physical-cap claim.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PoolGaugeSnapshot {
+    pub(crate) destinations: usize,
+    pub(crate) connections: usize,
+    pub(crate) active_connections: usize,
+    pub(crate) idle_connections: usize,
+    pub(crate) pending_acquisitions: usize,
 }
 
 /// Private policy knobs for this slice. They are not exposed as configuration.
@@ -248,6 +286,9 @@ pub(crate) struct HttpPool {
     config: PoolConfig,
     policy: PoolPolicy,
     destinations: Mutex<HashMap<DestinationKey, Arc<DestinationPool>>>,
+    /// Bounded by the function registry: one normalized host/port reference per
+    /// function name. References never create destination pools or connections.
+    references: Mutex<HashMap<String, ReferenceAddress>>,
     tls: Arc<TlsProvider>,
     shutdown: watch::Sender<bool>,
     closed: AtomicBool,
@@ -265,10 +306,97 @@ impl HttpPool {
             config,
             policy,
             destinations: Mutex::new(HashMap::new()),
+            references: Mutex::new(HashMap::new()),
             tls: TlsProvider::new(),
             shutdown,
             closed: AtomicBool::new(false),
         })
+    }
+
+    /// Applies one function's normalized HTTP/HTTPS address reference. A
+    /// same-address update is idempotent because the map is keyed by name.
+    /// A changed, removed or invalid address retires the previous address only
+    /// when no other function references it. The reference map lock is held
+    /// through destination removal so a replacement cannot be deleted by a
+    /// stale retirement; idle IO is closed after both locks are released.
+    pub(crate) fn set_reference(&self, name: &str, endpoint: Option<&str>) {
+        let next = endpoint_reference(endpoint);
+        let retired = {
+            let mut references = self
+                .references
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let previous = references.remove(name);
+            if let Some(next) = next.clone() {
+                references.insert(name.to_string(), next);
+            }
+            let retire = previous.filter(|previous| {
+                next.as_ref() != Some(previous)
+                    && !references.values().any(|address| address == previous)
+            });
+            retire
+                .map(|address| self.take_destinations_at(&address))
+                .unwrap_or_default()
+        };
+        for destination in retired {
+            destination.close();
+        }
+    }
+
+    /// Removes one function's reference and retires its address only when no
+    /// remaining function references it.
+    pub(crate) fn remove_reference(&self, name: &str) {
+        self.set_reference(name, None);
+    }
+
+    /// Removes every CURRENT scheme-specific destination entry at one
+    /// host/port under the map lock. The returned pools are closed by the
+    /// caller after the reference and map locks are released; old borrowed
+    /// leases continue to own their entries until release.
+    fn take_destinations_at(&self, address: &ReferenceAddress) -> Vec<Arc<DestinationPool>> {
+        let mut destinations = self
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let keys: Vec<DestinationKey> = destinations
+            .keys()
+            .filter(|key| key.host == address.host && key.port == address.port)
+            .cloned()
+            .collect();
+        let mut removed = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(destination) = destinations.remove(&key) {
+                removed.push(destination);
+            }
+        }
+        removed
+    }
+
+    /// One explicit small snapshot for the management gauges. `connections`
+    /// is allocated physical ownership, including connecting, closing and
+    /// scan-owned entries. `active` is acquired leases, not allocated minus
+    /// idle. `idle` includes entries temporarily owned by the idle scan.
+    /// Retired map entries are absent even if an old lease still holds IO.
+    pub(crate) fn gauge_snapshot(&self) -> PoolGaugeSnapshot {
+        let destinations = self
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut snapshot = PoolGaugeSnapshot {
+            destinations: destinations.len(),
+            ..PoolGaugeSnapshot::default()
+        };
+        for destination in destinations.values() {
+            let state = destination
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            snapshot.connections += state.physical();
+            snapshot.active_connections += state.active;
+            snapshot.idle_connections += state.idle.len() + state.scanning;
+            snapshot.pending_acquisitions += state.pending.len();
+        }
+        snapshot
     }
 
     /// Build a caller-owned maintenance future. It captures only a `Weak`
@@ -3059,6 +3187,41 @@ mod tests {
         pool.close();
         fixture.shutdown().await;
         other_fixture.shutdown().await;
+    }
+
+    #[test]
+    fn root_reference_update_retires_both_schemes_and_preserves_other_address() {
+        let pool = pool(1, 1, 1_000);
+        let old_url = "http://127.0.0.1:8123/old";
+        let old_key = Endpoint::parse(old_url).unwrap().key().clone();
+        let tls_key = Endpoint::parse("https://127.0.0.1:8123/tls")
+            .unwrap()
+            .key()
+            .clone();
+        let other_url = "http://127.0.0.1:8124/other";
+        let other_key = Endpoint::parse(other_url).unwrap().key().clone();
+        pool.set_reference("a", Some(old_url));
+        pool.set_reference("b", Some("https://127.0.0.1:8123/tls"));
+        assert_eq!(pool.gauge_snapshot(), PoolGaugeSnapshot::default());
+        let old_http = pool.destination(&old_key).unwrap();
+        let old_tls = pool.destination(&tls_key).unwrap();
+        let other = pool.destination(&other_key).unwrap();
+        pool.set_reference("a", Some(other_url));
+        assert_eq!(pool.gauge_snapshot().destinations, 3);
+        assert!(!old_http.state.lock().unwrap().closed);
+        pool.remove_reference("b");
+        assert!(old_http.state.lock().unwrap().closed);
+        assert!(old_tls.state.lock().unwrap().closed);
+        assert!(!other.state.lock().unwrap().closed);
+        assert_eq!(pool.gauge_snapshot().destinations, 1);
+        let replacement = pool.destination(&old_key).unwrap();
+        pool.remove_reference("b");
+        assert!(!replacement.state.lock().unwrap().closed);
+        pool.set_reference("a", Some("ftp://127.0.0.1:8124/ignored"));
+        assert!(other.state.lock().unwrap().closed);
+        assert!(!replacement.state.lock().unwrap().closed);
+        assert_eq!(pool.gauge_snapshot().destinations, 1);
+        pool.close();
     }
 
     #[test]

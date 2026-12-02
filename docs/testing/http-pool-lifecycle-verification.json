@@ -1,0 +1,58 @@
+{
+  "date": "2026-12-02",
+  "baseline": "e1aae4b",
+  "scope": "Outbound pool lifecycle and current-map gauges (Slice 3b)",
+  "root_checks": {
+    "workspace": {
+      "passed": 580,
+      "failed": 0,
+      "ignored": 3
+    },
+    "clippy": "passed",
+    "fmt": "passed",
+    "catalog_process": "passed: 16 concurrent ACK registrations, abrupt restart, failed save, no-op, deletion and unavailable metadata",
+    "inventory": {
+      "contracts": 40,
+      "m2_scenarios": 15,
+      "configuration_keys": 72
+    },
+    "sdk_hashes": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "agent_checks_before_root_simplification": {
+    "workspace_passed": 579,
+    "https_cases": 3,
+    "tls_deadline_cases": 2,
+    "rust_sdk_cases": 3,
+    "python_sdk_callback_retry_keyed_cases": 3,
+    "cli_cases": 2,
+    "metadata_openapi_cases": 4,
+    "core_debug_sha256": "395c20b938ff40a18bee8035a8d2c9fb24b417c288891e609901938f1911cb54"
+  },
+  "sources_sha256": {
+    "crates/control-plane/src/http_pool.rs": "f0230be0689a4e611156004b2f4886e8e4249d1cf1611b3361d148066f3982c0",
+    "crates/control-plane/src/state.rs": "760db5acf1de05aef80bc9757321eb4b673c2c76036d20be014ce727cffb8e1f",
+    "crates/control-plane/src/catalog_coordinator.rs": "3ac99d32497a50ba66e85d449917818590b358d216dc8da288f9ac26a68636be",
+    "crates/control-plane/src/management.rs": "ebb9484693596566a4bec0cd0e9cc914ade488874b165a0d40bca505213c2d83",
+    "crates/control-plane/tests/http_pool_lifecycle.rs": "bc7c701a0453b0c862fb187645b0bd743fd9c0ed8232a1d62251dc6dcfb402dc",
+    "crates/control-plane/tests/support/http_pool_lifecycle_review.rs": "0dfe30f8ec8197d6ce75a7551427cce160e0e5c791e08c7bd14262a2ade57378"
+  },
+  "local_evidence_sha256": {
+    ".local/http-pool-lifecycle-root-workspace.txt": "dca16a98211d4317122bc5123eb5ae185718892b651ac937c694fa1865faec3b",
+    ".local/http-pool-lifecycle-root-clippy.txt": "c163aff06cbbd5f0febb04f12767344f86fe26c6473236bd604368e015ae36d4",
+    ".local/http-pool-lifecycle-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/http-pool-lifecycle-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/http-pool-lifecycle-root-catalog-process.txt": "38aaa68e2d4211c634b04e3739e3619a66be9b73a3b2251e0f1aa3636b436904",
+    ".local/http-pool-lifecycle-root-sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/http-pool-lifecycle-agent-integration-evidence.json": "7536c412eb00164b9aac82f330cfa0856df5f98f3dc26ece101d6d335b17dd87"
+  },
+  "limits": [
+    "No new release/RSS measurement",
+    "Eight canonical pool keys still unsupported",
+    "Gauge sums exclude retired borrowed IO",
+    "Private added cross-scheme test uses empty destinations; physical behavior covered by separate loopback integration"
+  ]
+}

@@ -215,12 +215,20 @@ impl AppState {
                     .map_err(|error| AppStateError::Registry(error.to_string()))?
             }
         };
+        // Only AVAILABLE restored specs own address references. Unavailable
+        // recovery records stay hidden and must not reserve or retain a pool.
+        let restored_available = registry.list();
         let registry = Arc::new(Mutex::new(registry));
         let gate = Arc::new(RegistryGate {
             registry: Arc::clone(&registry),
         });
         let invocation = InvocationShared::with_gate(config.clone(), gate)
             .map_err(|_| AppStateError::ClientBuild)?;
+        for function in restored_available {
+            invocation
+                .pool()
+                .set_reference(&function.name, function.endpoint_url.as_deref());
+        }
         let catalog = catalog.map(|catalog| {
             CatalogCoordinator::new(
                 catalog,
@@ -288,8 +296,17 @@ impl AppState {
         }
         let max_functions = self.inner.config.max_functions;
         let max_registry_bytes = self.inner.config.max_registry_bytes;
-        self.with_registry(|registry| registry.register(spec, max_functions, max_registry_bytes))
-            .map_err(MutationError::Registry)
+        self.with_registry(|registry| {
+            let response = registry.register(spec, max_functions, max_registry_bytes)?;
+            // Keep volatile mutation order coherent with the registry lock.
+            // This pool-only effect never takes an invocation or registry lock.
+            self.inner
+                .invocation
+                .pool()
+                .set_reference(&response.name, response.endpoint_url.as_deref());
+            Ok(response)
+        })
+        .map_err(MutationError::Registry)
     }
 
     pub(crate) async fn update_function(
@@ -304,15 +321,21 @@ impl AppState {
         let max_lifetime = self.inner.config.max_lifetime;
         let max_registry_bytes = self.inner.config.max_registry_bytes;
         self.with_registry(|registry| {
-            registry.update(
+            let result = registry.update(
                 name,
                 &request,
                 function_defaults,
                 max_lifetime,
                 max_registry_bytes,
-            )
+            )?;
+            if result.changed {
+                self.inner.invocation.pool().set_reference(
+                    &result.response.name,
+                    result.response.endpoint_url.as_deref(),
+                );
+            }
+            Ok(result.response)
         })
-        .map(|result| result.response)
         .map_err(MutationError::Registry)
     }
 
@@ -327,13 +350,22 @@ impl AppState {
             return catalog.remove(name).await;
         }
         let removed = self
-            .with_registry(|registry| registry.remove(name))
+            .with_registry(|registry| {
+                let removed = registry.remove(name)?;
+                if removed.is_some() {
+                    // Keep volatile mutation order coherent with the registry
+                    // lock. Pool-only effects take no invocation/registry lock.
+                    self.inner.invocation.pool().remove_reference(name);
+                }
+                Ok(removed)
+            })
             .map_err(MutationError::Registry)?;
         if removed.is_some() {
             // `ExecutorBackedInvocationEnqueuer.onRemove` retires that
             // function's waiting retries immediately; the registry generation
             // is already gone, so a timer-only check would wait for the due
-            // time to discover it.
+            // time to discover it. This takes invocation.inner -> registry and
+            // must remain outside the registry lock above.
             self.inner.invocation.retire_function(name);
         }
         Ok(removed)
@@ -1185,3 +1217,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/http_pool_lifecycle_review.rs"]
+mod http_pool_lifecycle_review;

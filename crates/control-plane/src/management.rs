@@ -19,6 +19,7 @@ pub fn management_router(state: AppState) -> Router {
 
 async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     let snapshot = state.invocation_snapshot();
+    let pool = state.invocation().pool().gauge_snapshot();
     let mut output = String::new();
     gauge(
         &mut output,
@@ -43,6 +44,36 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         "idempotency_key_budget_rejections_total",
         "Keyed admissions refused because the key budget was exhausted.",
         snapshot.idempotency_key_budget_rejections,
+    );
+    gauge(
+        &mut output,
+        "nanofaas_http_pool_destinations",
+        "Current destination-pool population in the outbound pool map.",
+        pool.destinations,
+    );
+    gauge(
+        &mut output,
+        "nanofaas_http_pool_connections",
+        "Current allocated outbound connections, including connecting, closing and scan-owned entries; not a global physical cap.",
+        pool.connections,
+    );
+    gauge(
+        &mut output,
+        "nanofaas_http_pool_active_connections",
+        "Current acquired outbound connections across destination pools.",
+        pool.active_connections,
+    );
+    gauge(
+        &mut output,
+        "nanofaas_http_pool_idle_connections",
+        "Current idle outbound connections, including the owned idle scan.",
+        pool.idle_connections,
+    );
+    gauge(
+        &mut output,
+        "nanofaas_http_pool_pending_acquisitions",
+        "Current pending outbound connection acquisitions across destination pools.",
+        pool.pending_acquisitions,
     );
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(

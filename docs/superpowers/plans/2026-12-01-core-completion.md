@@ -657,5 +657,8 @@ Outbound pool transport Slice 3a is independently accepted on 2026-12-02:
 567 workspace tests plus local SDK/TLS/CLI checks. See the
 [pool plan](2026-12-02-outbound-http-pool.md) and
 [production evidence](../../testing/http-pool-transport-progress.md).
-Registry/catalog references, aggregate gauges and eight canonical pool keys
-remain pending; this does not close M2 or aggregate memory budgets.
+Registry/catalog references and aggregate gauges are now accepted as Slice 3b
+after 580 independent workspace tests, catalog process checks and unchanged SDK
+hashes; see [lifecycle evidence](../../testing/http-pool-lifecycle-progress.md).
+Eight canonical pool keys remain pending; this does not close M2 or aggregate
+memory budgets.

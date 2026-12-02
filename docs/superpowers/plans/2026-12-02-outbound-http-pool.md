@@ -126,7 +126,10 @@ Use localhost only; no VM or tests on the inference server.
 **3a is accepted**; see [verification](../../testing/http-pool-transport-progress.md).
 Its actual test-only RED preceded implementation. The review rejected a 50 ms
 caller-timeout grace and corrected intentional cancellation handling at shutdown.
-**3b remains pending** and starts with separately reviewed failing tests.
+**3b is accepted** after separately reviewed failing tests and implementation.
+Independent final checks: 580 workspace tests, clippy/fmt/inventory, catalog
+process restart and unchanged SDK hashes; see [lifecycle evidence](../../testing/http-pool-lifecycle-progress.md).
+Slice 4 remains next.
 
 Execute in two bounded deliveries. **3a** replaces the transport, couples upload
 ownership to the real body, maps pool errors, and stops/joins maintenance and

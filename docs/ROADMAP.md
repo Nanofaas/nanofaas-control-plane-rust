@@ -141,3 +141,9 @@ Nuova [misura breve del core 53ab66a](testing/m2-http-transport-footprint.md):
 7,05 MiB di eseguibile, 5,28 MiB di picco RSS, 40 richieste completate senza
 errori e due drain a zero. Protocollo smoke, nessun modulo opzionale;
 non è chiusura M2 né misura nominale del port completo.
+
+La [Slice 3b del pool](testing/http-pool-lifecycle-progress.md) è accettata:
+riferimenti registry/catalogo con parser D14, ritiro all’ultimo riferimento e
+cinque metriche nei profili basic/soak. Verifica indipendente: 580 test workspace,
+riavvio del catalogo, clippy/fmt/inventario e 262 hash SDK invariati. Restano gli
+otto parametri canonici del pool, i budget aggregati e la misura completa M2.

@@ -389,10 +389,32 @@ impl CatalogCoordinator {
             let mut registry = self.lock_registry();
             *registry = candidate;
         }
+
+        // Accepted post-commit effects belong to this owned serial transaction,
+        // so a cancelled caller cannot skip them and concurrent durable
+        // mutations cannot reorder them. Java's registration listeners run
+        // before the durable commit with rollback; the accepted Rust
+        // architecture intentionally applies pool effects only after the
+        // visible/durable commit. This is not identical callback timing.
+        match &planned {
+            Planned::Function(response) => {
+                self.invocation
+                    .pool()
+                    .set_reference(&response.name, response.endpoint_url.as_deref());
+            }
+            Planned::Removed(_) => {
+                if let Some(name) = removal_name.as_deref() {
+                    self.invocation.pool().remove_reference(name);
+                }
+            }
+            Planned::NoChange(_) | Planned::NotFound => {}
+        }
+
         if let Some(name) = removal_name {
             // The registry generation is already gone, so a retry can no
             // longer attach; retiring the waiting job releases its retained
-            // input and retry reservation now.
+            // input and retry reservation now. This takes invocation.inner ->
+            // registry, so it remains after the registry lock above.
             self.invocation.retire_function(&name);
         }
 
