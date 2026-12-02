@@ -131,3 +131,8 @@ Il timeout del chiamante resta invariato; corretto un errore nello shutdown per
 cancellazioni intenzionali. I precedenti componenti privati sono ora integrati
 nel dispatch. Restano riferimenti registro/catalogo, metriche aggregate e otto
 proprietà canoniche; nessuna nuova misura di footprint e M2 ancora aperta.
+
+D14 approvata dall’utente: i riferimenti del pool riusano il parser Rust
+HTTP/HTTPS e la sua normalizzazione; URI di altri protocolli non trattengono
+connessioni. Registrazione e SDK restano invariati.
+[Decisione e differenze rispetto a Java](reviews/2026-12-02-endpoint-reference-parsing.md).

@@ -1,0 +1,26 @@
+0	none
+1	none
+2	none
+3	Example.COM	80
+4	Example.COM	443
+5	Example.COM	80
+6	[::1]	8080
+7	LOCALHOST	80
+8	localhost	80
+9	localhost	21
+10	localhost	8080
+11	none
+12	none
+13	none
+14	error	IllegalArgumentException
+15	error	IllegalArgumentException
+16	none
+17	none
+18	localhost	80
+19	error	IllegalArgumentException
+20	error	IllegalArgumentException
+21	none
+22	localhost	80
+23	localhost.	80
+24	127.000.000.001	80
+25	[0:0:0:0:0:0:0:1]	80

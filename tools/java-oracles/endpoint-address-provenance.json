@@ -1,0 +1,16 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/DispatchConnectionPool.java",
+  "sourceSha256": "7c5471aa88cb0b671a950f673d4954c4522753896a9488dd9805d8615b3cb842",
+  "scope": "Extracted unchanged endpointAddress body with Nullable annotations removed; JDK URI/address execution only, not full Java registration.",
+  "date": "2026-12-02",
+  "caseCount": 26,
+  "jdk": "Temurin25.0.5.1+2",
+  "generator": "EndpointAddressProbe.java",
+  "generatorSha256": "90d27696f7365cf6d701f452f38b4e0f64ee61f09cdd664f6ef150768f5f2e83",
+  "results": "endpoint-address-results.tsv",
+  "resultsSha256": "113ad7c9f2ccbabfa18fb3b3413c9d185dfa3293ae22471bb340a9a0440d81f4",
+  "inputs": "endpoint-address-inputs.json",
+  "inputsSha256": "68a359428e707e5b33a8a70118fb88df0b6b27ce1a5e1f496d6abe8aab3d40be",
+  "decision": "D14 approved: use existing Rust HTTP/HTTPS URL parser for pool references; no registration validation change."
+}

@@ -408,3 +408,28 @@ java -Xmx32m -cp "$oracle_cp:$oracle_dir" HttpPoolPropertiesProbe \
   > "$oracle_dir/http-pool-properties-results.tsv"
 cmp tools/java-oracles/http-pool-properties-results.tsv "$oracle_dir/http-pool-properties-results.tsv"
 ```
+
+
+## Endpoint address references (D14)
+
+`EndpointAddressProbe.java` executes the pinned DispatchConnectionPool's
+`endpointAddress` body, with only Nullable annotations removed and a fixture
+main added. It uses JDK URI/InetSocketAddress; no application framework or DNS
+lookup is involved. `endpoint-address-inputs.json` lists the26 inputs in row
+order; results and source/generator hashes have the `endpoint-address-` prefix.
+This is not a full Java registration-controller or HTTP error-status oracle.
+
+With JDK25, from the repository root:
+
+```sh
+mkdir -p .local/endpoint-address-oracle
+javac -J-Xmx128m -J-XX:ActiveProcessorCount=2 -sourcepath '' \
+  -d .local/endpoint-address-oracle tools/java-oracles/EndpointAddressProbe.java
+java -Xmx32m -XX:ActiveProcessorCount=2 -cp .local/endpoint-address-oracle \
+  EndpointAddressProbe > .local/endpoint-address-oracle/results.tsv
+cmp tools/java-oracles/endpoint-address-results.tsv .local/endpoint-address-oracle/results.tsv
+```
+
+The approved [D14 decision](../../docs/reviews/2026-12-02-endpoint-reference-parsing.md)
+uses the existing Rust HTTP/HTTPS URL parser for references, explicitly recording
+where the executed Java URI behavior differs.
