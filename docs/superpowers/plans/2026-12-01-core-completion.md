@@ -651,3 +651,11 @@ Independent checks: 12 process tests (including all defaults at i32::MAX),
 build-metadata/OpenAPI. The 28-case actual Java Binder oracle reproduces byte
 for byte; 262 SDK file hashes unchanged. See [evidence](../../testing/function-defaults-progress.md).
 Task 5b3 and M2 remain open for remaining configuration and memory work.
+
+
+Outbound pool transport Slice 3a is independently accepted on 2026-12-02:
+567 workspace tests plus local SDK/TLS/CLI checks. See the
+[pool plan](2026-12-02-outbound-http-pool.md) and
+[production evidence](../../testing/http-pool-transport-progress.md).
+Registry/catalog references, aggregate gauges and eight canonical pool keys
+remain pending; this does not close M2 or aggregate memory budgets.

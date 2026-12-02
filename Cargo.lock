@@ -673,6 +673,7 @@ name = "nanofaas-control-plane"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "http-body-util",
  "httpdate",
  "hyper",
@@ -680,6 +681,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "nanofaas-protocol",
+ "percent-encoding",
  "rand",
  "reqwest",
  "serde",

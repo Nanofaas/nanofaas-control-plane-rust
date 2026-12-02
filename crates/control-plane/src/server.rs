@@ -63,20 +63,48 @@ pub async fn serve_with_shutdown(
 
     let drain = Duration::from_millis(state.config().shutdown_drain_ms);
     tokio::select! {
-        result = async { tokio::try_join!(&mut api, &mut management).map(|_| ()) } => {
+        outcome = async {
+            let mut api_done = false;
+            let mut management_done = false;
+            let result = tokio::select! {
+                result = &mut api => {
+                    api_done = true;
+                    result
+                }
+                result = &mut management => {
+                    management_done = true;
+                    result
+                }
+            };
+            (result, api_done, management_done)
+        } => {
+            let (result, api_done, management_done) = outcome;
             state.begin_shutdown();
+            // The other listener may still be serving admitted requests. Stop
+            // it before awaiting physical ownership so no new execution can
+            // hold the drain open. A listener that already returned is never
+            // polled again.
+            let _ = shutdown_tx.send(true);
+            if !api_done {
+                let _ = (&mut api).await;
+            }
+            if !management_done {
+                let _ = (&mut management).await;
+            }
             let catalog = join_catalog(&state).await;
-            match (result, catalog) {
-                (Err(error), _) => Err(error),
-                (Ok(()), Err(error)) => Err(error),
-                (Ok(()), Ok(())) => Ok(()),
+            let ownership = state.join_shutdown().await;
+            match (result, catalog, ownership) {
+                (Err(error), _, _) => Err(error),
+                (Ok(()), Err(error), _) => Err(error),
+                (Ok(()), Ok(()), Err(error)) => Err(io::Error::other(error)),
+                (Ok(()), Ok(()), Ok(())) => Ok(()),
             }
         },
         _ = shutdown => {
-            // Cancel owned executions and stop the retention sweep. Each server
-            // loop then stops accepting and aborts its connection tasks, which
-            // closes the sockets; the transport drain deadline is a safety
-            // bound only for sockets, never for an accepted catalog write.
+            // Close the pool and stop the retention sweep, then stop accepting
+            // and abort connection tasks. The deadline bounds only listener
+            // shutdown; physical ownership and accepted catalog writes have
+            // their own joins below.
             state.begin_shutdown();
             let _ = shutdown_tx.send(true);
             let _ = tokio::time::timeout(drain, async {
@@ -85,8 +113,15 @@ pub async fn serve_with_shutdown(
             .await;
             // Accepted catalog mutations are owned tasks. Shutdown joins them
             // without a transport-drain deadline: abandoning an acknowledged
-            // write would leave disk and memory divergent.
-            join_catalog(&state).await
+            // write would leave disk and memory divergent. Physical ownership
+            // is still joined even if the catalog join reports a failure.
+            let catalog = join_catalog(&state).await;
+            let ownership = state.join_shutdown().await;
+            match (catalog, ownership) {
+                (Err(error), _) => Err(error),
+                (Ok(()), Err(error)) => Err(io::Error::other(error)),
+                (Ok(()), Ok(())) => Ok(()),
+            }
         }
     }
 }

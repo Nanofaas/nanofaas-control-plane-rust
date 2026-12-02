@@ -100,7 +100,7 @@ La preparazione dei contratti M3 procede senza dichiarare chiusi i residui M2.
 
 La [misura intermedia M2](testing/m2-core-checkpoint-footprint.md) del core `8e63f8c` rileva 7,60 MiB di eseguibile e 6,70 MiB di picco RSS nel protocollo breve. È un controllo diagnostico, non la chiusura M2 o una nuova misura nominale.
 
-Per il pool HTTP è scelto il [pool proprietario su Hyper/Rustls](reviews/2026-12-02-outbound-http-pool-options.md), con driver posseduto direttamente e senza task separati per connessione. Il [piano](superpowers/plans/2026-12-02-outbound-http-pool.md) mantiene la prima fondazione solo nei test; gli otto input restano rifiutati finché i relativi effetti non sono implementati.
+Per il pool HTTP è scelto il [pool proprietario su Hyper/Rustls](reviews/2026-12-02-outbound-http-pool-options.md), con driver posseduto direttamente e senza task separati per connessione. Il [piano](superpowers/plans/2026-12-02-outbound-http-pool.md) separa trasporto, lifecycle e configurazione; gli otto input restano rifiutati finché i relativi effetti non sono implementati.
 
 La [fondazione privata del pool HTTP](testing/http-pool-foundation-progress.md) è accettata dopo 19 test specifici e 210 test di libreria, con tre regressioni corrette in revisione. TLS e politiche complete precedono il cambio del dispatcher pubblico; M2 resta aperta.
 
@@ -123,3 +123,11 @@ e shutdown del worker senza riferimenti circolari. La revisione ha riprodotto e
 corretto una violazione FIFO durante una scansione concorrente; 42 test del pool
 e 237 della libreria passati. Restano integrazione nel dispatcher, riferimenti
 del catalogo, metriche e otto proprietà canoniche. Nessuna nuova misura di footprint.
+
+La [Slice 3a del pool in produzione](testing/http-pool-transport-progress.md) è
+accettata dopo revisione: 567 test workspace, SDK Rust/Python invariati, CLI,
+HTTPS e due prove dei timeout TLS con chiusura del socket prima dell’arresto.
+Il timeout del chiamante resta invariato; corretto un errore nello shutdown per
+cancellazioni intenzionali. I precedenti componenti privati sono ora integrati
+nel dispatch. Restano riferimenti registro/catalogo, metriche aggregate e otto
+proprietà canoniche; nessuna nuova misura di footprint e M2 ancora aperta.

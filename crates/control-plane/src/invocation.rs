@@ -7,6 +7,7 @@
 //! it finishes.
 
 use crate::config::Config;
+use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
 use crate::idempotency::{AcquireResult, IdempotencyStore};
 use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
@@ -14,6 +15,9 @@ use crate::spring_number::{java_is_whitespace, spring_integer};
 use crate::text_charset::{TextCharset, parse_content_type};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use base64::Engine as _;
+use http_body_util::BodyExt;
+use hyper::Request;
 use nanofaas_protocol::{
     ErrorInfo, ExecutionMode, ExecutionStatus, InvocationResponse, OutputValue,
 };
@@ -929,11 +933,6 @@ impl InvocationInner {
     }
 }
 
-struct ClientPool {
-    client: reqwest::Client,
-    hosts: BTreeSet<String>,
-}
-
 /// A retry may only attach to the function generation it was admitted under.
 /// The control plane supplies a registry-backed gate; unit fixtures use the
 /// permissive default.
@@ -966,7 +965,10 @@ pub struct InvocationShared {
     backoff: RetryBackoff,
     gate: Arc<dyn GenerationGate>,
     inner: Mutex<InvocationInner>,
-    pool: Mutex<ClientPool>,
+    pool: Arc<HttpPool>,
+    /// Coordinator handles retained for an owned shutdown join. `begin_shutdown`
+    /// signals them to drain their in-flight attempts instead of detaching them.
+    shutdown_handles: Mutex<Vec<JoinHandle<()>>>,
     next_execution_id: AtomicU64,
     closed: AtomicBool,
     /// Shared diagnostic gauge for canonical-input reference holders. The
@@ -1105,7 +1107,17 @@ impl InvocationShared {
         gate: Arc<dyn GenerationGate>,
     ) -> Result<Arc<Self>, ClientBuildError> {
         let config = config.normalized();
-        let client = build_client(&config).map_err(|_| ClientBuildError)?;
+        let pool = HttpPool::new_with_policy(
+            PoolConfig {
+                max_connections: config.http_pool_max_connections,
+                pending_max: config.http_pool_pending_acquire_max_count,
+                acquire_timeout: Duration::from_millis(config.http_pool_pending_acquire_timeout_ms),
+            },
+            PoolPolicy {
+                max_idle_time: Duration::from_millis(config.http_pool_idle_timeout_ms),
+                max_life_time: Duration::ZERO,
+            },
+        );
         let backoff = RetryBackoff::new(config.retry_initial_backoff, config.retry_max_backoff)
             .expect("retry backoff configuration must be validated before construction");
         let inner = InvocationInner::new(&config);
@@ -1114,10 +1126,8 @@ impl InvocationShared {
             backoff,
             gate,
             inner: Mutex::new(inner),
-            pool: Mutex::new(ClientPool {
-                client,
-                hosts: BTreeSet::new(),
-            }),
+            pool,
+            shutdown_handles: Mutex::new(Vec::new()),
             next_execution_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             input_references_gauge: Arc::new(AtomicUsize::new(0)),
@@ -1135,10 +1145,8 @@ impl InvocationShared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_pool(&self) -> MutexGuard<'_, ClientPool> {
-        self.pool
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub(crate) fn pool(&self) -> &Arc<HttpPool> {
+        &self.pool
     }
 
     /// A UUIDv4-shaped id. Uniqueness, not unpredictability, is the contract.
@@ -1473,6 +1481,12 @@ impl InvocationShared {
         }
         if self.closed.load(Ordering::SeqCst) {
             task.abort();
+            // Keep the aborted handle for the shutdown join so its ownership
+            // drop is observed even when the record was drained first.
+            self.shutdown_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(task);
         }
         false
     }
@@ -2244,55 +2258,58 @@ impl InvocationShared {
     /// follows within the configured drain deadline.
     pub fn begin_shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let mut inner = self.lock_inner();
-        let live: Vec<LiveExecution> = inner.live.drain().map(|(_, record)| record).collect();
-        for mut record in live {
-            // Shutdown concludes the logical execution for records that had not
-            // settled; physical input/concurrency are released by the aborted
-            // coordinator's ownership drop, which also aborts its transports.
-            if record.retry_due.take().is_some() {
-                inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+        let mut handles = Vec::new();
+        {
+            let mut inner = self.lock_inner();
+            let live: Vec<LiveExecution> = inner.live.drain().map(|(_, record)| record).collect();
+            for mut record in live {
+                // Shutdown concludes the logical execution for records that had
+                // not settled; physical input/concurrency are released by the
+                // coordinator's ownership drop after it drains its transports.
+                if record.retry_due.take().is_some() {
+                    inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+                }
+                record.retry_answer = None;
+                release_logical_execution(&mut inner, &record.name, &record.logical_released);
+                // The logical settlement closes the canonical base owner; the
+                // drained transport drops its physical guard and the ownership
+                // guard releases the input reservation.
+                record.input_references.release_base();
+                if let Some(task) = record.task.take() {
+                    // Wake the coordinator so it observes the closed state and
+                    // drains its JoinSet; the handle is joined by the caller.
+                    record.retry_wake.notify_one();
+                    handles.push(task);
+                }
             }
-            record.retry_answer = None;
-            release_logical_execution(&mut inner, &record.name, &record.logical_released);
-            // The logical settlement closes the canonical base owner; the
-            // aborted transport drops its physical guard and the ownership
-            // guard releases the input reservation.
-            record.input_references.release_base();
-            if let Some(task) = record.task.take() {
-                task.abort();
-            }
+            inner.outcomes.clear();
+            inner.outcome_order.clear();
+            inner.outcome_bytes = 0;
+            // Closed admission is set before this drain, so no new pending
+            // claim can be inserted after the clear. Waiters on keyed lookups
+            // are woken to observe the closed state.
+            inner.idempotency.clear();
         }
-        inner.outcomes.clear();
-        inner.outcome_order.clear();
-        inner.outcome_bytes = 0;
-        // Closed admission is set before this drain, so no new pending claim
-        // can be inserted after the clear. Waiters on keyed lookups are woken
-        // to observe the closed state.
-        inner.idempotency.clear();
-        drop(inner);
+        self.shutdown_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend(handles);
         self.idempotency_wake.notify_waiters();
+    }
+
+    /// Takes the coordinator handles retained by shutdown. The caller awaits
+    /// them so physical attempt ownership is observed, not merely aborted.
+    pub(crate) fn take_shutdown_handles(&self) -> Vec<JoinHandle<()>> {
+        std::mem::take(
+            &mut *self
+                .shutdown_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
-    }
-
-    /// Returns a client clone whose pool set is bounded by the configured host
-    /// count. A new host beyond the ceiling rotates the client, dropping the old
-    /// pool once in-flight clones finish.
-    fn client_for(&self, endpoint: &str) -> reqwest::Client {
-        let host = host_key(endpoint);
-        let mut pool = self.lock_pool();
-        if pool.hosts.contains(&host) {
-            return pool.client.clone();
-        }
-        if pool.hosts.len() >= self.config.http_pool_max_hosts {
-            pool.client = build_client(&self.config).expect("HTTP client rebuild");
-            pool.hosts.clear();
-        }
-        pool.hosts.insert(host);
-        pool.client.clone()
     }
 }
 
@@ -2579,6 +2596,14 @@ async fn run_execution(
     let mut first_slot = Some(first_slot);
 
     loop {
+        if shared.is_closed() {
+            // Shutdown wakes this coordinator instead of detaching it. Drain
+            // every owned attempt so its lease/driver, input reference and
+            // concurrency slot are actually dropped before the join returns.
+            in_flight.shutdown().await;
+            drop(first_slot.take());
+            break;
+        }
         // The first attempt's lease was acquired at admission. A callback may
         // already have settled or advanced the record, in which case the
         // transport task suppresses the dispatch and releases the lease.
@@ -2911,31 +2936,10 @@ fn subtract_or_remove<K: std::hash::Hash + Eq + Clone>(
     }
 }
 
-fn build_client(config: &Config) -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .pool_idle_timeout(Duration::from_millis(config.http_pool_idle_timeout_ms))
-        .pool_max_idle_per_host(config.http_pool_max_idle_per_host)
-        .build()
-}
-
-fn host_key(endpoint: &str) -> String {
-    let rest = endpoint
-        .split_once("://")
-        .map_or(endpoint, |(_, rest)| rest);
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(rest)
-        .rsplit('@')
-        .next()
-        .unwrap_or(rest);
-    authority.to_ascii_lowercase()
-}
-
 /// One physical attempt's owned dispatch input. Taking it by value lets the
-/// request body move into reqwest; attempts share the immutable canonical
-/// allocation with the execution coordinator through cheap `Bytes` clones.
+/// request body move into the owned transport; attempts share the immutable
+/// canonical allocation with the execution coordinator through cheap `Bytes`
+/// clones.
 struct AttemptContext {
     execution_id: String,
     attempt: i32,
@@ -2996,6 +3000,14 @@ async fn dispatch(shared: &Arc<InvocationShared>, context: AttemptContext) -> Te
     }
 }
 
+struct WireResponse {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    received_wall: SystemTime,
+    received_mono: Instant,
+}
+
 async fn dispatch_attempt(
     shared: &Arc<InvocationShared>,
     context: AttemptContext,
@@ -3025,10 +3037,16 @@ async fn dispatch_attempt(
             None,
         ));
     };
+    let timeout_ms = spec.timeout_ms.max(1);
 
-    let client = shared.client_for(endpoint);
-    let mut builder = client
-        .post(endpoint)
+    let mut lease = match shared.pool.acquire(endpoint).await {
+        Ok(lease) => lease,
+        Err(error) => return pool_failure(error, shared, timeout_ms),
+    };
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(lease.path_and_query())
+        .header("host", lease.host_header())
         .header("x-execution-id", execution_id.as_str())
         .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
@@ -3037,24 +3055,57 @@ async fn dispatch_attempt(
     {
         builder = builder.header("x-trace-id", value);
     }
+    if let Some(authorization) = lease.authorization() {
+        builder = builder.header("authorization", authorization);
+    }
+    let request = builder.body(body).map_err(|error| error.to_string())?;
 
-    let response = builder
-        .body(body)
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-    // A Retry-After HTTP date is a wire wall time. Anchor it to the monotonic
-    // clock at header receipt, before collecting the body: a slow body must not
-    // shorten the upstream hint.
-    let received_wall = SystemTime::now();
-    let received_mono = Instant::now();
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
+    let exchange = lease
+        .exchange(request, |response| async move {
+            // A Retry-After HTTP date is a wire wall time. Anchor it to the
+            // monotonic clock at header receipt, before collecting the body: a
+            // slow body must not shorten the upstream hint.
+            let received_wall = SystemTime::now();
+            let received_mono = Instant::now();
+            let status = response.status().as_u16();
+            let headers = response.headers().clone();
+            let body =
+                read_response_body(response.into_body(), shared.config.max_response_body_bytes)
+                    .await
+                    .map_err(PoolError::Response)?;
+            Ok(WireResponse {
+                status,
+                headers,
+                body,
+                received_wall,
+                received_mono,
+            })
+        })
+        .await;
+    let response = match exchange {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = lease.release();
+            return pool_failure(error, shared, timeout_ms);
+        }
+    };
+    // Closing the lease before returning drops any unfinished upload and the
+    // physical driver before the input-reference and concurrency guards are
+    // released by the caller. An expected UploadUnfinished result must not
+    // replace a valid function answer.
+    let _ = lease.release();
+
+    let WireResponse {
+        status,
+        headers,
+        body,
+        received_wall,
+        received_mono,
+    } = response;
     let cold_start = header_first(&headers, "x-cold-start")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let init_duration_ms =
         header_first(&headers, "x-init-duration-ms").and_then(|value| value.parse::<i64>().ok());
-    let body = read_response_body(response, shared.config.max_response_body_bytes).await?;
 
     let marked = header_first(&headers, "x-nanofaas-function-status")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
@@ -3089,23 +3140,58 @@ async fn dispatch_attempt(
     ))
 }
 
-async fn read_response_body(
-    mut response: reqwest::Response,
-    cap: usize,
-) -> Result<Vec<u8>, String> {
-    if let Some(length) = response.content_length()
+/// Warm pool refusals and transport failures. Pending saturation is the exact
+/// pinned Java exception text; a pool acquisition timeout uses the configured
+/// function timeout because the outer function deadline owns the wording. An
+/// earlier function deadline still wins by cancelling this future first.
+fn pool_failure(
+    error: PoolError,
+    shared: &InvocationShared,
+    timeout_ms: i32,
+) -> Result<TerminalAnswer, String> {
+    match error {
+        PoolError::PendingLimit => Ok(TerminalAnswer::error(
+            "RUNTIME_HANDLER_SATURATED",
+            format!(
+                "Dispatch connection pool is saturated: Pending acquire queue has reached its maximum size of {}",
+                shared.config.http_pool_pending_acquire_max_count
+            ),
+            Some(503),
+        )),
+        PoolError::Timeout => Ok(TerminalAnswer::error(
+            "EXTERNAL_TIMEOUT",
+            format!("External request timed out after {timeout_ms}ms"),
+            Some(504),
+        )),
+        PoolError::Response(message) => Err(message),
+        other => Err(other.to_string()),
+    }
+}
+
+async fn read_response_body<B>(body: B, cap: usize) -> Result<Vec<u8>, String>
+where
+    B: hyper::body::Body<Data = Bytes>,
+    B::Error: std::fmt::Display,
+{
+    let mut body = std::pin::pin!(body);
+    if let Some(length) = body.size_hint().exact()
         && length > cap as u64
     {
         return Err(format!("upstream response body exceeded {cap} bytes"));
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        if body.len().saturating_add(chunk.len()) > cap {
+    let mut collected = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|error| error.to_string())?;
+        let Ok(chunk) = frame.into_data() else {
+            // Trailers do not count toward the response-body cap.
+            continue;
+        };
+        if collected.len().saturating_add(chunk.len()) > cap {
             return Err(format!("upstream response body exceeded {cap} bytes"));
         }
-        crate::body_buffer::append_within_limit(&mut body, &chunk, cap);
+        crate::body_buffer::append_within_limit(&mut collected, &chunk, cap);
     }
-    Ok(body)
+    Ok(collected)
 }
 
 fn marked_answer(
@@ -3453,26 +3539,7 @@ fn parse_raw_json(body: &[u8]) -> Result<Box<RawValue>, String> {
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0];
-        let second = chunk.get(1).copied().unwrap_or(0);
-        let third = chunk.get(2).copied().unwrap_or(0);
-        encoded.push(TABLE[(first >> 2) as usize] as char);
-        encoded.push(TABLE[(((first & 0x03) << 4) | (second >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            encoded.push(TABLE[(((second & 0x0f) << 2) | (third >> 6)) as usize] as char);
-        } else {
-            encoded.push('=');
-        }
-        if chunk.len() > 2 {
-            encoded.push(TABLE[(third & 0x3f) as usize] as char);
-        } else {
-            encoded.push('=');
-        }
-    }
-    encoded
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 fn format_rfc3339(time: SystemTime) -> String {

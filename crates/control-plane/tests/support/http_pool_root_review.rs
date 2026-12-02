@@ -2,9 +2,9 @@
 use crate::http_pool::{Endpoint, HttpPool, PoolConfig};
 use crate::http_pool_fixture::{Fixture, Mode};
 use axum::body::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
 use hyper::Request;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -50,17 +50,13 @@ async fn unread_response_body_cannot_return_connection_to_idle() {
         .method("POST")
         .uri(lease.path_and_query())
         .header("host", lease.host_header())
-        .body(Full::new(Bytes::new()))
+        .body(Bytes::new())
         .unwrap();
     let status = lease
-        .exchange(
-            request,
-            Arc::new(AtomicBool::new(true)),
-            |response| async move {
-                // Abandon an Incoming body whose advertised bytes have not arrived.
-                Ok(response.status().as_u16())
-            },
-        )
+        .exchange(request, |response| async move {
+            // Abandon an Incoming body whose advertised bytes have not arrived.
+            Ok(response.status().as_u16())
+        })
         .await
         .unwrap();
     assert_eq!(status, 200);
@@ -92,21 +88,17 @@ async fn canceled_second_exchange_cannot_inherit_reusability_from_first() {
         .method("POST")
         .uri(lease.path_and_query())
         .header("host", lease.host_header())
-        .body(Full::new(Bytes::new()))
+        .body(Bytes::new())
         .unwrap();
     lease
-        .exchange(
-            request,
-            Arc::new(AtomicBool::new(true)),
-            |response| async move {
-                response
-                    .into_body()
-                    .collect()
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| crate::http_pool::PoolError::Transport(error.to_string()))
-            },
-        )
+        .exchange(request, |response| async move {
+            response
+                .into_body()
+                .collect()
+                .await
+                .map(|_| ())
+                .map_err(|error| crate::http_pool::PoolError::Transport(error.to_string()))
+        })
         .await
         .unwrap();
     release_tx.send(false).unwrap();
@@ -114,22 +106,18 @@ async fn canceled_second_exchange_cannot_inherit_reusability_from_first() {
         .method("POST")
         .uri(lease.path_and_query())
         .header("host", lease.host_header())
-        .body(Full::new(Bytes::new()))
+        .body(Bytes::new())
         .unwrap();
     let outcome = tokio::time::timeout(
         Duration::from_millis(100),
-        lease.exchange(
-            request,
-            Arc::new(AtomicBool::new(true)),
-            |response| async move {
-                response
-                    .into_body()
-                    .collect()
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| crate::http_pool::PoolError::Transport(error.to_string()))
-            },
-        ),
+        lease.exchange(request, |response| async move {
+            response
+                .into_body()
+                .collect()
+                .await
+                .map(|_| ())
+                .map_err(|error| crate::http_pool::PoolError::Transport(error.to_string()))
+        }),
     )
     .await;
     assert!(outcome.is_err(), "second response is held by the fixture");
@@ -146,4 +134,35 @@ async fn canceled_second_exchange_cannot_inherit_reusability_from_first() {
     );
     assert_eq!(pool.physical(&key), 0);
     fixture.shutdown().await;
+}
+
+#[test]
+fn endpoint_auth_matches_locked_reqwest_for_percent_escapes() {
+    let client = reqwest::Client::new();
+    for userinfo in [
+        "user:password",
+        "u%40:p%3Ass",
+        "%C3%A9:%C3%B1",
+        "%FF:pass",
+        "user:%FF",
+        ":pass",
+        "user:",
+        ":",
+        "user%zz:pass",
+        "user%2G:pass",
+        "user%:pass",
+        "user:pass%zz",
+        "user%00:pass",
+    ] {
+        let address = format!("http://{userinfo}@localhost:8123/a?q=1");
+        let expected = client.get(&address).build().unwrap();
+        let expected = expected
+            .headers()
+            .get("authorization")
+            .map(|v| v.to_str().unwrap());
+        let endpoint = Endpoint::parse(&address).unwrap();
+        assert_eq!(endpoint.authorization(), expected, "userinfo: {userinfo}");
+        assert_eq!(endpoint.path_and_query(), "/a?q=1");
+        assert_eq!(endpoint.host_header(), "localhost:8123");
+    }
 }

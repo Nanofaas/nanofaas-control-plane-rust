@@ -1,10 +1,14 @@
-//! Private, cfg(test) HTTP/1.1 pool foundation for the inline-driver design.
+//! Owned HTTP/1.1 pool for production EXTERNAL dispatch.
 //!
-//! This module is intentionally not wired into production dispatch. It proves
-//! per-destination physical ownership, bounded pending acquisition and inline
-//! driver lifetime before the next slice integrates it.
+//! Each destination keeps a bounded number of physical connections. An entry
+//! owns its Hyper `SendRequest` and pinned `Connection` driver together, so no
+//! per-connection driver task exists. Pending acquisitions are FIFO and bounded;
+//! idle expiry and inactive-destination disposal run from a caller-owned
+//! maintenance future.
 
+use base64::Engine as _;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,14 +53,17 @@ pub(crate) struct DestinationKey {
 }
 
 impl DestinationKey {
+    #[cfg(test)]
     pub(crate) fn scheme(&self) -> Scheme {
         self.scheme
     }
 
+    #[cfg(test)]
     pub(crate) fn host(&self) -> &str {
         &self.host
     }
 
+    #[cfg(test)]
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
@@ -73,6 +80,10 @@ impl DestinationKey {
 pub(crate) struct Endpoint {
     key: DestinationKey,
     path_and_query: String,
+    /// `Authorization` supplied by URL userinfo, matching the pinned Reqwest
+    /// 0.13.5 behavior: percent-decoded UTF-8 credentials become Basic auth and
+    /// never appear in the origin-form target or Host header.
+    authorization: Option<String>,
 }
 
 impl Endpoint {
@@ -100,6 +111,7 @@ impl Endpoint {
         Ok(Self {
             key: DestinationKey { scheme, host, port },
             path_and_query,
+            authorization: url_basic_authorization(&url),
         })
     }
 
@@ -114,6 +126,36 @@ impl Endpoint {
     pub(crate) fn host_header(&self) -> String {
         self.key.host_header()
     }
+
+    pub(crate) fn authorization(&self) -> Option<&str> {
+        self.authorization.as_deref()
+    }
+}
+
+/// The locked Reqwest URL-userinfo behavior. A username that is not valid UTF-8
+/// after percent decoding suppresses auth entirely; an invalid UTF-8 password is
+/// discarded. Empty username with no valid password leaves the URL unchanged.
+fn url_basic_authorization(url: &url::Url) -> Option<String> {
+    let username = percent_decode_utf8(url.username())?;
+    let password = url.password().and_then(percent_decode_utf8);
+    if username.is_empty() && password.is_none() {
+        return None;
+    }
+    let credentials = match password {
+        Some(password) => format!("{username}:{password}"),
+        None => format!("{username}:"),
+    };
+    Some(format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(credentials.as_bytes())
+    ))
+}
+
+fn percent_decode_utf8(value: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()
+        .map(|decoded| decoded.into_owned())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,6 +172,7 @@ pub(crate) struct PoolPolicy {
     pub(crate) max_life_time: Duration,
 }
 
+#[cfg(test)]
 impl Default for PoolPolicy {
     fn default() -> Self {
         Self {
@@ -171,8 +214,34 @@ pub(crate) enum PoolError {
     Timeout,
     Connect(String),
     Transport(String),
+    Response(String),
     DriverClosed,
     UploadUnfinished,
+}
+
+impl fmt::Display for PoolError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidUrl(message) => write!(formatter, "invalid endpoint URL: {message}"),
+            Self::UnsupportedScheme(scheme) => {
+                write!(formatter, "unsupported endpoint scheme: {scheme}")
+            }
+            Self::TlsConfig(message) => write!(formatter, "TLS configuration failed: {message}"),
+            Self::Tls(message) => write!(formatter, "TLS connection failed: {message}"),
+            Self::TlsHandshakeTimeout => formatter.write_str("TLS handshake timed out"),
+            Self::InvalidMaintenanceInterval => {
+                formatter.write_str("maintenance interval must be positive")
+            }
+            Self::Closed => formatter.write_str("connection pool is closed"),
+            Self::PendingLimit => formatter.write_str("pending acquire queue is full"),
+            Self::Timeout => formatter.write_str("pending acquire timed out"),
+            Self::Connect(message) => write!(formatter, "TCP connection failed: {message}"),
+            Self::Transport(message) => write!(formatter, "HTTP transport failed: {message}"),
+            Self::Response(message) => formatter.write_str(message),
+            Self::DriverClosed => formatter.write_str("HTTP connection driver closed"),
+            Self::UploadUnfinished => formatter.write_str("request upload did not finish"),
+        }
+    }
 }
 
 pub(crate) struct HttpPool {
@@ -185,6 +254,7 @@ pub(crate) struct HttpPool {
 }
 
 impl HttpPool {
+    #[cfg(test)]
     pub(crate) fn new(config: PoolConfig) -> Arc<Self> {
         Self::new_with_policy(config, PoolPolicy::default())
     }
@@ -262,6 +332,7 @@ impl HttpPool {
         pool.acquire(endpoint).await
     }
 
+    #[cfg(test)]
     pub(crate) fn sweep_idle(&self, key: &DestinationKey) {
         let destination = {
             let map = self
@@ -376,6 +447,7 @@ impl HttpPool {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn destination_count(&self) -> usize {
         self.destinations
             .lock()
@@ -383,29 +455,35 @@ impl HttpPool {
             .len()
     }
 
+    #[cfg(test)]
     pub(crate) fn physical(&self, key: &DestinationKey) -> usize {
         self.with_state(key, DestinationState::physical)
             .unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn active(&self, key: &DestinationKey) -> usize {
         self.with_state(key, |state| state.active).unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn idle(&self, key: &DestinationKey) -> usize {
         self.with_state(key, |state| state.idle.len() + state.scanning)
             .unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn pending(&self, key: &DestinationKey) -> usize {
         self.with_state(key, |state| state.pending.len())
             .unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn connecting(&self, key: &DestinationKey) -> usize {
         self.with_state(key, |state| state.connecting).unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn closing(&self, key: &DestinationKey) -> usize {
         self.with_state(key, |state| state.closing).unwrap_or(0)
     }
@@ -433,6 +511,7 @@ impl HttpPool {
             .clone())
     }
 
+    #[cfg(test)]
     fn with_state<T>(
         &self,
         key: &DestinationKey,
@@ -682,6 +761,7 @@ impl DestinationPool {
         }
     }
 
+    #[cfg(test)]
     fn sweep_idle(self: &Arc<Self>) {
         let expired = {
             let mut state = self
@@ -1120,6 +1200,27 @@ pub(crate) struct Lease {
     upload_finished: bool,
 }
 
+/// The request body owner whose drop is the production upload-completion
+/// witness. `Bytes::from_owner` keeps the canonical allocation and sets the
+/// flag only when Hyper releases the actual body, including after an early
+/// response closes the connection.
+struct TrackedBytes {
+    bytes: Bytes,
+    finished: Arc<AtomicBool>,
+}
+
+impl AsRef<[u8]> for TrackedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for TrackedBytes {
+    fn drop(&mut self) {
+        self.finished.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Lease {
     fn new(pool: Arc<DestinationPool>, endpoint: Endpoint, entry: Entry) -> Self {
         Self {
@@ -1131,6 +1232,7 @@ impl Lease {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn key(&self) -> &DestinationKey {
         self.endpoint.key()
     }
@@ -1143,10 +1245,16 @@ impl Lease {
         self.endpoint.host_header()
     }
 
+    pub(crate) fn authorization(&self) -> Option<&str> {
+        self.endpoint.authorization()
+    }
+
+    /// Sends one request with the canonical body moved into a tracked
+    /// `Full<Bytes>`. The upload witness is coupled to the body's actual owner
+    /// rather than set optimistically by the caller.
     pub(crate) async fn exchange<F, Fut, T>(
         &mut self,
-        request: Request<Full<Bytes>>,
-        upload: Arc<AtomicBool>,
+        request: Request<Bytes>,
         handler: F,
     ) -> Result<T, PoolError>
     where
@@ -1156,6 +1264,15 @@ impl Lease {
         // Cancellation must not leave the success state of an earlier exchange.
         self.reusable = false;
         self.upload_finished = false;
+        let upload_finished = Arc::new(AtomicBool::new(false));
+        let (parts, body) = request.into_parts();
+        let request = Request::from_parts(
+            parts,
+            Full::new(Bytes::from_owner(TrackedBytes {
+                bytes: body,
+                finished: Arc::clone(&upload_finished),
+            })),
+        );
         let mut driver_finished = false;
         let result = {
             let entry = self.entry.as_mut().ok_or(PoolError::Closed)?;
@@ -1190,7 +1307,7 @@ impl Lease {
                 }
             }
         };
-        self.upload_finished = upload.load(Ordering::SeqCst);
+        self.upload_finished = upload_finished.load(Ordering::SeqCst);
         if result.is_ok() && self.upload_finished && !driver_finished {
             let entry = self.entry.as_mut().expect("exchange retains its entry");
             // The handler may abandon Incoming. Advance Hyper after the handler
@@ -1208,6 +1325,7 @@ impl Lease {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn upload_finished(&self) -> bool {
         self.upload_finished
     }
@@ -1423,22 +1541,22 @@ mod tests {
             .drop_hook = Some(hook);
     }
 
-    fn build_request(lease: &Lease, body: Bytes) -> Request<Full<Bytes>> {
+    fn build_request(lease: &Lease, body: Bytes) -> Request<Bytes> {
         Request::builder()
             .method("POST")
             .uri(lease.path_and_query())
             .header("host", lease.host_header())
-            .body(Full::new(body))
+            .body(body)
             .expect("valid request")
     }
 
-    fn build_json_request(lease: &Lease, body: Bytes) -> Request<Full<Bytes>> {
+    fn build_json_request(lease: &Lease, body: Bytes) -> Request<Bytes> {
         Request::builder()
             .method("POST")
             .uri(lease.path_and_query())
             .header("host", lease.host_header())
             .header("content-type", "application/json")
-            .body(Full::new(body))
+            .body(body)
             .expect("valid request")
     }
 
@@ -1462,10 +1580,15 @@ mod tests {
         witness: Arc<AtomicBool>,
     ) -> (u16, Vec<u8>) {
         let request = build_request(lease, body);
-        lease
-            .exchange(request, witness, collect_response)
+        let result = lease
+            .exchange(request, collect_response)
             .await
-            .expect("exchange must succeed")
+            .expect("exchange must succeed");
+        assert!(
+            witness.load(Ordering::SeqCst),
+            "the request payload must be released after a completed exchange"
+        );
+        result
     }
 
     async fn wait_path(fixture: &Fixture, path: &str) {
@@ -1607,6 +1730,17 @@ mod tests {
         let https_same_port = Endpoint::parse("https://host:8080/").unwrap();
         assert_ne!(http_same_port.key(), https_same_port.key());
 
+        let credentials = Endpoint::parse("http://us%65r:p%61ss@example.com/path?q=1").unwrap();
+        assert_eq!(credentials.path_and_query(), "/path?q=1");
+        assert_eq!(credentials.host_header(), "example.com");
+        assert_eq!(credentials.authorization(), Some("Basic dXNlcjpwYXNz"));
+        assert_eq!(
+            Endpoint::parse("http://example.com/")
+                .unwrap()
+                .authorization(),
+            None
+        );
+
         assert!(matches!(
             Endpoint::parse("ftp://example.com/"),
             Err(PoolError::UnsupportedScheme(_))
@@ -1675,9 +1809,11 @@ mod tests {
         let first_request =
             build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
         let first_task = tokio::spawn(async move {
-            let result = first
-                .exchange(first_request, first_dropped, collect_response)
-                .await;
+            let result = first.exchange(first_request, collect_response).await;
+            assert!(
+                first_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path(&fixture, "/first").await;
@@ -1720,9 +1856,11 @@ mod tests {
         let first_request =
             build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
         let first_task = tokio::spawn(async move {
-            let result = first
-                .exchange(first_request, first_dropped, collect_response)
-                .await;
+            let result = first.exchange(first_request, collect_response).await;
+            assert!(
+                first_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path(&fixture, "/first").await;
@@ -1759,9 +1897,11 @@ mod tests {
         let first_request =
             build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
         let first_task = tokio::spawn(async move {
-            let result = first
-                .exchange(first_request, first_dropped, collect_response)
-                .await;
+            let result = first.exchange(first_request, collect_response).await;
+            assert!(
+                first_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path(&fixture, "/first").await;
@@ -1798,9 +1938,11 @@ mod tests {
         let first_request =
             build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
         let first_task = tokio::spawn(async move {
-            let result = first
-                .exchange(first_request, first_dropped, collect_response)
-                .await;
+            let result = first.exchange(first_request, collect_response).await;
+            assert!(
+                first_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path(&fixture, "/first").await;
@@ -1840,9 +1982,11 @@ mod tests {
         let first_request =
             build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
         let first_task = tokio::spawn(async move {
-            let result = first
-                .exchange(first_request, first_dropped, collect_response)
-                .await;
+            let result = first.exchange(first_request, collect_response).await;
+            assert!(
+                first_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path(&fixture, "/first").await;
@@ -1890,9 +2034,11 @@ mod tests {
         let first_request =
             build_request(&first, tracked_body(0, Arc::clone(&first_dropped), None));
         let first_task = tokio::spawn(async move {
-            let result = first
-                .exchange(first_request, first_dropped, collect_response)
-                .await;
+            let result = first.exchange(first_request, collect_response).await;
+            assert!(
+                first_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path(&fixture, "/first").await;
@@ -1936,12 +2082,16 @@ mod tests {
         let key = lease.key().clone();
         let dropped = Arc::new(AtomicBool::new(false));
         let request = build_request(&lease, tracked_body(0, Arc::clone(&dropped), None));
-        let mut exchange = Box::pin(lease.exchange(request, dropped, collect_response));
+        let mut exchange = Box::pin(lease.exchange(request, collect_response));
         tokio::select! {
             _ = &mut exchange => panic!("unexpected response"),
             _ = wait_path(&fixture, "/cancel") => {}
         }
         drop(exchange);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "cancelling the exchange must release the request payload"
+        );
         drop(lease);
         wait_eofs(&fixture, 1).await;
         assert_eq!(fixture.accepts(), 1);
@@ -1968,10 +2118,7 @@ mod tests {
             )),
         );
         let request = build_request(&lease, body);
-        let (status, output) = lease
-            .exchange(request, dropped.clone(), collect_response)
-            .await
-            .unwrap();
+        let (status, output) = lease.exchange(request, collect_response).await.unwrap();
         assert_eq!(status, 200);
         assert_eq!(output, b"ok");
         assert!(
@@ -2069,9 +2216,11 @@ mod tests {
         let active_request =
             build_request(&active, tracked_body(0, Arc::clone(&active_dropped), None));
         let active_task = tokio::spawn(async move {
-            let result = active
-                .exchange(active_request, active_dropped, collect_response)
-                .await;
+            let result = active.exchange(active_request, collect_response).await;
+            assert!(
+                active_dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (active, result)
         });
         wait_path(&held_fixture, "/active").await;
@@ -2347,7 +2496,11 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let request = build_request(&lease, tracked_body(0, Arc::clone(&dropped), None));
         let task = tokio::spawn(async move {
-            let result = lease.exchange(request, dropped, collect_response).await;
+            let result = lease.exchange(request, collect_response).await;
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (lease, result)
         });
         wait_path_yield(&fixture, "/long").await;
@@ -2420,7 +2573,11 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let request = build_request(&lease, tracked_body(0, Arc::clone(&dropped), None));
         let task = tokio::spawn(async move {
-            let result = lease.exchange(request, dropped, collect_response).await;
+            let result = lease.exchange(request, collect_response).await;
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (lease, result)
         });
         wait_path_yield(&fixture, "/active").await;
@@ -2456,7 +2613,11 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let request = build_request(&first, tracked_body(0, Arc::clone(&dropped), None));
         let task = tokio::spawn(async move {
-            let result = first.exchange(request, dropped, collect_response).await;
+            let result = first.exchange(request, collect_response).await;
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path_yield(&fixture, "/first").await;
@@ -2500,7 +2661,11 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let request = build_request(&first, tracked_body(0, Arc::clone(&dropped), None));
         let task = tokio::spawn(async move {
-            let result = first.exchange(request, dropped, collect_response).await;
+            let result = first.exchange(request, collect_response).await;
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "the request payload must be released after a completed exchange"
+            );
             (first, result)
         });
         wait_path_yield(&fixture, "/first").await;
@@ -3215,7 +3380,7 @@ mod tests {
             );
             let request = build_json_request(&lease, body);
             let (status, output) = lease
-                .exchange(request, dropped.clone(), collect_response)
+                .exchange(request, collect_response)
                 .await
                 .expect("trusted exchange");
             assert_eq!(status, 200);

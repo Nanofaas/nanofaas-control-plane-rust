@@ -29,8 +29,7 @@ pub use registry::RegistryStats;
 pub use server::{bind_listeners, serve_with_shutdown};
 pub use state::{AppState, AppStateError};
 
-#[cfg(test)]
-mod http_pool;
+pub(crate) mod http_pool;
 
 #[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]

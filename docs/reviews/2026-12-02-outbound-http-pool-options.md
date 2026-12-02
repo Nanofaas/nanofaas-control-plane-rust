@@ -1,7 +1,8 @@
 # M2 outbound HTTP pool — architecture decision and review
 
 Status: **Route B selected by Codex under delegated architecture authority**;
-implementation pending. DeepSeek analyzed the alternatives; root reviewed the
+production transport Slice 3a [accepted after independent review](../testing/http-pool-transport-progress.md);
+lifecycle/metrics/configuration remain pending. DeepSeek analyzed the alternatives; root reviewed the
 source, verified dependency versions and executed the linked diagnostics.
 No SDK or Java changes. Java baseline:
 `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.

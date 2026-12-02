@@ -48,8 +48,11 @@ pub const DEFAULT_MAX_KEYS: usize = 100_000;
 pub const DEFAULT_OUTCOME_BYTES: usize = 11_600_000;
 pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS: u64 = 30_000;
-pub const DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 32;
-pub const DEFAULT_HTTP_POOL_MAX_HOSTS: usize = 128;
+/// Programmatic outbound pool limits. These are not canonical CLI/environment
+/// keys yet; Slice 4 owns their public mapping.
+pub const DEFAULT_HTTP_POOL_MAX_CONNECTIONS: usize = 500;
+pub const DEFAULT_HTTP_POOL_PENDING_ACQUIRE_MAX_COUNT: usize = 1_000;
+pub const DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS: u64 = 45_000;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 /// Java `nanofaas.rate.max-per-second`: a GLOBAL fixed epoch-second admission
@@ -156,8 +159,15 @@ pub struct Config {
     pub outcome_bytes: usize,
     pub max_response_body_bytes: usize,
     pub http_pool_idle_timeout_ms: u64,
-    pub http_pool_max_idle_per_host: usize,
-    pub http_pool_max_hosts: usize,
+    /// Programmatic outbound physical cap. Not a canonical CLI/environment key
+    /// yet.
+    pub http_pool_max_connections: usize,
+    /// Programmatic bounded pending-acquire queue. Not a canonical
+    /// CLI/environment key yet.
+    pub http_pool_pending_acquire_max_count: usize,
+    /// Programmatic pending-acquire timeout. Not a canonical CLI/environment
+    /// key yet.
+    pub http_pool_pending_acquire_timeout_ms: u64,
     /// Inbound API connection ceiling; management has eight separate slots.
     /// This is unrelated to the canonical outbound HTTP-client pool limit.
     pub max_connections: usize,
@@ -214,8 +224,9 @@ impl Default for Config {
             outcome_bytes: DEFAULT_OUTCOME_BYTES,
             max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
             http_pool_idle_timeout_ms: DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS,
-            http_pool_max_idle_per_host: DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST,
-            http_pool_max_hosts: DEFAULT_HTTP_POOL_MAX_HOSTS,
+            http_pool_max_connections: DEFAULT_HTTP_POOL_MAX_CONNECTIONS,
+            http_pool_pending_acquire_max_count: DEFAULT_HTTP_POOL_PENDING_ACQUIRE_MAX_COUNT,
+            http_pool_pending_acquire_timeout_ms: DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             shutdown_drain_ms: DEFAULT_SHUTDOWN_DRAIN_MS,
             retry_initial_backoff: DEFAULT_RETRY_INITIAL_BACKOFF,
@@ -358,11 +369,11 @@ impl Config {
             ("max_input_references", self.max_input_references),
             ("outcome_bytes", self.outcome_bytes),
             ("max_response_body_bytes", self.max_response_body_bytes),
+            ("http_pool_max_connections", self.http_pool_max_connections),
             (
-                "http_pool_max_idle_per_host",
-                self.http_pool_max_idle_per_host,
+                "http_pool_pending_acquire_max_count",
+                self.http_pool_pending_acquire_max_count,
             ),
-            ("http_pool_max_hosts", self.http_pool_max_hosts),
             ("max_connections", self.max_connections),
             ("retry_max_outstanding", self.retry_max_outstanding),
             ("max_keys", self.max_keys),
@@ -384,6 +395,10 @@ impl Config {
         }
         for (name, value) in [
             ("http_pool_idle_timeout_ms", self.http_pool_idle_timeout_ms),
+            (
+                "http_pool_pending_acquire_timeout_ms",
+                self.http_pool_pending_acquire_timeout_ms,
+            ),
             ("shutdown_drain_ms", self.shutdown_drain_ms),
         ] {
             if value == 0 {

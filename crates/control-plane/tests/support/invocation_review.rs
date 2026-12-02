@@ -145,3 +145,39 @@ async fn fixed_live_lifetime_outlasts_variable_cache_horizon() {
 
 #[path = "response_buffer_review.rs"]
 mod response_buffer_review;
+
+#[tokio::test]
+async fn shutdown_accepts_its_own_late_attachment_cancellation() {
+    let state = crate::state::AppState::new(Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    })
+    .await
+    .unwrap();
+    let shared = state.invocation();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (dropped_tx, mut dropped_rx) = tokio::sync::oneshot::channel();
+    struct OnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.take().unwrap().send(());
+        }
+    }
+    let task = tokio::spawn(async move {
+        let _owned = OnDrop(Some(dropped_tx));
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    started_rx.await.unwrap();
+    state.begin_shutdown();
+    assert!(!shared.attach_task("already-drained", task));
+    let joined = state.join_shutdown().await;
+    assert!(
+        dropped_rx.try_recv().is_ok(),
+        "join must observe actual task drop"
+    );
+    assert!(
+        joined.is_ok(),
+        "intentional cancellation is successful shutdown: {joined:?}"
+    );
+}

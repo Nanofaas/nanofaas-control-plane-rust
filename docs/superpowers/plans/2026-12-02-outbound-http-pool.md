@@ -2,8 +2,9 @@
 
 Status: Route B selected by Codex under the user's architecture delegation;
 Slices 1 and 2 (HTTP, TLS, expiry, maintenance and inactive disposal) accepted
-as private test-only code; production integration, lifecycle, metrics and
-canonical configuration pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+as private test-only code; Slice 3a production transport accepted after independent
+review (567 workspace tests, local SDK/TLS/CLI checks). Registry/catalog lifecycle,
+aggregate metrics and canonical configuration remain pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 Root review supersedes the proposed spawned-driver/guard-handoff design.
 Reference: [architecture and source evidence](../../reviews/2026-12-02-outbound-http-pool-options.md).
 
@@ -121,6 +122,11 @@ idle remote closure, disposal, and canceled connect/handshake capacity release.
 Use localhost only; no VM or tests on the inference server.
 
 ## Slice 3 — production dispatch, lifecycle and metrics
+
+**3a is accepted**; see [verification](../../testing/http-pool-transport-progress.md).
+Its actual test-only RED preceded implementation. The review rejected a 50 ms
+caller-timeout grace and corrected intentional cancellation handling at shutdown.
+**3b remains pending** and starts with separately reviewed failing tests.
 
 Execute in two bounded deliveries. **3a** replaces the transport, couples upload
 ownership to the real body, maps pool errors, and stops/joins maintenance and

@@ -1,6 +1,7 @@
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 use crate::config::{Config, ConfigError};
+use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{GenerationGate, InvocationShared, InvocationSnapshot};
 use crate::rate::RateLimiter;
 use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
@@ -397,8 +398,11 @@ impl AppState {
             .cloned()
     }
 
-    /// Starts the retention sweep. The task holds only a weak reference to the
-    /// invocation state, so it cannot keep `AppState` alive after shutdown.
+    /// Starts one owned background task holding both the retention sweep and
+    /// the outbound pool maintenance future. The pool maintenance subscribes
+    /// to the pool's own shutdown channel and is stopped by `pool.close()`; the
+    /// retention loop exits with maintenance. The task holds only a weak
+    /// invocation reference, so it cannot keep `AppState` alive.
     pub fn start_background(&self) {
         let mut background = self
             .inner
@@ -409,36 +413,42 @@ impl AppState {
             return;
         }
         let weak = Arc::downgrade(&self.inner.invocation);
+        let maintenance = self
+            .inner
+            .invocation
+            .pool()
+            .maintenance(MaintenancePolicy::default())
+            .expect("the accepted maintenance policy is positive");
         let task = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(500));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let Some(invocation) = weak.upgrade() else {
-                    break;
-                };
-                if invocation.is_closed() {
-                    break;
+            let retention = async move {
+                let mut interval = tokio::time::interval(Duration::from_millis(500));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    let Some(invocation) = weak.upgrade() else {
+                        break;
+                    };
+                    if invocation.is_closed() {
+                        break;
+                    }
+                    invocation.sweep_now();
                 }
-                invocation.sweep_now();
+            };
+            tokio::select! {
+                _ = retention => {},
+                _ = maintenance => {},
             }
         });
         *background = Some(task);
     }
 
-    /// Cancels owned executions, closes catalog mutation admission and drops
-    /// retained state before the listeners are closed. Accepted mutations are
-    /// joined by [`AppState::join_catalog_mutations`].
+    /// Stops new admissions, closes the outbound pool and its maintenance
+    /// future, closes catalog mutation admission and signals every execution
+    /// coordinator to drain its owned transports. Accepted mutations are
+    /// joined by [`AppState::join_catalog_mutations`]; physical ownership is
+    /// observed by [`AppState::join_shutdown`].
     pub fn begin_shutdown(&self) {
-        let background = self
-            .inner
-            .background
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(task) = background {
-            task.abort();
-        }
+        self.inner.invocation.pool().close();
         if let Some(catalog) = &self.inner.catalog {
             catalog.begin_shutdown();
         }
@@ -452,6 +462,38 @@ impl AppState {
             Some(catalog) => catalog.join().await,
             None => Ok(()),
         }
+    }
+
+    /// Joins the owned retention/maintenance task and every execution
+    /// coordinator retained by shutdown. Awaiting the handles observes the
+    /// actual drop of lease drivers, input references and concurrency slots;
+    /// there is no sleep-based drain.
+    pub async fn join_shutdown(&self) -> Result<(), String> {
+        let background = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let mut failure = match background {
+            Some(task) => task
+                .await
+                .err()
+                .map(|error| format!("background task failed: {error}")),
+            None => None,
+        };
+        for task in self.inner.invocation.take_shutdown_handles() {
+            // A task attached after its record was drained is intentionally
+            // aborted. Observe its drop, but report only unexpected failures.
+            // Keep joining the remaining owners even after a panic.
+            if let Err(error) = task.await
+                && !error.is_cancelled()
+                && failure.is_none()
+            {
+                failure = Some(format!("execution coordinator failed: {error}"));
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     fn with_registry<T>(&self, operation: impl FnOnce(&mut Registry) -> T) -> T {
