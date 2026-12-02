@@ -107,3 +107,8 @@ La [fondazione privata del pool HTTP](testing/http-pool-foundation-progress.md) 
 Pool TLS privato accettato: 211 test di libreria, cinque casi TLS locali e chiusura
 del socket verificata durante la vita del processo. [Prove e limiti](testing/http-pool-tls-progress.md).
 Restano politiche di scadenza, manutenzione e integrazione nel dispatch di produzione.
+
+Pool privato: anche scadenza, durata massima e riuso FIFO accettati dopo review
+([evidenza](testing/http-pool-expiry-progress.md)); manutenzione e integrazione restano aperte.
+La crescita del buffer upstream ora rispetta la capacità richiesta configurata
+([Task 5c2e](testing/response-buffer-progress.md)), senza dichiarare chiusi i budget aggregati.

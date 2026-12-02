@@ -1,0 +1,40 @@
+{
+  "scope": "Private pool expiry and production response-buffer requested-capacity correction; not aggregate RSS or full M2 acceptance",
+  "workspace": {
+    "passed": 531,
+    "failed": 0,
+    "ignored": 3
+  },
+  "library": {
+    "passed": 223,
+    "failed": 0,
+    "ignored": 1
+  },
+  "focusedPool": {
+    "passed": 30,
+    "failed": 0,
+    "ignored": 1
+  },
+  "upstreamBuffer": {
+    "passed": 2,
+    "redFailure": "600+400 bytes at cap1000 produced capacity1200"
+  },
+  "ingressBuffer": {
+    "passed": 6
+  },
+  "productionHttpsCases": 3,
+  "rustSdkCases": 3,
+  "pythonSdkCasesWithCallbacksRetriesIdempotency": 3,
+  "sdkHashesUnchanged": 262,
+  "sourceSha256": {
+    "crates/control-plane/Cargo.toml": "8f5eb7b262e6dda1833d2a75971f034295770ae163e6146de4013895b4ad680c",
+    "crates/control-plane/src/api.rs": "13fb3a9c3dc008b22e0486c975a0db7ac56a6b640482dd954c5f9b29d3f0336e",
+    "crates/control-plane/src/body_buffer.rs": "f053cd7ec2d51f527e89d25a21f0c16a8e01a03af76575ffd458d0fd813d81d5",
+    "crates/control-plane/src/http_pool.rs": "773b2fe1b80dff0d6ec8860d1032a1f50e1a54a89f08f64bf05030b94866b444",
+    "crates/control-plane/src/invocation.rs": "cc168630bf9cea41592ac91132c28b1197a4fc50a2b2c50feeb01f4121c9b185",
+    "crates/control-plane/src/lib.rs": "68bd4da3c2088e4eb2b24fafd00183e7eac1655fd1ed44d06de4217a0b35af3e",
+    "crates/control-plane/tests/support/http_pool_fixture.rs": "9af8480f02dbd9c1ceb306e63dcddcefff013165c861d00d1e1bdbb633281277",
+    "crates/control-plane/tests/support/invocation_review.rs": "bb3bfd7a14a101bc2d68286fc7f9ba442733385721c13b88acc54179b2a41fce",
+    "crates/control-plane/tests/support/response_buffer_review.rs": "1f4782043de11b2b79b3bfe6ebec631455277bdcfe20ce05014d5d3331e010d6"
+  }
+}

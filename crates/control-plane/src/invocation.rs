@@ -3103,7 +3103,7 @@ async fn read_response_body(
         if body.len().saturating_add(chunk.len()) > cap {
             return Err(format!("upstream response body exceeded {cap} bytes"));
         }
-        body.extend_from_slice(&chunk);
+        crate::body_buffer::append_within_limit(&mut body, &chunk, cap);
     }
     Ok(body)
 }

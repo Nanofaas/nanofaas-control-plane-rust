@@ -46,7 +46,7 @@ libc = "0.2"
 # Test-only multi-thread flavor for the public lifecycle/race tests. The
 # production binary keeps the current-thread runtime from the workspace feature
 # set.
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # Slice-1 pool foundation is cfg(test) only: enable the HTTP client
 # feature for test builds without changing the production feature set.
 hyper = { workspace = true, features = ["client"] }

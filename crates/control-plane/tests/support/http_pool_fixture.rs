@@ -32,6 +32,7 @@ pub(crate) struct Fixture {
     pub addr: SocketAddr,
     accepts: Arc<AtomicUsize>,
     paths: Arc<Mutex<Vec<String>>>,
+    connection_paths: Arc<Mutex<Vec<Vec<String>>>>,
     eofs: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
     shutdown: Option<oneshot::Sender<()>>,
@@ -46,12 +47,14 @@ impl Fixture {
         let addr = listener.local_addr().expect("fixture address");
         let accepts = Arc::new(AtomicUsize::new(0));
         let paths = Arc::new(Mutex::new(Vec::new()));
+        let connection_paths = Arc::new(Mutex::new(Vec::new()));
         let eofs = Arc::new(AtomicUsize::new(0));
         let closes = Arc::new(AtomicUsize::new(0));
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
 
         let task_accepts = Arc::clone(&accepts);
         let task_paths = Arc::clone(&paths);
+        let task_connection_paths = Arc::clone(&connection_paths);
         let task_eofs = Arc::clone(&eofs);
         let task_closes = Arc::clone(&closes);
         let handle = tokio::spawn(async move {
@@ -64,10 +67,27 @@ impl Fixture {
                         task_accepts.fetch_add(1, Ordering::SeqCst);
                         let mode = mode.clone();
                         let paths = Arc::clone(&task_paths);
+                        let connection_paths = Arc::clone(&task_connection_paths);
+                        let connection_id = {
+                            let mut all = connection_paths
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            all.push(Vec::new());
+                            all.len() - 1
+                        };
                         let eofs = Arc::clone(&task_eofs);
                         let closes = Arc::clone(&task_closes);
                         connections.spawn(async move {
-                            let _ = handle_connection(stream, mode, paths, eofs, closes).await;
+                            let _ = handle_connection(
+                                stream,
+                                mode,
+                                paths,
+                                connection_paths,
+                                connection_id,
+                                eofs,
+                                closes,
+                            )
+                            .await;
                         });
                     }
                     Some(_) = connections.join_next(), if !connections.is_empty() => {}
@@ -80,6 +100,7 @@ impl Fixture {
             addr,
             accepts,
             paths,
+            connection_paths,
             eofs,
             closes,
             shutdown: Some(shutdown_tx),
@@ -110,6 +131,13 @@ impl Fixture {
             .clone()
     }
 
+    pub fn connection_paths(&self) -> Vec<Vec<String>> {
+        self.connection_paths
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
@@ -135,6 +163,8 @@ async fn handle_connection(
     stream: TcpStream,
     mut mode: Mode,
     paths: Arc<Mutex<Vec<String>>>,
+    connection_paths: Arc<Mutex<Vec<Vec<String>>>>,
+    connection_id: usize,
     eofs: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
 ) -> io::Result<()> {
@@ -147,7 +177,14 @@ async fn handle_connection(
         paths
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(path);
+            .push(path.clone());
+        if let Some(connection) = connection_paths
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(connection_id)
+        {
+            connection.push(path);
+        }
 
         match mode {
             Mode::Normal => {

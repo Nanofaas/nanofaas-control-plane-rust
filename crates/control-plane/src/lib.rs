@@ -1,4 +1,5 @@
 pub mod api;
+mod body_buffer;
 pub(crate) mod boot_duration;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;

@@ -142,3 +142,6 @@ async fn fixed_live_lifetime_outlasts_variable_cache_horizon() {
     shared.sweep_at(admitted + full);
     assert!(!shared.lock_inner().live.contains_key("long-live"));
 }
+
+#[path = "response_buffer_review.rs"]
+mod response_buffer_review;

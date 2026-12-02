@@ -630,3 +630,16 @@ encountered a readiness timeout in an existing LOCAL catalog-restart test;
 the exact test and then the whole workspace passed without code changes.
 The cause was not established and is not claimed fixed. Full SDK/TLS/CLI
 integrations from 5b4 were not repeated for this additive startup flag.
+
+
+### Task 5c2e — upstream buffer growth (accepted)
+
+The response collector now shares the existing bounded-growth helper with
+ingress. Actual RED at capacity 1,200 for 600 + 400 bytes with a 1,000-byte cap, then GREEN after
+reuse of the helper; no new public refusal semantics. Two collector tests,
+six ingress tests, 531 workspace tests, clippy/fmt/inventory and real local
+production HTTPS/Rust SDK/Python SDK probes passed. See [evidence and limits](../../testing/response-buffer-progress.md).
+No aggregate memory or RSS improvement claim; those tasks remain open.
+
+Function-default validation is approved as D13; its implementation is now
+unblocked. Preserve per-function timeout/retry budget checks after resolution.

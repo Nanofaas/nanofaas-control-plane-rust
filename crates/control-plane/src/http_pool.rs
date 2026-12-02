@@ -21,6 +21,7 @@ use hyper_rustls::{ConfigBuilderExt, MaybeHttpsStream};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -122,6 +123,22 @@ pub(crate) struct PoolConfig {
     pub(crate) acquire_timeout: Duration,
 }
 
+/// Private policy knobs for this slice. They are not exposed as configuration.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PoolPolicy {
+    pub(crate) max_idle_time: Duration,
+    pub(crate) max_life_time: Duration,
+}
+
+impl Default for PoolPolicy {
+    fn default() -> Self {
+        Self {
+            max_idle_time: Duration::from_secs(30),
+            max_life_time: Duration::ZERO,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PoolError {
     InvalidUrl(String),
@@ -140,6 +157,7 @@ pub(crate) enum PoolError {
 
 pub(crate) struct HttpPool {
     config: PoolConfig,
+    policy: PoolPolicy,
     destinations: Mutex<HashMap<DestinationKey, Arc<DestinationPool>>>,
     tls: Arc<TlsProvider>,
     closed: AtomicBool,
@@ -147,8 +165,13 @@ pub(crate) struct HttpPool {
 
 impl HttpPool {
     pub(crate) fn new(config: PoolConfig) -> Arc<Self> {
+        Self::new_with_policy(config, PoolPolicy::default())
+    }
+
+    pub(crate) fn new_with_policy(config: PoolConfig, policy: PoolPolicy) -> Arc<Self> {
         Arc::new(Self {
             config,
+            policy,
             destinations: Mutex::new(HashMap::new()),
             tls: TlsProvider::new(),
             closed: AtomicBool::new(false),
@@ -162,6 +185,19 @@ impl HttpPool {
         }
         let pool = self.destination(endpoint.key())?;
         pool.acquire(endpoint).await
+    }
+
+    pub(crate) fn sweep_idle(&self, key: &DestinationKey) {
+        let destination = {
+            let map = self
+                .destinations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.get(key).cloned()
+        };
+        if let Some(destination) = destination {
+            destination.sweep_idle();
+        }
     }
 
     pub(crate) fn close(&self) {
@@ -227,6 +263,7 @@ impl HttpPool {
                 Arc::new(DestinationPool::new(
                     key.clone(),
                     self.config,
+                    self.policy,
                     Arc::clone(&self.tls),
                 ))
             })
@@ -254,9 +291,24 @@ impl HttpPool {
 struct Entry {
     sender: SendRequest<Full<Bytes>>,
     driver: Pin<Box<Connection<PoolIo, Full<Bytes>>>>,
+    created_at: Instant,
+    idle_since: Option<Instant>,
+    #[cfg(test)]
+    drop_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Entry {
+    fn new(sender: SendRequest<Full<Bytes>>, driver: Connection<PoolIo, Full<Bytes>>) -> Self {
+        Self {
+            sender,
+            driver: Box::pin(driver),
+            created_at: Instant::now(),
+            idle_since: None,
+            #[cfg(test)]
+            drop_hook: None,
+        }
+    }
+
     async fn poll_closed(&mut self) -> bool {
         let mut driver = self.driver.as_mut();
         std::future::poll_fn(|cx| match driver.as_mut().poll(cx) {
@@ -264,6 +316,25 @@ impl Entry {
             Poll::Pending => Poll::Ready(false),
         })
         .await
+    }
+
+    fn is_expired(&self, now: Instant, policy: &PoolPolicy) -> bool {
+        let lifetime_expired = !policy.max_life_time.is_zero()
+            && now.saturating_duration_since(self.created_at) >= policy.max_life_time;
+        let idle_expired = self.idle_since.is_some_and(|idle_since| {
+            !policy.max_idle_time.is_zero()
+                && now.saturating_duration_since(idle_since) >= policy.max_idle_time
+        });
+        lifetime_expired || idle_expired
+    }
+}
+
+#[cfg(test)]
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if let Some(hook) = self.drop_hook.take() {
+            hook();
+        }
     }
 }
 
@@ -299,6 +370,7 @@ impl TlsProvider {
 struct DestinationPool {
     key: DestinationKey,
     config: PoolConfig,
+    policy: PoolPolicy,
     tls: Arc<TlsProvider>,
     state: Mutex<DestinationState>,
     next_waiter_id: AtomicU64,
@@ -306,7 +378,7 @@ struct DestinationPool {
 
 struct DestinationState {
     active: usize,
-    idle: Vec<Entry>,
+    idle: VecDeque<Entry>,
     connecting: usize,
     closing: usize,
     pending: VecDeque<PendingWaiter>,
@@ -358,16 +430,15 @@ impl Drop for ConnectPermit {
         if self.used {
             return;
         }
-        let grants = {
+        {
             let mut state = self
                 .pool
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.connecting = state.connecting.saturating_sub(1);
-            self.pool.take_grants_locked(&mut state)
-        };
-        self.pool.send_grants(grants);
+        }
+        self.pool.grant_waiters();
     }
 }
 
@@ -401,6 +472,7 @@ impl Drop for PendingGuard {
 
 enum AcquireAction {
     Checkout(Entry),
+    DiscardExpired(Vec<Entry>),
     Connect,
     Wait(u64, oneshot::Receiver<Result<Grant, PoolError>>),
 }
@@ -412,14 +484,20 @@ enum ReleaseAction {
 }
 
 impl DestinationPool {
-    fn new(key: DestinationKey, config: PoolConfig, tls: Arc<TlsProvider>) -> Self {
+    fn new(
+        key: DestinationKey,
+        config: PoolConfig,
+        policy: PoolPolicy,
+        tls: Arc<TlsProvider>,
+    ) -> Self {
         Self {
             key,
             config,
+            policy,
             tls,
             state: Mutex::new(DestinationState {
                 active: 0,
-                idle: Vec::new(),
+                idle: VecDeque::new(),
                 connecting: 0,
                 closing: 0,
                 pending: VecDeque::new(),
@@ -427,6 +505,17 @@ impl DestinationPool {
             }),
             next_waiter_id: AtomicU64::new(1),
         }
+    }
+
+    fn sweep_idle(self: &Arc<Self>) {
+        let expired = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.take_expired_idle_locked(&mut state, Instant::now())
+        };
+        self.drop_expired(expired);
     }
 
     async fn acquire(self: &Arc<Self>, endpoint: Endpoint) -> Result<Lease, PoolError> {
@@ -440,7 +529,10 @@ impl DestinationPool {
                     return Err(PoolError::Closed);
                 }
                 state.pending.retain(|waiter| !waiter.tx.is_closed());
-                if !state.pending.is_empty() {
+                let expired = self.take_expired_idle_locked(&mut state, Instant::now());
+                if !expired.is_empty() {
+                    AcquireAction::DiscardExpired(expired)
+                } else if !state.pending.is_empty() {
                     if state.pending.len() >= self.config.pending_max {
                         return Err(PoolError::PendingLimit);
                     }
@@ -448,7 +540,8 @@ impl DestinationPool {
                     let (tx, rx) = oneshot::channel();
                     state.pending.push_back(PendingWaiter { id, tx });
                     AcquireAction::Wait(id, rx)
-                } else if let Some(entry) = state.idle.pop() {
+                } else if let Some(mut entry) = state.idle.pop_front() {
+                    entry.idle_since = None;
                     state.active += 1;
                     AcquireAction::Checkout(entry)
                 } else if state.physical() < self.config.max_connections {
@@ -471,7 +564,16 @@ impl DestinationPool {
                         self.close_active_entry(entry);
                         continue;
                     }
+                    // A long readiness poll can cross the lifetime boundary.
+                    if entry.is_expired(Instant::now(), &self.policy) {
+                        self.close_active_entry(entry);
+                        continue;
+                    }
                     return Ok(Lease::new(Arc::clone(self), endpoint, entry));
+                }
+                AcquireAction::DiscardExpired(expired) => {
+                    self.drop_expired(expired);
+                    continue;
                 }
                 AcquireAction::Connect => {
                     let permit = ConnectPermit {
@@ -552,15 +654,14 @@ impl DestinationPool {
             state.closing += 1;
         }
         drop(entry);
-        let grants = {
+        {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.closing = state.closing.saturating_sub(1);
-            self.take_grants_locked(&mut state)
-        };
-        self.send_grants(grants);
+        }
+        self.grant_waiters();
     }
 
     fn release_reusable(self: &Arc<Self>, entry: Entry) {
@@ -569,11 +670,15 @@ impl DestinationPool {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = Instant::now();
+            let lifetime_expired = entry.is_expired(now, &self.policy);
             state.active = state.active.saturating_sub(1);
-            if state.closed {
+            if state.closed || lifetime_expired {
                 state.closing += 1;
                 ReleaseAction::Close(entry)
             } else if let Some(waiter) = state.pending.pop_front() {
+                let mut entry = entry;
+                entry.idle_since = None;
                 state.active += 1;
                 ReleaseAction::Grant(
                     waiter,
@@ -583,7 +688,9 @@ impl DestinationPool {
                     },
                 )
             } else {
-                state.idle.push(entry);
+                let mut entry = entry;
+                entry.idle_since = Some(now);
+                state.idle.push_back(entry);
                 ReleaseAction::Idle
             }
         };
@@ -595,15 +702,71 @@ impl DestinationPool {
             }
             ReleaseAction::Close(entry) => {
                 drop(entry);
-                let grants = {
+                {
                     let mut state = self
                         .state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     state.closing = state.closing.saturating_sub(1);
-                    self.take_grants_locked(&mut state)
-                };
-                self.send_grants(grants);
+                }
+                self.grant_waiters();
+            }
+        }
+    }
+
+    fn take_expired_idle_locked(&self, state: &mut DestinationState, now: Instant) -> Vec<Entry> {
+        let mut expired = Vec::new();
+        // One rotation preserves FIFO without reallocating the healthy queue
+        // on every acquisition. Only expired entries move to the drop list.
+        for _ in 0..state.idle.len() {
+            let entry = state.idle.pop_front().expect("original idle count");
+            if entry.is_expired(now, &self.policy) {
+                expired.push(entry);
+            } else {
+                state.idle.push_back(entry);
+            }
+        }
+        state.closing += expired.len();
+        expired
+    }
+
+    fn drop_expired(self: &Arc<Self>, expired: Vec<Entry>) {
+        if expired.is_empty() {
+            return;
+        }
+        let count = expired.len();
+        drop(expired);
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closing = state.closing.saturating_sub(count);
+        }
+        self.grant_waiters();
+    }
+
+    fn grant_waiters(self: &Arc<Self>) {
+        loop {
+            let (grants, expired) = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                self.take_grants_locked(&mut state)
+            };
+            self.send_grants(grants);
+            if expired.is_empty() {
+                return;
+            }
+            let count = expired.len();
+            drop(expired);
+            {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.closing = state.closing.saturating_sub(count);
             }
         }
     }
@@ -647,14 +810,16 @@ impl DestinationPool {
     fn take_grants_locked(
         self: &Arc<Self>,
         state: &mut DestinationState,
-    ) -> Vec<(PendingWaiter, Grant)> {
+    ) -> (Vec<(PendingWaiter, Grant)>, Vec<Entry>) {
+        let expired = self.take_expired_idle_locked(state, Instant::now());
         let mut grants = Vec::new();
         while !state.closed
             && !state.pending.is_empty()
             && state.physical() < self.config.max_connections
         {
             let waiter = state.pending.pop_front().expect("checked pending");
-            if let Some(entry) = state.idle.pop() {
+            if let Some(mut entry) = state.idle.pop_front() {
+                entry.idle_since = None;
                 state.active += 1;
                 grants.push((
                     waiter,
@@ -674,7 +839,7 @@ impl DestinationPool {
                 ));
             }
         }
-        grants
+        (grants, expired)
     }
 
     fn send_grants(&self, grants: Vec<(PendingWaiter, Grant)>) {
@@ -902,13 +1067,7 @@ async fn connect(
     let (sender, driver) = hyper::client::conn::http1::handshake(io)
         .await
         .map_err(|error| PoolError::Connect(error.to_string()))?;
-    Ok((
-        Entry {
-            sender,
-            driver: Box::pin(driver),
-        },
-        permit,
-    ))
+    Ok((Entry::new(sender, driver), permit))
 }
 
 #[cfg(test)]
@@ -966,6 +1125,47 @@ mod tests {
             pending_max,
             acquire_timeout: Duration::from_millis(acquire_timeout_ms),
         })
+    }
+
+    fn pool_with_policy(
+        max_connections: usize,
+        pending_max: usize,
+        acquire_timeout_ms: u64,
+        max_idle_ms: u64,
+        max_life_ms: u64,
+    ) -> Arc<HttpPool> {
+        HttpPool::new_with_policy(
+            PoolConfig {
+                max_connections,
+                pending_max,
+                acquire_timeout: Duration::from_millis(acquire_timeout_ms),
+            },
+            PoolPolicy {
+                max_idle_time: Duration::from_millis(max_idle_ms),
+                max_life_time: Duration::from_millis(max_life_ms),
+            },
+        )
+    }
+
+    fn set_front_idle_drop_hook(
+        pool: &HttpPool,
+        key: &DestinationKey,
+        hook: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let map = pool
+            .destinations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let destination = map.get(key).expect("destination must exist");
+        let mut state = destination
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .idle
+            .get_mut(0)
+            .expect("an idle entry must exist")
+            .drop_hook = Some(hook);
     }
 
     fn build_request(lease: &Lease, body: Bytes) -> Request<Full<Bytes>> {
@@ -1060,6 +1260,39 @@ mod tests {
         })
         .await
         .expect("fixture must close the connection");
+    }
+
+    async fn wait_path_yield(fixture: &Fixture, path: &str) {
+        for _ in 0..10_000 {
+            if fixture.paths().iter().any(|seen| seen == path) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("fixture must receive the request without advancing time");
+    }
+
+    async fn wait_eofs_yield(fixture: &Fixture, count: usize) {
+        for _ in 0..10_000 {
+            if fixture.eofs() >= count {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("fixture must observe peer EOF without advancing time");
+    }
+
+    async fn poll_pending_yield<F>(future: &mut F)
+    where
+        F: Future + Unpin,
+    {
+        for _ in 0..100 {
+            tokio::select! {
+                biased;
+                _ = &mut *future => panic!("pending acquire unexpectedly completed"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
     }
 
     #[test]
@@ -1642,6 +1875,435 @@ mod tests {
             connect_addresses([]).await,
             Err(PoolError::Connect(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn idle_fifo_reuses_oldest_socket() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(2, 1, 1_000);
+
+        let mut first = pool.acquire(&fixture.url("/a")).await.unwrap();
+        let mut second = pool.acquire(&fixture.url("/b")).await.unwrap();
+        assert_eq!(fixture.accepts(), 2);
+        let key = first.key().clone();
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut first,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut second,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+
+        first.release().unwrap();
+        second.release().unwrap();
+        assert_eq!(pool.idle(&key), 2);
+
+        let mut third = pool.acquire(&fixture.url("/c")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut third,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        third.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 2);
+        assert_eq!(
+            fixture.connection_paths(),
+            vec![vec!["/a", "/c"], vec!["/b"]],
+            "idle reuse must take the least-recently-released socket"
+        );
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_idle_is_skipped_without_sweep() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+        let mut lease = pool.acquire(&fixture.url("/one")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        lease.release().unwrap();
+        assert_eq!(pool.idle(&key), 1);
+
+        tokio::time::advance(Duration::from_millis(10)).await;
+
+        let mut next = pool.acquire(&fixture.url("/two")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut next,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        next.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 2);
+        assert_eq!(pool.physical(&key), 1);
+        assert_eq!(pool.idle(&key), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_sweep_closes_peer_and_accounts_after_io_drop() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+        let mut lease = pool.acquire(&fixture.url("/sweep")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        lease.release().unwrap();
+
+        let physical_at_drop = Arc::new(AtomicUsize::new(usize::MAX));
+        let witness = {
+            let pool = Arc::downgrade(&pool);
+            let key = key.clone();
+            let physical = Arc::clone(&physical_at_drop);
+            Arc::new(move || {
+                physical.store(pool.upgrade().unwrap().physical(&key), Ordering::SeqCst);
+            })
+        };
+        set_front_idle_drop_hook(&pool, &key, witness);
+
+        tokio::time::advance(Duration::from_millis(10)).await;
+        pool.sweep_idle(&key);
+
+        assert_eq!(
+            physical_at_drop.load(Ordering::SeqCst),
+            1,
+            "physical must stay counted while the idle IO is being dropped"
+        );
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.idle(&key), 0);
+        wait_eofs_yield(&fixture, 1).await;
+        assert_eq!(fixture.accepts(), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lifetime_is_preserved_across_reuse() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 60_000, 100);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut first,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        first.release().unwrap();
+
+        tokio::time::advance(Duration::from_millis(20)).await;
+        let mut reused = pool.acquire(&fixture.url("/reused")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut reused,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        reused.release().unwrap();
+        assert_eq!(fixture.accepts(), 1, "entry is still reusable at 20 ms");
+
+        tokio::time::advance(Duration::from_millis(80)).await;
+        let mut fresh = pool.acquire(&fixture.url("/fresh")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut fresh,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        fresh.release().unwrap();
+
+        assert_eq!(
+            fixture.accepts(),
+            2,
+            "creation time must survive reuse, so 100 ms total expires it"
+        );
+        assert_eq!(pool.physical(&key), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_active_exchange_survives_lifetime_and_closes_on_release() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool_with_policy(1, 1, 1_000, 60_000, 10);
+
+        let mut lease = pool.acquire(&fixture.url("/long")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = build_request(&lease, tracked_body(0, Arc::clone(&dropped), None));
+        let task = tokio::spawn(async move {
+            let result = lease.exchange(request, dropped, collect_response).await;
+            (lease, result)
+        });
+        wait_path_yield(&fixture, "/long").await;
+        tokio::time::advance(Duration::from_millis(10)).await;
+        release_tx.send(true).unwrap();
+
+        let (lease, result) = task.await.unwrap();
+        let (status, output) = result.unwrap();
+        assert_eq!(status, 200, "active work must not be aborted by lifetime");
+        assert_eq!(output, b"ok");
+        lease.release().unwrap();
+
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.idle(&key), 0);
+        wait_eofs_yield(&fixture, 1).await;
+
+        let mut next = pool.acquire(&fixture.url("/next")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut next,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        next.release().unwrap();
+        assert_eq!(fixture.accepts(), 2);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_max_lifetime_disables_expiry() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(1, 1, 1_000, 0, 0);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut first,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        first.release().unwrap();
+
+        tokio::time::advance(Duration::from_secs(3_600)).await;
+        let mut second = pool.acquire(&fixture.url("/second")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut second,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        second.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 1);
+        assert_eq!(pool.physical(&key), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_active_exchange_past_idle_duration_remains_reusable() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool_with_policy(1, 1, 1_000, 10, 0);
+
+        let mut lease = pool.acquire(&fixture.url("/active")).await.unwrap();
+        let key = lease.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = build_request(&lease, tracked_body(0, Arc::clone(&dropped), None));
+        let task = tokio::spawn(async move {
+            let result = lease.exchange(request, dropped, collect_response).await;
+            (lease, result)
+        });
+        wait_path_yield(&fixture, "/active").await;
+        tokio::time::advance(Duration::from_millis(10)).await;
+        release_tx.send(true).unwrap();
+
+        let (lease, result) = task.await.unwrap();
+        result.unwrap();
+        lease.release().unwrap();
+        assert_eq!(pool.idle(&key), 1, "idle duration is zero while acquired");
+
+        let mut next = pool.acquire(&fixture.url("/next")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut next,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        next.release().unwrap();
+        assert_eq!(fixture.accepts(), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_waiter_gets_fresh_socket_after_expired_release() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool_with_policy(1, 1, 1_000, 60_000, 10);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = build_request(&first, tracked_body(0, Arc::clone(&dropped), None));
+        let task = tokio::spawn(async move {
+            let result = first.exchange(request, dropped, collect_response).await;
+            (first, result)
+        });
+        wait_path_yield(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let mut second = Box::pin(pool.acquire(&second_url));
+        poll_pending_yield(&mut second).await;
+        assert_eq!(pool.pending(&key), 1);
+
+        tokio::time::advance(Duration::from_millis(10)).await;
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+
+        let mut second_lease = second.await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut second_lease,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        second_lease.release().unwrap();
+
+        assert_eq!(fixture.accepts(), 2);
+        assert_eq!(pool.pending(&key), 0);
+        assert_eq!(pool.physical(&key), 1);
+        assert_eq!(pool.idle(&key), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_granted_permit_after_expired_release_reclaims_slot() {
+        let (release_tx, release_rx) = watch::channel(false);
+        let fixture = Fixture::start(Mode::Hold(release_rx)).await;
+        let pool = pool_with_policy(1, 1, 1_000, 60_000, 10);
+
+        let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
+        let key = first.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = build_request(&first, tracked_body(0, Arc::clone(&dropped), None));
+        let task = tokio::spawn(async move {
+            let result = first.exchange(request, dropped, collect_response).await;
+            (first, result)
+        });
+        wait_path_yield(&fixture, "/first").await;
+
+        let second_url = fixture.url("/second");
+        let mut second = Box::pin(pool.acquire(&second_url));
+        poll_pending_yield(&mut second).await;
+        assert_eq!(pool.pending(&key), 1);
+
+        tokio::time::advance(Duration::from_millis(10)).await;
+        release_tx.send(true).unwrap();
+        let (first_lease, first_result) = task.await.unwrap();
+        first_result.unwrap();
+        first_lease.release().unwrap();
+
+        // The expired active entry was closed and the pending receiver was
+        // granted a fresh connect permit. Dropping the receiver must reclaim it.
+        drop(second);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        assert_eq!(pool.idle(&key), 0);
+        assert_eq!(fixture.accepts(), 1, "the canceled permit never connected");
+
+        let mut third = pool.acquire(&fixture.url("/third")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut third,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        third.release().unwrap();
+        assert_eq!(fixture.accepts(), 2);
+        fixture.shutdown().await;
+    }
+
+    // Independent review: a lifetime-expired middle entry must not reorder
+    // healthy idle siblings. Virtual elapsed time; actual distinct TCP sockets.
+    #[tokio::test(start_paused = true)]
+    async fn expiry_of_middle_idle_entry_preserves_survivor_fifo() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool_with_policy(3, 1, 1_000, 60_000, 10);
+        let mut old = pool.acquire(&fixture.url("/old")).await.unwrap();
+        let key = old.key().clone();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(
+            &mut old,
+            tracked_body(0, Arc::clone(&dropped), None),
+            dropped,
+        )
+        .await;
+        tokio::time::advance(Duration::from_millis(5)).await;
+        let mut a = pool.acquire(&fixture.url("/a")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(&mut a, tracked_body(0, Arc::clone(&dropped), None), dropped).await;
+        let mut c = pool.acquire(&fixture.url("/c")).await.unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        exchange_ok(&mut c, tracked_body(0, Arc::clone(&dropped), None), dropped).await;
+        a.release().unwrap();
+        old.release().unwrap();
+        c.release().unwrap();
+        tokio::time::advance(Duration::from_millis(5)).await;
+        pool.sweep_idle(&key);
+        assert_eq!(pool.physical(&key), 2);
+        for path in ["/first-survivor", "/second-survivor"] {
+            let mut lease = pool.acquire(&fixture.url(path)).await.unwrap();
+            let dropped = Arc::new(AtomicBool::new(false));
+            exchange_ok(
+                &mut lease,
+                tracked_body(0, Arc::clone(&dropped), None),
+                dropped,
+            )
+            .await;
+            lease.release().unwrap();
+        }
+        assert_eq!(fixture.accepts(), 3);
+        assert_eq!(
+            fixture.connection_paths(),
+            vec![
+                vec!["/old"],
+                vec!["/a", "/first-survivor"],
+                vec!["/c", "/second-survivor"]
+            ]
+        );
+        pool.close();
+        fixture.shutdown().await;
     }
 
     #[derive(serde::Serialize)]
