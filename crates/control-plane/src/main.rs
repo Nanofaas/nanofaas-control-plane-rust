@@ -68,6 +68,9 @@ fn print_usage() {
     println!("  --catalog-max-bytes N      Serialized catalog document bound (default 8388608).");
     println!("  --listen ADDR              API listen address (default 127.0.0.1:8080).");
     println!("  --management-listen ADDR   Management listen address (default 127.0.0.1:8081).");
+    println!(
+        "  --max-api-connections N    Inbound API sockets (default 1024); management has 8 separate slots."
+    );
     println!("  --metrics-profile PROFILE  basic (default) or soak; adds ownership gauges.");
     println!("  --retry-initial-backoff-ms MS  Initial retry delay (default 100).");
     println!("  --retry-max-backoff-ms MS      Maximum retry delay (default 2000).");

@@ -195,6 +195,7 @@ pub enum ConfigError {
     AmbiguousCatalogMode,
     InvalidCatalogPath,
     InvalidLimit(&'static str),
+    ConnectionLimitOutOfRange,
     DurationOutOfRange(&'static str),
     InvalidRetryOrdering,
     ClientBuild,
@@ -211,6 +212,11 @@ impl fmt::Display for ConfigError {
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
             }
+            Self::ConnectionLimitOutOfRange => write!(
+                formatter,
+                "invalid max_connections (--max-api-connections): must not exceed {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            ),
             Self::DurationOutOfRange(name) => write!(
                 formatter,
                 "invalid duration {name}: exceeds the Java nanosecond range used by the execution store"
@@ -249,6 +255,9 @@ impl Config {
         }
         if self.experimental_in_memory && self.catalog_path != Path::new(DEFAULT_CATALOG_PATH) {
             return Err(ConfigError::AmbiguousCatalogMode);
+        }
+        if self.max_connections > tokio::sync::Semaphore::MAX_PERMITS {
+            return Err(ConfigError::ConnectionLimitOutOfRange);
         }
         for (name, value) in [
             ("max_functions", self.max_functions),

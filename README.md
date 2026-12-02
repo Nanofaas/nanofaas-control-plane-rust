@@ -134,6 +134,19 @@ verificata con 453 test workspace e prove TCP di saturazione in entrambe le
 direzioni. [Evidenza e limiti](docs/testing/management-capacity-progress.md).
 
 
+Per scegliere limiti più bassi sull’edge, il flag Rust `--max-api-connections`
+controlla i socket API in ingresso (default invariato: 1.024); i probe conservano
+otto posti separati. Esempio con 16 connessioni API e corpi JSON fino a 64 KiB:
+
+```bash
+cargo run -p nanofaas-control-plane --locked -- --max-api-connections 16 \
+  --nanofaas.invocation-capacity.ingress-body-bytes=65536
+```
+
+Il limite dei corpi riguarda anche registrazioni, PATCH e callback. I socket
+API eccedenti vengono chiusi subito, senza coda. Questi limiti espliciti non
+costituiscono un tetto RSS e non configurano il pool HTTP in uscita.
+
 Per la modalità volatile esplicita (test, nessun accesso al disco):
 
 ```bash

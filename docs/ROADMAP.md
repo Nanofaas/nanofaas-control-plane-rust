@@ -83,3 +83,9 @@ Task 5b4: validazione di nomi/ID blank e ordine di conversione degli header
 accettati dopo 478 test workspace e integrazioni CLI/TLS/SDK. Oracolo reale
 Hibernate su 15 casi Unicode; il caso combinato body vuoto/header malformato
 resta un limite esplicito ([revisione](reviews/2026-12-02-invocation-method-validation.md)).
+
+
+Task 5c2d: il limite API esistente è ora configurabile con
+`--max-api-connections`, default invariato e probe separati. Verificato con
+480 test workspace; [evidenza e limite del test di riavvio](testing/management-capacity-progress.md).
+La preparazione dei contratti M3 procede senza dichiarare chiusi i residui M2.

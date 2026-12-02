@@ -506,6 +506,11 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
                         parse_socket_address("--management-listen", value)?;
                     state.explicit.insert("management.server.port");
                 }
+                "max-api-connections" => {
+                    let value = required_value(args, &mut index, inline, name)?;
+                    state.config.max_connections =
+                        parse_positive_usize("--max-api-connections", value)?;
+                }
                 "retry-initial-backoff-ms" => {
                     let value = required_value(args, &mut index, inline, name)?;
                     state.config.retry_initial_backoff = Duration::from_millis(parse_positive_u64(

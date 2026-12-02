@@ -601,3 +601,32 @@ HTTP/lifecycle checks, real CLI/TLS/unchanged SDK integrations and metadata
 checks; fmt/clippy/inventory passed and 262 SDK hashes are unchanged. The
 simultaneous empty-body/header-error tie remains explicitly unproven, not a
 claimed Java-equivalence result.
+
+
+### Task 5c2d — explicit inbound API connection limit (accepted)
+
+Expose existing `Config.max_connections` as Rust-only `--max-api-connections N`
+(or `=N`), with default 1024 unchanged and last valid CLI occurrence winning.
+The canonical outbound `nanofaas.http-client.max-connections` remains distinct
+and unsupported. Reuse native admission: close excess accepted sockets without
+queueing, keep eight separate management permits, release permits on connection
+drop. Reject zero, malformed/overflowing integers and values exceeding Tokio's
+native semaphore range before opening ports; validate the range for programmatic
+Config too. No new environment alias, dependency or aggregate memory policy.
+
+Two process tests were RED for the unsupported flag. Implementation adds the
+parser arm/help text and native range validation. Tests cover dump/defaults,
+invalid values, precedence, no outbound-property alias, held 100-continue API
+connection, excess close, management health and reuse after the held socket
+closes. The initial test expected exit 2 incorrectly: the existing server uses
+exit 1 for configuration errors, and that fixture was corrected without changing
+production exit behavior. Broader lifecycle/startup checks precede acceptance.
+
+
+Accepted after 24 focused tests and a final workspace run of 480 passed,
+zero failed, two ordinary CLI ignores. Fmt/clippy/inventory pass, help shows
+the flag and all 262 SDK hashes remain unchanged. The first workspace run
+encountered a readiness timeout in an existing LOCAL catalog-restart test;
+the exact test and then the whole workspace passed without code changes.
+The cause was not established and is not claimed fixed. Full SDK/TLS/CLI
+integrations from 5b4 were not repeated for this additive startup flag.
