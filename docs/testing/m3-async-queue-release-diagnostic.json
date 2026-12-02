@@ -434,5 +434,69 @@
     "No concurrent TLS load, long soak, provider modules or full port measurement.",
     "No global physical-task/RSS bound (D15).",
     "Shared-library and deployment/image sizes are not included in executable size."
-  ]
+  ],
+  "releaseIntegrations": {
+    "rustSdk": [
+      {
+        "functionStatus": 200,
+        "terminalStatus": "success"
+      },
+      {
+        "functionStatus": 404,
+        "terminalStatus": "success"
+      },
+      {
+        "functionStatus": 500,
+        "terminalStatus": "success"
+      }
+    ],
+    "pythonSdk": [
+      {
+        "functionStatus": 200,
+        "terminalStatus": "success",
+        "physicalDispatches": 2,
+        "callbackStatus": 204,
+        "dispatchAttempt": "2",
+        "keyedReplayStatus": 200,
+        "replayDispatched": false
+      },
+      {
+        "functionStatus": 404,
+        "terminalStatus": "success",
+        "physicalDispatches": 2,
+        "callbackStatus": 204,
+        "dispatchAttempt": "2",
+        "keyedReplayStatus": 404,
+        "replayDispatched": false
+      },
+      {
+        "functionStatus": 500,
+        "terminalStatus": "success",
+        "physicalDispatches": 2,
+        "callbackStatus": 204,
+        "dispatchAttempt": "2",
+        "keyedReplayStatus": 500,
+        "replayDispatched": false
+      }
+    ],
+    "https": [
+      {
+        "case": "trusted",
+        "status": 200
+      },
+      {
+        "case": "untrusted",
+        "status": 502
+      },
+      {
+        "case": "wrong-host",
+        "status": 502
+      }
+    ],
+    "sdkHashes": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  }
 }

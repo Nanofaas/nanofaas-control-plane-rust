@@ -11,8 +11,10 @@ not include shared libraries or distribution/image contents.
 All **11 independent process cases passed on this release binary**: queue drain
 and readable TTL, D18's two-callback failure, reader caps 1/2, live/settled/gone
 replay, queue-full rollback, queue retry independence from the direct cap, terminal
-pending-slot reclamation, and DIRECT/SYNC_QUEUE retry refusal. SDK compatibility
-and broader core checks belong to the separate [acceptance evidence](m3-async-queue-verification.json).
+pending-slot reclamation, and DIRECT/SYNC_QUEUE retry refusal. The same release also passed three real Rust SDK cases and three Python SDK
+cases with retries, callbacks and keyed replay through the active queue, plus
+HTTPS trusted/untrusted/wrong-host cases. All 262 SDK files remain unchanged.
+Broader core checks are in the separate [acceptance evidence](m3-async-queue-verification.json).
 
 The queue case holds the first HTTP transport while admitting 16 executions with
 approximately 16 KiB input each, concurrency 1, queue size 16, no retry and a 3 s
