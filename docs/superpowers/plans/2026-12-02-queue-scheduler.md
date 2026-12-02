@@ -83,10 +83,12 @@ Task 0 acceptance: design/plan/inventory exist; source hashes verified against t
 Java commit; no production/test/manifest/SDK/Java edit; no cargo test run for this docs-only
 delivery. The inventory is intentionally not added to the manifest yet.
 
-## Task 1 — Native generation/capacity foundation (not authorized in the index increment)
+## Task 1 — Native generation/capacity foundation (private increment in progress)
 
-**Status:** design-reviewed but deferred. Do not implement it in the M3-1 index increment;
-root reviews this capacity task separately.
+**Status:** separately authorized after accepted retry-sharing baseline `3b3bac5`.
+The bounded assignment implements only the private, test-only foundation; runtime
+capacity integration and queue feature availability remain deferred. The user
+chose to retain existing limits under D15; no new global dispatch cap is included.
 
 **Staging ruling:** a capacity foundation before runtime queue integration must remain
 private and test-only, as Task 2 does. Do not add queue features or bypass the build guard

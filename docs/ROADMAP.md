@@ -164,3 +164,8 @@ La [condivisione degli errori trattenuti per retry](testing/retry-answer-sharing
 è accettata dopo revisione indipendente: 602 test workspace, verifiche statiche
 e integrazioni locali SDK. Elimina una copia anticipata; non riduce il volume
 dei messaggi distinti né chiude i budget aggregati di M2.
+
+D15: l’utente ha scelto di [mantenere i limiti esistenti](reviews/2026-12-02-physical-dispatch-limit.md).
+Il limite globale opzionale ai dispatch fisici non verrà implementato ora.
+L’accumulo documentato dopo callback resta un limite noto da riportare nelle
+misure edge; non equivale a una garanzia sulla memoria aggregata.

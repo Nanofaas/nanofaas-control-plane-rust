@@ -1,0 +1,35 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "jdk": "Temurin 25.0.5.1+2",
+  "sources": [
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/CapacityView.java",
+      "sha256": "3ddb1e192d4181cc855762d6d4baf4ec63f5e8567b25997a3fd232fc678d4583"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityState.java",
+      "sha256": "1cf211e03e1503c42fb1af5b8cb6430d55704d968e13b87b39845da62a31e557"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationLifecycle.java",
+      "sha256": "d9e9e01e77ae9ffba8ba9976af16f57fd925921e750429040200943d54633631"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationPhase.java",
+      "sha256": "556e97d72775cd742dc9e669100f9f33dbf4605cf28457c0938aaa2e2a36ed94"
+    }
+  ],
+  "generatorSha256": "3564155f71de24ff21c485da2dfd55cad3e08fc45ce35b3a3d55e5f894a77183",
+  "outputSha256": "ab4b865651699aedcd06edd1f584fb54b5c9789a7e3b835ac060a3f7060e8946",
+  "scope": "Actual Java lifecycle and capacity state only; no registry, engine or server",
+  "date": "2026-12-02",
+  "caseCount": 18,
+  "generator": "CapacityStateProbe.java",
+  "results": "capacity-state-results.tsv",
+  "sourceTransformation": "None: all five source files compiled byte-for-byte from pinned Java commit.",
+  "independentReproduction": "Codex recompiled pinned sources and reran the probe; output byte-identical to previous local run."
+}

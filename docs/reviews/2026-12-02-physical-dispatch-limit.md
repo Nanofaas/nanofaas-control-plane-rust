@@ -1,6 +1,9 @@
-# D15 proposal: optional global physical dispatch limit
+# D15: optional global physical dispatch limit — deferred by user
 
-Status: **proposed, awaiting user decision**. No runtime implementation yet.
+Status: **not approved for implementation; retain existing limits**, explicitly
+selected by the user on 2026-12-02 after clarification. No runtime change or new
+flag is authorized by this proposal. The proposal below is retained as decision
+history, not an implementation plan.
 This is a small additional capacity control, not the complete edge profile or
 an aggregate memory guarantee. Existing compatibility defaults and SDKs remain
 unchanged.
@@ -18,7 +21,7 @@ messages outside the input quota.
    callback scenario shows why logical capacity alone does not bound physical
    transports. Per-function concurrency and per-destination pool caps also do
    not express a global physical limit.
-2. **Recommended:** add an opt-in global dispatch-slot cap using the existing
+2. Proposed (not selected): add an opt-in global dispatch-slot cap using the existing
    `concurrency_by_generation` accounting and `ConcurrencySlot` ownership.
    No new allocator, semaphore framework or detached worker is required.
 3. A shared byte-credit system for all source/encoded/delivered data is more
@@ -55,10 +58,10 @@ messages outside the input quota.
   connections. Reuse existing accounting rather than adding a second counter.
 
 This adds an explicit saturation condition only when selected. That public
-behavior is the decision being requested; the lower edge profile values and
-full memory acceptance remain separate work.
+behavior was the decision requested. The user chose to keep existing limits;
+edge profile values and full memory acceptance remain separate work.
 
-## Acceptance checks
+## Checks that would be needed if reconsidered
 
 Use existing fixtures and the local callback workload: four held transports
 remain charged after callbacks; the next new invocation is refused without an

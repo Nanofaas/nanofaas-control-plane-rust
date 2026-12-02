@@ -433,3 +433,22 @@ cmp tools/java-oracles/endpoint-address-results.tsv .local/endpoint-address-orac
 The approved [D14 decision](../../docs/reviews/2026-12-02-endpoint-reference-parsing.md)
 uses the existing Rust HTTP/HTTPS URL parser for references, explicitly recording
 where the executed Java URI behavior differs.
+
+## Generation lifecycle and capacity state
+
+`CapacityStateProbe.java` executes 18 sequential observations against five
+unchanged Java sources pinned in `capacity-state-provenance.json`. Results are
+in `capacity-state-results.tsv`; Codex independently rebuilt and reproduced the
+output byte for byte with the recorded JDK. This covers lifecycle, configured
+and effective concurrency, pause behavior and final drain; it does not execute
+the registry, listeners, scheduler, concurrent races or HTTP server.
+
+Reproduce by extracting each listed source with `git show SOURCE_COMMIT:PATH`
+into an isolated directory and compiling it together with the probe:
+
+```sh
+JDK/bin/javac -sourcepath '' -d classes sources/*.java CapacityStateProbe.java
+JDK/bin/java -cp classes it.unimib.datai.nanofaas.controlplane.capacity.CapacityStateProbe
+```
+
+No SDK, Java checkout or system JDK configuration is modified.
