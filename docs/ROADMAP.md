@@ -169,3 +169,18 @@ D15: l’utente ha scelto di [mantenere i limiti esistenti](reviews/2026-12-02-p
 Il limite globale opzionale ai dispatch fisici non verrà implementato ora.
 L’accumulo documentato dopo callback resta un limite noto da riportare nelle
 misure edge; non equivale a una garanzia sulla memoria aggregata.
+
+### Opzione futura: payload asincroni su disco
+
+L’utente propone di valutare, se emergessero problemi di memoria, il salvataggio
+su disco dei dati delle chiamate asincrone per liberare RAM. È un’opzione futura,
+non una funzionalità da implementare ora né una sostituzione della decisione D15.
+Possibile ambito: payload in attesa e risultati trattenuti, con soli riferimenti
+e metadati essenziali in memoria e caricamento al dispatch o alla lettura.
+I buffer dei trasporti già in corso restano un problema distinto.
+
+Prima di adottarla: misurare il beneficio sui carichi reali e definire cap su
+spazio disco e letture concorrenti, gestione disco pieno/errori I/O, pulizia e
+TTL, atomicità e recupero dopo crash, latenza e scritture sulla flash. Il semplice
+trasferimento dei payload non implica automaticamente una coda durevole o
+garanzie di esecuzione dopo riavvio: quelle semantiche andranno decise a parte.
