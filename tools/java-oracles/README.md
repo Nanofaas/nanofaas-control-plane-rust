@@ -452,3 +452,25 @@ JDK/bin/java -cp classes it.unimib.datai.nanofaas.controlplane.capacity.Capacity
 ```
 
 No SDK, Java checkout or system JDK configuration is modified.
+
+## Pending-work reservations
+
+`PendingWorkProbe.java` executes five unchanged sources pinned in
+`pending-work-provenance.json`. The fixture `pending-work-fixtures/InvocationTask.java`
+is an inert marker record replacing only the payload type; the pending store
+never calls it. This verifies store bookkeeping and payload identity, not real
+invocation/lease behavior or the engine.
+
+The results contain 16 observations of legal transitions plus one explicitly
+labeled invalid-transition diagnostic: calling finishSubmit on a claimed ticket
+before commit leaves Java's claimed set stale and reports pending=-1. That call
+is outside the inspected engine protocol; it is not an acceptance requirement
+for Rust and is not reported as a reachable production bug.
+
+Extract the five listed sources from the pinned commit into `sources/`, copy the
+fixture there as `InvocationTask.java`, then compile/run with the recorded JDK:
+
+```sh
+JDK/bin/javac -sourcepath '' -d classes sources/*.java PendingWorkProbe.java
+JDK/bin/java -cp classes it.unimib.datai.nanofaas.execution.PendingWorkProbe
+```

@@ -1,0 +1,37 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sources": [
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/PendingWorkStore.java",
+      "sha256": "6e0ff8280dcb36b79acede4a9e613441ce313eda3d223d9e38ef28b2358ac1e1"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/PendingEntry.java",
+      "sha256": "fb39ac622cdf49ff7ff2fbb18e753873e244f3e84d2dbf44f397817a76147c40"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingTicket.java",
+      "sha256": "b8d801d9846c41f506220fe648191d52d663bb9f60a6246f04ed3bdc1f7c8c72"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/TicketId.java",
+      "sha256": "dd1eb58fbdc147ff9d34b4cfe928f61da7c8bc587617616670b7d63f11062321"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    }
+  ],
+  "scope": "Unchanged pending store and ticket sources; InvocationTask replaced by inert marker record for payload identity. No engine/lifecycle/runtime integration. Final invalid-transition case is diagnostic, not legal engine behavior.",
+  "date": "2026-12-02",
+  "jdk": "Temurin25.0.5.1+2",
+  "caseCount": 17,
+  "legalTransitionObservations": 16,
+  "invalidTransitionDiagnostics": 1,
+  "generator": "PendingWorkProbe.java",
+  "generatorSha256": "3763dd7dcfce62a50062a24911df179f7de769c4795493953790f398e54ce942",
+  "results": "pending-work-results.tsv",
+  "resultsSha256": "5bdd205d24f1143b003b4ea209c282ba5e869f06a52e2a11709e5169b8482f11",
+  "payloadStub": "pending-work-fixtures/InvocationTask.java",
+  "payloadStubSha256": "f7cd77fd6d2240c73495a58a903344d661db5cabdec3e6166516760b858e9508"
+}

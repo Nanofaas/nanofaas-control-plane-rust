@@ -202,6 +202,14 @@ integration) so each is independently reviewable.
 
 ### Task 3a — Pending store, engine pass, switch control
 
+**Staging:** Task 3a1 now implements only a private cfg(test) pending store,
+following accepted capacity baseline `ebd5fc1`. A generic owned payload avoids
+inventing production InvocationTask wiring before integration. Rejected offers
+and removed/finished entries return ownership to the caller for cleanup outside
+the future engine gate. Snapshot insertion order and stable sequence ties are
+preserved without cloning payloads. No worker, queue feature or runtime changes
+in this increment; engine/switch and runtime integration remain later tasks.
+
 **Files:** `src/scheduler.rs` (store, engine, registry, switch); `src/state.rs`,
 `src/server.rs` (engine handle/start/stop); new `tests/scheduler_engine.rs`.
 

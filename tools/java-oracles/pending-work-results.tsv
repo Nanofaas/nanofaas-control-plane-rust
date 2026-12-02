@@ -1,0 +1,17 @@
+invalid-capacity	rejected
+offer	true,1,1,0,0
+duplicate-preserves-original	false,true,0
+claim-keeps-reservation	true,1,0,1,0,false
+double-claim	true
+abort	1,1,0,0
+commit-without-claim	1,1,0,0
+commit	true,1,0,0,1
+submitting-fences	true,true,false,a
+finish-idempotent	0,0,0,0,0
+all-insertion	z,a,low
+pending-stable-sequence	low,z,a
+pending-excludes-owned	z,3,1,1,1
+same-name-generations	2
+remove-claimed	true,1,2,1,0,1
+pruned-names	0,0,0,0,0
+source-invalid-finish-before-commit	0,-1,1,0
