@@ -17,6 +17,11 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
+/// Probe connections have their own small, finite pool so API saturation cannot
+/// consume readiness/liveness capacity. Excess sockets are still closed, never
+/// queued; the process serves at most `Config::max_connections + 8` connections.
+const MANAGEMENT_MAX_CONNECTIONS: usize = 8;
+
 /// Binds both listeners before either one serves. If the second bind fails the
 /// first listener is dropped and no port is served.
 pub async fn bind_listeners(config: &Config) -> io::Result<(TcpListener, TcpListener)> {
@@ -37,19 +42,20 @@ pub async fn serve_with_shutdown(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     state.start_background();
-    let permits = Arc::new(Semaphore::new(state.config().max_connections));
+    let api_permits = Arc::new(Semaphore::new(state.config().max_connections));
+    let management_permits = Arc::new(Semaphore::new(MANAGEMENT_MAX_CONNECTIONS));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let api = run_server(
         api_listener,
         router(state.clone()),
-        Arc::clone(&permits),
+        api_permits,
         shutdown_rx.clone(),
     );
     let management = run_server(
         management_listener,
         management_router(state.clone()),
-        permits,
+        management_permits,
         shutdown_rx,
     );
     tokio::pin!(api);

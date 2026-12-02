@@ -104,9 +104,15 @@ edge finale è certificato. Vedere
 l'archivio a ogni lettura. Scadenza/evizione continuano a produrre 404 e lo
 stato in corso resta dinamico. La prova debug con dodici lettori GET lenti
 di un risultato da 8 MiB è scesa da 126,25 a 37,79 MiB RSS; 451 test workspace e
-integrazioni CLI/TLS/SDK passano. Restano budget aggregati, buffer di ingresso
-e isolamento delle connessioni management; nessun footprint finale è
-certificato. [Prova e limiti](docs/testing/status-delivery-diagnostic.json).
+integrazioni CLI/TLS/SDK passano. Restano budget aggregati e buffer di ingresso;
+nessun footprint finale è certificato. [Prova e limiti](docs/testing/status-delivery-diagnostic.json).
+
+**M2 Task 5c2b** isola la capacità management: otto connessioni dedicate
+permettono ai probe di rispondere anche con tutti i 1.024 posti API occupati.
+Entrambi i listener rifiutano subito i socket eccedenti. La correzione è
+verificata con 453 test workspace e prove TCP di saturazione in entrambe le
+direzioni. [Evidenza e limiti](docs/testing/management-capacity-progress.md).
+
 
 Per la modalità volatile esplicita (test, nessun accesso al disco):
 

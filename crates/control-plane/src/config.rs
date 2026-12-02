@@ -117,6 +117,8 @@ pub struct Config {
     pub http_pool_idle_timeout_ms: u64,
     pub http_pool_max_idle_per_host: usize,
     pub http_pool_max_hosts: usize,
+    /// Inbound API connection ceiling; management has eight separate slots.
+    /// This is unrelated to the canonical outbound HTTP-client pool limit.
     pub max_connections: usize,
     pub shutdown_drain_ms: u64,
     /// Initial retry delay; the Java `nanofaas.retry.initial-backoff` default.

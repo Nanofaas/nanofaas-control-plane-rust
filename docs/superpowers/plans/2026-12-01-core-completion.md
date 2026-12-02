@@ -435,7 +435,7 @@ GET diagnostic fell from 126.25 to 37.79 MiB while twelve readers held one 8 MiB
 result, returning 29.78 MiB after close. See
 [status diagnostic](../../testing/status-delivery-diagnostic.json).
 
-- [ ] Isolate API and management connection permits with a finite dedicated
+- [x] Isolate API and management connection permits with a finite dedicated
   probe ceiling; prove both directions of saturation and prompt excess refusal.
 - [ ] Bound incomplete ingress buffering separately from canonical retained
   input. The local 32-socket diagnostic observed 13.27→62.20 MiB RSS while the
@@ -443,3 +443,23 @@ result, returning 29.78 MiB after close. See
   budget. Release oversized buffers during drain and avoid speculative full
   Content-Length allocation at header receipt. Preserve or explicitly document
   admission/refusal ordering; this is not solved by output sharing.
+
+### Task 5c2b — management connection isolation (accepted)
+
+Separate native semaphores preserve the API ceiling and reserve eight finite
+management slots. No queue or new dependency. Two real TCP regressions were
+RED on shared admission and now pass in both saturation directions; 28 focused
+tests and 453 workspace tests pass, along with fmt/clippy. A frozen real
+binary still responds health 200 with 1,024 held API connections. See
+[management evidence](../../testing/management-capacity-progress.md).
+
+### Task 5b3c2 — canonical retained-input reference cap
+
+Next bounded configuration/ownership increment: implement
+`nanofaas.invocation-capacity.max-input-references` with its exact environment
+key, default 64 and source-positive-int validation. Count canonical base and
+actual physical reader ownership using native RAII, not incidental Arc/Bytes
+clones. Derive refusal status, retries and callback-overlap behavior from the
+pinned Java lifecycle. Max 1 must refuse the first physical read in LOCAL and
+EXTERNAL; cancellation/drain must release all owners. Existing SDKs stay
+unchanged. This limits readers, not aggregate payload or ingress memory.
