@@ -6,6 +6,8 @@ Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per
 
 La [misura intermedia M2](docs/testing/m2-core-checkpoint-footprint.md) sul commit `8e63f8c` rileva **7,60 MiB di eseguibile** e **6,70 MiB di picco RSS** in una prova breve: 40 richieste di carico completate senza errori e due drain dei contatori monitorati a zero. Il protocollo è abbreviato e non certifica il port completo.
 
+Dopo l’integrazione del trasporto HTTP, la [misura breve del core `53ab66a`](docs/testing/m2-http-transport-footprint.md) rileva **7,05 MiB di eseguibile** e **5,28 MiB di picco RSS**: 40 richieste di carico completate senza errori e due drain dei contatori a zero. È un controllo intermedio HTTP, non una certificazione del port completo o del protocollo nominale.
+
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)
 - [Piano della prima milestone](docs/superpowers/plans/2026-12-01-local-feasibility.md)

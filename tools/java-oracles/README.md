@@ -415,11 +415,11 @@ cmp tools/java-oracles/http-pool-properties-results.tsv "$oracle_dir/http-pool-p
 `EndpointAddressProbe.java` executes the pinned DispatchConnectionPool's
 `endpointAddress` body, with only Nullable annotations removed and a fixture
 main added. It uses JDK URI/InetSocketAddress; no application framework or DNS
-lookup is involved. `endpoint-address-inputs.json` lists the26 inputs in row
+lookup is involved. `endpoint-address-inputs.json` lists the 26 inputs in row
 order; results and source/generator hashes have the `endpoint-address-` prefix.
 This is not a full Java registration-controller or HTTP error-status oracle.
 
-With JDK25, from the repository root:
+With JDK 25, from the repository root:
 
 ```sh
 mkdir -p .local/endpoint-address-oracle

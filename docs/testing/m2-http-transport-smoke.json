@@ -1,0 +1,247 @@
+{
+  "scope": "Intermediate M2 production HTTP transport core release smoke only; not nominal or complete-port acceptance",
+  "sourceCommit": "53ab66ab9d69164421399b0c1fba3c6cfc6cc0ee",
+  "binaryBytes": 7394184,
+  "binarySha256": "76d2e35004eae17c9bc804908484a675807d1e29a0047d5a663009154e31fd15",
+  "manifestSha256": "aa1c3b178411f5e20c5689eeee3675bcbacf092309124763955801f303e65dc6",
+  "rawReportSha256": "4fd50c3986ee4cfaa8e3f39e4f1ca92b1968777132935a19ae3f91ca43c20d0f",
+  "effectiveModules": [],
+  "target": "x86_64-unknown-linux-gnu",
+  "rustcVersion": "1.100.1",
+  "tls": "rustls",
+  "protocol": {
+    "cycleDurationNote": "cycleSeconds is a harness default; the protocol fixes five cycles and a TTL-bounded drain",
+    "effective": {
+      "concurrency": 2,
+      "cycleSeconds": 2.0,
+      "cycles": 1,
+      "drainGraceSeconds": 1.0,
+      "idleSeconds": 1.0,
+      "loadSeconds": 2.0,
+      "rate": 10.0,
+      "readyTimeoutSeconds": 5.0,
+      "trials": 1,
+      "upstreamDelayMs": 5.0
+    },
+    "nominal": false,
+    "nominalDefinition": {
+      "concurrency": 16,
+      "cycleSeconds": 60.0,
+      "cycles": 5,
+      "drainGraceSeconds": 10.0,
+      "idleSeconds": 60.0,
+      "loadSeconds": 600.0,
+      "rate": 100.0,
+      "readyTimeoutSeconds": 10.0,
+      "trials": 3,
+      "upstreamDelayMs": 5.0
+    },
+    "shortened": true,
+    "smokeRequested": true
+  },
+  "trialLoad": {
+    "attempted": 20,
+    "completed": 20,
+    "drainSeconds": 0.00015131942927837372,
+    "elapsedSeconds": 2.0002348544076085,
+    "errors": 0,
+    "inconclusiveReasons": [],
+    "latencySeconds": {
+      "p50": 0.006658213213086128,
+      "p95": 0.007089034654200077,
+      "p99": 0.007268552668392658
+    },
+    "offered": 20,
+    "offeringSeconds": 2.00008353497833,
+    "outstanding": 0,
+    "rejected": 0,
+    "responseErrors": 0,
+    "sent": 20
+  },
+  "cycleLoad": {
+    "attempted": 20,
+    "completed": 20,
+    "drainSeconds": 0.0002602962777018547,
+    "elapsedSeconds": 2.000411605462432,
+    "errors": 0,
+    "inconclusiveReasons": [],
+    "latencySeconds": {
+      "p50": 0.006541307084262371,
+      "p95": 0.0072578322142362595,
+      "p99": 0.007281790487468243
+    },
+    "offered": 20,
+    "offeringSeconds": 2.00015130918473,
+    "outstanding": 0,
+    "rejected": 0,
+    "responseErrors": 0,
+    "sent": 20
+  },
+  "trialServer": {
+    "available": true,
+    "cpuSeconds": 0.12,
+    "kernelHwmPeakBytes": 5533696,
+    "rssPeakBytes": 5533696,
+    "sampleErrors": 0,
+    "samples": 327,
+    "totalCpuSeconds": 0.12
+  },
+  "cycleServer": {
+    "available": true,
+    "cpuSeconds": 0.11,
+    "kernelHwmPeakBytes": 5439488,
+    "rssPeakBytes": 5439488,
+    "sampleErrors": 0,
+    "samples": 317,
+    "totalCpuSeconds": 0.11
+  },
+  "drains": [
+    {
+      "deadlineSeconds": 31.0,
+      "fetchError": null,
+      "gaugeValues": {
+        "execution_in_flight_records": 0.0,
+        "execution_store_size": 0.0,
+        "execution_waiters_retained": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "invocation_execution_reservations": 0.0
+      },
+      "graceSeconds": 1.0,
+      "reachedZero": true,
+      "seconds": 29.989318310283124,
+      "ttlMs": 30000.0,
+      "violations": []
+    },
+    {
+      "deadlineSeconds": 31.0,
+      "fetchError": null,
+      "gaugeValues": {
+        "execution_in_flight_records": 0.0,
+        "execution_store_size": 0.0,
+        "execution_waiters_retained": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "invocation_execution_reservations": 0.0
+      },
+      "graceSeconds": 1.0,
+      "reachedZero": true,
+      "seconds": 29.99161108583212,
+      "ttlMs": 30000.0,
+      "violations": []
+    }
+  ],
+  "upstream": {
+    "invalidRequests": 0,
+    "requests": 42
+  },
+  "sharedLibraries": {
+    "libraries": [
+      {
+        "bytes": 215000,
+        "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+        "sha256": "02bcda52c1a5dfc236f94d9e5255b4a0e26347d8a372a5223b650e31f291ce3c"
+      },
+      {
+        "bytes": 1926232,
+        "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+        "sha256": "6b4a45352fd0c540a9c7c718f35ce8c8e46a4e482f9d3885a910c32d1a0e1421"
+      }
+    ],
+    "notes": [],
+    "reason": null,
+    "source": "/proc/448579/maps",
+    "totalUniqueBytes": 2141232
+  },
+  "host": {
+    "cgroup": {
+      "ancestorLimits": [
+        {
+          "cpuMaxRaw": "max 100000",
+          "memoryMaxRaw": "max",
+          "path": "/sys/fs/cgroup/user.slice/user-1001.slice"
+        },
+        {
+          "cpuMaxRaw": "max 100000",
+          "memoryMaxRaw": "max",
+          "path": "/sys/fs/cgroup/user.slice"
+        },
+        {
+          "cpuMaxRaw": null,
+          "cpuMaxRawReason": "[Errno 2] No such file or directory: '/sys/fs/cgroup/cpu.max'",
+          "memoryMaxRaw": null,
+          "memoryMaxRawReason": "[Errno 2] No such file or directory: '/sys/fs/cgroup/memory.max'",
+          "path": "/sys/fs/cgroup"
+        }
+      ],
+      "cpuMaxRaw": "max 100000",
+      "cpuMaxReason": null,
+      "cpusetCpusEffective": null,
+      "cpusetReason": "unreadable: [Errno 2] No such file or directory: '/sys/fs/cgroup/user.slice/user-1001.slice/session-1351.scope/cpuset.cpus.effective'",
+      "limitsScope": "current process cgroup; readable ancestor limits are recorded separately",
+      "membershipReason": null,
+      "memoryCurrentBytes": 72557445120,
+      "memoryCurrentReason": null,
+      "memoryMaxBytes": null,
+      "memoryMaxRaw": "max",
+      "memoryMaxReason": "cgroup memory limit is unlimited ('max')",
+      "path": "/sys/fs/cgroup/user.slice/user-1001.slice/session-1351.scope"
+    },
+    "cpuAffinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39
+    ],
+    "cpuAffinityReason": null,
+    "hostMemoryBytes": 404333268992,
+    "hostMemoryReason": null,
+    "os": {
+      "machine": "x86_64",
+      "release": "6.8.12-32-pve",
+      "system": "Linux",
+      "version": "#1 SMP PREEMPT_DYNAMIC PMX 6.8.12-32 (2026-06-23T09:50Z)"
+    },
+    "pythonVersion": "3.11.2"
+  },
+  "toolSources": {
+    "measure_local.py": "e95bad0875fb1bac2dbd7f89e65bddd1c261e07f7cdcde483d47388a0794f09e",
+    "measure_support.py": "2387776b975998136264cbbce887ac71d3b26975f4d1866582a9663dcc03a133"
+  },
+  "conclusive": true,
+  "inconclusiveReasons": []
+}

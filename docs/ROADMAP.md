@@ -136,3 +136,8 @@ D14 approvata dall’utente: i riferimenti del pool riusano il parser Rust
 HTTP/HTTPS e la sua normalizzazione; URI di altri protocolli non trattengono
 connessioni. Registrazione e SDK restano invariati.
 [Decisione e differenze rispetto a Java](reviews/2026-12-02-endpoint-reference-parsing.md).
+
+Nuova [misura breve del core 53ab66a](testing/m2-http-transport-footprint.md):
+7,05 MiB di eseguibile, 5,28 MiB di picco RSS, 40 richieste completate senza
+errori e due drain a zero. Protocollo smoke, nessun modulo opzionale;
+non è chiusura M2 né misura nominale del port completo.

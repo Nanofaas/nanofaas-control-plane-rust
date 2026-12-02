@@ -27,7 +27,7 @@ URI parser or a handwritten emulation of Java URI.
 
 The pinned `DispatchConnectionPool.endpointAddress` uses `java.net.URI`, accepts
 host-bearing references for other schemes, and defaults every non-HTTPS scheme
-to port80 if the URI has no explicit port. For example `ftp://localhost` retains
+to port 80 if the URI has no explicit port. For example `ftp://localhost` retains
 localhost:80, while `ftp://localhost:21` retains localhost:21. A LOCAL function
 with such an endpoint can keep a shared HTTP pool alive in Java; under this
 decision it would not, so deleting the last HTTP/HTTPS reference retires that
@@ -44,9 +44,9 @@ keeps the existing Rust behavior rather than adding a new validator incidentally
 ## Executed evidence and limits
 
 Codex executed 26 inputs against the exact extracted endpointAddress body from
-Java baseline283e01a81fad40b05ff1f9a0b0586fcbf13e0205, removing only Nullable
-annotations, using the isolated JDK25. A separate local Rust probe evaluated the
-same values with locked url2 and http1 parsers. Neither standard Rust parser is
+Java baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205, removing only Nullable
+annotations, using the isolated JDK 25. A separate local Rust probe evaluated the
+same values with locked url 2 and http 1 parsers. Neither standard Rust parser is
 an exact drop-in Java URI replacement. This is actual parser/address execution,
 not execution of the full Java registration controller or a Java HTTP error
 status oracle.

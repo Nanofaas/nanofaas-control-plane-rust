@@ -1,0 +1,56 @@
+# Misura intermedia del trasporto HTTP M2
+
+Il core release al commit `53ab66ab9d69164421399b0c1fba3c6cfc6cc0ee`
+occupa **7,05 MiB (7.394.184 byte)**. La prova locale breve ha osservato un
+picco RSS/HWM massimo di **5,28 MiB (5.533.696 byte)**. Il port è ancora
+parziale: nessun modulo opzionale, nessuna chiusura M2 o accettazione nominale.
+
+## Artefatto e protocollo
+
+Build tramite xtask da worktree pulito, preset `core`, profilo Cargo `release`,
+Rust 1.100.1, x86_64-unknown-linux-gnu, Rustls. SHA-256 binario:
+`76d2e35004eae17c9bc804908484a675807d1e29a0047d5a663009154e31fd15`.
+La [sintesi verificabile](m2-http-transport-smoke.json) conserva hash del
+manifest, report originale e strumenti, oltre ai parametri e ai risultati.
+Le librerie condivise osservate (libc e loader) occupano separatamente
+2.141.232 byte su disco. Host Linux con 40 CPU visibili e circa 376,56 GiB RAM,
+senza limiti cgroup di CPU/memoria: non hardware edge.
+
+Protocollo smoke invariato rispetto al precedente controllo intermedio:
+1 secondo idle, 2 secondi a 10 richieste/s, concorrenza del driver 2;
+un ulteriore ciclo di 2 secondi a 10 richieste/s. Input/output JSON da 1 KiB,
+upstream HTTP locale con ritardo 5 ms, catalogo volatile, metriche soak,
+campionamento ogni 100 ms. La durata del campionamento include i drain.
+
+Entrambi i carichi hanno inviato e completato 20 richieste, senza errori,
+rifiuti o richieste residue. L’upstream ha ricevuto 42 richieste valide,
+incluse due sonde. Picco RSS/HWM della prima prova 5.533.696 byte, del ciclo
+5.439.488 byte; nessun errore di campionamento o lettura delle metriche.
+
+Entrambi i drain, dopo circa 30 secondi (TTL 30 s, tolleranza 1 s), hanno
+raggiunto zero per execution_in_flight_records, execution_store_size,
+execution_waiters_retained, invocation_canonical_input_bytes e
+invocation_execution_reservations. Questi contatori descrivono risorse
+logiche: non certificano la restituzione di tutta la memoria o l’assenza di
+connessioni fisiche mantenute dal pool.
+
+## Riproduzione e limiti
+
+Da un checkout pulito del commit indicato, con la toolchain disponibile:
+
+```sh
+CARGO_NET_OFFLINE=true cargo run -p xtask --locked --offline -- build \
+  --preset core --profile release --output artifacts/m2-http-transport
+python3 scripts/measure_local.py \
+  --binary artifacts/m2-http-transport/nanofaas-control-plane \
+  --manifest artifacts/m2-http-transport/artifact-manifest.json \
+  --output artifacts/footprint/m2-http-transport-smoke --smoke
+```
+
+Il report originale locale si trova in
+`artifacts/footprint/m2-http-transport-53ab66a-smoke/report.json`.
+`conclusive: true` vale solo per questo protocollo abbreviato. Non è una
+prova prolungata, di saturazione, di TLS sotto carico o del port completo.
+Non attribuiamo la variazione rispetto alla misura precedente a una singola
+modifica: tra i due commit sono cambiati anche altri componenti. Restano da
+completare lifecycle del pool, configurazione, budget aggregati e moduli.
