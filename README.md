@@ -72,6 +72,19 @@ Spring/JVM — restano diagnosticati esplicitamente come non supportati in quest
 incremento: Task 5b3 e M2 restano aperti. Vedere
 [avanzamento configurazione](docs/testing/configuration-progress.md).
 
+La consegna **M2 Task 5c1** (accettata dopo verifica indipendente) condivide
+i corpi JSON codificati delle risposte `:invoke` tra waiter iniziali e replay
+keyed dello stesso terminale immutabile. Una mappa nativa limitata a 128 voci di
+metadati in `AppState` conserva solo riferimenti deboli a un buffer di lunghezza
+esatta, posseduto da `Bytes::from_owner` finché una consegna HTTP lo trattiene;
+il GET dello stato esecuzione resta invariato e non cambiano limiti pubblici,
+errori di ammissione o dipendenze. La condivisione riduce solo le serializzazioni
+ripetute: output distinti, buffer transitori di decodifica/codifica, retention
+dei retry falliti e metadati di registro/header/chiavi richiedono ancora il
+budget aggregato di Task 5c2. Task 5c e M2 restano aperti e nessun footprint
+edge finale è certificato. Vedere
+[condivisione delle consegne](docs/testing/delivery-sharing-progress.md).
+
 Per la modalità volatile esplicita (test, nessun accesso al disco):
 
 ```bash

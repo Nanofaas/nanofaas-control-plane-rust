@@ -1,0 +1,267 @@
+{
+  "schemaVersion": 1,
+  "scope": "Bounded local debug slow-consumer diagnostic; not release footprint or Java comparison. Single observed run per mode/stage, no statistical performance claim.",
+  "limitations": [
+    "Development host activity was not isolated.",
+    "RSS includes allocator effects; owner tests, not RSS alone, establish last-frame release.",
+    "VmHWM is copied from procfs snapshots and is not used as an exact peak or monotonic heap accounting.",
+    "After binary was frozen before final test/comment-only review corrections; production behavior unchanged."
+  ],
+  "environment": {
+    "kernel": "6.8.12-32-pve",
+    "architecture": "x86_64",
+    "logicalCpus": 40,
+    "memTotalKiB": 394856708
+  },
+  "probe": "scripts/check_slow_delivery_local.py",
+  "measurements": [
+    {
+      "kind": "local slow-consumer diagnostic, not release footprint",
+      "sourceRef": "2714d5a",
+      "distinct": false,
+      "binarySha256": "260fd69293830a1d89dbec797a7f83721f95ee41e61f3cff7af10d8b8b9886e8",
+      "scriptSha256": "f690f6168d7d26460da6790bc347d7a741c71b4287d438871923ea0eadb181f2",
+      "clients": 12,
+      "outputBytesPerInvocation": 8388608,
+      "clientReceiveBufferRequested": 4096,
+      "idle": {
+        "VmRSS": 14696448,
+        "VmHWM": 14696448
+      },
+      "metadataRouteStatus": 404,
+      "whileResponseBodiesHeld": {
+        "memory": {
+          "VmRSS": 133070848,
+          "VmHWM": 133070848
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "healthStatus": 200
+      },
+      "afterClientClose": {
+        "memory": {
+          "VmRSS": 32358400,
+          "VmHWM": 132444160
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        }
+      },
+      "upstreamRequests": 1,
+      "success": true,
+      "serverExitCode": 0,
+      "mode": "keyed",
+      "stage": "before",
+      "responseCount": 12,
+      "responseStatusCodes": [
+        200
+      ],
+      "contentLengths": [
+        8388755
+      ],
+      "bodyBytesReadByEachClient": [
+        0
+      ],
+      "rawReportSha256": "5679b500e65cc57bfa4ad27a69aefd57b3ecef973a06edc83ee787e657bc5404"
+    },
+    {
+      "kind": "local slow-consumer diagnostic, not release footprint",
+      "sourceRef": "efea461 plus reviewed Task5c1 implementation",
+      "distinct": false,
+      "binarySha256": "a9d20492c9af9fe55e7576e934a6552c04af3f825c82952eb2cce7861543e7cf",
+      "scriptSha256": "f690f6168d7d26460da6790bc347d7a741c71b4287d438871923ea0eadb181f2",
+      "clients": 12,
+      "outputBytesPerInvocation": 8388608,
+      "clientReceiveBufferRequested": 4096,
+      "idle": {
+        "VmRSS": 14065664,
+        "VmHWM": 14065664
+      },
+      "metadataRouteStatus": 404,
+      "whileResponseBodiesHeld": {
+        "memory": {
+          "VmRSS": 39985152,
+          "VmHWM": 39985152
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "healthStatus": 200
+      },
+      "afterClientClose": {
+        "memory": {
+          "VmRSS": 31592448,
+          "VmHWM": 39686144
+        },
+        "metrics": {
+          "execution_store_size": 1,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 1,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        }
+      },
+      "upstreamRequests": 1,
+      "success": true,
+      "serverExitCode": 0,
+      "mode": "keyed",
+      "stage": "after",
+      "responseCount": 12,
+      "responseStatusCodes": [
+        200
+      ],
+      "contentLengths": [
+        8388755
+      ],
+      "bodyBytesReadByEachClient": [
+        0
+      ],
+      "rawReportSha256": "d192e7c40ef3c373f7816a622739e0f4f861f952b0aeee487ed085f845a9792d"
+    },
+    {
+      "kind": "local slow-consumer diagnostic, not release footprint",
+      "sourceRef": "2714d5a",
+      "distinct": true,
+      "binarySha256": "260fd69293830a1d89dbec797a7f83721f95ee41e61f3cff7af10d8b8b9886e8",
+      "scriptSha256": "f690f6168d7d26460da6790bc347d7a741c71b4287d438871923ea0eadb181f2",
+      "clients": 12,
+      "outputBytesPerInvocation": 8388608,
+      "clientReceiveBufferRequested": 4096,
+      "idle": {
+        "VmRSS": 14286848,
+        "VmHWM": 14286848
+      },
+      "metadataRouteStatus": 404,
+      "whileResponseBodiesHeld": {
+        "memory": {
+          "VmRSS": 190980096,
+          "VmHWM": 190980096
+        },
+        "metrics": {
+          "execution_store_size": 12,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "healthStatus": 200
+      },
+      "afterClientClose": {
+        "memory": {
+          "VmRSS": 21356544,
+          "VmHWM": 190246912
+        },
+        "metrics": {
+          "execution_store_size": 12,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        }
+      },
+      "upstreamRequests": 12,
+      "success": true,
+      "serverExitCode": 0,
+      "mode": "distinct",
+      "stage": "before",
+      "responseCount": 12,
+      "responseStatusCodes": [
+        200
+      ],
+      "contentLengths": [
+        8388755
+      ],
+      "bodyBytesReadByEachClient": [
+        0
+      ],
+      "rawReportSha256": "a8ccd9cd976443525d0b1dde7bb87727a1fb852eb4d1a9b7d2e15a63ad6f1978"
+    },
+    {
+      "kind": "local slow-consumer diagnostic, not release footprint",
+      "sourceRef": "efea461 plus reviewed Task5c1 implementation",
+      "distinct": true,
+      "binarySha256": "a9d20492c9af9fe55e7576e934a6552c04af3f825c82952eb2cce7861543e7cf",
+      "scriptSha256": "f690f6168d7d26460da6790bc347d7a741c71b4287d438871923ea0eadb181f2",
+      "clients": 12,
+      "outputBytesPerInvocation": 8388608,
+      "clientReceiveBufferRequested": 4096,
+      "idle": {
+        "VmRSS": 13991936,
+        "VmHWM": 13991936
+      },
+      "metadataRouteStatus": 404,
+      "whileResponseBodiesHeld": {
+        "memory": {
+          "VmRSS": 162766848,
+          "VmHWM": 162766848
+        },
+        "metrics": {
+          "execution_store_size": 12,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        },
+        "healthStatus": 200
+      },
+      "afterClientClose": {
+        "memory": {
+          "VmRSS": 24940544,
+          "VmHWM": 162492416
+        },
+        "metrics": {
+          "execution_store_size": 12,
+          "execution_in_flight_records": 0,
+          "idempotency_keys_held": 0,
+          "idempotency_key_budget_rejections_total": 0,
+          "invocation_execution_reservations": 0,
+          "invocation_canonical_input_bytes": 0,
+          "execution_waiters_retained": 0
+        }
+      },
+      "upstreamRequests": 12,
+      "success": true,
+      "serverExitCode": 0,
+      "mode": "distinct",
+      "stage": "after",
+      "responseCount": 12,
+      "responseStatusCodes": [
+        200
+      ],
+      "contentLengths": [
+        8388755
+      ],
+      "bodyBytesReadByEachClient": [
+        0
+      ],
+      "rawReportSha256": "e1cb1155577415a5f0ee34aa9bbf3a5a94b4723ead87b60f83190fdb206c7d35"
+    }
+  ]
+}

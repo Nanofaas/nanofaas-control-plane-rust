@@ -205,9 +205,9 @@ Unknown `NANOFAAS_*` inputs keep the existing fail-closed diagnostic.
 
 ## Evidence actually run
 
-Delivered pending Codex acceptance; the following checks were run locally,
-offline, on the pinned toolchain (`1.100.1`). Codex independently repeats the
-workspace, lint, formatting and inventory checks.
+The implementer ran the following checks locally, offline, on the pinned
+toolchain (`1.100.1`). The completed independent acceptance checks are recorded
+below and in the linked review.
 
 ```
 cargo test -p nanofaas-control-plane --lib boot_duration

@@ -4,9 +4,11 @@ use crate::config::{Config, ConfigError};
 use crate::invocation::{GenerationGate, InvocationShared, InvocationSnapshot};
 use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
 use crate::resolve::ResolvedFunctionSpec;
+use axum::body::Bytes;
 use nanofaas_protocol::FunctionResponse;
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -39,6 +41,92 @@ impl From<ConfigError> for AppStateError {
     }
 }
 
+/// Bound on delivery-body metadata entries. The map holds weak body references;
+/// encoded allocations live exactly as long as an HTTP delivery owns them.
+pub(crate) const DELIVERY_BODY_CACHE_CAPACITY: usize = 128;
+
+/// Identity of one serialized invocation envelope.
+///
+/// Execution ids are unique and never reused. The effective status is part of
+/// the key because the fresh view keeps a callback status of 0 while the
+/// archived view maps it to null; every other envelope field comes from the
+/// same immutable first-terminal `TerminalAnswer`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DeliveryBodyKey {
+    pub(crate) execution_id: String,
+    pub(crate) status_code: Option<i32>,
+}
+
+/// Exact-sized encoded envelope. `Bytes::from_owner` shares this owner with
+/// every frame and clone, so dropping the `Body` at EOF cannot release the
+/// allocation while downstream bytes are still live.
+pub(crate) struct EncodedBody {
+    bytes: Box<[u8]>,
+}
+
+impl EncodedBody {
+    fn new(bytes: Vec<u8>) -> Self {
+        // A boxed slice retains exactly the encoded length; spare `Vec`
+        // capacity from `serde_json::to_vec` is discarded.
+        Self {
+            bytes: bytes.into_boxed_slice(),
+        }
+    }
+}
+
+impl AsRef<[u8]> for EncodedBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// `Bytes::from_owner` requires the owner itself to implement `AsRef<[u8]>`;
+/// `Arc<EncodedBody>` only implements `AsRef<EncodedBody>`. This thin wrapper
+/// carries the shared owner into each `Bytes` without exposing a second copy.
+struct BodyOwner(Arc<EncodedBody>);
+
+impl AsRef<[u8]> for BodyOwner {
+    fn as_ref(&self) -> &[u8] {
+        // The first `as_ref` unwraps `Arc<EncodedBody>`; the second yields the
+        // encoded bytes.
+        self.0.as_ref().as_ref()
+    }
+}
+
+/// Bounded weak map of encoded invocation envelopes. Entries never retain a
+/// body; a live entry is upgraded only while a delivery owns the allocation.
+#[derive(Default)]
+struct DeliveryBodyCache {
+    entries: HashMap<DeliveryBodyKey, Weak<EncodedBody>>,
+}
+
+impl DeliveryBodyCache {
+    fn live(&mut self, key: &DeliveryBodyKey) -> Option<Arc<EncodedBody>> {
+        match self.entries.get(key).map(Weak::upgrade) {
+            Some(Some(body)) => Some(body),
+            Some(None) => {
+                self.entries.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn insert(&mut self, key: DeliveryBodyKey, body: &Arc<EncodedBody>) {
+        // Dead owners are cheap to discover and must not consume the bound.
+        self.entries.retain(|_, weak| weak.strong_count() > 0);
+        if self.entries.len() >= DELIVERY_BODY_CACHE_CAPACITY
+            && let Some(victim) = self.entries.keys().next().cloned()
+        {
+            // Simple bounded eviction, no LRU state: an evicted live body
+            // stays owned by its deliveries and is merely reserialized on a
+            // later miss.
+            self.entries.remove(&victim);
+        }
+        self.entries.insert(key, Arc::downgrade(body));
+    }
+}
+
 /// Retry generation fencing backed by the live registry. Register/remove take
 /// only the registry lock, so checking it under the invocation lock cannot
 /// deadlock against them.
@@ -67,6 +155,9 @@ struct AppStateInner {
     invocation: Arc<InvocationShared>,
     background: Mutex<Option<JoinHandle<()>>>,
     catalog: Option<Arc<CatalogCoordinator>>,
+    /// Weak shared envelopes for invocation POST responses. Bounded metadata,
+    /// no strong body retention.
+    delivery_bodies: Mutex<DeliveryBodyCache>,
 }
 
 impl AppState {
@@ -125,6 +216,7 @@ impl AppState {
                 invocation,
                 background: Mutex::new(None),
                 catalog,
+                delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
             }),
         })
     }
@@ -222,6 +314,53 @@ impl AppState {
 
     pub(crate) fn invocation(&self) -> &Arc<InvocationShared> {
         &self.inner.invocation
+    }
+
+    /// Returns the shared encoded envelope for `key`, serializing once on a
+    /// miss. The cache lock is held across the lookup and the miss encoding so
+    /// concurrent same-key deliveries cannot allocate duplicate buffers; no
+    /// invocation or registry lock is held here and there is no await.
+    pub(crate) fn encoded_delivery_body<E>(
+        &self,
+        key: DeliveryBodyKey,
+        encode: impl FnOnce() -> Result<Vec<u8>, E>,
+    ) -> Result<Bytes, E> {
+        let mut cache = self
+            .inner
+            .delivery_bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(body) = cache.live(&key) {
+            return Ok(Bytes::from_owner(BodyOwner(body)));
+        }
+        let encoded = encode()?;
+        let body = Arc::new(EncodedBody::new(encoded));
+        cache.insert(key, &body);
+        Ok(Bytes::from_owner(BodyOwner(body)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delivery_body_cache_len(&self) -> usize {
+        self.inner
+            .delivery_bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delivery_body_cache_weak(
+        &self,
+        key: &DeliveryBodyKey,
+    ) -> Option<Weak<EncodedBody>> {
+        self.inner
+            .delivery_bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .get(key)
+            .cloned()
     }
 
     /// Starts the retention sweep. The task holds only a weak reference to the
@@ -335,6 +474,7 @@ mod tests {
     use crate::resolve::resolve;
     use axum::body::Body;
     use axum::http::Request;
+    use http_body_util::BodyExt;
     use serde_json::json;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -720,5 +860,212 @@ mod tests {
         state.join_catalog_mutations().await.unwrap();
         assert_eq!(state.registry_stats().functions, 0);
         assert_eq!(state.registry_stats().bytes, 0);
+    }
+
+    fn delivery_key(execution_id: &str, status_code: Option<i32>) -> DeliveryBodyKey {
+        DeliveryBodyKey {
+            execution_id: execution_id.to_string(),
+            status_code,
+        }
+    }
+
+    #[tokio::test]
+    async fn delivery_cache_shares_one_owner_without_reserializing() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let key = delivery_key("shared", None);
+        let mut encodes = 0;
+        let first = state
+            .encoded_delivery_body(key.clone(), || {
+                encodes += 1;
+                Ok::<_, ()>(br#"{"v":1}"#.to_vec())
+            })
+            .unwrap();
+        let second = state
+            .encoded_delivery_body(key.clone(), || {
+                encodes += 1;
+                Ok::<_, ()>(br#"{"v":2}"#.to_vec())
+            })
+            .unwrap();
+
+        assert_eq!(encodes, 1, "a live cache hit must not reserialize");
+        assert_eq!(first.as_ref(), second.as_ref());
+        assert_eq!(
+            first.as_ptr(),
+            second.as_ptr(),
+            "same key must share the encoded allocation"
+        );
+        assert_eq!(state.delivery_body_cache_len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delivery_cache_keys_by_effective_status() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let fresh = state
+            .encoded_delivery_body(delivery_key("same-id", Some(0)), || {
+                Ok::<_, ()>(br#"{"statusCode":0}"#.to_vec())
+            })
+            .unwrap();
+        let archived = state
+            .encoded_delivery_body(delivery_key("same-id", None), || {
+                Ok::<_, ()>(br#"{"statusCode":null}"#.to_vec())
+            })
+            .unwrap();
+
+        assert_ne!(
+            fresh.as_ptr(),
+            archived.as_ptr(),
+            "fresh callback status 0 and archived null are distinct envelopes"
+        );
+        assert_eq!(fresh.as_ref(), br#"{"statusCode":0}"#);
+        assert_eq!(archived.as_ref(), br#"{"statusCode":null}"#);
+        assert_eq!(state.delivery_body_cache_len(), 2);
+    }
+
+    #[tokio::test]
+    async fn frame_bytes_own_the_encoded_body_after_the_body_is_dropped() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let key = delivery_key("owner", None);
+        let bytes = state
+            .encoded_delivery_body(key.clone(), || Ok::<_, ()>(b"owned-body".to_vec()))
+            .unwrap();
+        let weak = state
+            .delivery_body_cache_weak(&key)
+            .expect("the miss must publish a weak owner");
+        assert!(weak.upgrade().is_some());
+
+        let mut body = Body::from(bytes.clone());
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(
+            body.frame().await.is_none(),
+            "the body must have reached EOF"
+        );
+        drop(body);
+        drop(bytes);
+        assert!(
+            weak.upgrade().is_some(),
+            "a surviving transport frame must keep the encoded owner alive"
+        );
+
+        let transport_clone = frame.clone();
+        drop(frame);
+        assert!(
+            weak.upgrade().is_some(),
+            "a cloned frame still owns the bytes"
+        );
+        drop(transport_clone);
+        assert!(
+            weak.upgrade().is_none(),
+            "the last Bytes clone must release the encoded owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn dead_owner_is_replaced_on_the_next_miss() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let key = delivery_key("dead", None);
+        let first = state
+            .encoded_delivery_body(key.clone(), || Ok::<_, ()>(vec![1]))
+            .unwrap();
+        drop(first);
+        assert!(
+            state
+                .delivery_body_cache_weak(&key)
+                .expect("weak metadata")
+                .upgrade()
+                .is_none()
+        );
+
+        let second = state
+            .encoded_delivery_body(key.clone(), || Ok::<_, ()>(vec![2]))
+            .unwrap();
+        assert_eq!(second.as_ref(), &[2], "a dead owner must reserialize");
+        assert_eq!(state.delivery_body_cache_len(), 1);
+        assert!(
+            state
+                .delivery_body_cache_weak(&key)
+                .expect("weak metadata")
+                .upgrade()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn delivery_cache_is_bounded_and_sweeps_dead_metadata() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let keys: Vec<DeliveryBodyKey> = (0..DELIVERY_BODY_CACHE_CAPACITY + 4)
+            .map(|index| delivery_key(&format!("id-{index}"), None))
+            .collect();
+        let mut held = Vec::new();
+        for (index, key) in keys.iter().enumerate() {
+            held.push(
+                state
+                    .encoded_delivery_body(key.clone(), || Ok::<_, ()>(vec![index as u8]))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            state.delivery_body_cache_len(),
+            DELIVERY_BODY_CACHE_CAPACITY,
+            "the metadata table must stay bounded"
+        );
+
+        let evicted = keys
+            .iter()
+            .position(|key| state.delivery_body_cache_weak(key).is_none())
+            .expect("a bounded cache must evict some metadata entry");
+        let old = &held[evicted];
+        let replacement = state
+            .encoded_delivery_body(keys[evicted].clone(), || Ok::<_, ()>(vec![0xAB]))
+            .unwrap();
+        assert_eq!(
+            replacement.as_ref(),
+            &[0xAB],
+            "an evicted key must reserialize"
+        );
+        assert_ne!(
+            replacement.as_ptr(),
+            old.as_ptr(),
+            "the still-live old owner must not be reused for different bytes"
+        );
+        assert_eq!(
+            state.delivery_body_cache_len(),
+            DELIVERY_BODY_CACHE_CAPACITY
+        );
+
+        drop(held);
+        drop(replacement);
+        state
+            .encoded_delivery_body(delivery_key("fresh", None), || Ok::<_, ()>(vec![7]))
+            .unwrap();
+        assert_eq!(
+            state.delivery_body_cache_len(),
+            1,
+            "dead entries must be swept on a miss"
+        );
     }
 }

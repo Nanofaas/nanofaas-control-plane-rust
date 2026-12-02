@@ -8,8 +8,9 @@ use crate::invocation::{
 use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
 use crate::spring_number::java_is_whitespace;
-use crate::state::AppState;
+use crate::state::{AppState, DeliveryBodyKey};
 use axum::Json;
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{
@@ -291,7 +292,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     drop(body);
                     drop(headers);
                     drop(metadata);
-                    let response = invoke_response(&execution_id, &answer, true);
+                    let response = invoke_response(&state, &execution_id, &answer, true);
                     drop(waiter_guard);
                     return response;
                 }
@@ -329,7 +330,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         tokio::time::timeout(Duration::from_millis(caller_timeout), receiver).await;
                     drop(waiter_guard);
                     return match waited {
-                        Ok(Ok(answer)) => invoke_response(&execution_id, &answer, false),
+                        Ok(Ok(answer)) => invoke_response(&state, &execution_id, &answer, false),
                         Ok(Err(_)) => api_error(
                             StatusCode::BAD_GATEWAY,
                             "EXTERNAL_ERROR",
@@ -403,7 +404,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             .await;
                     drop(waiter_guard);
                     return match waited {
-                        Ok(Ok(answer)) => invoke_response(&execution_id, &answer, false),
+                        Ok(Ok(answer)) => invoke_response(&state, &execution_id, &answer, false),
                         Ok(Err(_)) => api_error(
                             StatusCode::BAD_GATEWAY,
                             "EXTERNAL_ERROR",
@@ -478,7 +479,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let waited = tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver).await;
     drop(waiter_guard);
     match waited {
-        Ok(Ok(answer)) => invoke_response(&execution_id, &answer, false),
+        Ok(Ok(answer)) => invoke_response(&state, &execution_id, &answer, false),
         Ok(Err(_)) => api_error(
             StatusCode::BAD_GATEWAY,
             "EXTERNAL_ERROR",
@@ -770,7 +771,12 @@ struct InvocationResponseRef<'a> {
     encoding: Option<&'a str>,
 }
 
-fn invoke_response(execution_id: &str, answer: &TerminalAnswer, archived: bool) -> Response {
+fn invoke_response(
+    state: &AppState,
+    execution_id: &str,
+    answer: &TerminalAnswer,
+    archived: bool,
+) -> Response {
     let status_code = if archived {
         archived_status_code(answer.status_code)
     } else {
@@ -785,7 +791,38 @@ fn invoke_response(execution_id: &str, answer: &TerminalAnswer, archived: bool) 
         headers: answer.headers.as_ref(),
         encoding: answer.encoding.as_deref(),
     };
-    let mut response = Json(payload).into_response();
+    // One serialization per cache miss; all initial waiters and archived
+    // replays of the same immutable terminal selection share the owner while
+    // at least one delivery holds its bytes. The key includes the effective
+    // status, so a fresh callback status of 0 and the archived null never
+    // share an envelope.
+    let encoded = state.encoded_delivery_body(
+        DeliveryBodyKey {
+            execution_id: execution_id.to_string(),
+            status_code,
+        },
+        || serde_json::to_vec(&payload),
+    );
+    let mut response = match encoded {
+        Ok(bytes) => {
+            // Matches axum's `Json` response: the same serde bytes and the
+            // same `application/json` content type, without a second buffer.
+            let mut response = Response::new(Body::from(bytes));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            response
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            )],
+            error.to_string(),
+        )
+            .into_response(),
+    };
     let http_status = match status_code {
         Some(code) if (200..=599).contains(&code) => code as u16,
         _ => 200,

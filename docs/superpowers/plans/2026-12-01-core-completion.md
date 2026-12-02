@@ -309,7 +309,7 @@ oracle both reproduce byte for byte; the Caffeine controlled-ticker probe
 pins variable versus fixed expiry. See the duration review for scope/limits.
 Task 5b3 as a whole remains open.
 
-### Task 5c1 — active delivery serialization sharing
+### Task 5c1 — delivery serialization sharing (accepted)
 
 Codex prioritizes this before the remaining configuration inputs because the
 same-key slow-consumer diagnostic proves a material memory multiplier.
@@ -329,3 +329,15 @@ binary after review, including the distinct-result case; record hashes and
 RSS with its limitations. The result is a measured ownership improvement,
 not full aggregate byte accounting or final release footprint. Source outputs,
 retry failures and distinct-result admission remain Task 5c2.
+
+Accepted independently on 2026-12-02: 422 workspace tests, real CLI/TLS/SDK
+integration, metadata, fmt/clippy and inventory passed; 262 SDK hashes remain
+unchanged. The public-router RED allocation test is GREEN. Reviewer corrections
+make initial-waiter concurrency deterministic and prove ownership through EOF,
+Body drop and final frame-clone drop. Focused corrected tests passed.
+Frozen core-debug comparison: same-key12x8MiB held RSS126.91→38.13MiB;
+distinct12x8MiB182.13→155.23MiB, with health200 and clean exits. These are
+bounded diagnostics, not release footprint or aggregate accounting. The latter
+case still has96MiBdatafloor. Evidence and limits are in
+[delivery sharing](../../testing/delivery-sharing-progress.md). Task5c2 remains
+open; next implementation resumes the remaining canonical configuration.
