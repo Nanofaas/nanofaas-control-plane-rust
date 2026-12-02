@@ -67,6 +67,10 @@ mod scheduler_worker;
 mod scheduler_worker_tests;
 
 #[cfg(test)]
+#[path = "../tests/support/scheduler_switch.rs"]
+mod scheduler_switch_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/catalog_review.rs"]
 mod catalog_review;
 
@@ -97,3 +101,7 @@ mod scheduler_engine_root_review;
 #[cfg(test)]
 #[path = "../tests/support/scheduler_worker_root_review.rs"]
 mod scheduler_worker_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/scheduler_switch_root_review.rs"]
+mod scheduler_switch_root_review;

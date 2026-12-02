@@ -11,7 +11,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
-| M3 — Queue e controllo carico | avviata: indici, capacità e deposito pending accettati come basi solo test; motore, API code e controllo carico da integrare | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M3 — Queue e controllo carico | avviata: indici, capacità, deposito pending, motore, worker e cambio a caldo accettati come basi solo test; integrazione API/code/controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
@@ -208,8 +208,9 @@ Il [motore privato M3 Task 3a2](testing/m3-engine-pass-progress.md) è accettato
 dopo revisione indipendente: 693 test workspace passati, nessun fallimento,
 Clippy/fmt/inventario e 262 file SDK invariati. Cinque regressioni indipendenti
 hanno riprodotto e verificato le correzioni di scadenze e pulizia dei panic.
-È ancora codice solo per test: worker (3a3), cambio a caldo confermato da D16
-(3a4) e integrazione delle invocazioni in coda (3b) restano da realizzare.
+È ancora codice solo per test. Il worker è stato completato nel successivo
+incremento 3a3; cambio a caldo (3a4) e integrazione delle invocazioni in coda
+(3b) restano da realizzare.
 
 Il [worker privato M3 Task 3a3](testing/m3-engine-worker-progress.md) è accettato:
 718 test workspace passati e 262 file SDK invariati. La chiusura controlla soltanto
@@ -217,3 +218,9 @@ il task posseduto, anche dopo cancellazione e riavvio. Due timeout intermittenti
 di readiness nei test del catalogo restano documentati, con causa non accertata;
 le riesecuzioni mirata e completa sono passate. Prossimo incremento: cambio a
 caldo dello scheduler (3a4), poi integrazione reale delle code (3b).
+
+Il [cambio scheduler a caldo M3 Task 3a4](testing/m3-engine-switch-progress.md) è accettato
+come componente privato compilato solo nei test: 24 prove di switching e 742 test workspace
+passati, zero fallimenti, tre esclusi preesistenti. La revisione indipendente ha corretto
+due difetti nella distruzione degli osservatori. D16 mantiene il cambio a caldo;
+l’integrazione del motore nel server e l’endpoint runtime-config restano da realizzare.

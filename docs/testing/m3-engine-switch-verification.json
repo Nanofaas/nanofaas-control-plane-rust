@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-02",
+  "baseline": "5451cb5",
+  "scope": "Private cfg(test) hot scheduler switching; D16 retained",
+  "root_results": {
+    "switch_passed": 24,
+    "library_passed": 397,
+    "workspace_passed": 742,
+    "workspace_failed": 0,
+    "workspace_ignored": 3,
+    "workspace_suites": 59,
+    "independent_red_passed": 2,
+    "independent_red_failed": 2,
+    "independent_green_passed": 4,
+    "clippy_exit": 0,
+    "fmt_exit": 0,
+    "inventory": [
+      40,
+      15,
+      72
+    ]
+  },
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "source_sha256": {
+    "crates/control-plane/src/scheduler_engine.rs": "ac561ef594f2a84abbeca3a952554e71ad7bace89f0d349da352beeb58c70165",
+    "crates/control-plane/src/scheduler_worker.rs": "aebab6d8e14bd61f44dbde600820124f8c581bb97f83ad45d81abc241c183268",
+    "crates/control-plane/src/lib.rs": "09ca94a5afecaa6b1d78a7222bf45dee02cf5f227703600007174aff7100cfb6",
+    "crates/control-plane/tests/support/scheduler_switch.rs": "2ec03188af6c27cbc0b7cdf6121aa9a0073f02db31275821968a13a234a656cf",
+    "crates/control-plane/tests/support/scheduler_switch_root_review.rs": "88c32dac6e1db220fec5927ca8d95d2f77f42491483a09b9fca71a2e168316c4"
+  },
+  "local_evidence_sha256": {
+    ".local/m3-switch-root-red.txt": "537919c18f5bb0b7c8e4cb57a834a35d3592aaa71b4a4231a16b5f23b025743b",
+    ".local/m3-switch-root-focused.txt": "d737ada63e1a499797e6db3471b23473b37746d6c72510ae344f4d57011c964a",
+    ".local/m3-switch-root-workspace.txt": "b8cf89c9a61dbfba6d1e31e7db88a90087b3143cf4b40abc90dec6ffd02acd45",
+    ".local/m3-switch-root-clippy.txt": "2e20737f9e9c806d7b761f3b9a7366490f400a64590c3fefcfdff8f5bd2c05b7",
+    ".local/m3-switch-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/m3-switch-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/m3-switch-root-sdk.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/m3-switch-agent-actual-red.txt": "68abf8791ca685d35668774e2f794744813cc2ef3cd58217d91033e48c7f2020"
+  },
+  "limitations": [
+    "No production queue/runtime wiring",
+    "HTTP runtime-config switching remains M5",
+    "Java oracle is finite source observations, not automated full cross-language match",
+    "No new SDK-process/TLS-specific or footprint probes"
+  ]
+}

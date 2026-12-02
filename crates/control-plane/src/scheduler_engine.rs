@@ -9,9 +9,11 @@
 //! tests can drive real claim/commit/submit transitions. It also owns the shared
 //! wake/running control used by the private test-only worker in `scheduler_worker.rs`;
 //! the engine itself never owns a `JoinHandle`, and worker start/close lives in the worker
-//! module. There is no production scheduler thread, no hot strategy switching, no
-//! epoch/rebuild, no switch observer, no public route, configuration key or runtime
-//! wiring. The two existing index policies are an immutable constructor choice.
+//! module. Private hot switching rebuilds a closed-enum candidate under the gate, commits
+//! `(strategy, index, epoch)` atomically, and fences provisional claims by epoch. There is
+//! no production scheduler thread, no public route, configuration key or runtime-config
+//! HTTP seam. The two existing index policies are a closed constructor choice, not an
+//! extensible strategy registry.
 //!
 //! # Lock ownership
 //!
@@ -25,9 +27,11 @@
 //! selection runnable predicate. Capacity callbacks and capacity release callbacks fire
 //! only after the registry entry lock is released, so `gate -> capacity entry` is the one
 //! outward edge and it cannot close a cycle. Lease acquisition, `submit`, `expired`,
-//! `removed`, `rejected` and drain listeners all run outside the gate. Owned entries and
-//! payloads are returned from the gate and dropped/callback-delivered after it is
-//! released; no payload is dropped under the gate by design.
+//! `removed`, `rejected`, drain listeners and switch observers all run outside the gate.
+//! Owned entries and payloads are returned from the gate and dropped/callback-delivered
+//! after it is released; no payload is dropped under the gate by design. A switch rebuild
+//! runs under the gate without lifecycle callbacks; the superseded index owns ordering
+//! metadata only and is dropped after the gate is released.
 //!
 //! # Ticket sequences
 //!
@@ -63,6 +67,10 @@ pub(crate) const CAPACITY_BLOCKED_AWAIT_MS: u64 = 50;
 const MAX_EXPIRED_PER_PASS: usize = 64;
 /// Delayed tickets promoted per pass.
 const MAX_PROMOTED_PER_PASS: usize = 64;
+/// Total reservations one switch may rebuild, including claimed/submitting/delayed.
+pub(crate) const MAX_SWITCH_REBUILD_TICKETS: usize = 10_000;
+/// Monotonic budget for one rebuild, checked before each pending entry is processed.
+pub(crate) const SWITCH_BUDGET_MS: u64 = 50;
 
 /// Internal lifecycle failure. Fallible lifecycle seams use `Result` in Rust.
 #[derive(Debug)]
@@ -114,12 +122,45 @@ pub(crate) trait EngineDispatch<T>: Send + Sync {
     fn rejected(&self, ticket: &SchedulingTicket, task: Arc<T>, error: &LifecycleError);
 }
 
-/// Immutable constructor choice between the two accepted index policies.
+/// Closed constructor choice between the two accepted index policies. There is no string
+/// parser or fallback in this increment, so an unknown name cannot reach the gate or the
+/// switch observer. A future public runtime-config seam must validate before either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StrategyKind {
     PerFunction,
     SharedQueue,
 }
+
+/// Outcome reported to the switch observer. Refused switches also return an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchOutcome {
+    Committed,
+    Noop,
+    Refused,
+}
+
+/// Pre-commit refusal reasons, mirroring the source switch exception reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchError {
+    Preparation,
+    TemporaryCap,
+    Timeout,
+}
+
+impl std::fmt::Display for SwitchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Preparation => formatter.write_str("scheduler preparation failed"),
+            Self::TemporaryCap => formatter.write_str("too much reserved work to switch scheduler"),
+            Self::Timeout => formatter.write_str("scheduler preparation outran its budget"),
+        }
+    }
+}
+
+impl Error for SwitchError {}
+
+/// Best-effort switch observation. Called outside the gate after the outcome is fixed.
+pub(crate) type SwitchObserver = Arc<dyn Fn(StrategyKind, SwitchOutcome, Duration) + Send + Sync>;
 
 /// Point-in-time queue population. Counts are taken under the gate; this is an exact
 /// native observation, not Java's lock-free advisory fast path.
@@ -200,13 +241,15 @@ pub(crate) struct SchedulerEngine<T> {
     dispatch: Box<dyn EngineDispatch<T> + Send + Sync>,
     now: Arc<dyn Fn() -> Instant + Send + Sync>,
     worker: Arc<WorkerControl>,
+    switch_observer: Mutex<Option<SwitchObserver>>,
     #[cfg(test)]
     passes: AtomicU64,
 }
 
 struct EngineState<T> {
     store: PendingWorkStore<Arc<T>>,
-    index: IndexChoice,
+    /// Active strategy, index and epoch, replaced as one value under the gate.
+    active: ActiveScheduler,
     deadlines: BTreeSet<DeadlineKey>,
     delayed: BTreeSet<DelayedKey>,
     blocked: HashSet<FunctionGeneration>,
@@ -268,6 +311,14 @@ impl IndexChoice {
             Self::SharedQueue(index) => index.size(),
         }
     }
+}
+
+/// The active policy, its index and the epoch that dates provisional claims. Replaced
+/// wholesale under the gate at a switch's commit point.
+struct ActiveScheduler {
+    strategy: StrategyKind,
+    index: IndexChoice,
+    epoch: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,6 +394,7 @@ fn java_string_cmp(left: &str, right: &str) -> Ordering {
 
 struct Claim {
     ticket: SchedulingTicket,
+    epoch: u64,
 }
 
 /// Aborts a provisional claim and yields the next selection away from its generation
@@ -350,13 +402,14 @@ struct Claim {
 struct ClaimGuard<'a, T: Send + Sync + 'static> {
     engine: &'a SchedulerEngine<T>,
     ticket: SchedulingTicket,
+    epoch: u64,
     settled: bool,
 }
 
 impl<T: Send + Sync + 'static> Drop for ClaimGuard<'_, T> {
     fn drop(&mut self) {
         if !self.settled {
-            self.engine.abort_claim_and_yield(&self.ticket);
+            self.engine.abort_claim_and_yield(&self.ticket, self.epoch);
         }
     }
 }
@@ -392,7 +445,11 @@ where
         Self {
             gate: Mutex::new(EngineState {
                 store: PendingWorkStore::new(max_pending),
-                index,
+                active: ActiveScheduler {
+                    strategy,
+                    index,
+                    epoch: 0,
+                },
                 deadlines: BTreeSet::new(),
                 delayed: BTreeSet::new(),
                 blocked: HashSet::new(),
@@ -407,6 +464,7 @@ where
             dispatch,
             now,
             worker: WorkerControl::new(),
+            switch_observer: Mutex::new(None),
             #[cfg(test)]
             passes: AtomicU64::new(0),
         }
@@ -483,6 +541,7 @@ where
         let mut claim_guard = claim.as_ref().map(|claim| ClaimGuard {
             engine: self,
             ticket: claim.ticket.clone(),
+            epoch: claim.epoch,
             settled: false,
         });
 
@@ -514,6 +573,132 @@ where
         };
         self.check_drained();
         Ok(budget)
+    }
+
+    /// Hot-switches the active index. Private, test-only: no public runtime-config seam.
+    ///
+    /// Same-strategy is a no-op that bypasses the cap and rebuild and does not wake the
+    /// worker, as in the source. A committed or refused switch clears blocked generations
+    /// and wakes the loop after the gate is released. Refusals leave the active pair and
+    /// every reservation untouched. The observer runs outside the gate and is best-effort.
+    pub(crate) fn switch_to(&self, target: StrategyKind) -> Result<SwitchOutcome, SwitchError> {
+        let started = (self.now)();
+        let outcome;
+        let mut refusal = None;
+        let mut superseded = None;
+        let mut wake = false;
+        {
+            let mut state = self.lock();
+            if state.active.strategy == target {
+                outcome = SwitchOutcome::Noop;
+            } else {
+                match self.prepare_switch(&mut state, target) {
+                    Ok(candidate) => {
+                        let epoch = state.active.epoch.wrapping_add(1);
+                        let previous = std::mem::replace(
+                            &mut state.active,
+                            ActiveScheduler {
+                                strategy: target,
+                                index: candidate,
+                                epoch,
+                            },
+                        );
+                        state.blocked.clear();
+                        superseded = Some(previous.index);
+                        outcome = SwitchOutcome::Committed;
+                        wake = true;
+                    }
+                    Err(error) => {
+                        state.blocked.clear();
+                        refusal = Some(error);
+                        outcome = SwitchOutcome::Refused;
+                        wake = true;
+                    }
+                }
+            }
+        }
+        if wake {
+            self.worker.wake();
+        }
+        // The superseded index owns ordering metadata only; dropping it outside the gate
+        // keeps payload ownership out of the switch transaction.
+        drop(superseded);
+        let duration = (self.now)().saturating_duration_since(started);
+        if let Some(observer) = self.switch_observer() {
+            let _ = catch_unwind(AssertUnwindSafe(move || {
+                observer(target, outcome, duration)
+            }));
+        }
+        match refusal {
+            Some(error) => Err(error),
+            None => Ok(outcome),
+        }
+    }
+
+    /// Installs the best-effort switch observer. Replacing it is allowed; observation is
+    /// never part of the switch's correctness transaction.
+    pub(crate) fn set_switch_observer(&self, observer: SwitchObserver) {
+        let previous = self
+            .switch_observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(observer);
+        // Captured destructors may reenter the observer setter.
+        drop(previous);
+    }
+
+    pub(crate) fn active_strategy(&self) -> StrategyKind {
+        self.lock().active.strategy
+    }
+
+    pub(crate) fn active_epoch(&self) -> u64 {
+        self.lock().active.epoch
+    }
+
+    fn switch_observer(&self) -> Option<SwitchObserver> {
+        self.switch_observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Under the gate. Builds a candidate from pending work in stable sequence order.
+    /// Claimed/submitting tickets are absent from the snapshot but still count toward the
+    /// total reserved cap. Delayed tickets are excluded by their actual delayed-set
+    /// membership, not by a fresh `notBefore > now` comparison, so due-but-unpromoted
+    /// tickets keep the bounded promotion path. The deadline is created after the
+    /// snapshot and candidate creation and checked before each entry is processed.
+    fn prepare_switch(
+        &self,
+        state: &mut EngineState<T>,
+        target: StrategyKind,
+    ) -> Result<IndexChoice, SwitchError> {
+        if state.store.reserved_count() > MAX_SWITCH_REBUILD_TICKETS {
+            return Err(SwitchError::TemporaryCap);
+        }
+        let pending = state.store.snapshot_pending();
+        let mut candidate = match target {
+            StrategyKind::PerFunction => IndexChoice::PerFunction(PerFunctionIndex::new()),
+            StrategyKind::SharedQueue => IndexChoice::SharedQueue(SharedQueueIndex::new()),
+        };
+        let deadline = (self.now)() + Duration::from_millis(SWITCH_BUDGET_MS);
+        for (rebuilt, entry) in pending.into_iter().enumerate() {
+            if rebuilt == MAX_SWITCH_REBUILD_TICKETS {
+                return Err(SwitchError::TemporaryCap);
+            }
+            if (self.now)() >= deadline {
+                return Err(SwitchError::Timeout);
+            }
+            if !state
+                .delayed
+                .contains(&DelayedKey::from_ticket(&entry.ticket))
+            {
+                candidate
+                    .add(entry.ticket.clone())
+                    .map_err(|_| SwitchError::Preparation)?;
+            }
+        }
+        Ok(candidate)
     }
 
     /// Clears blocked generations and advances the worker wake sequence. A capacity
@@ -728,13 +913,13 @@ where
     }
 
     pub(crate) fn index_size(&self) -> usize {
-        self.lock().index.size()
+        self.lock().active.index.size()
     }
 
     pub(crate) fn metadata_counts(&self) -> EngineMetadataCounts {
         let state = self.lock();
         EngineMetadataCounts {
-            index: state.index.size(),
+            index: state.active.index.size(),
             delayed: state.delayed.len(),
             deadlines: state.deadlines.len(),
             tracked_executions: state.execution_tickets.len(),
@@ -755,6 +940,7 @@ where
         claim: Claim,
         mut claim_guard: ClaimGuard<'_, T>,
     ) -> Result<(), LifecycleError> {
+        let claim_epoch = claim.epoch;
         let ticket = claim.ticket;
 
         let acquired = self.dispatch.try_acquire(&ticket)?;
@@ -762,7 +948,7 @@ where
             let now = (self.now)();
             {
                 let mut state = self.lock();
-                state.abort_claim(&ticket, now);
+                state.abort_claim(&ticket, claim_epoch, now);
                 state.blocked.insert(ticket.generation.clone());
             }
             claim_guard.settled = true;
@@ -778,15 +964,19 @@ where
             if state.store.get(&ticket.id).is_none() {
                 // Removed while the lease was being acquired: nothing to dispatch.
                 None
-            } else if ticket.not_before > now || deadline_expired {
-                // A backward clock or a queue deadline crossed during acquisition
-                // invalidates eligibility: return the provisional claim to its
-                // ready/delayed location before releasing the lease outside the gate.
-                // An expired ticket is left for the next bounded reap.
-                state.abort_claim(&ticket, now);
+            } else if claim_epoch != state.active.epoch
+                || ticket.not_before > now
+                || deadline_expired
+            {
+                // A switch invalidates the policy decision; a backward clock or a queue
+                // deadline crossed during acquisition invalidates eligibility. Return
+                // the provisional claim to whichever index is active now, then release
+                // the lease outside the gate. An expired ticket is left for the next
+                // bounded reap.
+                state.abort_claim(&ticket, claim_epoch, now);
                 None
             } else if state.store.commit(&ticket.id).is_err() {
-                state.abort_claim(&ticket, now);
+                state.abort_claim(&ticket, claim_epoch, now);
                 None
             } else {
                 // Clone only after the commit succeeded, so a failed commit cannot drop
@@ -798,7 +988,7 @@ where
                         .expect("committed entry still present")
                         .payload,
                 );
-                state.index.remove(&ticket.id);
+                state.active.index.remove(&ticket.id);
                 Some(payload)
             }
         };
@@ -862,10 +1052,10 @@ where
     /// Under the gate: a provisional claim that was never committed returns to its one
     /// ready/delayed location. The generation yields the next selection on a lifecycle
     /// throw; it is not permanently blocked.
-    fn abort_claim_and_yield(&self, ticket: &SchedulingTicket) {
+    fn abort_claim_and_yield(&self, ticket: &SchedulingTicket, claim_epoch: u64) {
         let now = (self.now)();
         let mut state = self.lock();
-        state.abort_claim(ticket, now);
+        state.abort_claim(ticket, claim_epoch, now);
         state.yielding_after_throw = Some(ticket.generation.clone());
     }
 
@@ -918,13 +1108,13 @@ impl<T> EngineState<T> {
             self.delayed.insert(DelayedKey::from_ticket(ticket));
             Ok(())
         } else {
-            self.index.add(ticket.clone())
+            self.active.index.add(ticket.clone())
         }
     }
 
     fn remove_eligibility(&mut self, ticket: &SchedulingTicket) {
         if !self.delayed.remove(&DelayedKey::from_ticket(ticket)) {
-            self.index.remove(&ticket.id);
+            self.active.index.remove(&ticket.id);
         }
     }
 
@@ -959,16 +1149,20 @@ impl<T> EngineState<T> {
         }
     }
 
-    fn abort_claim(&mut self, ticket: &SchedulingTicket, now: Instant) {
+    fn abort_claim(&mut self, ticket: &SchedulingTicket, claim_epoch: u64, now: Instant) {
         if self.store.get(&ticket.id).is_none() {
             return;
         }
         self.store.abort(&ticket.id);
-        if ticket.not_before > now {
-            self.index.remove(&ticket.id);
+        if claim_epoch != self.active.epoch {
+            // The new index was rebuilt without the claimed ticket. Put it back exactly
+            // once in its current ready/delayed location.
+            let _ = self.index_eligible(ticket, now);
+        } else if ticket.not_before > now {
+            self.active.index.remove(&ticket.id);
             let _ = self.index_eligible(ticket, now);
         } else {
-            self.index.defer(&ticket.id);
+            self.active.index.defer(&ticket.id);
         }
     }
 
@@ -1018,7 +1212,7 @@ impl<T> EngineState<T> {
             {
                 break;
             }
-            match self.index.add(ticket) {
+            match self.active.index.add(ticket) {
                 Ok(()) => {
                     self.delayed.remove(&key);
                     promoted += 1;
@@ -1037,22 +1231,23 @@ impl<T> EngineState<T> {
     /// from a throwing generation yields to other runnable work first, then falls back
     /// to the same generation when nothing else is runnable.
     fn select_and_claim(&mut self, now: Instant, capacity: &CapacityRegistry) -> Option<Claim> {
+        let epoch = self.active.epoch;
         let yielding = self.yielding_after_throw.take();
         let mut ticket = None;
         if let Some(yielding) = yielding.as_ref() {
-            ticket = self.index.select(now, |generation| {
+            ticket = self.active.index.select(now, |generation| {
                 generation != yielding
                     && !self.blocked.contains(generation)
                     && capacity.can_dispatch(generation)
             });
         }
         if ticket.is_none() {
-            ticket = self.index.select(now, |generation| {
+            ticket = self.active.index.select(now, |generation| {
                 !self.blocked.contains(generation) && capacity.can_dispatch(generation)
             });
         }
         let Some(ticket) = ticket else {
-            self.index.advance_scan_window();
+            self.active.index.advance_scan_window();
             return None;
         };
         if ticket
@@ -1066,14 +1261,14 @@ impl<T> EngineState<T> {
         if self.store.claim(&ticket.id).is_none() {
             // The index outlived its entry: drop the orphan rather than re-select it
             // forever.
-            self.index.remove(&ticket.id);
+            self.active.index.remove(&ticket.id);
             self.untrack_execution(&ticket.id);
             if let Some(deadline) = DeadlineKey::from_ticket(&ticket) {
                 self.deadlines.remove(&deadline);
             }
             return None;
         }
-        Some(Claim { ticket })
+        Some(Claim { ticket, epoch })
     }
 }
 
