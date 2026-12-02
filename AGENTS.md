@@ -18,6 +18,7 @@ Read `README.md`, `docs/ROADMAP.md` and the design linked there before changing 
 - Bound resource ownership, queues and retained bytes. Preserve timeout, retry, callback and idempotency semantics.
 - Never silently accept a feature the current implementation does not support. Label partial milestones and track temporary incompatibilities explicitly.
 - No SDK edits, broad rewrites, speculative plugin framework or one-crate-per-module scaffolding without a concrete reason.
+- Prefer the simplest implementation that preserves the required behavior and resource ownership. The user explicitly authorizes simplification: reuse existing mechanisms, remove replaced state, and avoid parallel authorities or abstractions for hypothetical needs.
 
 ## Delivery
 

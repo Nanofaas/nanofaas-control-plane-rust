@@ -234,5 +234,7 @@ validazione incoerente prima dell’integrazione della capacità M3, senza chiud
 L’[allocazione condivisa delle identità M3 Task 3b1](testing/m3-generation-ids-progress.md)
 è accettata dopo 760 test workspace e verifiche locali HTTPS/CLI/SDK. Registro e base di
 capacità usano un unico contatore controllato; le copie temporanee del catalogo non
-duplicano il contatore. Non è ancora l’integrazione della capacità nel server: D17 rimane
-in attesa per il comportamento del primo dispatch durante DELETE/ricreazione concorrenti.
+duplicano il contatore. Non è ancora l’integrazione della capacità nel server.
+D17 è risolta: si mantiene il primo dispatch per nome come Java e il retry per identità
+logica. L’integrazione e la pulizia delle voci senza proprietario sono in corso secondo
+il [piano della capacità di produzione](superpowers/plans/2026-12-02-production-capacity.md).
