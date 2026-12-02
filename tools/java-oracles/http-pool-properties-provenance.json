@@ -1,0 +1,13 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sourcePath": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java",
+  "sourceSha256": "107bfbeab4176af5251faa9e9db7bfe89bb48ae0112df8231b032d686a673f29",
+  "jdk": "Temurin 25.0.5.1+2",
+  "artifactReference": "configuration-provenance.json",
+  "generator": "HttpPoolPropertiesProbe.java",
+  "generatorSha256": "faf6c55c2170139a4e442631ccf50fb484ce6905f042a8c13f93789ed6fdfd0a",
+  "output": "http-pool-properties-results.tsv",
+  "outputSha256": "62cabefefb1945a8dcbec57603c177d57287fca1e8c1bdac92b9eed3c46a8b7d",
+  "cases": 82,
+  "scope": "Executed Spring Boot Binder plus pinned HttpClientProperties constructor. Eight remaining HTTP pool properties: nullable/empty, zero/negative normalization, positive/hex, int boundary/overflow, and derived pending capacity combinations. Not a full Java server, environment precedence, or executed Reactor builder. Negative fallback values from Java int overflow are observed; their later builder rejection is source-verified separately."
+}

@@ -151,7 +151,10 @@ overflow of the fallback fails startup, as Java's builder already does.
 Keep inbound `--max-api-connections` independent. Remove obsolete 32-idle/host
 and 128-host-rotation implementation settings rather than keeping no-op fields.
 Test normalization, precedence, malformed input, boundaries and dump output.
-The four pending FunctionDefaults keys remain a separate user decision.
+The four FunctionDefaults keys were accepted separately in Task 5b3d under
+approved decision D13; they must remain unchanged in this slice.
+The [82-case Java Binder oracle](../../../tools/java-oracles/http-pool-properties-provenance.json)
+records constructor normalization and derived pending-capacity overflow.
 
 ## Slice 5 — integrated acceptance and measurement
 

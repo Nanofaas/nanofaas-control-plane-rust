@@ -379,3 +379,32 @@ changing the initial corpus: UTF-16 execution-id ordering and attempt tie breaks
 expired deadlines left for the engine, and no readiness-predicate call for a
 future head. Its hashes are in `scheduling-index-review-provenance.json`, which
 refers to the same seven pinned source classes. Both probes run above.
+
+## HTTP pool property normalization
+
+`HttpPoolPropertiesProbe.java` executes the actual Spring Boot 4.2.0 Binder
+and pinned `HttpClientProperties` constructor for the eight remaining pool
+properties. Its 82 rows include empty/whitespace, zero/negative normalization,
+positive/hexadecimal values, Java int boundaries, and combined max-connections /
+pending-capacity fallback cases. Source, generator and output hashes are in
+`http-pool-properties-provenance.json`; binary JAR hashes are referenced there.
+
+The constructor's `maxConnections * 2` really overflows for values above
+1,073,741,823. A positive explicit pending cap bypasses that fallback result.
+This probe observes binding and constructor output, including negative derived
+capacities; it does **not** execute the Reactor builder, the full Java server,
+or environment precedence. The builder's subsequent rejection is a separate
+source finding in the outbound pool review. No Rust runtime delivery is implied.
+
+With the same isolated JDK and six binary JARs as the function-default probe,
+set `oracle_dir` and `oracle_cp` as above, then run from the Rust repository:
+
+```sh
+git -C ../nanofaas show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java \
+  > "$oracle_dir/HttpClientProperties.java"
+javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
+  "$oracle_dir/HttpClientProperties.java" tools/java-oracles/HttpPoolPropertiesProbe.java
+java -Xmx32m -cp "$oracle_cp:$oracle_dir" HttpPoolPropertiesProbe \
+  > "$oracle_dir/http-pool-properties-results.tsv"
+cmp tools/java-oracles/http-pool-properties-results.tsv "$oracle_dir/http-pool-properties-results.tsv"
+```
