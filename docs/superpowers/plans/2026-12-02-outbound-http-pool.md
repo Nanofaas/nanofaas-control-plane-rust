@@ -1,7 +1,8 @@
 # M2 outbound HTTP pool implementation plan
 
 Status: Route B selected by Codex under the user's architecture delegation;
-Slice 1 accepted as a private test-only foundation; later slices pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+Slices 1 and 2a (HTTP foundation and TLS) accepted as private test-only code;
+remaining policies and integration pending. Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 Root review supersedes the proposed spawned-driver/guard-handoff design.
 Reference: [architecture and source evidence](../../reviews/2026-12-02-outbound-http-pool-options.md).
 
@@ -85,6 +86,13 @@ No SDK/TLS/full runtime rerun is needed while the module remains test-only.
 
 ## Slice 2 — TLS and complete pool policies, still private
 
+TLS (2a) accepted after [independent review](../../testing/http-pool-tls-progress.md):
+20 focused tests, 211 library tests, five actual local TLS cases, and a live-process
+cancellation/peer-EOF witness. Remaining work is split into 2b (idle FIFO, expiry
+and explicit sweep) and 2c (background maintenance/inactive disposal), before
+production integration. This keeps assignments bounded without reducing scope.
+
+
 Add TLS with the existing platform verifier/trust semantics. Resolve through
 Tokio `lookup_host`, then connect each address sequentially with the full TCP
 timeout per attempt. Hyper-util's default Happy Eyeballs can create two sockets
@@ -95,6 +103,8 @@ necessary: `HttpsConnector` has no public TLS-only timeout hook. Reuse
 `hyper_rustls::MaybeHttpsStream` and its configuration extension rather than
 writing an IO enum or TLS implementation. All dependencies are already locked.
 
+Preserve Java's default idle FIFO/LRU selection (ConnectionProvider99/538,
+PooledConnectionProvider698-702), independently of pending FIFO.
 Implement idle expiry, maximum lifetime (zero disables), background eviction
 and inactive-pool disposal. Expired entries must be rejected on acquisition and
 release as well as scanned in the background. Lifetime does not abort active

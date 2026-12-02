@@ -53,3 +53,7 @@ mod scheduler_index_policy;
 #[cfg(test)]
 #[path = "../tests/support/http_pool_root_review.rs"]
 mod http_pool_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/http_pool_tls_root_review.rs"]
+mod http_pool_tls_root_review;

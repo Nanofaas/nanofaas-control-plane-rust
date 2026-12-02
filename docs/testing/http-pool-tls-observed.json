@@ -1,0 +1,92 @@
+{
+  "scope": "Private cfg(test) pool; actual local TLS, not production dispatch",
+  "testBinarySha256": "69bd71d2d38a99f18d52674205fd3fc3a2280e313144f4cd86b4759d81d8744b",
+  "harnessSha256": "13e1b62caf4acf389ccded35c2fec4834203d215098fbdb3078781985de7091d",
+  "checks": [
+    {
+      "case": "trusted",
+      "outcome": "success",
+      "requests": 2,
+      "elapsed_ms": 366,
+      "physical_after_close": 0,
+      "upstream": {
+        "requests": [
+          {
+            "input": {
+              "check": "trusted"
+            }
+          },
+          {
+            "input": {
+              "check": "trusted"
+            }
+          }
+        ],
+        "connections": 1
+      }
+    },
+    {
+      "case": "untrusted",
+      "outcome": "tls_error",
+      "requests": 0,
+      "elapsed_ms": 266,
+      "physical_after_close": 0,
+      "upstream": {
+        "requests": [],
+        "connections": 0
+      }
+    },
+    {
+      "case": "wrong-host",
+      "outcome": "tls_error",
+      "requests": 0,
+      "elapsed_ms": 267,
+      "physical_after_close": 0,
+      "upstream": {
+        "requests": [],
+        "connections": 0
+      }
+    },
+    {
+      "case": "handshake-timeout",
+      "outcome": "handshake_timeout",
+      "requests": 0,
+      "elapsed_ms": 10264,
+      "physical_after_close": 0,
+      "upstream": {
+        "accepted": 1,
+        "active": 0,
+        "peerEof": 1
+      },
+      "peerObservationScope": "after probe child exit; not alone proof of pre-exit drain"
+    },
+    {
+      "case": "outer-timeout",
+      "outcome": "outer_timeout",
+      "requests": 0,
+      "elapsed_ms": 278,
+      "physical_after_close": 0,
+      "upstream": {
+        "accepted": 1,
+        "active": 0,
+        "peerEof": 1
+      },
+      "peerObservationScope": "after probe child exit; not alone proof of pre-exit drain"
+    }
+  ],
+  "sourceSha256": {
+    "Cargo.lock": "aaa48050da53039c7f5b07bd9df0421c0725feacb6b393594029fd89c129a480",
+    "crates/control-plane/Cargo.toml": "7193e349d75cd86a8f5e9b9ad0a701387e39139672af514aaadf4e6ba071a96e",
+    "crates/control-plane/src/http_pool.rs": "7bf07b862d33208a3ee80dd2bea868cc833c78f4bb2856093acdb39ceb240177",
+    "crates/control-plane/src/lib.rs": "6e49849fc359b661a6058acc400a56f510ee643958c3cad4178ad6a90fc121cf",
+    "crates/control-plane/tests/support/http_pool_tls_root_review.rs": "26828f86b3303a567ea5a9aadf592eb9466449bd9ddc48936382f85a09825e74",
+    "scripts/check_http_pool_tls_local.py": "13e1b62caf4acf389ccded35c2fec4834203d215098fbdb3078781985de7091d"
+  },
+  "independentChecks": {
+    "poolPassed": 20,
+    "libraryPassed": 211,
+    "ignoredEnvironmentProbe": 1,
+    "sdkHashesUnchanged": 262,
+    "liveProcessCanceledHandshakePeerEof": true
+  }
+}

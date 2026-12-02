@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -17,11 +17,22 @@ use http_body_util::Full;
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper::client::conn::http1::{Connection, SendRequest};
+use hyper_rustls::{ConfigBuilderExt, MaybeHttpsStream};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls;
+use tokio_rustls::rustls::pki_types::ServerName;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Java's TLS handshake deadline. It starts only after TCP succeeds; DNS and
+/// the per-address TCP attempts retain their own outer bounds.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The inline driver owns either a plain or a TLS-protected stream. Reusing
+/// `MaybeHttpsStream` keeps the plain and TLS paths in one protocol driver.
+type PoolIo = MaybeHttpsStream<TokioIo<TcpStream>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Scheme {
@@ -115,7 +126,9 @@ pub(crate) struct PoolConfig {
 pub(crate) enum PoolError {
     InvalidUrl(String),
     UnsupportedScheme(String),
-    HttpsUnsupported,
+    TlsConfig(String),
+    Tls(String),
+    TlsHandshakeTimeout,
     Closed,
     PendingLimit,
     Timeout,
@@ -128,6 +141,7 @@ pub(crate) enum PoolError {
 pub(crate) struct HttpPool {
     config: PoolConfig,
     destinations: Mutex<HashMap<DestinationKey, Arc<DestinationPool>>>,
+    tls: Arc<TlsProvider>,
     closed: AtomicBool,
 }
 
@@ -136,15 +150,13 @@ impl HttpPool {
         Arc::new(Self {
             config,
             destinations: Mutex::new(HashMap::new()),
+            tls: TlsProvider::new(),
             closed: AtomicBool::new(false),
         })
     }
 
     pub(crate) async fn acquire(&self, endpoint: &str) -> Result<Lease, PoolError> {
         let endpoint = Endpoint::parse(endpoint)?;
-        if endpoint.key().scheme() == Scheme::Https {
-            return Err(PoolError::HttpsUnsupported);
-        }
         if self.closed.load(Ordering::SeqCst) {
             return Err(PoolError::Closed);
         }
@@ -211,7 +223,13 @@ impl HttpPool {
         }
         Ok(map
             .entry(key.clone())
-            .or_insert_with(|| Arc::new(DestinationPool::new(key.clone(), self.config)))
+            .or_insert_with(|| {
+                Arc::new(DestinationPool::new(
+                    key.clone(),
+                    self.config,
+                    Arc::clone(&self.tls),
+                ))
+            })
             .clone())
     }
 
@@ -235,7 +253,7 @@ impl HttpPool {
 
 struct Entry {
     sender: SendRequest<Full<Bytes>>,
-    driver: Pin<Box<Connection<TokioIo<TcpStream>, Full<Bytes>>>>,
+    driver: Pin<Box<Connection<PoolIo, Full<Bytes>>>>,
 }
 
 impl Entry {
@@ -249,9 +267,39 @@ impl Entry {
     }
 }
 
+/// Lazily built, shared platform-verifier configuration. Construction errors
+/// are cached and returned as `TlsConfig` rather than panicking.
+struct TlsProvider {
+    config: OnceLock<Result<Arc<rustls::ClientConfig>, String>>,
+}
+
+impl TlsProvider {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            config: OnceLock::new(),
+        })
+    }
+
+    fn config(&self) -> Result<Arc<rustls::ClientConfig>, PoolError> {
+        let config = self.config.get_or_init(|| {
+            // Explicit provider/version selection avoids `ClientConfig::builder`
+            // panicking when the process-default provider is ambiguous.
+            rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .and_then(|builder| builder.try_with_platform_verifier())
+            .map(|builder| Arc::new(builder.with_no_client_auth()))
+            .map_err(|error| error.to_string())
+        });
+        config.clone().map_err(PoolError::TlsConfig)
+    }
+}
+
 struct DestinationPool {
     key: DestinationKey,
     config: PoolConfig,
+    tls: Arc<TlsProvider>,
     state: Mutex<DestinationState>,
     next_waiter_id: AtomicU64,
 }
@@ -364,10 +412,11 @@ enum ReleaseAction {
 }
 
 impl DestinationPool {
-    fn new(key: DestinationKey, config: PoolConfig) -> Self {
+    fn new(key: DestinationKey, config: PoolConfig, tls: Arc<TlsProvider>) -> Self {
         Self {
             key,
             config,
+            tls,
             state: Mutex::new(DestinationState {
                 active: 0,
                 idle: Vec::new(),
@@ -471,9 +520,8 @@ impl DestinationPool {
         permit: ConnectPermit,
     ) -> Result<Lease, PoolError> {
         let pool = Arc::clone(&permit.pool);
-        match connect(&self.key).await {
-            Ok(entry) => {
-                let mut permit = permit;
+        match connect(&self.key, &self.tls, permit).await {
+            Ok((entry, mut permit)) => {
                 let mut state = pool
                     .state
                     .lock()
@@ -490,10 +538,7 @@ impl DestinationPool {
                 }
                 Ok(Lease::new(pool, endpoint, entry))
             }
-            Err(error) => {
-                drop(permit);
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -800,7 +845,16 @@ async fn connect_addresses(
     Err(PoolError::Connect(last_error))
 }
 
-async fn connect(key: &DestinationKey) -> Result<Entry, PoolError> {
+async fn connect(
+    key: &DestinationKey,
+    tls: &TlsProvider,
+    permit: ConnectPermit,
+) -> Result<(Entry, ConnectPermit), PoolError> {
+    // The permit remains attached to this attempt until its IO is dropped.
+    // It is returned only after a successful handshake for conversion to active.
+    // This local is declared before IO, so cancellation drops IO first.
+    let permit = permit;
+
     // URL stores IPv6 hosts with brackets; lookup_host expects the IP literal.
     let host = key
         .host
@@ -811,13 +865,50 @@ async fn connect(key: &DestinationKey) -> Result<Entry, PoolError> {
         .await
         .map_err(|error| PoolError::Connect(error.to_string()))?;
     let stream = connect_addresses(addresses).await?;
-    let (sender, driver) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+
+    let io = match key.scheme {
+        Scheme::Http => MaybeHttpsStream::Http(TokioIo::new(stream)),
+        Scheme::Https => {
+            let config = match tls.config() {
+                Ok(config) => config,
+                Err(error) => {
+                    // Drop the TCP IO before releasing the connecting slot.
+                    drop(stream);
+                    return Err(error);
+                }
+            };
+            let server_name = match ServerName::try_from(host.to_owned()) {
+                Ok(server_name) => server_name,
+                Err(error) => {
+                    drop(stream);
+                    return Err(PoolError::Tls(format!(
+                        "invalid TLS server name {host}: {error}"
+                    )));
+                }
+            };
+            let connector = TlsConnector::from(config);
+            // MaybeHttpsStream expects TlsStream<TokioIo<T>>; the outer TokioIo
+            // is the driver-facing IO type, matching hyper-rustls's own connector.
+            let handshake = connector.connect(server_name, TokioIo::new(TokioIo::new(stream)));
+            let tls_stream = match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, handshake).await {
+                Ok(Ok(tls_stream)) => tls_stream,
+                Ok(Err(error)) => return Err(PoolError::Tls(error.to_string())),
+                Err(_) => return Err(PoolError::TlsHandshakeTimeout),
+            };
+            MaybeHttpsStream::Https(TokioIo::new(tls_stream))
+        }
+    };
+
+    let (sender, driver) = hyper::client::conn::http1::handshake(io)
         .await
         .map_err(|error| PoolError::Connect(error.to_string()))?;
-    Ok(Entry {
-        sender,
-        driver: Box::pin(driver),
-    })
+    Ok((
+        Entry {
+            sender,
+            driver: Box::pin(driver),
+        },
+        permit,
+    ))
 }
 
 #[cfg(test)]
@@ -849,16 +940,24 @@ mod tests {
         }
     }
 
+    fn tracked_bytes(
+        bytes: Vec<u8>,
+        dropped: Arc<AtomicBool>,
+        physical_at_drop: Option<(Arc<HttpPool>, DestinationKey, Arc<AtomicUsize>)>,
+    ) -> Bytes {
+        Bytes::from_owner(Payload {
+            bytes: bytes.into_boxed_slice(),
+            dropped,
+            physical_at_drop,
+        })
+    }
+
     fn tracked_body(
         size: usize,
         dropped: Arc<AtomicBool>,
         physical_at_drop: Option<(Arc<HttpPool>, DestinationKey, Arc<AtomicUsize>)>,
     ) -> Bytes {
-        Bytes::from_owner(Payload {
-            bytes: vec![b'x'; size].into_boxed_slice(),
-            dropped,
-            physical_at_drop,
-        })
+        tracked_bytes(vec![b'x'; size], dropped, physical_at_drop)
     }
 
     fn pool(max_connections: usize, pending_max: usize, acquire_timeout_ms: u64) -> Arc<HttpPool> {
@@ -874,6 +973,16 @@ mod tests {
             .method("POST")
             .uri(lease.path_and_query())
             .header("host", lease.host_header())
+            .body(Full::new(body))
+            .expect("valid request")
+    }
+
+    fn build_json_request(lease: &Lease, body: Bytes) -> Request<Full<Bytes>> {
+        Request::builder()
+            .method("POST")
+            .uri(lease.path_and_query())
+            .header("host", lease.host_header())
+            .header("content-type", "application/json")
             .body(Full::new(body))
             .expect("valid request")
     }
@@ -984,13 +1093,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn https_is_explicitly_unsupported() {
-        let pool = pool(1, 1, 100);
-        assert!(matches!(
-            pool.acquire("https://127.0.0.1:9/").await,
-            Err(PoolError::HttpsUnsupported)
-        ));
-        assert_eq!(pool.destination_count(), 0);
+    async fn https_peer_eof_is_a_tls_error_without_leaking_a_slot() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+        });
+        let pool = pool(1, 1, 1_000);
+        let endpoint = format!("https://{address}/");
+        let key = Endpoint::parse(&endpoint).unwrap().key().clone();
+
+        let error = pool
+            .acquire(&endpoint)
+            .await
+            .err()
+            .expect("TLS handshake must fail");
+        assert!(matches!(error, PoolError::Tls(_)), "unexpected {error:?}");
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        accept.await.unwrap();
+        pool.close();
+        assert_eq!(pool.physical(&key), 0);
     }
 
     #[tokio::test]
@@ -1517,5 +1642,141 @@ mod tests {
             connect_addresses([]).await,
             Err(PoolError::Connect(_))
         ));
+    }
+
+    #[derive(serde::Serialize)]
+    struct ProbeResult {
+        case: String,
+        outcome: &'static str,
+        requests: usize,
+        elapsed_ms: u64,
+        physical_after_close: usize,
+    }
+
+    fn probe_result(
+        case: &str,
+        outcome: &'static str,
+        requests: usize,
+        started: std::time::Instant,
+        pool: &HttpPool,
+        key: &DestinationKey,
+    ) -> ProbeResult {
+        pool.close();
+        let physical_after_close = pool.physical(key);
+        assert_eq!(physical_after_close, 0);
+        ProbeResult {
+            case: case.to_string(),
+            outcome,
+            requests,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            physical_after_close,
+        }
+    }
+
+    async fn probe_trusted(endpoint: &str, started: std::time::Instant) -> ProbeResult {
+        let pool = pool(1, 1, 1_000);
+        let key = Endpoint::parse(endpoint).unwrap().key().clone();
+        for _ in 0..2 {
+            let mut lease = pool.acquire(endpoint).await.expect("trusted acquire");
+            let dropped = Arc::new(AtomicBool::new(false));
+            let body = tracked_bytes(
+                br#"{"input":{"check":"trusted"}}"#.to_vec(),
+                Arc::clone(&dropped),
+                None,
+            );
+            let request = build_json_request(&lease, body);
+            let (status, output) = lease
+                .exchange(request, dropped.clone(), collect_response)
+                .await
+                .expect("trusted exchange");
+            assert_eq!(status, 200);
+            assert_eq!(output, br#"{"transport":"TLS"}"#);
+            assert!(dropped.load(Ordering::SeqCst));
+            lease.release().unwrap();
+        }
+        probe_result("trusted", "success", 2, started, &pool, &key)
+    }
+
+    async fn probe_tls_error(
+        case: &str,
+        endpoint: &str,
+        started: std::time::Instant,
+    ) -> ProbeResult {
+        let pool = pool(1, 1, 1_000);
+        let key = Endpoint::parse(endpoint).unwrap().key().clone();
+        let error = pool
+            .acquire(endpoint)
+            .await
+            .err()
+            .expect("TLS verification must fail");
+        assert!(matches!(error, PoolError::Tls(_)), "unexpected {error:?}");
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        probe_result(case, "tls_error", 0, started, &pool, &key)
+    }
+
+    async fn probe_handshake_timeout(endpoint: &str, started: std::time::Instant) -> ProbeResult {
+        let pool = pool(1, 1, 1_000);
+        let key = Endpoint::parse(endpoint).unwrap().key().clone();
+        let error = pool
+            .acquire(endpoint)
+            .await
+            .err()
+            .expect("stalled TLS must time out");
+        assert!(
+            matches!(error, PoolError::TlsHandshakeTimeout),
+            "unexpected {error:?}"
+        );
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        probe_result(
+            "handshake-timeout",
+            "handshake_timeout",
+            0,
+            started,
+            &pool,
+            &key,
+        )
+    }
+
+    async fn probe_outer_timeout(endpoint: &str, started: std::time::Instant) -> ProbeResult {
+        let pool = pool(1, 1, 1_000);
+        let key = Endpoint::parse(endpoint).unwrap().key().clone();
+        let result = tokio::time::timeout(Duration::from_millis(200), pool.acquire(endpoint)).await;
+        assert!(
+            result.is_err(),
+            "outer deadline must fire before TLS timeout"
+        );
+        assert_eq!(pool.physical(&key), 0);
+        assert_eq!(pool.connecting(&key), 0);
+        assert_eq!(pool.pending(&key), 0);
+        probe_result("outer-timeout", "outer_timeout", 0, started, &pool, &key)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the local TLS harness and child-only trust configuration"]
+    async fn tls_probe_from_environment() {
+        let endpoint = std::env::var("NANOFAAS_POOL_TLS_ENDPOINT")
+            .expect("NANOFAAS_POOL_TLS_ENDPOINT must be set by the TLS harness");
+        let case = std::env::var("NANOFAAS_POOL_TLS_CASE")
+            .expect("NANOFAAS_POOL_TLS_CASE must be set by the TLS harness");
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(15), async {
+            match case.as_str() {
+                "trusted" => probe_trusted(&endpoint, started).await,
+                "untrusted" | "wrong-host" => probe_tls_error(&case, &endpoint, started).await,
+                "handshake-timeout" => probe_handshake_timeout(&endpoint, started).await,
+                "outer-timeout" => probe_outer_timeout(&endpoint, started).await,
+                other => panic!("unknown NANOFAAS_POOL_TLS_CASE {other}"),
+            }
+        })
+        .await
+        .expect("probe outer deadline must cover the whole acquisition");
+        println!(
+            "POOL_TLS_PROBE_RESULT={}",
+            serde_json::to_string(&result).expect("serialize probe result")
+        );
     }
 }

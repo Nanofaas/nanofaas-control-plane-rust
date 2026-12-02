@@ -377,6 +377,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-platform-verifier",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -675,6 +676,7 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "libc",
  "nanofaas-protocol",
@@ -683,6 +685,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tower",
  "url",
 ]
