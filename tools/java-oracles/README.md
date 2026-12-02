@@ -494,6 +494,8 @@ The output has 24 ordinary observations across both strategies, plus four
 `DIAGNOSTIC-*` observations. With 65 ready tickets whose queue deadlines have all
 elapsed, one pass expires 64 and submits the 65th. A separate controlled-clock
 case crosses the queue deadline during lease acquisition and is also submitted.
+The ready-ticket burst is reported as
+[Java issue #291](https://github.com/Nanofaas/nanofaas/issues/291).
 These diagnostics record Java behavior; they are not required Rust conformance
 expectations. The ordinary rows cover reservation/lease separation, future work,
 expiry equality, failed submit, removal during acquisition, blocked reservations,
