@@ -28,6 +28,7 @@ async fn canceled_tls_handshake_closes_peer_before_test_process_exit() {
         max_connections: 1,
         pending_max: 1,
         acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(5),
     });
     let url = format!("https://{address}/");
     let key = Endpoint::parse(&url).unwrap().key().clone();

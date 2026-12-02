@@ -162,6 +162,30 @@ fn print_usage() {
         "  --nanofaas.http-client.max-idle-time-ms MS      Upstream idle-pool timeout (NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS; nonpositive = 30000)."
     );
     println!(
+        "  --nanofaas.http-client.connect-timeout-ms MS    Per-address TCP connect timeout, DNS excluded (NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS; nonpositive = 5000)."
+    );
+    println!(
+        "  --nanofaas.http-client.max-connections N        Outbound physical cap per destination (NANOFAAS_HTTPCLIENT_MAXCONNECTIONS; nonpositive = 500)."
+    );
+    println!(
+        "  --nanofaas.http-client.pending-acquire-max-count N  Pending queue bound (NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT; nonpositive derives 2 x normalized max-connections; signed overflow fails startup)."
+    );
+    println!(
+        "  --nanofaas.http-client.pending-acquire-timeout-ms MS  Pending acquisition timeout (NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS; nonpositive = 45000)."
+    );
+    println!(
+        "  --nanofaas.http-client.max-life-time-ms MS      Maximum connection lifetime (NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS; negative/zero = disabled)."
+    );
+    println!(
+        "  --nanofaas.http-client.eviction-interval-ms MS  Background idle-eviction cadence (NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS; nonpositive = 5000)."
+    );
+    println!(
+        "  --nanofaas.http-client.inactive-pool-dispose-interval-ms MS  Empty-destination scan cadence (NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS; nonpositive = 5000)."
+    );
+    println!(
+        "  --nanofaas.http-client.pool-inactivity-ms MS    Empty-destination inactivity before disposal (NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS; nonpositive = 30000)."
+    );
+    println!(
         "  --nanofaas.execution-store.ttl DURATION              Readable outcome retention (NANOFAAS_EXECUTIONSTORE_TTL; absent/nonpositive = 5m)."
     );
     println!(
@@ -185,10 +209,8 @@ fn print_usage() {
     );
     println!("  --help                     Show this help.");
     println!();
-    println!(
-        "Unsupported in this build and diagnosed explicitly: outbound connect-timeout/pool policy,"
-    );
-    println!("  provider/queue/module settings, Spring/JVM inputs.");
+    println!("Unsupported in this build and diagnosed explicitly: provider/queue/module settings,");
+    println!("  Spring/JVM inputs.");
     println!(
         "Unknown NANOFAAS_* environment inputs are rejected; NANOFAAS_JAVA_ROOT is a development-only reference path."
     );

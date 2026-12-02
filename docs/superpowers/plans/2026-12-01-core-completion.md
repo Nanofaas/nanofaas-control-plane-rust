@@ -660,12 +660,24 @@ Outbound pool transport Slice 3a is independently accepted on 2026-12-02:
 Registry/catalog references and aggregate gauges are now accepted as Slice 3b
 after 580 independent workspace tests, catalog process checks and unchanged SDK
 hashes; see [lifecycle evidence](../../testing/http-pool-lifecycle-progress.md).
-Eight canonical pool keys remain pending; this does not close M2 or aggregate
-memory budgets.
+All eight canonical pool keys are now accepted in Slice 4, with 597 independent
+workspace tests and 82 process comparisons to the Java Binder oracle;
+[evidence](../../testing/http-pool-configuration-progress.md). This does not
+close M2, aggregate memory budgets or the full configuration inventory.
 
 Retry-error retention now has a [bounded local release diagnostic](../../testing/retry-retention-diagnostic.md):
-1/4/12 failures of8MiB each stay queued under a60s Retry-After hint, including
+1/4/12 failures of 8 MiB each stay queued under a 60 s Retry-After hint, including
 a two-second held observation, then successful callbacks release live ownership.
-The12-message case retains96MiB of text and observes117.61MiB RSS while queued;
-13.77MiB after callbacks. This is source53ab66a, not complete-M2 acceptance.
+The 12-message case retains 96 MiB of text and observes 117.61 MiB RSS while queued;
+13.77 MiB after callbacks. This is source 53ab66a, not complete-M2 acceptance.
 Actual retry-start/replacement and aggregate policy remain open.
+
+### Task 5c2f — share the retained retry answer (next)
+
+`conclude_attempt` receives an Arc but currently clones its inner TerminalAnswer
+into the pending retry, copying large error/header strings. Store the existing
+Arc instead. First reproduce the eager copy with a backing-pointer regression;
+then preserve refusal/retirement error fields and copy-on-write cold metadata.
+Existing retries, callback fencing and release transitions must keep passing.
+No new limits, error codes, profile or aggregate-memory claim. Verify focused
+retry tests, workspace/clippy/fmt and unchanged SDK probes before acceptance.

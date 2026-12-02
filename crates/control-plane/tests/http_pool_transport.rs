@@ -159,6 +159,11 @@ fn programmatic_pool_config_defaults_and_positive_validation() {
     assert_eq!(config.http_pool_max_connections, 500);
     assert_eq!(config.http_pool_pending_acquire_max_count, 1_000);
     assert_eq!(config.http_pool_pending_acquire_timeout_ms, 45_000);
+    assert_eq!(config.http_pool_connect_timeout_ms, 5_000);
+    assert_eq!(config.http_pool_max_life_time_ms, 0);
+    assert_eq!(config.http_pool_eviction_interval_ms, 5_000);
+    assert_eq!(config.http_pool_inactive_scan_interval_ms, 5_000);
+    assert_eq!(config.http_pool_inactivity_ms, 30_000);
 
     for invalid in [
         Config {
@@ -173,12 +178,38 @@ fn programmatic_pool_config_defaults_and_positive_validation() {
             http_pool_pending_acquire_timeout_ms: 0,
             ..Config::default()
         },
+        Config {
+            http_pool_connect_timeout_ms: 0,
+            ..Config::default()
+        },
+        Config {
+            http_pool_eviction_interval_ms: 0,
+            ..Config::default()
+        },
+        Config {
+            http_pool_inactive_scan_interval_ms: 0,
+            ..Config::default()
+        },
+        Config {
+            http_pool_inactivity_ms: 0,
+            ..Config::default()
+        },
     ] {
         assert!(
             invalid.validate().is_err(),
             "zero programmatic pool limits must be rejected"
         );
     }
+
+    // Zero lifetime is the canonical "disabled" value, not an invalid timer.
+    assert!(
+        Config {
+            http_pool_max_life_time_ms: 0,
+            ..Config::default()
+        }
+        .validate()
+        .is_ok()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -10,7 +10,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 |---|---|---|---|
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
-| M2 — Core completo | callback e retry Tasks 2a–2c accettati; idempotenza Task 3 e storage catalogo Task 4a accettati; integrazione catalogo Task 4b, LOCAL Task 5a e compatibilità HTTP Task 5b1 e charset Task 5b2 accettati; configurazione numerica Task 5b3a e durate Task 5b3b e condivisione risposte Task 5c1 accettate; rate limiter Task 5b3c1, letture stato Task 5c2a e isolamento management Task 5c2b accettati; cap dei lettori fisici Task 5b3c2 e allocazione ingress Task 5c2c accettati nel perimetro documentato | Idempotenza, retry, callback, LOCAL, catalogo, retention e lifecycle completi | Race/cancellazione, restart, saturazione, rilascio risorse e contratti SDK |
+| M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
 | M3 — Queue e controllo carico | avviata: indici accettati come base solo test; motore, API code e controllo carico da integrare | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
@@ -149,6 +149,13 @@ riavvio del catalogo, clippy/fmt/inventario e 262 hash SDK invariati. Restano gl
 otto parametri canonici del pool, i budget aggregati e la misura completa M2.
 
 La [diagnostica degli errori in retry](testing/retry-retention-diagnostic.md)
-misura il dato da conservare: dodici errori da8MiB richiedono96MiB di solo testo.
+misura il dato da conservare: dodici errori da 8 MiB richiedono 96 MiB di solo testo.
 Il rilascio dopo callback è verificato; i limiti edge devono dimensionare insieme
 payload e concorrenza. Nessuna nuova politica di rifiuto è stata introdotta.
+
+La [configurazione del pool Slice 4](testing/http-pool-configuration-progress.md)
+è accettata: 39 proprietà canoniche ora supportate. Verifica indipendente con
+597 test workspace, 82 casi Binder riprodotti tramite processo Rust,
+clippy/fmt/inventario e SDK invariati. Sono conclusi trasporto, lifecycle,
+metriche e configurazione del pool; restano i budget aggregati, il profilo edge
+e la misura completa M2.

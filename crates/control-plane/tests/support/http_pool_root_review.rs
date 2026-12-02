@@ -15,6 +15,7 @@ fn pool() -> Arc<HttpPool> {
         max_connections: 1,
         pending_max: 1,
         acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(5),
     })
 }
 

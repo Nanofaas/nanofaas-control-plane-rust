@@ -6,7 +6,12 @@ Status: **5b3a, 5b3b, 5b3c1, 5b3c2 and 5b3d independently accepted for the curre
 inputs) and M2 remain open. This increment maps thirty-one canonical keys
 whose mechanisms already exist in the Rust core. No footprint claim is made.
 
-## Current 31-key mapping
+> Slice 4 of the outbound HTTP pool adds the eight remaining
+> `nanofaas.http-client` keys, so the current canonical total is **39**.
+> See [http-pool-configuration-progress.md](http-pool-configuration-progress.md).
+> The 31-key table below remains the historical record of Tasks 5b3a–5b3d.
+
+## Task 5b3a–5b3d 31-key mapping
 
 The canonical environment spellings are exactly those frozen in
 `tests/contracts/m2-scenarios.json`. The historical `rustM1` fields in that

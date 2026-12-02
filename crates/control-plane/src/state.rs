@@ -445,11 +445,20 @@ impl AppState {
             return;
         }
         let weak = Arc::downgrade(&self.inner.invocation);
+        let maintenance_policy = MaintenancePolicy {
+            eviction_interval: Duration::from_millis(
+                self.inner.config.http_pool_eviction_interval_ms,
+            ),
+            inactive_scan_interval: Duration::from_millis(
+                self.inner.config.http_pool_inactive_scan_interval_ms,
+            ),
+            inactivity: Duration::from_millis(self.inner.config.http_pool_inactivity_ms),
+        };
         let maintenance = self
             .inner
             .invocation
             .pool()
-            .maintenance(MaintenancePolicy::default())
+            .maintenance(maintenance_policy)
             .expect("the accepted maintenance policy is positive");
         let task = tokio::spawn(async move {
             let retention = async move {

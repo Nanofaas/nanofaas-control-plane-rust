@@ -48,11 +48,17 @@ pub const DEFAULT_MAX_KEYS: usize = 100_000;
 pub const DEFAULT_OUTCOME_BYTES: usize = 11_600_000;
 pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS: u64 = 30_000;
-/// Programmatic outbound pool limits. These are not canonical CLI/environment
-/// keys yet; Slice 4 owns their public mapping.
+/// Java `HttpClientProperties` defaults. The pending-acquire fallback is twice
+/// the normalized physical cap; `1_000` is the value for the default `500`.
+pub const DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_HTTP_POOL_MAX_CONNECTIONS: usize = 500;
 pub const DEFAULT_HTTP_POOL_PENDING_ACQUIRE_MAX_COUNT: usize = 1_000;
 pub const DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS: u64 = 45_000;
+/// Maximum connection lifetime; zero disables lifetime expiry.
+pub const DEFAULT_HTTP_POOL_MAX_LIFE_TIME_MS: u64 = 0;
+pub const DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS: u64 = 5_000;
+pub const DEFAULT_HTTP_POOL_INACTIVE_SCAN_INTERVAL_MS: u64 = 5_000;
+pub const DEFAULT_HTTP_POOL_INACTIVITY_MS: u64 = 30_000;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 /// Java `nanofaas.rate.max-per-second`: a GLOBAL fixed epoch-second admission
@@ -158,16 +164,26 @@ pub struct Config {
     pub max_keys: usize,
     pub outcome_bytes: usize,
     pub max_response_body_bytes: usize,
+    /// Per-attempt TCP connect timeout. DNS resolution stays outside this
+    /// timer; TLS keeps its separate fixed handshake deadline.
+    pub http_pool_connect_timeout_ms: u64,
+    /// Maximum connection lifetime; zero disables lifetime expiry.
+    pub http_pool_max_life_time_ms: u64,
+    /// Idle-entry expiry checked on acquisition, release and background scans.
     pub http_pool_idle_timeout_ms: u64,
-    /// Programmatic outbound physical cap. Not a canonical CLI/environment key
-    /// yet.
+    /// Outbound physical cap per destination. Never preallocated.
     pub http_pool_max_connections: usize,
-    /// Programmatic bounded pending-acquire queue. Not a canonical
-    /// CLI/environment key yet.
+    /// Bounded pending-acquire queue per destination.
     pub http_pool_pending_acquire_max_count: usize,
-    /// Programmatic pending-acquire timeout. Not a canonical CLI/environment
-    /// key yet.
+    /// Pending-acquire timeout. A dispatch's own function deadline may still
+    /// fire first.
     pub http_pool_pending_acquire_timeout_ms: u64,
+    /// Independent background idle-eviction cadence.
+    pub http_pool_eviction_interval_ms: u64,
+    /// Independent empty-destination scan cadence.
+    pub http_pool_inactive_scan_interval_ms: u64,
+    /// Empty-destination inactivity before disposal.
+    pub http_pool_inactivity_ms: u64,
     /// Inbound API connection ceiling; management has eight separate slots.
     /// This is unrelated to the canonical outbound HTTP-client pool limit.
     pub max_connections: usize,
@@ -223,10 +239,15 @@ impl Default for Config {
             max_keys: DEFAULT_MAX_KEYS,
             outcome_bytes: DEFAULT_OUTCOME_BYTES,
             max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
+            http_pool_connect_timeout_ms: DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS,
+            http_pool_max_life_time_ms: DEFAULT_HTTP_POOL_MAX_LIFE_TIME_MS,
             http_pool_idle_timeout_ms: DEFAULT_HTTP_POOL_IDLE_TIMEOUT_MS,
             http_pool_max_connections: DEFAULT_HTTP_POOL_MAX_CONNECTIONS,
             http_pool_pending_acquire_max_count: DEFAULT_HTTP_POOL_PENDING_ACQUIRE_MAX_COUNT,
             http_pool_pending_acquire_timeout_ms: DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS,
+            http_pool_eviction_interval_ms: DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS,
+            http_pool_inactive_scan_interval_ms: DEFAULT_HTTP_POOL_INACTIVE_SCAN_INTERVAL_MS,
+            http_pool_inactivity_ms: DEFAULT_HTTP_POOL_INACTIVITY_MS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             shutdown_drain_ms: DEFAULT_SHUTDOWN_DRAIN_MS,
             retry_initial_backoff: DEFAULT_RETRY_INITIAL_BACKOFF,
@@ -394,11 +415,24 @@ impl Config {
             }
         }
         for (name, value) in [
+            (
+                "http_pool_connect_timeout_ms",
+                self.http_pool_connect_timeout_ms,
+            ),
             ("http_pool_idle_timeout_ms", self.http_pool_idle_timeout_ms),
             (
                 "http_pool_pending_acquire_timeout_ms",
                 self.http_pool_pending_acquire_timeout_ms,
             ),
+            (
+                "http_pool_eviction_interval_ms",
+                self.http_pool_eviction_interval_ms,
+            ),
+            (
+                "http_pool_inactive_scan_interval_ms",
+                self.http_pool_inactive_scan_interval_ms,
+            ),
+            ("http_pool_inactivity_ms", self.http_pool_inactivity_ms),
             ("shutdown_drain_ms", self.shutdown_drain_ms),
         ] {
             if value == 0 {

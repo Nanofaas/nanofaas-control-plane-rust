@@ -1112,10 +1112,11 @@ impl InvocationShared {
                 max_connections: config.http_pool_max_connections,
                 pending_max: config.http_pool_pending_acquire_max_count,
                 acquire_timeout: Duration::from_millis(config.http_pool_pending_acquire_timeout_ms),
+                connect_timeout: Duration::from_millis(config.http_pool_connect_timeout_ms),
             },
             PoolPolicy {
                 max_idle_time: Duration::from_millis(config.http_pool_idle_timeout_ms),
-                max_life_time: Duration::ZERO,
+                max_life_time: Duration::from_millis(config.http_pool_max_life_time_ms),
             },
         );
         let backoff = RetryBackoff::new(config.retry_initial_backoff, config.retry_max_backoff)

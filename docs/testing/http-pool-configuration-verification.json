@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-02",
+  "baseline": "3949e08 (runtime); 93a9310 includes independent diagnostics only",
+  "scope": "Eight canonical HTTP pool keys and configured policy effects",
+  "root_checks": {
+    "workspace": {
+      "passed": 597,
+      "failed": 0,
+      "ignored": 3
+    },
+    "java_binder_process_cases": 82,
+    "clippy": "passed",
+    "fmt": "passed",
+    "inventory": {
+      "contracts": 40,
+      "m2_scenarios": 15,
+      "keys": 72
+    },
+    "sdk_files": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "final_core_debug_sha256": "46bb47b116d14ac3cb1e4a92d5f327020fcfd0a8c261073d05052d4768f9a4ad",
+  "implementer_checks_same_core_binary": {
+    "https": 3,
+    "tls_deadlines": 2,
+    "rust_sdk": 3,
+    "python_sdk_callback_retry_keyed": 3,
+    "cli": 2,
+    "metadata_openapi": 4
+  },
+  "sources_sha256": {
+    "crates/control-plane/src/config.rs": "6ac5d524bf5780c644207a1305cc08ef172d890eee7596fa26a6067ced4d3604",
+    "crates/control-plane/src/http_pool.rs": "47827930ff9814277f29e4e73efefbfcd5ed0e5125e9b57936bf1b68144d3025",
+    "crates/control-plane/src/invocation.rs": "ebab8622d1ddc97ed17bab2166fac97110fec8ad9045cb357971588ce64bab7e",
+    "crates/control-plane/src/main.rs": "cbe2ca3bbea37aad27e09e204938b2bb53c42743c88af674c7e053b55187788a",
+    "crates/control-plane/src/startup_input.rs": "a9ef79cfa52d71c71d6f47a4ac9819c9ca0ff9119d7d76d56c8edafd62a1db6c",
+    "crates/control-plane/src/state.rs": "1b6828629eabf16c9dd06c3ece1f58b1941d408dd99ad960d4cc5e7c79593e27",
+    "crates/control-plane/tests/api_connection_limit.rs": "b83e1c5bc87706d252dbc5b60596d5622a8b6857d26e9ddb794b65a5b5ca345c",
+    "crates/control-plane/tests/http_pool_transport.rs": "6ee346dd96a86d973d2feae23566611703f62c6d7523998ebddc333364536915",
+    "crates/control-plane/tests/support/http_pool_root_review.rs": "7e7ecf04725ce274605eae8bc778fb11c82ab52e7677a6264c75c0b662d0b0ca",
+    "crates/control-plane/tests/support/http_pool_tls_root_review.rs": "2d63dc02bfc7cf588324c7d187821f842c72cbb4de42ad1ef7ec5b1c0234c1e2",
+    "crates/control-plane/tests/http_pool_configuration.rs": "8d292b30f617f5a16bb3f5dfa7b3f7f1ad57683d96d880a8117617e48a00f4c0",
+    "Cargo.lock": "fa43513d0da6842b63a0076c3f30ac2e5f0334d4a8ea446203d529f27a97963c"
+  },
+  "local_evidence_sha256": {
+    ".local/http-pool-config-root-workspace.txt": "60fa80dc2deb21f7775486c645e1e9c7d9ee7fea065b088cb416584032f85ec1",
+    ".local/http-pool-config-root-clippy.txt": "92f67c8d02015d8ba20f43b699d2ffa946054091661aa11466bd1398d860862c",
+    ".local/http-pool-config-root-fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ".local/http-pool-config-root-inventory.txt": "71405b7ffeb991434ea727d95864e5db9c9fa6de3be1c7f6747711a0f2d6d8bf",
+    ".local/http-pool-config-root-sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    ".local/http-pool-config-root-core-build.txt": "60752725ea6f194f20ebc7150276eef9d351f09c52a8c6e784e05f6a10ca45df",
+    ".local/http-pool-config-root-oracle-core.json": "3b2322a94fe57261bb7d96a81a8ea5326c04e681336c70753ea89f2d2e094fa3",
+    ".local/http-pool-config-agent-early-test-evidence.json": "2d646dbe736f8169566a05d9ae07577f4a45582a27f95ea64dc74a419d7427aa",
+    ".local/http-pool-config-agent-integration-evidence.json": "3533ec9719bd2d52e8b6ef7ab7ea0962aea1efb0598e8a5b6aeff99bbd0d7796"
+  },
+  "limits": [
+    "No new release/RSS measurement",
+    "TCP timeout uses deterministic connector test, not a simulated network timeout claim",
+    "Per-destination bounds are not aggregate memory limits",
+    "Full port and M2 memory/profile work remain open"
+  ]
+}

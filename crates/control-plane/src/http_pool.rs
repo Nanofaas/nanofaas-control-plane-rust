@@ -30,7 +30,6 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Java's TLS handshake deadline. It starts only after TCP succeeds; DNS and
 /// the per-address TCP attempts retain their own outer bounds.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -189,6 +188,9 @@ pub(crate) struct PoolConfig {
     pub(crate) max_connections: usize,
     pub(crate) pending_max: usize,
     pub(crate) acquire_timeout: Duration,
+    /// Full TCP deadline applied independently to each sequential address
+    /// attempt. DNS resolution stays outside it.
+    pub(crate) connect_timeout: Duration,
 }
 
 /// One management-scrape snapshot of the CURRENT destination map. Retired
@@ -1081,7 +1083,7 @@ impl DestinationPool {
         permit: ConnectPermit,
     ) -> Result<Lease, PoolError> {
         let pool = Arc::clone(&permit.pool);
-        match connect(&self.key, &self.tls, permit).await {
+        match connect(&self.key, &self.tls, permit, self.config.connect_timeout).await {
             Ok((entry, mut permit)) => {
                 let mut state = pool
                     .state
@@ -1492,12 +1494,28 @@ impl Drop for Lease {
 
 async fn connect_addresses(
     addresses: impl IntoIterator<Item = std::net::SocketAddr>,
+    timeout: Duration,
 ) -> Result<TcpStream, PoolError> {
+    connect_addresses_with(addresses, timeout, TcpStream::connect).await
+}
+
+/// Shared sequential-address loop. The connector is injectable so tests can
+/// deterministically observe that the configured deadline applies in full to
+/// every address instead of being divided across the resolver's results.
+async fn connect_addresses_with<F, Fut>(
+    addresses: impl IntoIterator<Item = std::net::SocketAddr>,
+    timeout: Duration,
+    mut connector: F,
+) -> Result<TcpStream, PoolError>
+where
+    F: FnMut(std::net::SocketAddr) -> Fut,
+    Fut: Future<Output = std::io::Result<TcpStream>>,
+{
     let mut last_error = "DNS returned no addresses".to_string();
     // One allocation owns at most one connecting socket. Java retries addresses
     // sequentially with the complete TCP timeout for each, not a divided budget.
     for address in addresses {
-        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
+        match tokio::time::timeout(timeout, connector(address)).await {
             Ok(Ok(stream)) => {
                 stream
                     .set_nodelay(true)
@@ -1515,6 +1533,7 @@ async fn connect(
     key: &DestinationKey,
     tls: &TlsProvider,
     permit: ConnectPermit,
+    connect_timeout: Duration,
 ) -> Result<(Entry, ConnectPermit), PoolError> {
     // The permit remains attached to this attempt until its IO is dropped.
     // It is returned only after a successful handshake for conversion to active.
@@ -1530,7 +1549,7 @@ async fn connect(
     let addresses = tokio::net::lookup_host((host, key.port))
         .await
         .map_err(|error| PoolError::Connect(error.to_string()))?;
-    let stream = connect_addresses(addresses).await?;
+    let stream = connect_addresses(addresses, connect_timeout).await?;
 
     let io = match key.scheme {
         Scheme::Http => MaybeHttpsStream::Http(TokioIo::new(stream)),
@@ -1625,6 +1644,7 @@ mod tests {
             max_connections,
             pending_max,
             acquire_timeout: Duration::from_millis(acquire_timeout_ms),
+            connect_timeout: Duration::from_secs(5),
         })
     }
 
@@ -1640,6 +1660,7 @@ mod tests {
                 max_connections,
                 pending_max,
                 acquire_timeout: Duration::from_millis(acquire_timeout_ms),
+                connect_timeout: Duration::from_secs(5),
             },
             PoolPolicy {
                 max_idle_time: Duration::from_millis(max_idle_ms),
@@ -2428,18 +2449,83 @@ mod tests {
         refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let live_address = listener.local_addr().unwrap();
-        let stream = connect_addresses([refused.local_addr().unwrap(), live_address])
-            .await
-            .expect("fall back after first address refuses");
+        let stream = connect_addresses(
+            [refused.local_addr().unwrap(), live_address],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("fall back after first address refuses");
         assert_eq!(stream.peer_addr().unwrap(), live_address);
         assert!(stream.nodelay().unwrap());
         let (accepted, _) = listener.accept().await.unwrap();
         drop(stream);
         drop(accepted);
         assert!(matches!(
-            connect_addresses([]).await,
+            connect_addresses([], Duration::from_secs(5)).await,
             Err(PoolError::Connect(_))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn configured_connect_timeout_applies_in_full_per_address() {
+        use std::future::Future;
+        use std::pin::Pin;
+        type ConnectFuture = Pin<Box<dyn Future<Output = std::io::Result<TcpStream>> + Send>>;
+
+        let stalled = "192.0.2.1:1".parse::<std::net::SocketAddr>().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = listener.local_addr().unwrap();
+        let started = Instant::now();
+        let stream = connect_addresses_with(
+            [stalled, live],
+            Duration::from_millis(250),
+            move |address| -> ConnectFuture {
+                if address == stalled {
+                    Box::pin(std::future::pending())
+                } else {
+                    Box::pin(TcpStream::connect(address))
+                }
+            },
+        )
+        .await
+        .expect("the second address must connect after the first full deadline");
+        assert_eq!(stream.peer_addr().unwrap(), live);
+        assert_eq!(
+            Instant::now() - started,
+            Duration::from_millis(250),
+            "the first address gets the complete configured deadline"
+        );
+        let (accepted, _) = listener.accept().await.unwrap();
+        drop(stream);
+        drop(accepted);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn configured_connect_timeout_is_not_divided_across_addresses() {
+        use std::future::Future;
+        use std::pin::Pin;
+        type ConnectFuture = Pin<Box<dyn Future<Output = std::io::Result<TcpStream>> + Send>>;
+
+        let addresses = [
+            "192.0.2.1:1".parse::<std::net::SocketAddr>().unwrap(),
+            "192.0.2.2:1".parse::<std::net::SocketAddr>().unwrap(),
+        ];
+        let started = Instant::now();
+        let result = connect_addresses_with(
+            addresses,
+            Duration::from_millis(250),
+            |_address| -> ConnectFuture { Box::pin(std::future::pending()) },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(PoolError::Connect(message)) if message.contains("timed out")
+        ));
+        assert_eq!(
+            Instant::now() - started,
+            Duration::from_millis(500),
+            "each sequential address receives its own full deadline"
+        );
     }
 
     #[tokio::test]

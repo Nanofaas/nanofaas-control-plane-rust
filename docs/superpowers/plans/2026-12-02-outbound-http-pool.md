@@ -129,7 +129,7 @@ caller-timeout grace and corrected intentional cancellation handling at shutdown
 **3b is accepted** after separately reviewed failing tests and implementation.
 Independent final checks: 580 workspace tests, clippy/fmt/inventory, catalog
 process restart and unchanged SDK hashes; see [lifecycle evidence](../../testing/http-pool-lifecycle-progress.md).
-Slice 4 remains next.
+Slice 4 is also accepted; full M2 memory/profile acceptance remains open.
 
 Execute in two bounded deliveries. **3a** replaces the transport, couples upload
 ownership to the real body, maps pool errors, and stops/joins maintenance and
@@ -166,7 +166,12 @@ callback settlement, cancellation during upload/response, retries, old/new
 pool retirement and shutdown. Existing request ownership remains unchanged
 unless a concrete failing integration test proves a necessary narrow adjustment.
 
-## Slice 4 — canonical configuration
+## Slice 4 — canonical configuration (accepted)
+
+Independent final checks: 597 workspace tests and all 82 Java Binder cases
+through the core process, clippy/fmt/inventory and unchanged SDK hashes.
+[Evidence](../../testing/http-pool-configuration-progress.md) distinguishes
+root checks from inspected implementer integrations.
 
 Expose all eight remaining properties only once their effects are implemented.
 Preserve the two already supported idle/body-cap properties. Defaults: connect

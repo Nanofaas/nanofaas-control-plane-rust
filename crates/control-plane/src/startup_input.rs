@@ -14,7 +14,10 @@
 
 use crate::boot_duration::{ParsedDuration, parse as parse_boot_duration};
 use crate::config::{
-    Config, DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
+    Config, DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS, DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS,
+    DEFAULT_HTTP_POOL_INACTIVE_SCAN_INTERVAL_MS, DEFAULT_HTTP_POOL_INACTIVITY_MS,
+    DEFAULT_HTTP_POOL_MAX_CONNECTIONS, DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS,
+    DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
     DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, MetricsProfile,
 };
 use crate::spring_number::{spring_integer, spring_long};
@@ -126,6 +129,38 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
         "NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS",
     ),
     (
+        "nanofaas.http-client.connect-timeout-ms",
+        "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
+    ),
+    (
+        "nanofaas.http-client.max-connections",
+        "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
+    ),
+    (
+        "nanofaas.http-client.pending-acquire-max-count",
+        "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
+    ),
+    (
+        "nanofaas.http-client.pending-acquire-timeout-ms",
+        "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
+    ),
+    (
+        "nanofaas.http-client.max-life-time-ms",
+        "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
+    ),
+    (
+        "nanofaas.http-client.eviction-interval-ms",
+        "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
+    ),
+    (
+        "nanofaas.http-client.inactive-pool-dispose-interval-ms",
+        "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+    ),
+    (
+        "nanofaas.http-client.pool-inactivity-ms",
+        "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
+    ),
+    (
         "nanofaas.execution-store.ttl",
         "NANOFAAS_EXECUTIONSTORE_TTL",
     ),
@@ -162,46 +197,6 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.registry.restore-retry-interval",
         env: "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
         area: "provider reconciliation (M4)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.connect-timeout-ms",
-        env: "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.max-connections",
-        env: "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.pending-acquire-max-count",
-        env: "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.pending-acquire-timeout-ms",
-        env: "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.max-life-time-ms",
-        env: "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.eviction-interval-ms",
-        env: "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.inactive-pool-dispose-interval-ms",
-        env: "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.http-client.pool-inactivity-ms",
-        env: "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
-        area: "outbound connect-timeout/pool policy (next configuration delivery)",
     },
     UnsupportedInput {
         property: "nanofaas.scheduler.strategy",
@@ -430,6 +425,18 @@ struct ParseState {
     max_outcome_bytes: i64,
     http_max_in_memory_mb: i32,
     http_max_idle_ms: i32,
+    /// Raw nullable Java `Integer` staging. An empty source binds to `0` here
+    /// and the Java constructor normalization runs once in [`finalize`]. This
+    /// keeps the pending-capacity derivation dependent on the normalized
+    /// physical cap rather than on the order of the inputs.
+    http_connect_timeout_ms: i32,
+    http_max_connections: i32,
+    http_pending_acquire_max_count: i32,
+    http_pending_acquire_timeout_ms: i32,
+    http_max_life_time_ms: i32,
+    http_eviction_interval_ms: i32,
+    http_inactive_scan_interval_ms: i32,
+    http_pool_inactivity_ms: i32,
 }
 
 impl ParseState {
@@ -444,6 +451,14 @@ impl ParseState {
             max_outcome_bytes: 0,
             http_max_in_memory_mb: DEFAULT_HTTP_MAX_IN_MEMORY_MB,
             http_max_idle_ms: DEFAULT_HTTP_MAX_IDLE_MS,
+            http_connect_timeout_ms: 0,
+            http_max_connections: 0,
+            http_pending_acquire_max_count: 0,
+            http_pending_acquire_timeout_ms: 0,
+            http_max_life_time_ms: 0,
+            http_eviction_interval_ms: 0,
+            http_inactive_scan_interval_ms: 0,
+            http_pool_inactivity_ms: 0,
         }
     }
 }
@@ -698,6 +713,33 @@ fn apply_canonical_value(
         "nanofaas.http-client.max-idle-time-ms" => {
             state.http_max_idle_ms = parse_nullable_int(source, value, DEFAULT_HTTP_MAX_IDLE_MS)?;
         }
+        // The eight pool fields are nullable Java `Integer`s. Empty binds to
+        // `null` (staged as 0); the constructor normalization and the derived
+        // pending capacity run in `finalize`.
+        "nanofaas.http-client.connect-timeout-ms" => {
+            state.http_connect_timeout_ms = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.max-connections" => {
+            state.http_max_connections = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.pending-acquire-max-count" => {
+            state.http_pending_acquire_max_count = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.pending-acquire-timeout-ms" => {
+            state.http_pending_acquire_timeout_ms = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.max-life-time-ms" => {
+            state.http_max_life_time_ms = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.eviction-interval-ms" => {
+            state.http_eviction_interval_ms = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.inactive-pool-dispose-interval-ms" => {
+            state.http_inactive_scan_interval_ms = parse_nullable_int(source, value, 0)?;
+        }
+        "nanofaas.http-client.pool-inactivity-ms" => {
+            state.http_pool_inactivity_ms = parse_nullable_int(source, value, 0)?;
+        }
         "nanofaas.execution-store.ttl" => {
             state.config.ttl = parse_store_duration(source, value, DEFAULT_TTL)?;
         }
@@ -766,6 +808,46 @@ fn finalize(state: &mut ParseState) -> Result<(), String> {
     state.config.outcome_bytes = derive_outcome_bytes(state.max_outcomes, state.max_outcome_bytes)?;
     state.config.max_response_body_bytes = http_in_memory_bytes(state.http_max_in_memory_mb)?;
     state.config.http_pool_idle_timeout_ms = http_max_idle_ms(state.http_max_idle_ms);
+    // Java `HttpClientProperties` normalizes the physical cap first, then
+    // derives the pending fallback from that normalized value. The derivation
+    // uses signed `int` arithmetic, so a cap above 1073741823 wraps to a
+    // negative queue size that the Reactor builder rejects; fail startup
+    // instead of silently accepting it. An explicit positive pending count
+    // bypasses the fallback arithmetic.
+    let normalized_max_connections = http_positive_int(
+        state.http_max_connections,
+        DEFAULT_HTTP_POOL_MAX_CONNECTIONS as i32,
+    );
+    state.config.http_pool_max_connections = usize::try_from(normalized_max_connections)
+        .expect("normalized HTTP physical cap is positive");
+    state.config.http_pool_pending_acquire_max_count = derive_pending_capacity(
+        state.http_pending_acquire_max_count,
+        normalized_max_connections,
+    )?;
+    state.config.http_pool_connect_timeout_ms = http_positive_ms(
+        state.http_connect_timeout_ms,
+        DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS as i32,
+    );
+    state.config.http_pool_pending_acquire_timeout_ms = http_positive_ms(
+        state.http_pending_acquire_timeout_ms,
+        DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS as i32,
+    );
+    // `nonNegativeOr`: a negative lifetime normalizes to zero (disabled);
+    // zero stays zero.
+    state.config.http_pool_max_life_time_ms =
+        u64::try_from(state.http_max_life_time_ms.max(0)).expect("nonnegative lifetime");
+    state.config.http_pool_eviction_interval_ms = http_positive_ms(
+        state.http_eviction_interval_ms,
+        DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS as i32,
+    );
+    state.config.http_pool_inactive_scan_interval_ms = http_positive_ms(
+        state.http_inactive_scan_interval_ms,
+        DEFAULT_HTTP_POOL_INACTIVE_SCAN_INTERVAL_MS as i32,
+    );
+    state.config.http_pool_inactivity_ms = http_positive_ms(
+        state.http_pool_inactivity_ms,
+        DEFAULT_HTTP_POOL_INACTIVITY_MS as i32,
+    );
     // Java applies the canonical ingress limit to the global JSON codecs, not
     // only to invocation bodies. The existing Rust-only registration override
     // is the field that gates those other JSON readers, so the canonical
@@ -834,12 +916,42 @@ fn http_in_memory_bytes(mb: i32) -> Result<usize, String> {
 
 /// Java `HttpClientProperties`: a nonpositive `max-idle-time-ms` is 30 s.
 fn http_max_idle_ms(value: i32) -> u64 {
-    let normalized = if value <= 0 {
-        DEFAULT_HTTP_MAX_IDLE_MS
+    http_positive_ms(value, DEFAULT_HTTP_MAX_IDLE_MS)
+}
+
+/// Java `positiveOr`: a null (staged as 0) or nonpositive value uses the
+/// fallback. The result is always positive.
+fn http_positive_int(value: i32, fallback: i32) -> i32 {
+    if value <= 0 { fallback } else { value }
+}
+
+/// `positiveOr` for a millisecond field exposed as a native `Duration`
+/// component.
+fn http_positive_ms(value: i32, fallback: i32) -> u64 {
+    u64::try_from(http_positive_int(value, fallback)).expect("positive millisecond value")
+}
+
+/// Java `HttpClientProperties` pending-capacity fallback:
+/// `positiveOr(raw, maxConnections * 2)`. The multiplication is a signed Java
+/// `int` operation, so it can wrap. A wrapped negative fallback is rejected by
+/// the Reactor Netty builder, and this build fails startup with the property
+/// name instead of accepting a no-op value.
+fn derive_pending_capacity(raw: i32, normalized_max_connections: i32) -> Result<usize, String> {
+    let pending = if raw <= 0 {
+        let derived = normalized_max_connections.wrapping_mul(2);
+        if derived <= 0 {
+            return Err(
+                "nanofaas.http-client.pending-acquire-max-count derived from twice nanofaas.http-client.max-connections overflows the Java signed int range"
+                    .to_string(),
+            );
+        }
+        derived
     } else {
-        value
+        raw
     };
-    u64::try_from(normalized).expect("nonnegative max-idle value")
+    usize::try_from(pending).map_err(|_| {
+        "nanofaas.http-client.pending-acquire-max-count exceeds the platform usize".to_string()
+    })
 }
 
 fn reject_unsupported_environment(environment: &Environment) -> Result<(), String> {
@@ -1755,12 +1867,12 @@ mod tests {
         );
         assert!(restore.contains("M4"), "{restore}");
 
-        let pool = parse_err(&[], &[("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "500")]);
+        let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
         assert!(
-            pool.contains("nanofaas.http-client.max-connections"),
-            "{pool}"
+            scheduler.contains("nanofaas.scheduler.strategy"),
+            "{scheduler}"
         );
-        assert!(pool.contains("outbound"), "{pool}");
+        assert!(scheduler.contains("scheduler modules"), "{scheduler}");
 
         let spring = parse_err(&[], &[("SPRING_PROFILES_ACTIVE", "prod")]);
         assert!(spring.contains("SPRING_PROFILES_ACTIVE"), "{spring}");
@@ -1995,5 +2107,286 @@ mod tests {
             crate::config::DEFAULT_MAX_RESPONSE_BODY_BYTES,
             16 * 1024 * 1024
         );
+    }
+
+    fn config_json(config: &Config) -> serde_json::Value {
+        serde_json::to_value(config).expect("serializable configuration")
+    }
+
+    #[test]
+    fn http_pool_canonical_defaults_match_the_java_binder() {
+        let config = parse_ok(&[], &[]);
+        let json = config_json(&config);
+        for (field, expected) in [
+            ("http_pool_connect_timeout_ms", 5_000),
+            ("http_pool_max_connections", 500),
+            ("http_pool_pending_acquire_max_count", 1_000),
+            ("http_pool_pending_acquire_timeout_ms", 45_000),
+            ("http_pool_idle_timeout_ms", 30_000),
+            ("http_pool_max_life_time_ms", 0),
+            ("http_pool_eviction_interval_ms", 5_000),
+            ("http_pool_inactive_scan_interval_ms", 5_000),
+            ("http_pool_inactivity_ms", 30_000),
+        ] {
+            assert_eq!(json[field], expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn http_pool_environment_inputs_are_normalized_and_mapped() {
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS", "0x10"),
+                ("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "7"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT", "9"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS", "0x20"),
+                ("NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS", "-1"),
+                ("NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS", "123"),
+                ("NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS", "456"),
+                ("NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS", "789"),
+            ],
+        );
+        let json = config_json(&config);
+        for (field, expected) in [
+            ("http_pool_connect_timeout_ms", 16),
+            ("http_pool_max_connections", 7),
+            ("http_pool_pending_acquire_max_count", 9),
+            ("http_pool_pending_acquire_timeout_ms", 32),
+            ("http_pool_max_life_time_ms", 0),
+            ("http_pool_eviction_interval_ms", 123),
+            ("http_pool_inactive_scan_interval_ms", 456),
+            ("http_pool_inactivity_ms", 789),
+        ] {
+            assert_eq!(json[field], expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn http_pool_cli_last_wins_and_shadows_malformed_environment() {
+        let config = parse_ok(
+            &[
+                "--nanofaas.http-client.connect-timeout-ms=111",
+                "--nanofaas.http-client.connect-timeout-ms",
+                "222",
+                "--nanofaas.http-client.max-connections=3",
+                "--nanofaas.http-client.pending-acquire-max-count=4",
+                "--nanofaas.http-client.pending-acquire-timeout-ms=5",
+                "--nanofaas.http-client.max-life-time-ms=6",
+                "--nanofaas.http-client.eviction-interval-ms=7",
+                "--nanofaas.http-client.inactive-pool-dispose-interval-ms=8",
+                "--nanofaas.http-client.pool-inactivity-ms=9",
+            ],
+            &[
+                ("NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS", "invalid"),
+                ("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "invalid"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT", "invalid"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS", "invalid"),
+                ("NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS", "invalid"),
+                ("NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS", "invalid"),
+                (
+                    "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+                    "invalid",
+                ),
+                ("NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS", "invalid"),
+            ],
+        );
+        let json = config_json(&config);
+        for (field, expected) in [
+            ("http_pool_connect_timeout_ms", 222),
+            ("http_pool_max_connections", 3),
+            ("http_pool_pending_acquire_max_count", 4),
+            ("http_pool_pending_acquire_timeout_ms", 5),
+            ("http_pool_max_life_time_ms", 6),
+            ("http_pool_eviction_interval_ms", 7),
+            ("http_pool_inactive_scan_interval_ms", 8),
+            ("http_pool_inactivity_ms", 9),
+        ] {
+            assert_eq!(json[field], expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn http_pool_nullable_empty_falls_back_but_whitespace_is_malformed() {
+        let empty = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS", ""),
+                ("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", ""),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT", ""),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS", ""),
+                ("NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS", ""),
+                ("NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS", ""),
+                ("NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS", ""),
+                ("NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS", ""),
+            ],
+        );
+        let json = config_json(&empty);
+        for (field, expected) in [
+            ("http_pool_connect_timeout_ms", 5_000),
+            ("http_pool_max_connections", 500),
+            ("http_pool_pending_acquire_max_count", 1_000),
+            ("http_pool_pending_acquire_timeout_ms", 45_000),
+            ("http_pool_max_life_time_ms", 0),
+            ("http_pool_eviction_interval_ms", 5_000),
+            ("http_pool_inactive_scan_interval_ms", 5_000),
+            ("http_pool_inactivity_ms", 30_000),
+        ] {
+            assert_eq!(json[field], expected, "{field}");
+        }
+
+        for key in [
+            "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
+            "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
+            "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
+            "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
+            "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
+            "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
+            "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+            "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
+        ] {
+            let error = parse_err(&[], &[(key, " ")]);
+            assert!(error.contains(key), "{key}: {error}");
+            assert!(error.contains("requires a Java integer"), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn http_pool_nonpositive_values_fall_back_like_java() {
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS", "0"),
+                ("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "-5"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT", "-1"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS", "-1"),
+                ("NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS", "-1"),
+                ("NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS", "0"),
+                ("NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS", "-1"),
+                ("NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS", "0"),
+            ],
+        );
+        let json = config_json(&config);
+        for (field, expected) in [
+            ("http_pool_connect_timeout_ms", 5_000),
+            ("http_pool_max_connections", 500),
+            ("http_pool_pending_acquire_max_count", 1_000),
+            ("http_pool_pending_acquire_timeout_ms", 45_000),
+            ("http_pool_max_life_time_ms", 0),
+            ("http_pool_eviction_interval_ms", 5_000),
+            ("http_pool_inactive_scan_interval_ms", 5_000),
+            ("http_pool_inactivity_ms", 30_000),
+        ] {
+            assert_eq!(json[field], expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn http_pool_pending_capacity_derives_and_rejects_signed_overflow() {
+        // Java derives twice the normalized physical cap with signed `int`
+        // arithmetic. An explicit positive pending count bypasses the derived
+        // fallback even when the physical cap would overflow.
+        for (max, expected) in [("1", 2), ("0", 1_000), ("-1", 1_000), ("500", 1_000)] {
+            let config = parse_ok(&[], &[("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", max)]);
+            assert_eq!(
+                config_json(&config)["http_pool_pending_acquire_max_count"],
+                expected,
+                "max={max}"
+            );
+        }
+
+        let boundary = parse_ok(&[], &[("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "1073741823")]);
+        assert_eq!(
+            config_json(&boundary)["http_pool_pending_acquire_max_count"],
+            2_147_483_646
+        );
+
+        for max in ["1073741824", "2147483647"] {
+            let error = parse_err(&[], &[("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", max)]);
+            assert!(
+                error.contains("nanofaas.http-client.pending-acquire-max-count"),
+                "max={max}: {error}"
+            );
+            assert!(error.contains("overflow"), "max={max}: {error}");
+        }
+
+        let explicit = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "2147483647"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT", "1"),
+            ],
+        );
+        assert_eq!(
+            config_json(&explicit)["http_pool_pending_acquire_max_count"],
+            1
+        );
+    }
+
+    #[test]
+    fn http_pool_java_int_boundaries_and_hex_forms() {
+        for (key, field, expected) in [
+            (
+                "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
+                "http_pool_connect_timeout_ms",
+                2_147_483_647,
+            ),
+            (
+                "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
+                "http_pool_pending_acquire_timeout_ms",
+                2_147_483_647,
+            ),
+            (
+                "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
+                "http_pool_max_life_time_ms",
+                2_147_483_647,
+            ),
+            (
+                "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
+                "http_pool_eviction_interval_ms",
+                2_147_483_647,
+            ),
+            (
+                "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+                "http_pool_inactive_scan_interval_ms",
+                2_147_483_647,
+            ),
+            (
+                "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
+                "http_pool_inactivity_ms",
+                2_147_483_647,
+            ),
+        ] {
+            let config = parse_ok(&[], &[(key, "2147483647")]);
+            assert_eq!(config_json(&config)[field], expected, "{key}");
+        }
+
+        // The physical-cap boundary is valid only with an explicit positive
+        // pending count; otherwise the derived fallback overflows.
+        let max_boundary = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_HTTPCLIENT_MAXCONNECTIONS", "0x7fffffff"),
+                ("NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT", "1"),
+            ],
+        );
+        assert_eq!(
+            config_json(&max_boundary)["http_pool_max_connections"],
+            2_147_483_647
+        );
+
+        for key in [
+            "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
+            "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
+            "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
+            "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
+            "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
+            "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
+            "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
+            "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
+        ] {
+            let error = parse_err(&[], &[(key, "2147483648")]);
+            assert!(error.contains(key), "{key}: {error}");
+        }
     }
 }

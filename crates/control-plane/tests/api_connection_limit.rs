@@ -72,10 +72,24 @@ fn inbound_cli_limit_is_explicit_positive_and_within_the_native_semaphore_range(
         "--max-api-connections=1",
         "--nanofaas.http-client.max-connections=1",
     ]);
-    assert_eq!(outbound.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&outbound.stderr).contains("nanofaas.http-client.max-connections")
+        outbound.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outbound.stderr)
     );
+    let outbound: Value = serde_json::from_slice(&outbound.stdout).unwrap();
+    assert_eq!(outbound["max_connections"], 1);
+    assert_eq!(outbound["http_pool_max_connections"], 1);
+    assert_eq!(outbound["http_pool_pending_acquire_max_count"], 2);
+
+    // The two limits stay independent: configuring only the outbound pool
+    // leaves the inbound API ceiling at its own default.
+    let isolated = dump(&["--nanofaas.http-client.max-connections=3"]);
+    assert!(isolated.status.success());
+    let isolated: Value = serde_json::from_slice(&isolated.stdout).unwrap();
+    assert_eq!(isolated["max_connections"], 1024);
+    assert_eq!(isolated["http_pool_max_connections"], 3);
+    assert_eq!(isolated["http_pool_pending_acquire_max_count"], 6);
 }
 
 #[tokio::test]
