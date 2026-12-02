@@ -10,7 +10,7 @@ use tokio::sync::watch;
 fn experimental() -> Config {
     Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     }
 }
 

@@ -1,0 +1,542 @@
+{
+  "status": "accepted usable async HTTP increment; M2/M3 and queue metric parity remain open",
+  "date": "2026-12-03",
+  "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "verificationOwner": "Codex independent review",
+  "execution": "local only; no VM",
+  "sourceHashesUnchangedDuringChecks": true,
+  "sourceHashManifestSha256": "ac7e216aeb2c32cc77af09c71748a84cf5d542f3a660778307cd116ae73b921b",
+  "tests": {
+    "core-tests": {
+      "passed": 779,
+      "failed": 0,
+      "ignored": 3,
+      "groups": 64
+    },
+    "async-tests": {
+      "passed": 718,
+      "failed": 0,
+      "ignored": 1,
+      "groups": 53
+    },
+    "composition-tests": {
+      "passed": 14,
+      "failed": 0,
+      "ignored": 0,
+      "groups": 4
+    },
+    "cli": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "groups": 1
+    }
+  },
+  "clippy": [
+    "core workspace all targets",
+    "async all targets",
+    "async+build-metadata all targets"
+  ],
+  "fmt": "passed",
+  "sdkHashes": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "https": [
+    {
+      "case": "trusted",
+      "status": 200
+    },
+    {
+      "case": "untrusted",
+      "status": 502
+    },
+    {
+      "case": "wrong-host",
+      "status": 502
+    }
+  ],
+  "poolDeadlines": {
+    "passed": 2,
+    "peerEofBeforeServerExit": true
+  },
+  "rustSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "pythonSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 200,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 404,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 500,
+      "replayDispatched": false
+    }
+  ],
+  "catalog": "16 acknowledged concurrent registrations survive abrupt restart; no-op avoids storage; failed save preserves disk/memory; deletion survives restart; bounded unavailable reason preserves recovery metadata",
+  "config": {
+    "binarySha256": "be331bb674e8e158f0a8750e82e6c891bc60fa66cc419412984ad23f2fff5e00",
+    "oracleSha256": "49a5beeb4242a14f329e95f62b58cf0234fcdec165314d4f67b67565f3e11cd3",
+    "javaExpressionObservationsMatched": 88,
+    "additionalEnvironmentAndPrecedenceCases": 5,
+    "strategyCases": 6,
+    "scope": "Recorded expression oracle + native startup, not full Java HTTP or Spring context."
+  },
+  "contractInventory": {
+    "cases": 40,
+    "m2Scenarios": 15,
+    "configurationKeys": 72
+  },
+  "artifacts": {
+    "core-binary": {
+      "profile": "dev (debug info disabled)",
+      "bytes": 15923432,
+      "sha256": "6b588cadf37f0daa08e61c72f72d68bc3167f6b6bdc2a37a2a78e86337e1c3a6"
+    },
+    "async-binary": {
+      "profile": "dev (debug info disabled)",
+      "bytes": 16609608,
+      "sha256": "be331bb674e8e158f0a8750e82e6c891bc60fa66cc419412984ad23f2fff5e00"
+    }
+  },
+  "processChecks": [
+    {
+      "case": "bounded-queue-drain-and-readable-ttl",
+      "accepted": 16,
+      "upstreamCalls": 16,
+      "held": {
+        "execution_store_size": 0.0,
+        "execution_in_flight_records": 16.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 1.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 15.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 16.0,
+        "invocation_canonical_input_bytes": 263654.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 16.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      },
+      "rssAtCheckpointsBytes": {
+        "before": 12488704,
+        "queued": 13287424,
+        "afterExpiry": 13463552
+      },
+      "scope": "Debug process checkpoints, not sampled peak RSS or a release/edge benchmark."
+    },
+    {
+      "case": "d18-two-callbacks-before-drain",
+      "upstreamCalls": 1,
+      "held": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 1.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 89.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      },
+      "terminal": {
+        "executionId": "18ed9393-402b-46fa-800e-c96500000001",
+        "status": "error",
+        "startedAt": "2026-12-02T23:28:07.036781684Z",
+        "finishedAt": "2026-12-02T23:28:07.038945959Z",
+        "output": null,
+        "error": {
+          "code": "SECOND_ERROR",
+          "message": "SECOND_ERROR"
+        },
+        "coldStart": false,
+        "initDurationMs": null,
+        "statusCode": 503,
+        "headers": null,
+        "encoding": null
+      }
+    },
+    {
+      "case": "queued-reader-cap-1",
+      "upstreamCalls": 0,
+      "drained": {
+        "execution_store_size": 0.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 0.0,
+        "nanofaas_http_pool_connections": 0.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "queued-reader-cap-2",
+      "upstreamCalls": 0,
+      "drained": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 0.0,
+        "nanofaas_http_pool_connections": 0.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "async-live-and-terminal-replay",
+      "replayHttpStatus": 202,
+      "upstreamCalls": 1,
+      "drained": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "async-gone-replay",
+      "replayHttpStatus": 410,
+      "upstreamCalls": 1,
+      "drained": {
+        "execution_store_size": 0.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "function-queue-full-rolls-back-key-and-reservations",
+      "refusedHttpStatus": 429,
+      "upstreamCalls": 4,
+      "held": {
+        "execution_store_size": 0.0,
+        "execution_in_flight_records": 3.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 1.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 2.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 3.0,
+        "invocation_canonical_input_bytes": 224.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 4.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "queued-retries-do-not-use-direct-executor-cap",
+      "directRetryCap": 1,
+      "simultaneouslyQueuedRetries": 2,
+      "upstreamCalls": 2,
+      "held": {
+        "execution_store_size": 0.0,
+        "execution_in_flight_records": 2.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 2.0,
+        "nanofaas_http_pool_active_connections": 2.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 2.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 2.0,
+        "invocation_execution_reservations": 2.0,
+        "invocation_canonical_input_bytes": 143.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 2.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 2.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 2.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "terminal-reclaims-queue-before-old-transport-drains",
+      "upstreamCalls": 2,
+      "held": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 1.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 1.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 1.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 1.0,
+        "invocation_canonical_input_bytes": 155.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 2.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 0.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "profile-retry-refusal",
+      "profile": "DIRECT",
+      "upstreamCalls": 1,
+      "held": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 1.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 86.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "case": "profile-retry-refusal",
+      "profile": "SYNC_QUEUE",
+      "upstreamCalls": 1,
+      "held": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 1.0,
+        "nanofaas_http_pool_idle_connections": 0.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 86.0,
+        "execution_waiters_retained": 0.0
+      },
+      "drained": {
+        "execution_store_size": 1.0,
+        "execution_in_flight_records": 0.0,
+        "idempotency_keys_held": 1.0,
+        "idempotency_key_budget_rejections_total": 0.0,
+        "nanofaas_http_pool_destinations": 1.0,
+        "nanofaas_http_pool_connections": 1.0,
+        "nanofaas_http_pool_active_connections": 0.0,
+        "nanofaas_http_pool_idle_connections": 1.0,
+        "nanofaas_http_pool_pending_acquisitions": 0.0,
+        "scheduler_pending": 0.0,
+        "scheduler_claimed": 0.0,
+        "scheduler_submitting": 0.0,
+        "scheduler_delayed": 0.0,
+        "invocation_execution_reservations": 0.0,
+        "invocation_canonical_input_bytes": 0.0,
+        "execution_waiters_retained": 0.0
+      }
+    },
+    {
+      "passed": 11
+    }
+  ],
+  "limits": [
+    "Debug sizes and RSS checkpoints are not release footprint or sampled peak RSS.",
+    "Finite Java component/source oracles, not full Java HTTP/controller/expiry parity.",
+    "No global physical-task/RSS bound (D15).",
+    "Per-function/path metric parity remains queue-plan work; sync-queue, providers and public runtime-config are not delivered."
+  ]
+}

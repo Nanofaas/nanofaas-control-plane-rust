@@ -5,6 +5,8 @@ use crate::config::{Config, ConfigError};
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
+#[cfg(feature = "async-queue")]
+use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
 use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
 use crate::resolve::ResolvedFunctionSpec;
@@ -24,6 +26,8 @@ pub enum AppStateError {
     Catalog(String),
     Registry(String),
     ClientBuild,
+    #[cfg(feature = "async-queue")]
+    Queue(String),
 }
 
 impl fmt::Display for AppStateError {
@@ -33,6 +37,8 @@ impl fmt::Display for AppStateError {
             Self::Catalog(message) => write!(formatter, "{message}"),
             Self::Registry(message) => write!(formatter, "{message}"),
             Self::ClientBuild => formatter.write_str("failed to build the upstream HTTP client"),
+            #[cfg(feature = "async-queue")]
+            Self::Queue(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -158,6 +164,10 @@ struct AppStateInner {
     invocation: Arc<InvocationShared>,
     background: Mutex<Option<JoinHandle<()>>>,
     catalog: Option<Arc<CatalogCoordinator>>,
+    /// The async-queue module's single engine and worker. Admission and
+    /// shutdown own its lifetime; the invocation store keeps only a weak edge.
+    #[cfg(feature = "async-queue")]
+    queue: Arc<QueueRuntime>,
     /// Weak shared envelopes for invocation POST responses. Bounded metadata,
     /// no strong body retention.
     delivery_bodies: Mutex<DeliveryBodyCache>,
@@ -227,6 +237,9 @@ impl AppState {
                 .pool()
                 .set_reference(&function.name, function.endpoint_url.as_deref());
         }
+        #[cfg(feature = "async-queue")]
+        let queue = QueueRuntime::start(&invocation, Arc::clone(&capacity))
+            .map_err(|error| AppStateError::Queue(error.to_string()))?;
         let catalog = catalog.map(|catalog| {
             CatalogCoordinator::new(
                 catalog,
@@ -246,6 +259,8 @@ impl AppState {
                 invocation,
                 background: Mutex::new(None),
                 catalog,
+                #[cfg(feature = "async-queue")]
+                queue,
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
             }),
@@ -429,6 +444,17 @@ impl AppState {
         &self.inner.invocation
     }
 
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn queue(&self) -> &Arc<QueueRuntime> {
+        &self.inner.queue
+    }
+
+    /// Public queue observation for the async-queue module.
+    #[cfg(feature = "async-queue")]
+    pub fn queue_snapshot(&self) -> QueueSnapshot {
+        self.inner.queue.public_snapshot()
+    }
+
     /// Returns the shared encoded envelope for `key`, serializing once on a
     /// miss. The cache lock is held across the lookup and the miss encoding so
     /// concurrent same-key deliveries cannot allocate duplicate buffers; no
@@ -539,7 +565,12 @@ impl AppState {
         if let Some(catalog) = &self.inner.catalog {
             catalog.begin_shutdown();
         }
+        // Admission is closed and every live record is drained before the
+        // engine delivers its removal callouts. No queued admission can slip
+        // into the disposed engine.
         self.inner.invocation.begin_shutdown();
+        #[cfg(feature = "async-queue")]
+        self.inner.queue.dispose();
     }
 
     /// Joins every accepted catalog mutation. The caller bounds the wait; a
@@ -579,6 +610,14 @@ impl AppState {
             {
                 failure = Some(format!("execution coordinator failed: {error}"));
             }
+        }
+        // The engine was disposed by `begin_shutdown`; close awaits the owned
+        // worker task. A cancelled close keeps the worker in its mutex.
+        #[cfg(feature = "async-queue")]
+        if let Err(error) = self.inner.queue.close().await
+            && failure.is_none()
+        {
+            failure = Some(format!("scheduler worker close failed: {error:?}"));
         }
         failure.map_or(Ok(()), Err)
     }
@@ -1281,3 +1320,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../tests/support/http_pool_lifecycle_review.rs"]
 mod http_pool_lifecycle_review;
+
+#[cfg(all(test, feature = "async-queue"))]
+#[path = "../tests/support/async_state_root_review.rs"]
+mod async_state_root_review;

@@ -38,33 +38,36 @@ pub(crate) mod http_pool;
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "async-queue"))]
 mod scheduler;
 
 #[cfg(test)]
 #[path = "../tests/support/capacity_generation.rs"]
 mod capacity_generation;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "async-queue"))]
 mod pending_work;
 
 #[cfg(test)]
 #[path = "../tests/support/pending_work.rs"]
 mod pending_work_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "async-queue"))]
 mod scheduler_engine;
 
 #[cfg(test)]
 #[path = "../tests/support/scheduler_engine.rs"]
 mod scheduler_engine_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "async-queue"))]
 mod scheduler_worker;
 
 #[cfg(test)]
 #[path = "../tests/support/scheduler_worker.rs"]
 mod scheduler_worker_tests;
+
+#[cfg(feature = "async-queue")]
+pub(crate) mod queue;
 
 #[cfg(test)]
 #[path = "../tests/support/scheduler_switch.rs"]

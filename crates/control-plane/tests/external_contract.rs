@@ -143,7 +143,7 @@ async fn run_case(case: &Case) {
 
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
 

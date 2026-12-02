@@ -259,3 +259,13 @@ un solo documento incorporato per selezione dei moduli, overlay verificati contr
 osservazioni del plugin originale, 15 test locali dopo revisione indipendente. I documenti
 core e build-metadata restano identici byte per byte; nessuna dipendenza runtime aggiunta.
 È un prerequisito della coda asincrona, non la consegna del modulo. D18 è approvata; prosegue l’integrazione asincrona.
+
+
+M3: il primo incremento **async-queue HTTP/ownership** è accettato il 2026-12-03
+dopo revisione indipendente: 779 test core, 718 async, 14 di composizione, 11 prove
+su processo, 99 controlli di configurazione e integrazioni SDK/TLS/catalogo/CLI.
+SDK invariati; nessuna dipendenza aggiunta. Il core mantiene la coda disabilitata.
+Vedere [avanzamento e residui](testing/m3-async-queue-progress.md) e
+[prove](testing/m3-async-queue-verification.json). Task 4 resta aperto per le metriche
+per funzione/percorso; sync-queue, autoscaler e concurrency-control restano consegne
+successive. M2/M3 non sono dichiarate concluse.

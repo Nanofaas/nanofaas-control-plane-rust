@@ -13,6 +13,10 @@
 //! limits stay strict and are validated by [`Config::validate`].
 
 use crate::boot_duration::{ParsedDuration, parse as parse_boot_duration};
+#[cfg(feature = "async-queue")]
+use crate::config::AdmissionProfile;
+#[cfg(feature = "async-queue")]
+use crate::config::default_initial_strategy;
 use crate::config::{
     Config, DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS, DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS,
     DEFAULT_HTTP_POOL_INACTIVE_SCAN_INTERVAL_MS, DEFAULT_HTTP_POOL_INACTIVITY_MS,
@@ -20,6 +24,8 @@ use crate::config::{
     DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
     DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, MetricsProfile,
 };
+#[cfg(feature = "async-queue")]
+use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -179,6 +185,29 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.retry.max-backoff", "NANOFAAS_RETRY_MAXBACKOFF"),
 ];
 
+/// Async-queue module inputs. They are recognized only when the feature is
+/// compiled; otherwise the same properties fail closed through
+/// [`UNSUPPORTED_INPUTS`].
+#[cfg(feature = "async-queue")]
+const ASYNC_INPUTS: &[(&str, &str)] = &[
+    ("nanofaas.admission.profile", "NANOFAAS_ADMISSION_PROFILE"),
+    (
+        "nanofaas.invocation.async-enabled",
+        "NANOFAAS_INVOCATION_ASYNCENABLED",
+    ),
+    ("nanofaas.scheduler.strategy", "NANOFAAS_SCHEDULER_STRATEGY"),
+];
+
+#[cfg(not(feature = "async-queue"))]
+const ASYNC_INPUTS: &[(&str, &str)] = &[];
+
+fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SUPPORTED_INPUTS
+        .iter()
+        .copied()
+        .chain(ASYNC_INPUTS.iter().copied())
+}
+
 /// Inventory keys recognized but not implemented in this increment. They fail
 /// closed with the property name and the next area that owns them.
 struct UnsupportedInput {
@@ -202,6 +231,21 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.scheduler.strategy",
         env: "NANOFAAS_SCHEDULER_STRATEGY",
         area: "scheduler modules (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.admission.profile",
+        env: "NANOFAAS_ADMISSION_PROFILE",
+        area: "the async-queue module (not built in this binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.invocation.async-enabled",
+        env: "NANOFAAS_INVOCATION_ASYNCENABLED",
+        area: "the async-queue module (not built in this binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.invocation.async-enabled",
+        env: "NANOFAAS_INVOCATION_ASYNC_ENABLED",
+        area: "the async-queue module (not built in this binary)",
     },
     UnsupportedInput {
         property: "nanofaas.deployment.default-backend",
@@ -437,6 +481,12 @@ struct ParseState {
     http_eviction_interval_ms: i32,
     http_inactive_scan_interval_ms: i32,
     http_pool_inactivity_ms: i32,
+    #[cfg(feature = "async-queue")]
+    admission_profile: Option<AdmissionProfile>,
+    #[cfg(feature = "async-queue")]
+    async_enabled: Option<bool>,
+    #[cfg(feature = "async-queue")]
+    initial_strategy: Option<String>,
 }
 
 impl ParseState {
@@ -459,6 +509,12 @@ impl ParseState {
             http_eviction_interval_ms: 0,
             http_inactive_scan_interval_ms: 0,
             http_pool_inactivity_ms: 0,
+            #[cfg(feature = "async-queue")]
+            admission_profile: None,
+            #[cfg(feature = "async-queue")]
+            async_enabled: None,
+            #[cfg(feature = "async-queue")]
+            initial_strategy: None,
         }
     }
 }
@@ -580,10 +636,9 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
 }
 
 fn supported_property(name: &str) -> Option<&'static str> {
-    SUPPORTED_INPUTS
-        .iter()
+    supported_inputs()
         .find(|(property, _)| *property == name)
-        .map(|(property, _)| *property)
+        .map(|(property, _)| property)
 }
 
 fn unsupported_property(name: &str) -> Option<&'static UnsupportedInput> {
@@ -758,6 +813,18 @@ fn apply_canonical_value(
             state.config.retry_max_backoff =
                 parse_retry_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
         }
+        #[cfg(feature = "async-queue")]
+        "nanofaas.admission.profile" => {
+            state.admission_profile = parse_admission_profile(source, value)?;
+        }
+        #[cfg(feature = "async-queue")]
+        "nanofaas.invocation.async-enabled" => {
+            state.async_enabled = parse_async_enabled(value);
+        }
+        #[cfg(feature = "async-queue")]
+        "nanofaas.scheduler.strategy" => {
+            state.initial_strategy = parse_initial_strategy(value);
+        }
         _ => {
             return Err(format!(
                 "internal error: unrecognized supported property {property}"
@@ -768,15 +835,78 @@ fn apply_canonical_value(
     Ok(())
 }
 
+#[cfg(feature = "async-queue")]
+fn parse_admission_profile(source: &str, value: &str) -> Result<Option<AdmissionProfile>, String> {
+    // Java `SchedulerConfiguration.admissionProfile`: a blank value inherits the
+    // strategy-derived default; otherwise trim (chars <= U+0020), uppercase with
+    // Locale.ROOT, replace '-' with '_', and require an enum value.
+    if java_is_blank(value) {
+        return Ok(None);
+    }
+    let trimmed = value.trim_matches(|character: char| character <= '\u{0020}');
+    let normalized = trimmed.to_uppercase().replace('-', "_");
+    match normalized.as_str() {
+        "FUNCTION_QUEUE" => Ok(Some(AdmissionProfile::FunctionQueue)),
+        "SYNC_QUEUE" => Ok(Some(AdmissionProfile::SyncQueue)),
+        "DIRECT" => Ok(Some(AdmissionProfile::Direct)),
+        _ => Err(format!(
+            "{source} requires FUNCTION_QUEUE, SYNC_QUEUE or DIRECT, got {value}"
+        )),
+    }
+}
+
+#[cfg(feature = "async-queue")]
+fn parse_async_enabled(value: &str) -> Option<bool> {
+    // Java `Boolean.parseBoolean(explicit.trim())`: case-insensitive "true" is
+    // the only true value; every other nonblank value is false, not an error.
+    if java_is_blank(value) {
+        return None;
+    }
+    Some(
+        value
+            .trim_matches(|character: char| character <= '\u{0020}')
+            .eq_ignore_ascii_case("true"),
+    )
+}
+
+#[cfg(feature = "async-queue")]
+fn parse_initial_strategy(value: &str) -> Option<String> {
+    // Java returns the explicit nonblank strategy untrimmed; StrategyRegistry
+    // validates availability separately.
+    if java_is_blank(value) {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
 fn apply_environment(state: &mut ParseState, environment: &Environment) -> Result<(), String> {
     apply_catalog_path(state, environment)?;
-    for (property, env_name) in SUPPORTED_INPUTS {
-        if *property == "nanofaas.registry.path" || state.explicit.contains(*property) {
+    for (property, env_name) in supported_inputs() {
+        if property == "nanofaas.registry.path" || state.explicit.contains(property) {
             continue;
         }
         if let Some(value) = environment.get(env_name) {
             apply_canonical_value(property, value, env_name, state)?;
         }
+    }
+    // Java `NANOFAAS_INVOCATION_ASYNCENABLED` is the canonical environment
+    // spelling; the hyphenated `..._ASYNC_ENABLED` is accepted as an alias, with
+    // the canonical spelling winning when both are present. A command-line
+    // value, including a blank one, keeps its precedence.
+    #[cfg(feature = "async-queue")]
+    if !state.explicit.contains("nanofaas.invocation.async-enabled")
+        && environment
+            .get("NANOFAAS_INVOCATION_ASYNCENABLED")
+            .is_none()
+        && let Some(value) = environment.get("NANOFAAS_INVOCATION_ASYNC_ENABLED")
+    {
+        apply_canonical_value(
+            "nanofaas.invocation.async-enabled",
+            value,
+            "NANOFAAS_INVOCATION_ASYNC_ENABLED",
+            state,
+        )?;
     }
     Ok(())
 }
@@ -800,6 +930,17 @@ fn apply_catalog_path(state: &mut ParseState, environment: &Environment) -> Resu
 }
 
 fn finalize(state: &mut ParseState) -> Result<(), String> {
+    #[cfg(feature = "async-queue")]
+    {
+        state.config.admission_profile = state.admission_profile.unwrap_or_default();
+        state.config.async_enabled = state
+            .async_enabled
+            .unwrap_or(state.config.admission_profile == AdmissionProfile::FunctionQueue);
+        state.config.initial_strategy = state
+            .initial_strategy
+            .take()
+            .unwrap_or_else(default_initial_strategy);
+    }
     state.config.max_keys = match state.max_keys {
         KeyBudget::Default => DEFAULT_MAX_KEYS,
         KeyBudget::Canonical(raw) => normalize_max_keys(raw)?,
@@ -956,22 +1097,35 @@ fn derive_pending_capacity(raw: i32, normalized_max_connections: i32) -> Result<
 
 fn reject_unsupported_environment(environment: &Environment) -> Result<(), String> {
     for (key, _) in environment.iter() {
+        if is_supported_env(key) {
+            continue;
+        }
         if let Some(input) = UNSUPPORTED_INPUTS.iter().find(|input| input.env == key) {
             return Err(format!(
                 "unsupported environment input {key} ({}): {} is not implemented in this build",
                 input.property, input.area
             ));
         }
-        if key.starts_with("NANOFAAS_")
-            && key != "NANOFAAS_JAVA_ROOT"
-            && !SUPPORTED_INPUTS.iter().any(|(_, env)| *env == key)
-        {
+        if key.starts_with("NANOFAAS_") && key != "NANOFAAS_JAVA_ROOT" {
             return Err(format!(
                 "unsupported environment input {key}: this build reads only the recognized configuration inputs listed by --help"
             ));
         }
     }
     Ok(())
+}
+
+fn is_supported_env(key: &str) -> bool {
+    supported_inputs().any(|(_, env)| env == key) || {
+        #[cfg(feature = "async-queue")]
+        {
+            key == "NANOFAAS_INVOCATION_ASYNC_ENABLED"
+        }
+        #[cfg(not(feature = "async-queue"))]
+        {
+            false
+        }
+    }
 }
 
 fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
@@ -1868,11 +2022,21 @@ mod tests {
         assert!(restore.contains("M4"), "{restore}");
 
         let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
-        assert!(
-            scheduler.contains("nanofaas.scheduler.strategy"),
-            "{scheduler}"
-        );
-        assert!(scheduler.contains("scheduler modules"), "{scheduler}");
+        #[cfg(not(feature = "async-queue"))]
+        {
+            assert!(
+                scheduler.contains("nanofaas.scheduler.strategy"),
+                "{scheduler}"
+            );
+            assert!(scheduler.contains("scheduler modules"), "{scheduler}");
+        }
+        #[cfg(feature = "async-queue")]
+        {
+            assert!(
+                scheduler.contains("initial scheduler strategy"),
+                "an unknown strategy must fail startup: {scheduler}"
+            );
+        }
 
         let spring = parse_err(&[], &[("SPRING_PROFILES_ACTIVE", "prod")]);
         assert!(spring.contains("SPRING_PROFILES_ACTIVE"), "{spring}");
@@ -2387,6 +2551,107 @@ mod tests {
         ] {
             let error = parse_err(&[], &[(key, "2147483648")]);
             assert!(error.contains(key), "{key}: {error}");
+        }
+    }
+
+    #[cfg(feature = "async-queue")]
+    #[test]
+    fn async_profile_and_capability_follow_java_string_semantics() {
+        // Explicit profile: trim chars <= U+0020, uppercase Locale.ROOT,
+        // replace '-' with '_'.
+        for (value, expected) in [
+            ("function-queue", AdmissionProfile::FunctionQueue),
+            ("FUNCTION_QUEUE", AdmissionProfile::FunctionQueue),
+            (" sync_queue ", AdmissionProfile::SyncQueue),
+            ("direct", AdmissionProfile::Direct),
+            (" DIRECT ", AdmissionProfile::Direct),
+        ] {
+            let config = parse_ok(&[], &[("NANOFAAS_ADMISSION_PROFILE", value)]);
+            assert_eq!(config.admission_profile, expected, "{value:?}");
+        }
+        let error = parse_err(&[], &[("NANOFAAS_ADMISSION_PROFILE", "shared")]);
+        assert!(error.contains("NANOFAAS_ADMISSION_PROFILE"), "{error}");
+
+        // Blank inherits the strategy-derived profile default. An explicit
+        // nonblank async flag uses Boolean.parseBoolean(trim).
+        let config = parse_ok(&[], &[("NANOFAAS_INVOCATION_ASYNCENABLED", "")]);
+        assert_eq!(config.admission_profile, AdmissionProfile::FunctionQueue);
+        assert!(config.async_enabled);
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_ADMISSION_PROFILE", "direct"),
+                ("NANOFAAS_INVOCATION_ASYNCENABLED", ""),
+            ],
+        );
+        assert_eq!(config.admission_profile, AdmissionProfile::Direct);
+        assert!(!config.async_enabled);
+
+        for (value, expected) in [
+            ("true", true),
+            (" TRUE ", true),
+            ("false", false),
+            ("yes", false),
+            ("on", false),
+            ("1", false),
+            ("null", false),
+        ] {
+            let config = parse_ok(
+                &[],
+                &[
+                    ("NANOFAAS_ADMISSION_PROFILE", "direct"),
+                    ("NANOFAAS_INVOCATION_ASYNCENABLED", value),
+                ],
+            );
+            assert_eq!(config.async_enabled, expected, "{value:?}");
+        }
+    }
+
+    #[cfg(feature = "async-queue")]
+    #[test]
+    fn async_environment_alias_and_canonical_precedence() {
+        let config = parse_ok(&[], &[("NANOFAAS_INVOCATION_ASYNC_ENABLED", "true")]);
+        assert!(config.async_enabled);
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_INVOCATION_ASYNCENABLED", "false"),
+                ("NANOFAAS_INVOCATION_ASYNC_ENABLED", "true"),
+            ],
+        );
+        assert!(
+            !config.async_enabled,
+            "the canonical ASYNCENABLED spelling wins"
+        );
+        // A command-line value, including a blank one, keeps precedence.
+        let config = parse_ok(
+            &["--nanofaas.invocation.async-enabled=true"],
+            &[("NANOFAAS_INVOCATION_ASYNCENABLED", "false")],
+        );
+        assert!(config.async_enabled);
+        let config = parse_ok(
+            &["--nanofaas.invocation.async-enabled="],
+            &[("NANOFAAS_INVOCATION_ASYNCENABLED", "true")],
+        );
+        assert!(
+            config.async_enabled,
+            "blank CLI inherits the profile default"
+        );
+    }
+
+    #[cfg(feature = "async-queue")]
+    #[test]
+    fn initial_strategy_is_untrimmed_and_must_be_available() {
+        let config = parse_ok(&[], &[]);
+        assert_eq!(config.initial_strategy, "per-function");
+        let config = parse_ok(&["--nanofaas.scheduler.strategy=per-function"], &[]);
+        assert_eq!(config.initial_strategy, "per-function");
+        for value in [" per-function", "per-function ", "shared-queue"] {
+            let error = parse_err(&[&format!("--nanofaas.scheduler.strategy={value}")], &[]);
+            assert!(
+                error.contains("initial scheduler strategy"),
+                "{value:?}: {error}"
+            );
         }
     }
 }

@@ -7,7 +7,9 @@ mod common;
 
 use common::{FakeUpstream, FakeUpstreamConfig, TestServer, request};
 use nanofaas_control_plane::{Config, InvocationSnapshot};
-use serde_json::{Value, json};
+#[cfg(not(feature = "async-queue"))]
+use serde_json::Value;
+use serde_json::json;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -86,6 +88,7 @@ async fn invoke(addr: SocketAddr, name: &str, payload: &[u8]) -> common::HttpRes
     .await
 }
 
+#[cfg(not(feature = "async-queue"))]
 async fn callback(server: &TestServer, id: &str, attempt: i32, body: &[u8]) {
     let mut callback_headers = headers();
     callback_headers.push(("X-Dispatch-Attempt".to_string(), attempt.to_string()));
@@ -141,7 +144,7 @@ async fn per_execution_cap_does_not_consume_another_execution() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_input_references: 2,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(
@@ -203,6 +206,12 @@ async fn per_execution_cap_does_not_consume_another_execution() {
 /// transport still holds its physical reader. The retry cannot open a second
 /// reader at cap 2, so it completes warm INPUT_CAPACITY_EXHAUSTED. Duplicate and
 /// stale callbacks cannot release that physical guard; shutdown releases it.
+/// A direct-profile retry that cannot retain its physical reader completes
+/// warm with `INPUT_CAPACITY_EXHAUSTED`. With the async feature the engine
+/// owns retry publication and a DIRECT profile refuses it before that reader
+/// is retained, exactly as Java's `EngineInvocationEnqueuer` does; the reader
+/// refusal therefore remains a no-feature core regression.
+#[cfg(not(feature = "async-queue"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_releases_the_held_reader_after_a_retry_reader_refusal() {
     // The gate stays closed: shutdown, not the upstream response, must release
@@ -214,7 +223,7 @@ async fn shutdown_releases_the_held_reader_after_a_retry_reader_refusal() {
         max_input_references: 2,
         retry_initial_backoff: Duration::from_millis(1),
         retry_max_backoff: Duration::from_millis(1),
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(
@@ -317,7 +326,7 @@ async fn timeout_and_dispatch_failure_release_the_reader_guard() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_input_references: 2,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register_with_timeout(
@@ -398,7 +407,7 @@ async fn cap_two_admits_ordinary_local_and_external_invocations() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_input_references: 2,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(&server, "reader-local", "LOCAL", None, 1, 0).await;

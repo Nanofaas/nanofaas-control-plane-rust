@@ -307,7 +307,7 @@ impl CapacityRegistry {
 
     /// Listeners that refer back to this registry or their owner must capture a
     /// Weak reference, so the stored listener cannot keep its own owner alive.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "async-queue"))]
     pub(crate) fn add_capacity_listener<F>(&self, listener: F)
     where
         F: Fn(&str) + Send + Sync + 'static,
@@ -494,7 +494,7 @@ impl CapacityRegistry {
     /// Exact locked read used by the engine gate: is this generation the function's
     /// current active one? Allocation-free; it takes the entry mutex and is not
     /// lock-free.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "async-queue"))]
     pub(crate) fn is_active(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         entries
@@ -518,7 +518,7 @@ impl CapacityRegistry {
     /// Exact locked readiness read used as the engine's in-gate runnable observation.
     /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
     /// still the lifecycle's `try_acquire` outside the gate.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "async-queue"))]
     pub(crate) fn can_dispatch(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         // Only the current generation can be ACTIVE; retired generations retained for

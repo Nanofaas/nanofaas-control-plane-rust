@@ -133,7 +133,8 @@ async fn publishing_a_claim_wakes_callers_already_waiting_for_admission() {
                 Arc::clone(&shared.input_references_gauge),
             ),
             Arc::new(Notify::new()),
-            sender,
+            Some(sender),
+            true,
             Some("key"),
             Some(&token),
         )

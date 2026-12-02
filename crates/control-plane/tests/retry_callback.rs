@@ -22,7 +22,7 @@ const POLL: Duration = Duration::from_millis(2);
 fn experimental() -> Config {
     Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     }
 }
 

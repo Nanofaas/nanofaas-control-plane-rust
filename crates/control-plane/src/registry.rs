@@ -68,6 +68,8 @@ pub struct DispatchSpec {
     pub concurrency: i32,
     /// Additional attempts after the first, from the resolved function spec.
     pub max_retries: i32,
+    /// Per-function pending-work cap; the engine applies `max(1, queue_size)`.
+    pub queue_size: i32,
     pub endpoint_url: Option<String>,
 }
 
@@ -417,6 +419,7 @@ impl Registry {
                         timeout_ms: function.response.timeout_ms,
                         concurrency: function.response.concurrency,
                         max_retries: function.response.max_retries,
+                        queue_size: function.response.queue_size,
                         endpoint_url: function.response.endpoint_url.clone(),
                     },
                     function.generation,

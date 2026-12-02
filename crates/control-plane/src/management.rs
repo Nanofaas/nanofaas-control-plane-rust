@@ -75,6 +75,34 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         "Current pending outbound connection acquisitions across destination pools.",
         pool.pending_acquisitions,
     );
+    #[cfg(feature = "async-queue")]
+    {
+        let queue = state.queue().snapshot();
+        gauge(
+            &mut output,
+            "scheduler_pending",
+            "Engine tickets currently eligible or delayed and undispatched.",
+            queue.pending,
+        );
+        gauge(
+            &mut output,
+            "scheduler_claimed",
+            "Engine tickets provisionally claimed before a capacity lease.",
+            queue.claimed,
+        );
+        gauge(
+            &mut output,
+            "scheduler_submitting",
+            "Engine tickets committed to a submit in progress.",
+            queue.submitting,
+        );
+        gauge(
+            &mut output,
+            "scheduler_delayed",
+            "Engine tickets waiting for their retry not-before instant.",
+            queue.delayed,
+        );
+    }
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(
             &mut output,

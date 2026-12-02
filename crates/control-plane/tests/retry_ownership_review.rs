@@ -89,7 +89,7 @@ async fn callback_retry_refusal(shutdown_before_drain: bool) {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(&server, &upstream, 1).await;
@@ -174,7 +174,7 @@ async fn callback_retry_uses_fresh_capacity_and_fences_old_attempt_while_both_tr
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::retry_default()
     })
     .await;
     register(&server, &upstream, 2).await;
@@ -265,7 +265,7 @@ async fn overflowing_retry_after_concludes_without_retry_and_preserves_wire_hint
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(&server, &upstream, 1).await;
@@ -301,7 +301,7 @@ async fn caller_timeout_keeps_retry_input_and_queued_attempt_callback_cancels_wa
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::retry_default()
     })
     .await;
     register(&server, &upstream, 1).await;
@@ -380,6 +380,12 @@ async fn caller_timeout_keeps_retry_input_and_queued_attempt_callback_cancels_wa
     upstream.shutdown().await;
 }
 
+/// The direct scheduler's 8+256 outstanding bound only exists in the
+/// no-feature core. With the async feature the artifact owns the engine
+/// `RetryScheduler`, and a DIRECT profile refuses retry publication before a
+/// direct job can be parked (Java's `EngineInvocationEnqueuer`), so the
+/// queued-retry bound is the engine's, covered by the async tests.
+#[cfg(not(feature = "async-queue"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn default_direct_retry_budget_is_bounded_and_terminal_callback_reclaims_a_slot() {
     // InvocationEnqueuerAutoConfiguration fixes the direct scheduler at8+256.
@@ -393,7 +399,7 @@ async fn default_direct_retry_budget_is_bounded_and_terminal_callback_reclaims_a
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(&server, &upstream, 300).await;
@@ -525,7 +531,7 @@ async fn callbacks_advancing_queued_attempts_leave_no_retry_reservation_after_se
         experimental_in_memory: true,
         retry_initial_backoff: Duration::from_secs(60),
         retry_max_backoff: Duration::from_secs(60),
-        ..Config::default()
+        ..common::retry_default()
     })
     .await;
     register_retries(&server, &upstream, 1, 2).await;
@@ -577,6 +583,11 @@ async fn callbacks_advancing_queued_attempts_leave_no_retry_reservation_after_se
     upstream.shutdown().await;
 }
 
+/// The direct enqueuer's `onRemove` retires a parked retry immediately. With
+/// the async feature a DIRECT profile never parks a retry (Java's engine
+/// enqueuer refuses publication), so deletion retirement is a no-feature core
+/// concern; the feature covers deletion of queued tickets in the async tests.
+#[cfg(not(feature = "async-queue"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_function_retires_its_waiting_retry_without_waiting_for_the_due_time() {
     let upstream = FakeUpstream::start(FakeUpstreamConfig {
@@ -588,7 +599,7 @@ async fn deleting_function_retires_its_waiting_retry_without_waiting_for_the_due
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     register(&server, &upstream, 1).await;
@@ -675,7 +686,7 @@ async fn invalid_retry_after_occurrence_cannot_be_dropped_to_make_conflicting_va
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::retry_default()
     })
     .await;
     register(&server, &upstream, 1).await;

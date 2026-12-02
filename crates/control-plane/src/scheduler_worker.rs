@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! Private, test-only owned Tokio scheduler worker (M3 Task 3a3).
 //!
 //! The caller owns the JoinHandle; the engine owns only wake/single-worker control.
@@ -73,6 +74,7 @@ impl<T: Send + Sync + 'static> SchedulerWorker<T> {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_running(&self) -> bool {
         self.handle
             .as_ref()

@@ -4,6 +4,37 @@
 pub mod process;
 
 use nanofaas_control_plane::{AppState, Config, serve_with_shutdown};
+
+/// Direct-regression fixture base. The async feature derives FUNCTION_QUEUE
+/// from the registered per-function strategy; tests that assert direct
+/// saturation, compact keyless archives or the core 501 must explicitly select
+/// DIRECT instead of weakening their assertions.
+pub fn direct_default() -> Config {
+    #[cfg(feature = "async-queue")]
+    {
+        Config {
+            admission_profile: nanofaas_control_plane::config::AdmissionProfile::Direct,
+            // Java derives async-enabled from an explicit profile: DIRECT is
+            // not FUNCTION_QUEUE, so the async capability defaults to false.
+            async_enabled: false,
+            ..Config::default()
+        }
+    }
+    #[cfg(not(feature = "async-queue"))]
+    {
+        Config::default()
+    }
+}
+
+/// Retry-capable fixture base. With the async feature compiled the artifact
+/// owns the engine `RetryScheduler`, and Java's `EngineInvocationEnqueuer`
+/// refuses retry publication for DIRECT or gateway-less SYNC_QUEUE. Tests that
+/// need a real second attempt therefore select FUNCTION_QUEUE under the
+/// feature; the no-feature core keeps its accepted direct retry scheduler.
+pub fn retry_default() -> Config {
+    Config::default()
+}
+
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};

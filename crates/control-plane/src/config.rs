@@ -105,6 +105,25 @@ impl Default for FunctionDefaults {
     }
 }
 
+/// Java `SchedulerConfiguration.AdmissionProfile`. Capability, profile and
+/// strategy are independent axes; an explicit `SYNC_QUEUE` profile is accepted
+/// even when this async-only build has no sync gateway.
+#[cfg(feature = "async-queue")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub enum AdmissionProfile {
+    /// Java derives the default from the registered strategy ids, preferring
+    /// per-function. This build registers only the per-function strategy.
+    #[default]
+    FunctionQueue,
+    SyncQueue,
+    Direct,
+}
+
+#[cfg(feature = "async-queue")]
+pub(crate) fn default_initial_strategy() -> String {
+    "per-function".to_string()
+}
+
 /// Experimental control-plane configuration.
 ///
 /// The registry limits are internal provisional bounds for the M1 slice, not
@@ -136,6 +155,18 @@ pub struct Config {
     pub rate_max_per_second: i32,
     /// Java `nanofaas.defaults`: resolver fallbacks for omitted function fields.
     pub function_defaults: FunctionDefaults,
+    /// Java `nanofaas.admission.profile`. Async-only builds derive the default
+    /// FUNCTION_QUEUE from the per-function strategy.
+    #[cfg(feature = "async-queue")]
+    pub admission_profile: AdmissionProfile,
+    /// Java `nanofaas.invocation.async-enabled`. Blank inherits the profile
+    /// default (`profile == FUNCTION_QUEUE`).
+    #[cfg(feature = "async-queue")]
+    pub async_enabled: bool,
+    /// Java `nanofaas.scheduler.strategy`, preserved untrimmed. This build
+    /// accepts only the per-function strategy.
+    #[cfg(feature = "async-queue")]
+    pub initial_strategy: String,
 
     /// Largest accepted `:invoke`/`:enqueue` body. Checked before parsing.
     pub ingress_body_bytes: usize,
@@ -220,6 +251,12 @@ impl Default for Config {
             metrics_profile: MetricsProfile::Basic,
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             function_defaults: FunctionDefaults::default(),
+            #[cfg(feature = "async-queue")]
+            admission_profile: AdmissionProfile::default(),
+            #[cfg(feature = "async-queue")]
+            async_enabled: AdmissionProfile::default() == AdmissionProfile::FunctionQueue,
+            #[cfg(feature = "async-queue")]
+            initial_strategy: default_initial_strategy(),
             ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
             ingress_drain_bytes: DEFAULT_INGRESS_DRAIN_BYTES,
             executions_global: DEFAULT_EXECUTIONS_GLOBAL,
@@ -269,6 +306,8 @@ pub enum ConfigError {
     ConnectionLimitOutOfRange,
     DurationOutOfRange(&'static str),
     InvalidRetryOrdering,
+    #[cfg(feature = "async-queue")]
+    InvalidInitialStrategy,
     ClientBuild,
 }
 
@@ -299,6 +338,11 @@ impl fmt::Display for ConfigError {
             Self::InvalidRetryOrdering => write!(
                 formatter,
                 "invalid retry configuration: retry_max_backoff must be greater than or equal to retry_initial_backoff"
+            ),
+            #[cfg(feature = "async-queue")]
+            Self::InvalidInitialStrategy => write!(
+                formatter,
+                "invalid initial scheduler strategy: this build implements only the per-function strategy"
             ),
             Self::ClientBuild => {
                 write!(formatter, "failed to build the upstream HTTP client")
@@ -438,6 +482,13 @@ impl Config {
             if value == 0 {
                 return Err(ConfigError::InvalidLimit(name));
             }
+        }
+        #[cfg(feature = "async-queue")]
+        if self.initial_strategy != "per-function" {
+            // Java's StrategyRegistry validates the explicit, untrimmed id
+            // against the registered strategies; an unavailable id fails
+            // startup. This build registers only per-function.
+            return Err(ConfigError::InvalidInitialStrategy);
         }
         if self.retry_max_backoff < self.retry_initial_backoff {
             return Err(ConfigError::InvalidRetryOrdering);

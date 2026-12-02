@@ -315,3 +315,62 @@ fn panicking_submit_still_notifies_rejection_after_slot_release() {
 fn panicking_lease_release_still_notifies_rejection_after_slot_release() {
     check_rejection_after_panic(Failure::LeaseRelease);
 }
+
+#[test]
+fn inactive_function_cleanup_releases_old_queue_cap_and_keeps_replacement_cap() {
+    let capacity = Arc::new(CapacityRegistry::new());
+    let old = capacity.register("cap-cleanup", 1).unwrap();
+    let now = Instant::now();
+    let engine = SchedulerEngine::new(
+        16,
+        StrategyKind::PerFunction,
+        Arc::clone(&capacity),
+        Box::new(Dispatch {
+            capacity: Arc::clone(&capacity),
+            events: Arc::new(Mutex::new(Events::default())),
+            clock: Arc::new(AtomicU64::new(0)),
+            cross_deadline: false,
+            failure: Failure::None,
+        }),
+        Arc::new(move || now),
+    );
+    let old_ticket = SchedulingTicket::new(
+        TicketId::new("old-cap-ticket", 1).unwrap(),
+        old.clone(),
+        0,
+        now,
+        now,
+        None,
+    )
+    .unwrap();
+    assert!(
+        engine
+            .enqueue(PendingEntry::new(old_ticket, Arc::new(())), 7)
+            .is_ok()
+    );
+    capacity.retire_generation(&old);
+    engine.remove_inactive_for("cap-cleanup");
+    assert_eq!(
+        engine.queue_cap("cap-cleanup"),
+        None,
+        "deleting function names must not retain one cap entry per historical name"
+    );
+    let current = capacity.register("cap-cleanup", 1).unwrap();
+    let new_ticket = SchedulingTicket::new(
+        TicketId::new("new-cap-ticket", 1).unwrap(),
+        current,
+        1,
+        now,
+        now,
+        None,
+    )
+    .unwrap();
+    assert!(
+        engine
+            .enqueue(PendingEntry::new(new_ticket, Arc::new(())), 3)
+            .is_ok()
+    );
+    engine.remove_inactive_for("cap-cleanup");
+    assert_eq!(engine.queue_cap("cap-cleanup"), Some(3));
+    assert_eq!(engine.reserved_count_for("cap-cleanup"), 1);
+}

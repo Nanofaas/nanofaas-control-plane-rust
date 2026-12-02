@@ -37,7 +37,7 @@ async fn callback_error_preserves_nullable_fields_instead_of_inventing_empty_str
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     let headers = vec![("Content-Type".into(), "application/json".into())];
@@ -105,7 +105,7 @@ async fn callback_race(shutdown_before_drain: bool, selected_status: i32) {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     let headers = vec![("Content-Type".into(), "application/json".into())];

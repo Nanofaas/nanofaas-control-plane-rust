@@ -19,7 +19,7 @@ async fn send(server: &TestServer, method: &str, path: &str, body: Value) -> Htt
 async fn registered() -> TestServer {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     let response = send(
@@ -148,7 +148,7 @@ async fn capacity_patch_counts_existing_physical_work_in_the_same_incarnation() 
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     let response = send(&server,"POST","/v1/functions",json!({

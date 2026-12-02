@@ -2,7 +2,7 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente. Provider DEPLOYMENT, coda e route repliche restano da completare. Gli SDK restano invariati.
+**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente. Provider DEPLOYMENT, coda sincrona e route repliche restano da completare. Gli SDK restano invariati.
 
 La [misura intermedia M2](docs/testing/m2-core-checkpoint-footprint.md) sul commit `8e63f8c` rileva **7,60 MiB di eseguibile** e **6,70 MiB di picco RSS** in una prova breve: 40 richieste di carico completate senza errori e due drain dei contatori monitorati a zero. Il protocollo è abbreviato e non certifica il port completo.
 
@@ -16,6 +16,12 @@ Dopo l’integrazione del trasporto HTTP, la [misura breve del core `53ab66a`](d
 Il riferimento è [NanoFaaS Java](https://github.com/Nanofaas/nanofaas), inizialmente al commit `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. Gli aggiornamenti upstream vengono valutati esplicitamente, senza spostare la baseline durante una verifica.
 
 Codex mantiene architettura, piano e revisione. DeepSeek, tramite Claude Code con effort `xhigh`, contribuisce all'analisi e implementa incarichi circoscritti. Ogni consegna richiede verifica indipendente. Tutte le verifiche di esecuzione avvengono localmente, senza creare VM.
+
+Il primo incremento [async-queue](docs/testing/m3-async-queue-progress.md) è
+accettato dopo revisione indipendente: `:enqueue`, retry nella coda, callback,
+idempotenza, archivio asincrono leggibile e drenaggio delle risorse. Non aggiunge
+dipendenze e resta disabilitato nel core. M3 e la parità delle metriche della coda
+restano aperti.
 
 ## Avvio della slice attuale
 
@@ -43,8 +49,9 @@ stato delle esecuzioni e binding idempotente per `Idempotency-Key` non blank
 Le registrazioni gestite con provider non disponibile restano record di
 recupero nascosti, riservano il nome e rispondono 409
 `FUNCTION_APPLICATION_PENDING`; un DELETE non le dimentica finché il backend non
-è disponibile. Provider DEPLOYMENT, coda asincrona e route repliche sono
-ancora rifiutati esplicitamente. Vedere
+è disponibile. Provider DEPLOYMENT e route repliche sono ancora rifiutati esplicitamente.
+La coda asincrona è disponibile con la feature opzionale `async-queue`; il core
+senza moduli continua a rispondere 501 a `:enqueue`. Vedere
 [funzionalità e limiti verificati](docs/testing/server-progress.md),
 [catalogo M2 Task 4](docs/testing/catalog-progress.md),
 [retry M2 Task 2b](docs/testing/retry-progress.md) e
@@ -196,9 +203,10 @@ cargo run -p xtask --locked -- modules validate --preset core
 cargo run -p xtask --locked -- build --preset core --profile release --output artifacts/core
 ```
 
-Il core non include moduli opzionali. Per includere il solo modulo già portato,
-sostituire `--preset core` con `--modules build-metadata` e scegliere un'altra
-directory di output. Gli altri dodici moduli sono ancora da implementare:
+Il core non include moduli opzionali. Per includere i moduli disponibili,
+sostituire `--preset core` con `--modules async-queue`, `--modules build-metadata`
+o `--modules async-queue,build-metadata` e scegliere un’altra directory di output.
+Gli altri undici moduli sono ancora da implementare:
 la validità della loro selezione non implica che siano costruibili.
 Vedere [composizione e prove degli artefatti](docs/testing/composition-progress.md).
 

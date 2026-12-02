@@ -159,12 +159,14 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
             timeout_ms: 30_000,
             concurrency: 1,
             max_retries: 0,
+            queue_size: 100,
             endpoint_url: Some(format!("http://{}/invoke", listener.local_addr().unwrap())),
         },
         generation: 1,
         input: DispatchInput::External(Bytes::from_static(br#"{"input":0}"#)),
         trace_id: None,
         started_at: SystemTime::now(),
+        kind: InvocationKind::Sync,
     };
     let slot = shared.try_concurrency_direct("fn", 1).unwrap();
     let physical_generation = slot.generation().id;
@@ -240,7 +242,7 @@ fn retry_preparation_shares_the_terminal_answer_instead_of_copying_it() {
 
     let conclusion = shared.conclude_attempt("shared-retry", Some(1), &answer);
     assert!(
-        matches!(conclusion, AttemptConclusion::RetryPrepared),
+        matches!(conclusion, AttemptConclusion::RetryPrepared { .. }),
         "a retryable failure must prepare the next attempt"
     );
 
@@ -607,7 +609,10 @@ fn pending_retry_answer_is_released_on_start_replace_settle_and_shutdown() {
         Some(503),
     ));
     let conclusion = shared.conclude_attempt("replace", Some(2), &replacement);
-    assert!(matches!(conclusion, AttemptConclusion::RetryPrepared));
+    assert!(matches!(
+        conclusion,
+        AttemptConclusion::RetryPrepared { .. }
+    ));
     assert!(
         previous_weak.upgrade().is_none(),
         "replacing the pending retry must release the previous failure"
@@ -654,4 +659,45 @@ fn pending_retry_answer_is_released_on_start_replace_settle_and_shutdown() {
         weak.upgrade().is_none(),
         "shutdown must release the pending failure"
     );
+}
+
+#[cfg(feature = "async-queue")]
+#[tokio::test]
+async fn queued_retry_preparations_do_not_consume_the_direct_scheduler_limit() {
+    let shared = InvocationShared::new(Config {
+        experimental_in_memory: true,
+        retry_max_outstanding: 1,
+        ..Config::default()
+    })
+    .unwrap();
+    for id in ["preparing-one", "preparing-two"] {
+        let (sender, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            id,
+            "fn",
+            1,
+            1,
+            SystemTime::now(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            sender,
+        ));
+        shared.lock_inner().live.get_mut(id).unwrap().queued = true;
+    }
+    let failure = Arc::new(TerminalAnswer::error("RETRY_ME", "retry".into(), Some(503)));
+    // Pause the first completion between preparation and outside-lock queue
+    // publication. Another callback can reach that same point concurrently.
+    assert!(matches!(
+        shared.conclude_attempt("preparing-one", None, &failure),
+        AttemptConclusion::RetryPrepared { queued: true }
+    ));
+    assert!(
+        matches!(
+            shared.conclude_attempt("preparing-two", None, &failure),
+            AttemptConclusion::RetryPrepared { queued: true }
+        ),
+        "queued preparation incorrectly inherited the direct executor's limit"
+    );
+    shared.begin_shutdown();
+    assert_eq!(shared.snapshot().input_references, 0);
 }

@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! Private, test-only scheduling-index foundation.
 //!
 //! This module is compiled only under `#[cfg(test)]` in the M3-1 increment. It is not a
@@ -9,7 +10,9 @@ use std::time::Instant;
 
 use crate::java_text::java_is_blank;
 
-pub(crate) use crate::generation::{FunctionGeneration, GenerationError};
+pub(crate) use crate::generation::FunctionGeneration;
+#[cfg(test)]
+pub(crate) use crate::generation::GenerationError;
 
 /// Identity of one attempt of one execution inside an index.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 fn experimental_config() -> Config {
     Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     }
 }
 

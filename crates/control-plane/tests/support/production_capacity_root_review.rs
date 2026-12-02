@@ -44,6 +44,7 @@ async fn stale_initial_context_keeps_logical_identity_while_borrowing_current_ca
                     )),
                     trace_id: None,
                     started_at: SystemTime::now(),
+                    kind: InvocationKind::Sync,
                 },
                 ownership,
                 sender,

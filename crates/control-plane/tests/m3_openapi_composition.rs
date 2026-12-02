@@ -11,6 +11,63 @@ mod openapi_composition;
 
 use openapi_composition::compose;
 use serde_json::{Value, json};
+
+fn manifest_path(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+}
+
+#[test]
+fn pinned_async_fragment_removes_501_and_adds_the_202_enqueue_response() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let async_fragment = read_json(&manifest_path("src/openapi/async-queue.json"));
+    let composed = compose(&core, &[("async-queue".to_string(), async_fragment)])
+        .expect("the pinned async overlay composes over the core document");
+    let operation = &composed["paths"]["/v1/functions/{name}:enqueue"]["post"];
+    assert!(
+        operation["responses"].get("501").is_none(),
+        "the null overlay must remove the core 501"
+    );
+    assert_eq!(
+        operation["responses"]["202"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/EnqueueResponse"
+    );
+    assert!(operation["responses"].get("429").is_some());
+    assert!(operation["responses"].get("500").is_some());
+    assert_eq!(
+        composed["components"]["schemas"]["EnqueueResponse"]["required"],
+        json!(["executionId", "status"])
+    );
+    assert_eq!(
+        composed["components"]["schemas"]["EnqueueResponse"]["properties"]["status"]["enum"],
+        json!(["queued"])
+    );
+}
+
+#[test]
+fn async_and_build_metadata_compose_together_in_module_order() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let async_fragment = read_json(&manifest_path("src/openapi/async-queue.json"));
+    let metadata = read_json(&manifest_path("src/openapi/build-metadata.json"));
+    let composed = compose(
+        &core,
+        &[
+            ("build-metadata".to_string(), metadata),
+            ("async-queue".to_string(), async_fragment),
+        ],
+    )
+    .expect("both implemented module fragments compose");
+    assert!(composed["paths"]["/modules/build-metadata"]["get"].is_object());
+    assert_eq!(
+        composed["paths"]["/v1/functions/{name}:enqueue"]["post"]["responses"]["202"]["description"],
+        "Accepted"
+    );
+    assert_eq!(
+        composed["paths"]["/v1/functions/{name}:enqueue"]["post"]["responses"].get("501"),
+        None
+    );
+    assert!(composed["components"]["schemas"]["BuildMetadataResponse"].is_object());
+    assert!(composed["components"]["schemas"]["EnqueueResponse"].is_object());
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -30,7 +30,18 @@ const POLL: Duration = Duration::from_millis(2);
 fn experimental() -> Config {
     Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::retry_default()
+    }
+}
+
+/// The direct scheduler refuses a retry whose lease is unavailable. With the
+/// async feature compiled a DIRECT profile refuses the retry publication
+/// before that lease attempt, exactly as Java's engine enqueuer does; the
+/// no-feature core still exercises the direct capacity refusal.
+fn direct_experimental() -> Config {
+    Config {
+        experimental_in_memory: true,
+        ..common::direct_default()
     }
 }
 
@@ -747,7 +758,7 @@ async fn terminal_callback_stops_a_pending_retry() {
 async fn retry_capacity_refusal_preserves_the_failed_callback_answer() {
     let (release, gate) = watch::channel(false);
     let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
-    let server = TestServer::start(experimental()).await;
+    let server = TestServer::start(direct_experimental()).await;
     register_ok(&server, "fn", &upstream.url(), Some(1), 1, 30_000).await;
 
     let addr = server.api_addr;

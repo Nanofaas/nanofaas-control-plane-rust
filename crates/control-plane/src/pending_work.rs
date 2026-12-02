@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! Private, test-only pending-work store foundation (M3 Task 3a1).
 //!
 //! Compiled only under `#[cfg(test)]`. This module is not a queue module, engine,

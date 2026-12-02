@@ -22,7 +22,7 @@ mod modules;
 #[path = "build_support/openapi_composition.rs"]
 mod openapi_composition;
 
-const IMPLEMENTED_MODULES: &[&str] = &["build-metadata"];
+const IMPLEMENTED_MODULES: &[&str] = &["async-queue", "build-metadata"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -101,6 +101,11 @@ fn compose_openapi() {
         let fragment_path = manifest_dir.join("src/openapi/build-metadata.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("build-metadata".to_string(), read_json(&fragment_path)));
+    }
+    if env::var_os("CARGO_FEATURE_ASYNC_QUEUE").is_some() {
+        let fragment_path = manifest_dir.join("src/openapi/async-queue.json");
+        println!("cargo:rerun-if-changed={}", fragment_path.display());
+        fragments.push(("async-queue".to_string(), read_json(&fragment_path)));
     }
 
     let composed = openapi_composition::compose(&core, &fragments)

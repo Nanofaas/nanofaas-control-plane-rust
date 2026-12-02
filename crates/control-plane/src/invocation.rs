@@ -31,7 +31,11 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(feature = "async-queue")]
+use std::sync::{OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(feature = "async-queue")]
+use tokio::sync::mpsc;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -348,7 +352,7 @@ impl TerminalAnswer {
         }
     }
 
-    fn error(code: &str, message: String, status_code: Option<i32>) -> Self {
+    pub(crate) fn error(code: &str, message: String, status_code: Option<i32>) -> Self {
         Self {
             state: TerminalState::Error,
             output: None,
@@ -486,7 +490,7 @@ fn terminal_execution_headers(
 /// The bounded caller waiters of one shared execution. Each entry is one
 /// caller's channel; the terminal transition drains the vector and sends the
 /// same `Arc` answer to every live waiter.
-type Waiters = Vec<oneshot::Sender<Arc<TerminalAnswer>>>;
+pub(crate) type Waiters = Vec<oneshot::Sender<Arc<TerminalAnswer>>>;
 
 /// A string's retained bytes: inline `String` storage plus the backing buffer
 /// and an allocator/alignment allowance. Rust strings are UTF-8, so `len()` is
@@ -687,6 +691,11 @@ pub enum AdmissionError {
     /// internal invariant race (claim lifetime is `max_lifetime`), surfaced as
     /// an empty 503 rather than inventing a second execution.
     ClaimLost,
+    /// The initial queued canonical-input retain was refused by the reader cap.
+    /// Java's `ExecutionRecord.prepareForQueue` throws; the generic handler
+    /// returns 500 INTERNAL_ERROR. This is never a 429 and never a warm
+    /// `INPUT_CAPACITY_EXHAUSTED`.
+    QueuedInput,
 }
 
 impl AdmissionError {
@@ -695,8 +704,22 @@ impl AdmissionError {
             Self::Execution => Some("execution"),
             Self::Input => Some("input"),
             Self::Waiter => Some("waiter"),
-            Self::Saturated | Self::Closed | Self::ClaimLost => None,
+            Self::Saturated | Self::Closed | Self::ClaimLost | Self::QueuedInput => None,
         }
+    }
+}
+
+/// Which door admitted the execution. It is carried by the coordinator, not by
+/// each queue ticket; the record stores only the derived readable flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvocationKind {
+    Sync,
+    Async,
+}
+
+impl InvocationKind {
+    fn readable_with_key(self, keyed: bool) -> bool {
+        self == Self::Async || keyed
     }
 }
 
@@ -801,6 +824,17 @@ struct LiveExecution {
     /// The idempotency key the execution was admitted under, stable across
     /// retries; `None` for an unkeyed execution.
     idempotency_key: Option<String>,
+    /// Java `ExecutionRecord.readableAfterFinishing`: an ASYNC caller or a keyed
+    /// replay can still read the full outcome after settlement.
+    readable: bool,
+    /// True when the execution is dispatched through the shared engine. Its
+    /// retry preparation retains a queued input reader; the direct path does
+    /// not.
+    queued: bool,
+    /// The queued reader retained for the next retry while it is still under
+    /// preparation, before the coordinator publishes its ticket. Leaf-safe
+    /// `InputReferenceGuard` only; no payload or ownership handle lives here.
+    retry_queued_input: Option<InputReferenceGuard>,
     /// Every caller waiting on this shared execution. The terminal transition
     /// drains them and sends one shared `Arc` answer; a caller timeout drops
     /// only its own sender.
@@ -815,14 +849,30 @@ struct LiveExecution {
     /// Wakes the execution coordinator after a callback prepares, replaces or
     /// terminates a retry.
     retry_wake: Arc<Notify>,
+    /// Weak reverse edge to the physical ownership guard. A queued retry ticket
+    /// must keep the canonical input reservation alive until the engine drops
+    /// it, without making the record an owner of its own coordinator.
+    #[cfg(feature = "async-queue")]
+    ownership: Option<Weak<ExecutionOwnership>>,
+    /// Grant sender of the execution's one coordinator. A retry prepared by a
+    /// callback is published to the engine and must be able to deliver its
+    /// physical attempt back to that same coordinator.
+    #[cfg(feature = "async-queue")]
+    grant_tx: Option<mpsc::Sender<crate::queue::QueuedGrant>>,
+    /// Per-function pending cap captured at admission, used when a retry is
+    /// published outside the admission call site.
+    #[cfg(feature = "async-queue")]
+    queue_size: i32,
 }
 
 /// What one attempt-completion transition decided under the record monitor.
 enum AttemptConclusion {
     /// Stale, duplicate or already terminal: nothing changed.
     Ignored,
-    /// The next attempt is prepared and must be published by the coordinator.
-    RetryPrepared,
+    /// The next attempt is prepared. A direct execution's coordinator publishes
+    /// it from its own timer; a queued execution must publish it to the engine
+    /// immediately, outside the record lock, with its `not_before` instant.
+    RetryPrepared { queued: bool },
     /// The invocation's terminal answer was selected; every waiter must be
     /// notified outside the lock with the same shared answer.
     Terminal {
@@ -882,10 +932,10 @@ fn expiry_deadline(settled_at: Instant, retention: Duration) -> Option<Instant> 
     settled_at.checked_add(crate::caffeine_expiry::capped_variable_expiry(retention))
 }
 
-/// The retention class for an outcome. Keyed outcomes are readable and keep
+/// The retention class for an outcome. Readable outcomes (ASYNC or keyed) keep
 /// the full ttl; keyless synchronous outcomes keep only the shorter sync ttl.
-fn outcome_retention(idempotency_key: Option<&str>, config: &Config) -> Duration {
-    if idempotency_key.is_some() {
+fn outcome_retention(readable: bool, config: &Config) -> Duration {
+    if readable {
         config.ttl
     } else {
         config.sync_outcome_ttl
@@ -961,13 +1011,42 @@ impl GenerationGate for AllowAllGenerations {
 }
 
 /// What opening one physical attempt decided under the record monitor.
-enum AttemptStart {
+pub(crate) enum AttemptStart {
     /// No dispatch: the record is terminal, stale, closed or expired.
     Suppressed,
     /// The canonical-input reader cap refused the physical reader.
     Refused(InputReferenceError),
     /// The attempt owns one input-reader guard until its transport drains.
     Started(InputReferenceGuard),
+}
+
+/// The state prepared under the record monitor that a queued retry needs when
+/// it is published outside it.
+#[cfg(feature = "async-queue")]
+struct PreparedQueuedRetry {
+    attempt: i32,
+    due: Instant,
+    guard: InputReferenceGuard,
+    answer: Arc<TerminalAnswer>,
+    name: String,
+    generation: u64,
+    queue_size: i32,
+    ownership: Weak<ExecutionOwnership>,
+    grant_tx: mpsc::Sender<crate::queue::QueuedGrant>,
+}
+
+/// The outcome of opening a queued attempt's physical reader under the record
+/// monitor, before its queued reader is released.
+#[cfg(feature = "async-queue")]
+pub(crate) enum PreparedQueuedAttempt {
+    /// The ticket is stale, terminal or closed; its queued reader was released.
+    Stale,
+    /// The physical reader is open and travels with the grant.
+    Grant(InputReferenceGuard),
+    /// The canonical reader cap refused the physical reader; the queued reader
+    /// was released and the adapter must conclude warm
+    /// `INPUT_CAPACITY_EXHAUSTED`.
+    Refused(InputReferenceError),
 }
 
 pub struct InvocationShared {
@@ -989,6 +1068,11 @@ pub struct InvocationShared {
     /// Wakes pending keyed lookups after a binding transition, a terminal
     /// transition, expiry or shutdown. Never held while waiting.
     idempotency_wake: Arc<Notify>,
+    /// Weak reverse edge to the shared queue runtime. `AppState` owns the
+    /// runtime; keeping this weak avoids Shared -> engine -> payload ->
+    /// ownership -> Shared cycles.
+    #[cfg(feature = "async-queue")]
+    queue: OnceLock<Weak<crate::queue::QueueRuntime>>,
 }
 
 impl std::fmt::Debug for InvocationShared {
@@ -1157,7 +1241,15 @@ impl InvocationShared {
             closed: AtomicBool::new(false),
             input_references_gauge: Arc::new(AtomicUsize::new(0)),
             idempotency_wake: Arc::new(Notify::new()),
+            #[cfg(feature = "async-queue")]
+            queue: OnceLock::new(),
         }))
+    }
+
+    /// Installs the weak queue-runtime edge once, during state construction.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn install_queue_runtime(&self, queue: Weak<crate::queue::QueueRuntime>) {
+        let _ = self.queue.set(queue);
     }
 
     pub fn config(&self) -> &Config {
@@ -1417,7 +1509,8 @@ impl InvocationShared {
             logical_released,
             Arc::clone(&input_references),
             retry_wake,
-            waiter,
+            Some(waiter),
+            false,
             None,
             None,
         );
@@ -1445,16 +1538,13 @@ impl InvocationShared {
         logical_released: Arc<AtomicBool>,
         input_references: Arc<InputReferences>,
         retry_wake: Arc<Notify>,
-        waiter: oneshot::Sender<Arc<TerminalAnswer>>,
+        waiter: Option<oneshot::Sender<Arc<TerminalAnswer>>>,
+        readable: bool,
         idempotency_key: Option<&str>,
         claim_token: Option<&str>,
     ) -> Result<(), AdmissionError> {
-        let mut inner = self.lock_inner();
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(AdmissionError::Closed);
-        }
-        inner.live.insert(
-            execution_id.to_string(),
+        self.insert_record(
+            execution_id,
             LiveExecution {
                 status: "queued",
                 name: name.to_string(),
@@ -1467,18 +1557,104 @@ impl InvocationShared {
                 logical_released,
                 input_references,
                 idempotency_key: idempotency_key.map(str::to_owned),
-                waiters: vec![waiter],
+                readable,
+                queued: false,
+                retry_queued_input: None,
+                waiters: waiter.into_iter().collect(),
                 task: None,
                 retry_due: None,
                 retry_answer: None,
                 retry_wake,
+                #[cfg(feature = "async-queue")]
+                ownership: None,
+                #[cfg(feature = "async-queue")]
+                grant_tx: None,
+                #[cfg(feature = "async-queue")]
+                queue_size: 0,
             },
-        );
-        let published_key = if let (Some(key), Some(token)) = (idempotency_key, claim_token) {
+            idempotency_key,
+            claim_token,
+            true,
+        )
+    }
+
+    /// Inserts a queued execution without publishing its key claim. Java's
+    /// `InvocationEnqueueSupport.admitIfNew` publishes only after the engine
+    /// accepted the ticket; the record and its pending claim are still one
+    /// atomic insertion for duplicate lookups.
+    #[cfg(feature = "async-queue")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert_live_queued(
+        &self,
+        execution_id: &str,
+        name: &str,
+        generation: u64,
+        max_retries: i32,
+        started_at: SystemTime,
+        logical_released: Arc<AtomicBool>,
+        input_references: Arc<InputReferences>,
+        retry_wake: Arc<Notify>,
+        waiter: Option<oneshot::Sender<Arc<TerminalAnswer>>>,
+        readable: bool,
+        idempotency_key: Option<&str>,
+        claim_token: Option<&str>,
+        ownership: Weak<ExecutionOwnership>,
+        grant_tx: mpsc::Sender<crate::queue::QueuedGrant>,
+        queue_size: i32,
+    ) -> Result<(), AdmissionError> {
+        self.insert_record(
+            execution_id,
+            LiveExecution {
+                status: "queued",
+                name: name.to_string(),
+                generation,
+                max_retries,
+                started_at,
+                admitted_at: Instant::now(),
+                attempt: 1,
+                completed: false,
+                logical_released,
+                input_references,
+                idempotency_key: idempotency_key.map(str::to_owned),
+                readable,
+                queued: true,
+                retry_queued_input: None,
+                waiters: waiter.into_iter().collect(),
+                task: None,
+                retry_due: None,
+                retry_answer: None,
+                retry_wake,
+                ownership: Some(ownership),
+                grant_tx: Some(grant_tx),
+                queue_size,
+            },
+            idempotency_key,
+            claim_token,
+            false,
+        )
+    }
+
+    fn insert_record(
+        &self,
+        execution_id: &str,
+        record: LiveExecution,
+        idempotency_key: Option<&str>,
+        claim_token: Option<&str>,
+        publish_claim: bool,
+    ) -> Result<(), AdmissionError> {
+        let mut inner = self.lock_inner();
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(AdmissionError::Closed);
+        }
+        let name = record.name.clone();
+        inner.live.insert(execution_id.to_string(), record);
+        let published_key = if publish_claim
+            && let (Some(key), Some(token)) = (idempotency_key, claim_token)
+        {
             let published =
                 inner
                     .idempotency
-                    .publish_claim(name, key, token, execution_id, Instant::now());
+                    .publish_claim(&name, key, token, execution_id, Instant::now());
             if published.is_err() {
                 inner.live.remove(execution_id);
                 return Err(AdmissionError::ClaimLost);
@@ -1502,7 +1678,7 @@ impl InvocationShared {
     /// this attachment ran, or that shutdown drained it. Dropping the handle
     /// detaches a finishing task without aborting it; during shutdown the
     /// closed flag aborts the task so its ownership is released.
-    fn attach_task(&self, execution_id: &str, task: JoinHandle<()>) -> bool {
+    pub(crate) fn attach_task(&self, execution_id: &str, task: JoinHandle<()>) -> bool {
         let mut inner = self.lock_inner();
         if let Some(record) = inner.live.get_mut(execution_id) {
             record.task = Some(task);
@@ -1587,6 +1763,7 @@ impl InvocationShared {
         expected_attempt: Option<i32>,
         answer: &Arc<TerminalAnswer>,
     ) -> AttemptConclusion {
+        let mut queued_terminal = false;
         let (conclusion, wake) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
@@ -1615,30 +1792,69 @@ impl InvocationShared {
                 let fits_lifetime =
                     retry_fits_lifetime(due, record.admitted_at, self.config.max_lifetime);
                 if fits_lifetime {
-                    // The generation gate and outstanding bound are checked
-                    // while the record monitor is held, exactly where Java's
-                    // enqueue refuses. A refusal is the retry-exhaustion path,
-                    // which records the failed answer without cold metadata.
-                    let generation_current = self.gate.is_current(&record.name, record.generation);
-                    // A callback can conclude the queued next attempt and
-                    // prepare yet another one. That replaces this execution's
-                    // pending retry in place, so it does not consume a second
-                    // outstanding slot.
-                    let replaces_pending = record.retry_due.is_some();
-                    let has_retry_slot =
-                        replaces_pending || inner.retry_jobs < self.config.retry_max_outstanding;
-                    if generation_current && has_retry_slot {
-                        record.attempt = record.attempt.saturating_add(1);
-                        record.retry_due = due;
-                        record.retry_answer = Some(Arc::clone(answer));
-                        record.status = "queued";
-                        if !replaces_pending {
-                            inner.retry_jobs += 1;
-                        }
-                        true
-                    } else {
+                    // With the async feature compiled, the engine owns the
+                    // RetryScheduler even when the admission profile is DIRECT
+                    // or SYNC_QUEUE without its gateway. Java's
+                    // EngineInvocationEnqueuer refuses those retry
+                    // publications, so the invocation concludes with the
+                    // triggering answer instead of scheduling another attempt.
+                    if self.retry_refused_by_profile() {
                         retry_exhausted = true;
                         false
+                    } else {
+                        // The generation gate and outstanding bound are checked
+                        // while the record monitor is held, exactly where Java's
+                        // enqueue refuses. A refusal is the retry-exhaustion path,
+                        // which records the failed answer without cold metadata.
+                        let generation_current =
+                            self.gate.is_current(&record.name, record.generation);
+                        // A callback can conclude the queued next attempt and
+                        // prepare yet another one. That replaces this execution's
+                        // pending retry in place, so it does not consume a second
+                        // outstanding slot.
+                        let replaces_pending = record.retry_due.is_some();
+                        // The direct scheduler's outstanding bound does not apply
+                        // to queued retries: the engine's per-function and global
+                        // pending caps bound those.
+                        let has_retry_slot = record.queued
+                            || replaces_pending
+                            || inner.retry_jobs < self.config.retry_max_outstanding;
+                        if generation_current && has_retry_slot {
+                            // The queued path retains the next attempt's input
+                            // reader under the record monitor, exactly where Java's
+                            // `prepareForQueue` runs. D18: a refusal concludes with
+                            // the preceding error instead of resetting to QUEUED
+                            // with no ticket.
+                            let queued_guard = if record.queued {
+                                record.input_references.retain().ok()
+                            } else {
+                                None
+                            };
+                            if record.queued && queued_guard.is_none() {
+                                retry_exhausted = true;
+                                false
+                            } else {
+                                // A callback may prepare a newer retry before the
+                                // coordinator published the previous one. Release
+                                // that still-record-held reader; a ticket already
+                                // handed to the engine owns its own guard.
+                                if let Some(previous) = record.retry_queued_input.take() {
+                                    drop(previous);
+                                }
+                                record.attempt = record.attempt.saturating_add(1);
+                                record.retry_due = due;
+                                record.retry_answer = Some(Arc::clone(answer));
+                                record.retry_queued_input = queued_guard;
+                                record.status = "queued";
+                                if !replaces_pending && !record.queued {
+                                    inner.retry_jobs += 1;
+                                }
+                                true
+                            }
+                        } else {
+                            retry_exhausted = true;
+                            false
+                        }
                     }
                 } else {
                     // The retry could never start before expiry: Java falls
@@ -1652,7 +1868,9 @@ impl InvocationShared {
 
             if prepare_retry {
                 (
-                    AttemptConclusion::RetryPrepared,
+                    AttemptConclusion::RetryPrepared {
+                        queued: record.queued,
+                    },
                     Arc::clone(&record.retry_wake),
                 )
             } else {
@@ -1661,8 +1879,14 @@ impl InvocationShared {
                 // saturated, or the answer was successful/non-retryable. The
                 // invocation concludes with this answer.
                 record.completed = true;
+                queued_terminal = record.queued;
                 let retry_was_pending = record.retry_due.take().is_some();
                 record.retry_answer = None;
+                if let Some(guard) = record.retry_queued_input.take() {
+                    // Leaf-safe under the invocation lock.
+                    drop(guard);
+                }
+                let readable = record.readable;
                 let name = record.name.clone();
                 let logical_released = Arc::clone(&record.logical_released);
                 let input_references = Arc::clone(&record.input_references);
@@ -1670,7 +1894,7 @@ impl InvocationShared {
                 let idempotency_key = record.idempotency_key.clone();
                 let waiters = std::mem::take(&mut record.waiters);
                 let wake = Arc::clone(&record.retry_wake);
-                if retry_was_pending {
+                if retry_was_pending && !record.queued {
                     inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
                 }
                 // The key tombstone, outcome archive and logical release are
@@ -1690,6 +1914,7 @@ impl InvocationShared {
                     execution_id,
                     &name,
                     idempotency_key.as_deref(),
+                    readable,
                     &logical_released,
                     &input_references,
                     &terminal_answer,
@@ -1707,11 +1932,28 @@ impl InvocationShared {
             }
         };
         let terminal = matches!(conclusion, AttemptConclusion::Terminal { .. });
+        #[cfg(feature = "async-queue")]
+        if queued_terminal {
+            // A terminal selection reclaims a pending retry ticket now, before
+            // the still-held transport drains, so its per-function queue slot
+            // is available to the next admission. The engine gate and the
+            // adapter callouts run outside the invocation lock.
+            self.remove_queued_execution_tickets(execution_id);
+        }
+        #[cfg(not(feature = "async-queue"))]
+        let _ = queued_terminal;
         wake.notify_one();
         if terminal {
             self.idempotency_wake.notify_waiters();
         }
         conclusion
+    }
+
+    #[cfg(feature = "async-queue")]
+    fn remove_queued_execution_tickets(&self, execution_id: &str) {
+        if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
+            queue.remove_execution(execution_id);
+        }
     }
 
     /// Completes the logical outcome from a runtime callback. The caller of
@@ -1727,7 +1969,27 @@ impl InvocationShared {
     ) -> Waiters {
         match self.conclude_attempt(execution_id, expected_attempt, answer) {
             AttemptConclusion::Terminal { waiters, .. } => waiters,
-            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => Vec::new(),
+            AttemptConclusion::RetryPrepared { queued } => {
+                // A queued retry must reach the engine immediately, with its
+                // `not_before` instant, exactly as Java's `publishRetry` does
+                // after the record monitor is released. A direct retry stays
+                // parked for its own coordinator's timer.
+                #[cfg(feature = "async-queue")]
+                if queued {
+                    // A retry publication refusal concludes with the preceding
+                    // answer; those waiters must receive that answer, not the
+                    // callback answer that triggered the retry.
+                    if let Some((answer, waiters)) = self.publish_prepared_retry(execution_id) {
+                        for waiter in waiters {
+                            let _ = waiter.send(Arc::clone(&answer));
+                        }
+                    }
+                    return Vec::new();
+                }
+                let _ = queued;
+                Vec::new()
+            }
+            AttemptConclusion::Ignored => Vec::new(),
         }
     }
 
@@ -1744,7 +2006,7 @@ impl InvocationShared {
         let answer = Arc::new(answer.clone());
         match self.conclude_attempt(execution_id, expected_attempt, &answer) {
             AttemptConclusion::Terminal { waiters, .. } => waiters.into_iter().next(),
-            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared => None,
+            AttemptConclusion::Ignored | AttemptConclusion::RetryPrepared { .. } => None,
         }
     }
 
@@ -1781,6 +2043,20 @@ impl InvocationShared {
 
     fn generation_is_current(&self, name: &str, generation: u64) -> bool {
         self.gate.is_current(name, generation)
+    }
+
+    /// Whether the compiled admission profile owns a retry scheduler that
+    /// refuses publication. The core no-feature binary has no engine and keeps
+    /// its accepted direct retry scheduling.
+    fn retry_refused_by_profile(&self) -> bool {
+        #[cfg(feature = "async-queue")]
+        {
+            self.config.admission_profile != crate::config::AdmissionProfile::FunctionQueue
+        }
+        #[cfg(not(feature = "async-queue"))]
+        {
+            false
+        }
     }
 
     /// Transitions a due retry into a physical attempt. Returns `Started` only
@@ -1843,6 +2119,11 @@ impl InvocationShared {
             let answer = without_cold_start(record.retry_answer.take()?);
             record.retry_due.take()?;
             record.completed = true;
+            if let Some(guard) = record.retry_queued_input.take() {
+                // Leaf-safe under the invocation lock.
+                drop(guard);
+            }
+            let readable = record.readable;
             let name = record.name.clone();
             let logical_released = Arc::clone(&record.logical_released);
             let input_references = Arc::clone(&record.input_references);
@@ -1859,6 +2140,7 @@ impl InvocationShared {
                 execution_id,
                 &name,
                 idempotency_key.as_deref(),
+                readable,
                 &logical_released,
                 &input_references,
                 &answer,
@@ -1874,6 +2156,315 @@ impl InvocationShared {
         wake.notify_one();
         self.idempotency_wake.notify_waiters();
         Some((answer, waiters))
+    }
+
+    /// Publishes a queued admission's key claim after the engine accepted the
+    /// ticket. Java's `Fresh.publishAdmission` runs after `admitIfNew`; a record
+    /// that already settled is moved straight to the terminal tombstone under
+    /// the same lock, so no published key is ever observable alongside a
+    /// vanished execution.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn publish_queued_claim(
+        &self,
+        execution_id: &str,
+        name: &str,
+        key: &str,
+        claim_token: &str,
+    ) -> Result<(), AdmissionError> {
+        let mut inner = self.lock_inner();
+        let now = Instant::now();
+        if inner
+            .idempotency
+            .publish_claim(name, key, claim_token, execution_id, now)
+            .is_err()
+        {
+            return Err(AdmissionError::ClaimLost);
+        }
+        let terminal = inner
+            .live
+            .get(execution_id)
+            .is_none_or(|record| record.completed);
+        if terminal {
+            inner
+                .idempotency
+                .mark_terminal(name, key, execution_id, now);
+        }
+        drop(inner);
+        self.idempotency_wake.notify_waiters();
+        Ok(())
+    }
+
+    /// Takes the retry prepared by `conclude_attempt` exactly once. A concurrent
+    /// callback may already have published or replaced it; the caller then gets
+    /// `None` and does nothing.
+    #[cfg(feature = "async-queue")]
+    fn take_prepared_retry(&self, execution_id: &str) -> Option<PreparedQueuedRetry> {
+        let mut inner = self.lock_inner();
+        let record = inner.live.get_mut(execution_id)?;
+        if record.completed {
+            return None;
+        }
+        let due = record.retry_due.take()?;
+        let answer = record.retry_answer.take()?;
+        let guard = record.retry_queued_input.take()?;
+        let prepared = PreparedQueuedRetry {
+            attempt: record.attempt,
+            due,
+            guard,
+            answer,
+            name: record.name.clone(),
+            generation: record.generation,
+            queue_size: record.queue_size,
+            ownership: record.ownership.clone()?,
+            grant_tx: record.grant_tx.clone()?,
+        };
+        Some(prepared)
+    }
+
+    /// Publishes one prepared queued retry with its `not_before` instant, as
+    /// Java's `AttemptCompletion.publishRetry` does after releasing the record
+    /// monitor. A refusal releases the queued reader and concludes with the
+    /// triggering answer, never an invented capacity error.
+    #[cfg(feature = "async-queue")]
+    fn publish_prepared_retry(&self, execution_id: &str) -> Option<(Arc<TerminalAnswer>, Waiters)> {
+        let prepared = self.take_prepared_retry(execution_id)?;
+        let Some(runtime) = self.queue.get().and_then(Weak::upgrade) else {
+            drop(prepared.guard);
+            return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
+        };
+        let Some(ownership) = prepared.ownership.upgrade() else {
+            drop(prepared.guard);
+            return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
+        };
+        let Ok(generation) = FunctionGeneration::new(&prepared.name, prepared.generation) else {
+            drop(prepared.guard);
+            return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
+        };
+        let ticket = crate::queue::QueuedTicket::new(prepared.guard, ownership, prepared.grant_tx);
+        let cap = prepared.queue_size.max(1) as usize;
+        match runtime.enqueue(
+            execution_id,
+            prepared.attempt,
+            generation,
+            prepared.due,
+            ticket,
+            cap,
+        ) {
+            Ok(()) => {
+                // The engine clock callback may have advanced or terminated the
+                // record while this ticket was being admitted. A ticket for a
+                // superseded attempt must not occupy a queue slot next to the
+                // newer attempt's ticket.
+                if !self.retry_publication_is_current(execution_id, prepared.attempt) {
+                    runtime.remove_ticket(execution_id, prepared.attempt);
+                }
+                None
+            }
+            Err(guard) => {
+                drop(guard);
+                self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer)
+            }
+        }
+    }
+
+    #[cfg(feature = "async-queue")]
+    fn retry_publication_is_current(&self, execution_id: &str, attempt: i32) -> bool {
+        let inner = self.lock_inner();
+        inner
+            .live
+            .get(execution_id)
+            .is_some_and(|record| !record.completed && record.attempt == attempt)
+    }
+
+    /// Concludes a queued retry whose publication was refused. The preceding
+    /// attempt's error/status/headers are preserved without cold metadata,
+    /// matching `concludeExhaustedRetry`.
+    #[cfg(feature = "async-queue")]
+    fn conclude_retry_refusal(
+        &self,
+        execution_id: &str,
+        expected_attempt: i32,
+        answer: &Arc<TerminalAnswer>,
+    ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
+        let terminal_answer = without_cold_start(Arc::clone(answer));
+        let (waiters, wake) = {
+            let mut inner = self.lock_inner();
+            let record = inner.live.get_mut(execution_id)?;
+            if record.completed || record.attempt != expected_attempt {
+                return None;
+            }
+            record.completed = true;
+            let retry_was_pending = record.retry_due.take().is_some();
+            record.retry_answer = None;
+            if let Some(guard) = record.retry_queued_input.take() {
+                // Leaf-safe under the invocation lock.
+                drop(guard);
+            }
+            let readable = record.readable;
+            let name = record.name.clone();
+            let logical_released = Arc::clone(&record.logical_released);
+            let input_references = Arc::clone(&record.input_references);
+            let started_at = record.started_at;
+            let idempotency_key = record.idempotency_key.clone();
+            let waiters = std::mem::take(&mut record.waiters);
+            let wake = Arc::clone(&record.retry_wake);
+            let _ = retry_was_pending;
+            let settled_at = Instant::now();
+            let finished_at = SystemTime::now();
+            publish_terminal(
+                &mut inner,
+                &self.config,
+                execution_id,
+                &name,
+                idempotency_key.as_deref(),
+                readable,
+                &logical_released,
+                &input_references,
+                &terminal_answer,
+                started_at,
+                settled_at,
+                finished_at,
+            );
+            (waiters, wake)
+        };
+        wake.notify_one();
+        self.idempotency_wake.notify_waiters();
+        // A refused retry publication can leave an earlier retry ticket in the
+        // engine. The terminal conclusion reclaims that per-function slot now,
+        // before the still-held transport drains.
+        #[cfg(feature = "async-queue")]
+        self.remove_queued_execution_tickets(execution_id);
+        Some((terminal_answer, waiters))
+    }
+
+    /// Opens the physical input for an engine-granted attempt under the record
+    /// monitor, before the queued reader is released. The physical guard is
+    /// returned to the adapter and travels with the grant; a refusal releases
+    /// the queued reader and lets the adapter conclude warm
+    /// `INPUT_CAPACITY_EXHAUSTED`.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn prepare_queued_attempt(
+        &self,
+        execution_id: &str,
+        attempt: i32,
+        ticket: &crate::queue::QueuedTicket,
+    ) -> PreparedQueuedAttempt {
+        let mut inner = self.lock_inner();
+        if self.closed.load(Ordering::SeqCst) {
+            ticket.take_queued_input();
+            return PreparedQueuedAttempt::Stale;
+        }
+        let Some(record) = inner.live.get_mut(execution_id) else {
+            ticket.take_queued_input();
+            return PreparedQueuedAttempt::Stale;
+        };
+        if record.completed
+            || record.attempt != attempt
+            || lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime)
+        {
+            ticket.take_queued_input();
+            return PreparedQueuedAttempt::Stale;
+        }
+        let Some(queued) = ticket.take_queued_input() else {
+            return PreparedQueuedAttempt::Stale;
+        };
+        match record.input_references.retain() {
+            Ok(physical) => {
+                record.status = "running";
+                // Leaf-safe under the invocation lock; the physical reader is
+                // already counted, so the queued reader can be returned now.
+                drop(queued);
+                PreparedQueuedAttempt::Grant(physical)
+            }
+            Err(error) => {
+                drop(queued);
+                PreparedQueuedAttempt::Refused(error)
+            }
+        }
+    }
+
+    /// Revalidates a granted attempt before any I/O. The physical reader was
+    /// already acquired in `prepare_queued_attempt`; this path never takes a
+    /// second one.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn begin_queued_attempt(&self, execution_id: &str, attempt: i32) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let inner = self.lock_inner();
+        inner.live.get(execution_id).is_some_and(|record| {
+            !record.completed
+                && record.attempt == attempt
+                && !lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime)
+        })
+    }
+
+    /// Concludes a queued attempt that failed before transport dispatch
+    /// (queue expiry, removal or rejected submission). These lifecycle
+    /// failures settle once and never enter the retry policy, matching
+    /// `ExecutionStore.concludeQueued`.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn conclude_queued_terminal(
+        &self,
+        execution_id: &str,
+        expected_attempt: i32,
+        answer: &Arc<TerminalAnswer>,
+    ) -> Waiters {
+        let (waiters, wake) = {
+            let mut inner = self.lock_inner();
+            let Some(record) = inner.live.get_mut(execution_id) else {
+                return Vec::new();
+            };
+            if record.completed || record.attempt != expected_attempt {
+                return Vec::new();
+            }
+            record.completed = true;
+            let retry_was_pending = record.retry_due.take().is_some();
+            record.retry_answer = None;
+            if let Some(guard) = record.retry_queued_input.take() {
+                // Leaf-safe under the invocation lock.
+                drop(guard);
+            }
+            let readable = record.readable;
+            let name = record.name.clone();
+            let logical_released = Arc::clone(&record.logical_released);
+            let input_references = Arc::clone(&record.input_references);
+            let started_at = record.started_at;
+            let idempotency_key = record.idempotency_key.clone();
+            let waiters = std::mem::take(&mut record.waiters);
+            let wake = Arc::clone(&record.retry_wake);
+            let _ = retry_was_pending;
+            let settled_at = Instant::now();
+            let finished_at = SystemTime::now();
+            publish_terminal(
+                &mut inner,
+                &self.config,
+                execution_id,
+                &name,
+                idempotency_key.as_deref(),
+                readable,
+                &logical_released,
+                &input_references,
+                answer,
+                started_at,
+                settled_at,
+                finished_at,
+            );
+            (waiters, wake)
+        };
+        wake.notify_one();
+        self.idempotency_wake.notify_waiters();
+        waiters
+    }
+
+    /// True once the record selected a terminal outcome or vanished.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn execution_finished(&self, execution_id: &str) -> bool {
+        let inner = self.lock_inner();
+        inner
+            .live
+            .get(execution_id)
+            .is_none_or(|record| record.completed)
     }
 
     /// Retires every waiting retry admitted under `function`, mirroring
@@ -1918,6 +2509,11 @@ impl InvocationShared {
                 let answer = without_cold_start(answer);
                 record.retry_due = None;
                 record.completed = true;
+                if let Some(guard) = record.retry_queued_input.take() {
+                    // Leaf-safe under the invocation lock.
+                    drop(guard);
+                }
+                let readable = record.readable;
                 let name = record.name.clone();
                 let logical_released = Arc::clone(&record.logical_released);
                 let input_references = Arc::clone(&record.input_references);
@@ -1925,7 +2521,9 @@ impl InvocationShared {
                 let idempotency_key = record.idempotency_key.clone();
                 let waiters = std::mem::take(&mut record.waiters);
                 let wake = Arc::clone(&record.retry_wake);
-                inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+                if !record.queued {
+                    inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
+                }
                 let settled_at = Instant::now();
                 let finished_at = SystemTime::now();
                 publish_terminal(
@@ -1934,6 +2532,7 @@ impl InvocationShared {
                     &id,
                     &name,
                     idempotency_key.as_deref(),
+                    readable,
                     &logical_released,
                     &input_references,
                     &answer,
@@ -1947,6 +2546,14 @@ impl InvocationShared {
                 wakes.push(wake);
                 settled_any = true;
             }
+        }
+        // Drain every undispatched engine ticket of a retired generation. A
+        // delayed deletion notification must not withdraw a replacement
+        // generation's queued work; the adapter's `removed` callout runs outside
+        // both the invocation lock and the engine gate.
+        #[cfg(feature = "async-queue")]
+        if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
+            queue.remove_inactive_for(function);
         }
         for wake in wakes {
             wake.notify_one();
@@ -2002,16 +2609,24 @@ impl InvocationShared {
             .collect();
         let mut notifications = Vec::new();
         let mut settled_any = false;
+        #[cfg(feature = "async-queue")]
+        let mut engine_removals = Vec::new();
         for id in expired_live {
             if let Some(mut record) = inner.live.remove(&id) {
+                #[cfg(feature = "async-queue")]
+                engine_removals.push(id.clone());
                 // Administrative expiry is a logical settlement too: the
                 // execution admission is released now; the physical input and
                 // concurrency follow the aborted transport's ownership drop.
                 // A waiting retry job is retired with the record.
-                if record.retry_due.take().is_some() {
+                if record.retry_due.take().is_some() && !record.queued {
                     inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
                 }
                 record.retry_answer = None;
+                if let Some(guard) = record.retry_queued_input.take() {
+                    // Leaf-safe under the invocation lock.
+                    drop(guard);
+                }
                 if let Some(task) = record.task.take() {
                     task.abort();
                 }
@@ -2036,6 +2651,7 @@ impl InvocationShared {
                     &id,
                     &record.name,
                     record.idempotency_key.as_deref(),
+                    record.readable,
                     &record.logical_released,
                     &record.input_references,
                     &answer,
@@ -2062,9 +2678,21 @@ impl InvocationShared {
             .collect();
         for id in finished {
             inner.live.remove(&id);
+            #[cfg(feature = "async-queue")]
+            engine_removals.push(id);
         }
         compact_outcome_order(&mut inner);
         drop(inner);
+        // Removing engine tickets takes the engine gate and may run the adapter's
+        // `removed` callout; both happen outside the invocation lock. A record
+        // removed here has already settled logically, so the callout only
+        // releases a retained queued reference.
+        #[cfg(feature = "async-queue")]
+        if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
+            for id in engine_removals {
+                queue.remove_execution(&id);
+            }
+        }
         if idempotency_released > 0 || settled_any {
             self.idempotency_wake.notify_waiters();
         }
@@ -2184,6 +2812,7 @@ impl InvocationShared {
         let name = ownership.name.clone();
         let idempotency_key = claim.as_ref().map(|claim| claim.key.clone());
         let claim_token = claim.as_ref().map(|claim| claim.token.clone());
+        let readable = context.kind.readable_with_key(idempotency_key.is_some());
         let wake = Arc::new(Notify::new());
         // Capacity is acquired before publication, mirroring Java's admission
         // action preceding publishAdmission. A refusal therefore leaves the
@@ -2199,7 +2828,8 @@ impl InvocationShared {
             ownership.logical_released(),
             ownership.input_references(),
             Arc::clone(&wake),
-            waiter,
+            Some(waiter),
+            readable,
             idempotency_key.as_deref(),
             claim_token.as_deref(),
         ) {
@@ -2239,7 +2869,7 @@ impl InvocationShared {
     /// Undoes a published admission that could not be attached or started. The
     /// execution never ran, so the published binding becomes explicitly
     /// reclaimable rather than being inferred abandoned from its absence.
-    fn cleanup_spawned_admission(
+    pub(crate) fn cleanup_spawned_admission(
         &self,
         execution_id: &str,
         name: &str,
@@ -2303,10 +2933,14 @@ impl InvocationShared {
                 // Shutdown concludes the logical execution for records that had
                 // not settled; physical input/concurrency are released by the
                 // coordinator's ownership drop after it drains its transports.
-                if record.retry_due.take().is_some() {
+                if record.retry_due.take().is_some() && !record.queued {
                     inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
                 }
                 record.retry_answer = None;
+                if let Some(guard) = record.retry_queued_input.take() {
+                    // Leaf-safe under the invocation lock.
+                    drop(guard);
+                }
                 release_logical_execution(&mut inner, &record.name, &record.logical_released);
                 // The logical settlement closes the canonical base owner; the
                 // drained transport drops its physical guard and the ownership
@@ -2358,13 +2992,13 @@ impl InvocationShared {
 pub(crate) struct KeyedClaimGuard {
     shared: Arc<InvocationShared>,
     function: String,
-    key: String,
-    token: String,
+    pub(crate) key: String,
+    pub(crate) token: String,
     published: bool,
 }
 
 impl KeyedClaimGuard {
-    fn mark_published(&mut self) {
+    pub(crate) fn mark_published(&mut self) {
         self.published = true;
     }
 }
@@ -2406,6 +3040,9 @@ pub struct ExecutionContext {
     pub input: DispatchInput,
     pub trace_id: Option<String>,
     pub started_at: SystemTime,
+    /// Which public door admitted the execution. It decides the archived
+    /// readability together with the key, and is not duplicated per ticket.
+    pub kind: InvocationKind,
 }
 
 /// The reference counter of one execution's canonical input.
@@ -2444,7 +3081,7 @@ pub(crate) enum InputReferenceError {
 impl InputReferenceError {
     /// The message of the pinned `RetainedInputLease` exception, which becomes
     /// the warm `INPUT_CAPACITY_EXHAUSTED` result's message.
-    fn message(self) -> &'static str {
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Limit => "canonical input reader limit reached",
             Self::BaseReleased => "canonical input no longer accepts readers",
@@ -2565,13 +3202,21 @@ pub struct ExecutionOwnership {
 
 impl ExecutionOwnership {
     /// The exactly-once guard shared with the live record.
-    fn logical_released(&self) -> Arc<AtomicBool> {
+    pub(crate) fn logical_released(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.logical_released)
     }
 
     /// The canonical-input reference counter shared with the live record.
-    fn input_references(&self) -> Arc<InputReferences> {
+    pub(crate) fn input_references(&self) -> Arc<InputReferences> {
         Arc::clone(&self.references)
+    }
+
+    /// Takes the queue-entry reader of the first attempt before it is published.
+    /// Java's `ExecutionRecord.prepareForQueue` performs this retain while the
+    /// record monitor is held; the admission path takes it before publication.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn retain_queued_input(&self) -> Result<InputReferenceGuard, InputReferenceError> {
+        self.references.retain()
     }
 }
 
@@ -2742,6 +3387,132 @@ async fn run_execution(
     drop(ownership);
 }
 
+/// The queued execution's one coordinator. The engine delivers a granted
+/// attempt as a `QueuedGrant` holding the capacity lease and the physical
+/// reader already opened under the record monitor. The coordinator dispatches
+/// it on the shared transport path and settles through the same
+/// `conclude_attempt` transition as the direct coordinator.
+#[cfg(feature = "async-queue")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_queued_execution(
+    shared: Arc<InvocationShared>,
+    runtime: Arc<crate::queue::QueueRuntime>,
+    context: ExecutionContext,
+    ownership: Arc<ExecutionOwnership>,
+    wake: Arc<Notify>,
+    grant_tx: mpsc::Sender<crate::queue::QueuedGrant>,
+    mut grants: mpsc::Receiver<crate::queue::QueuedGrant>,
+) {
+    let execution_id = context.execution_id.clone();
+    let mut in_flight: JoinSet<AttemptOutcome> = JoinSet::new();
+    let mut grants_open = true;
+    // Keep one sender alive for the coordinator's lifetime. Without it the
+    // channel would close whenever the last engine ticket drops, and a later
+    // retry publication would find no receiver.
+    let _grant_tx = grant_tx;
+
+    loop {
+        if shared.is_closed() {
+            in_flight.shutdown().await;
+            break;
+        }
+        // Publish a retry prepared by a callback (or by the last attempt join)
+        // outside the record lock. Exactly one caller takes it; a concurrent
+        // publisher sees `None`.
+        if let Some((answer, waiters)) = shared.publish_prepared_retry(&execution_id) {
+            for waiter in waiters {
+                let _ = waiter.send(Arc::clone(&answer));
+            }
+        }
+        if shared.execution_finished(&execution_id) && in_flight.is_empty() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            joined = in_flight.join_next(), if !in_flight.is_empty() => {
+                let Some(Ok(outcome)) = joined else { continue };
+                let Some(answer) = outcome.answer else { continue };
+                let answer = Arc::new(answer);
+                if let AttemptConclusion::Terminal { waiters, answer } =
+                    shared.conclude_attempt(&execution_id, Some(outcome.attempt), &answer)
+                {
+                    for waiter in waiters {
+                        let _ = waiter.send(Arc::clone(&answer));
+                    }
+                }
+            }
+            grant = grants.recv(), if grants_open => {
+                match grant {
+                    Some(grant) => {
+                        spawn_queued_attempt(&mut in_flight, &shared, &context, grant)
+                    }
+                    None => grants_open = false,
+                }
+            }
+            _ = wake.notified() => {}
+        }
+    }
+
+    // Terminal settlement removes any pending retry ticket before the record
+    // and its ownership are released. The adapter's `removed` callout runs
+    // outside every lock and only releases a queued reader for a settled
+    // record.
+    runtime.remove_execution(&execution_id);
+    shared.remove_completed(&execution_id);
+    drop(ownership);
+}
+
+/// Dispatches one engine-granted attempt. The physical reader was acquired
+/// before the grant and is never acquired a second time here.
+#[cfg(feature = "async-queue")]
+fn spawn_queued_attempt(
+    in_flight: &mut JoinSet<AttemptOutcome>,
+    shared: &Arc<InvocationShared>,
+    context: &ExecutionContext,
+    grant: crate::queue::QueuedGrant,
+) {
+    let attempt = grant.attempt;
+    let attempt_context = AttemptContext {
+        execution_id: context.execution_id.clone(),
+        attempt,
+        spec: context.dispatch.clone(),
+        input: context.input.clone(),
+        trace_id: context.trace_id.clone(),
+    };
+    let shared = Arc::clone(shared);
+    in_flight.spawn(async move {
+        // The grant's ownership clone keeps the execution's canonical input
+        // reservation alive until this attempt's future is dropped; the
+        // coordinator holds the execution-wide clone for the gaps between
+        // attempts. Bind it before the physical guard so cancellation drops
+        // the physical reader first and releases the input-byte reservation
+        // last.
+        let grant_ownership = grant.ownership;
+        let physical_input = grant.physical_input;
+        let lease = grant.lease;
+        // Revalidate stale/terminal state after the grant was buffered, before
+        // any I/O. The physical reader is released if the attempt no longer
+        // owns the record.
+        if !shared.begin_queued_attempt(&attempt_context.execution_id, attempt) {
+            drop(physical_input);
+            drop(lease);
+            drop(grant_ownership);
+            return AttemptOutcome {
+                attempt,
+                answer: None,
+            };
+        }
+        let answer = dispatch(&shared, attempt_context).await;
+        drop(physical_input);
+        drop(lease);
+        drop(grant_ownership);
+        AttemptOutcome {
+            attempt,
+            answer: Some(answer),
+        }
+    });
+}
+
 fn spawn_attempt(
     in_flight: &mut JoinSet<AttemptOutcome>,
     shared: &Arc<InvocationShared>,
@@ -2819,6 +3590,7 @@ fn publish_terminal(
     execution_id: &str,
     name: &String,
     idempotency_key: Option<&str>,
+    readable: bool,
     logical_released: &AtomicBool,
     input_references: &InputReferences,
     answer: &Arc<TerminalAnswer>,
@@ -2835,16 +3607,16 @@ fn publish_terminal(
     // Java `settleLogicalExecution` closes the logical execution and the
     // canonical base owner together; physical readers keep the input charged.
     input_references.release_base();
-    let archived = if idempotency_key.is_some() {
-        // A readable keyed outcome keeps the full answer, shared through the
-        // same Arc the waiters received.
+    let archived = if readable {
+        // A readable (ASYNC or keyed) outcome keeps the full answer, shared
+        // through the same Arc the waiters received.
         Arc::clone(answer)
     } else {
         // A keyless synchronous outcome is compact: its body already reached
         // the caller on its own connection.
         Arc::new(answer.compact_for_keyless())
     };
-    let retention = outcome_retention(idempotency_key, config);
+    let retention = outcome_retention(readable, config);
     let weight = outcome_weight(execution_id, &archived);
     if weight <= config.outcome_bytes {
         let sequence = inner.next_outcome_sequence;
@@ -4130,11 +4902,20 @@ mod tests {
                         Arc::clone(&shared.input_references_gauge),
                     ),
                     idempotency_key: None,
+                    readable: false,
+                    queued: false,
+                    retry_queued_input: None,
                     waiters: Vec::new(),
                     task: None,
                     retry_due: None,
                     retry_answer: None,
                     retry_wake: Arc::new(Notify::new()),
+                    #[cfg(feature = "async-queue")]
+                    ownership: None,
+                    #[cfg(feature = "async-queue")]
+                    grant_tx: None,
+                    #[cfg(feature = "async-queue")]
+                    queue_size: 0,
                 },
             );
         }
@@ -4546,11 +5327,11 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(
-            outcome_retention(None, &config),
+            outcome_retention(false, &config),
             Duration::from_nanos(1_500_000)
         );
         assert_eq!(
-            outcome_retention(Some("key"), &config),
+            outcome_retention(true, &config),
             Duration::from_nanos(2_500_000)
         );
     }
@@ -4759,6 +5540,86 @@ mod tests {
 
         first.release();
         second.release();
+    }
+
+    #[cfg(feature = "async-queue")]
+    #[test]
+    fn d18_queued_retry_retain_failure_concludes_with_the_preceding_answer() {
+        // The queued D18 state is forced: a queued record at the reader cap
+        // with its previous physical transport still holding the second
+        // reader. A legal queued admission needs a third reader for the first
+        // physical attempt, so this branch is defensive, but it must never
+        // strand the record in QUEUED.
+        let shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            max_input_references: 2,
+            retry_initial_backoff: Duration::from_millis(10),
+            retry_max_backoff: Duration::from_millis(10),
+            ..Config::default()
+        })
+        .expect("client");
+        let ownership = Arc::new(shared.admit_execution("fn", 1, 0).expect("admission"));
+        // Base owner plus one reader, as if the previous transport still held
+        // its physical input.
+        let physical = ownership.retain_queued_input().expect("second reader");
+        let (grant_tx, _grant_rx) = mpsc::channel(2);
+        shared
+            .insert_live_queued(
+                "d18",
+                "fn",
+                1,
+                1,
+                SystemTime::now(),
+                ownership.logical_released(),
+                ownership.input_references(),
+                Arc::new(Notify::new()),
+                None,
+                true,
+                None,
+                None,
+                Arc::downgrade(&ownership),
+                grant_tx,
+                100,
+            )
+            .expect("queued record");
+
+        let answer = Arc::new(TerminalAnswer::error(
+            "PRECEDING",
+            "old failure".to_string(),
+            Some(502),
+        ));
+        let conclusion = shared.conclude_attempt("d18", Some(1), &answer);
+        assert!(
+            matches!(conclusion, AttemptConclusion::Terminal { .. }),
+            "a retry retain refusal must conclude, not prepare a ticket"
+        );
+
+        let snapshot = shared.status_snapshot("d18").expect("terminal status");
+        let ExecutionStatusSnapshot::Terminal { answer, .. } = snapshot else {
+            panic!("the record must be terminal");
+        };
+        assert_eq!(answer.state, TerminalState::Error);
+        assert_eq!(
+            answer
+                .error
+                .as_ref()
+                .and_then(|error| error.code.as_deref()),
+            Some("PRECEDING")
+        );
+        {
+            let inner = shared.lock_inner();
+            let record = inner.live.get("d18").expect("completed record retained");
+            assert!(record.completed);
+            assert!(record.retry_due.is_none());
+            assert!(record.retry_queued_input.is_none());
+            assert_eq!(inner.retry_jobs, 0);
+        }
+
+        drop(physical);
+        drop(ownership);
+        let drained = shared.snapshot();
+        assert_eq!(drained.executions_global, 0);
+        assert_eq!(drained.input_references, 0);
     }
 }
 

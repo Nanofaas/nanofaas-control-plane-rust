@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! Private, test-only scheduler engine admission/pass/lifecycle foundation (M3 Task 3a2).
 //!
 //! Compiled only under `#[cfg(test)]`. This is not a delivered queue module and is not
@@ -427,6 +428,10 @@ impl<T: Send + Sync + 'static> Drop for FinishGuard<'_, T> {
     }
 }
 
+// The private switch, drain-listener and observation methods are exercised by
+// the accepted test suite and retained for the later sync/hot-switch slice.
+// The async-queue feature compiles this module into production without them.
+#[cfg_attr(not(test), allow(dead_code))]
 impl<T> SchedulerEngine<T>
 where
     T: Send + Sync + 'static,
@@ -760,6 +765,49 @@ where
                     state.retire(&entry.ticket);
                     removed.push(entry);
                 }
+            }
+            removed
+        };
+        let panic = notify_all(removed.into_iter().map(|entry| {
+            move || {
+                let PendingEntry { ticket, payload } = entry;
+                self.dispatch.removed(&ticket, payload);
+            }
+        }));
+        if let Some(payload) = panic {
+            resume_unwind(payload);
+        }
+    }
+
+    /// Removes pending or claimed tickets of `function` whose generation is no
+    /// longer active. A delayed removal notification for an old registration
+    /// must leave a replacement generation's tickets intact.
+    pub(crate) fn remove_inactive_for(&self, function: &str) {
+        let removed = {
+            let mut state = self.lock();
+            let ids: Vec<TicketId> = state
+                .store
+                .snapshot_all()
+                .iter()
+                .filter(|entry| {
+                    entry.ticket.generation.function == function
+                        && !self.capacity.is_active(&entry.ticket.generation)
+                })
+                .map(|entry| entry.ticket.id.clone())
+                .collect();
+            let mut removed = Vec::new();
+            for id in ids {
+                if let Some(entry) = state.store.remove(&id) {
+                    state.retire(&entry.ticket);
+                    removed.push(entry);
+                }
+            }
+            // A function-name cap entry is historical metadata for its last
+            // admission. Once no reservation of that name remains, do not keep
+            // one cap per deleted incarnation; a replacement's own admission
+            // records its cap again.
+            if state.store.reserved_count_for(function) == 0 {
+                state.queue_caps.remove(function);
             }
             removed
         };

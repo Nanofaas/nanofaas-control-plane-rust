@@ -28,7 +28,7 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
         // Keep the retry waiting long enough that the delete retires it.
         retry_initial_backoff: Duration::from_secs(60),
         retry_max_backoff: Duration::from_secs(60),
-        ..Config::default()
+        ..common::retry_default()
     })
     .await;
     let base = vec![("Content-Type".into(), "application/json".into())];
@@ -64,6 +64,18 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
         .await
     });
     assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+    // The no-feature direct scheduler parks the retry in the live record;
+    // with the feature the engine owns it, so the prepared retry is published
+    // as a delayed engine ticket instead.
+    #[cfg(feature = "async-queue")]
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while server.state.queue_snapshot().delayed == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the retry must be published before deletion retires it");
+    #[cfg(not(feature = "async-queue"))]
     tokio::time::timeout(Duration::from_secs(2), async {
         while server.state.invocation_snapshot().retry_waiting == 0 {
             tokio::task::yield_now().await;
@@ -78,6 +90,16 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
         .await
         .expect("retiring the retry must wake the caller")
         .unwrap();
+    // The direct scheduler retires the parked job with the preceding failure.
+    // The engine settles a removed queued ticket with FUNCTION_REMOVED, whose
+    // absent statusCode leaves the sync envelope at HTTP 200; both archive no
+    // cold metadata.
+    #[cfg(feature = "async-queue")]
+    {
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(answer.json()["error"]["code"], "FUNCTION_REMOVED");
+    }
+    #[cfg(not(feature = "async-queue"))]
     assert_eq!(answer.status, 503, "{}", answer.text());
     let id = answer.json()["executionId"]
         .as_str()
@@ -119,7 +141,7 @@ async fn warm_answer_ignores_an_init_duration_header() {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::direct_default()
     })
     .await;
     let base = vec![("Content-Type".into(), "application/json".into())];
@@ -197,7 +219,7 @@ async fn deleted_function_during_cold_failure_archives_retry_exhaustion_without_
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        ..Config::default()
+        ..common::retry_default()
     })
     .await;
     let base = vec![("Content-Type".into(), "application/json".into())];
