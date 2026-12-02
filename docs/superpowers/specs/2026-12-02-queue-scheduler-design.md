@@ -12,7 +12,8 @@ footprint or aggregate-heap result. The queue/provider/module work is authorized
 open M2 items are listed in the plan as dependencies, not silently treated as done.
 
 The isolated index foundation is now accepted; see [M3-1 evidence](../../testing/m3-index-progress.md).
-The engine, capacity and route integration described below remain planned work.
+Private capacity, pending store, engine, worker and hot-switch foundations are also
+accepted. Production integration and routes remain planned work; see the current plan.
 
 ## Scope
 
@@ -662,8 +663,9 @@ Root-reviewed decisions in this document:
   capacity task is reviewed separately; do not implement it in the index increment.
 - Engine switch API in this subplan; HTTP scheduler switching is M5/runtime-config. Startup
   sync configuration in this subplan; hot PATCH is M5. No new public runtime-config stub.
-- Using the already-resolved `ResolvedFunctionSpec.queue_size` and not enabling
-  `nanofaas.defaults.*` in this subplan.
+- Using the already-resolved `ResolvedFunctionSpec.queue_size`; the four
+  `nanofaas.defaults.*` keys are now implemented under approved D13 in M2. Do not duplicate
+  their binding or validation.
 - Adding `nanofaas.admission.profile` and `nanofaas.invocation.async-enabled` to the
   recognized queue-feature configuration surface, including the proven environment aliases.
 - Queue metadata byte accounting kept separate from logical policy gauges; no aggregate heap
@@ -680,11 +682,10 @@ Root-reviewed decisions in this document:
 
 These remain genuinely unresolved; they do not block the pure-index increment.
 
-1. **Function defaults and queue size.** M2's function-default validation question is
-   unanswered. This subplan uses the resolved `queueSize` (Rust default 100) without enabling
-   `nanofaas.defaults.queue-size`/`timeout-ms`/`concurrency`/`max-retries`. Do not implement
-   those four defaults keys.
-2. **`max-input-references` at queued admission.** With a queue and cap 1, Java
+D13 resolved the former function-default question: startup validation and all four keys
+are accepted in M2 (`2e94c5d`). Queue caps consume the resolved `queueSize`.
+
+1. **`max-input-references` at queued admission.** With a queue and cap 1, Java
    `prepareForQueue` throws before dispatch. The exact Rust failure mapping is a Task 3
    source/oracle investigation, not an index blocker. Do not invent a 429 at the identity
    boundary; preserve the source ordering and record the mapping once measured.

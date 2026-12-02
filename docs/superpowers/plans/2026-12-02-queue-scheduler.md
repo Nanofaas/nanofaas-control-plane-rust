@@ -592,13 +592,14 @@ Can proceed independently of M2 closure:
 
 Partial or blocked:
 
-- **Function-default validation** (M2 user question unanswered): Task 3/4/5 use the already
-  resolved `ResolvedFunctionSpec.queue_size` and current defaults; they do not enable
-  `nanofaas.defaults.*`. If M2 later changes defaults, queue caps may change.
+- **Function-default validation resolved:** D13 was approved and implemented in M2
+  (`2e94c5d`). Task 3/4/5 consume the resolved defaults, including `queue_size`; do not
+  duplicate their binding or validation.
 - **HTTP scheduler switching**: belongs to `runtime-config` (M5); this subplan delivers the
   engine API only. Do not add a public runtime-config stub.
 - **Sync-queue runtime mutation**: startup values in this subplan; hot PATCH is M5.
-- **Outbound pool policy** (M2 open): affects load-test fidelity, not queue correctness.
+- **Outbound pool policy accepted:** use the canonical M2 pool configuration; complete
+  workload/edge measurement remains open.
 - **Aggregate edge byte budgets and complete M2 measurement** (M2 Task 5c): Task 7 can run a
   bounded diagnostic, but cannot claim an aggregate budget or close M2.
 - **Complete M2 measurement**: not a gate for M3 implementation; do not present M3 evidence
@@ -615,7 +616,8 @@ Resolved by root (recorded in the design; do not re-open):
 - Startup `sync-queue.*` configuration is in this subplan; hot PATCH is M5.
 - Add `nanofaas.admission.profile` and `nanofaas.invocation.async-enabled` as recognized
   queue-feature keys, including proven environment aliases and canonical precedence.
-- Use the resolved `queueSize`; do not enable `nanofaas.defaults.*`.
+- Use the resolved `queueSize`; the four `nanofaas.defaults.*` keys are already implemented
+  and validated under approved D13.
 - Async tickets have `queueDeadline = null`; only sync tickets get `max-queue-wait`.
 - Metric parity is included in relevant queue acceptance through the existing native metrics
   exposition; no new dependency.
@@ -624,13 +626,12 @@ Resolved by root (recorded in the design; do not re-open):
 
 Remaining genuinely open contracts (not blockers for the index increment):
 
-1. Function-default validation (M2 user question unanswered): do not implement the four
-   `nanofaas.defaults.*` keys.
-2. `max-input-references` failure mapping at queued admission/retry preparation (source
+1. `max-input-references` failure mapping at queued admission/retry preparation (source
    `prepareForQueue` throw vs warm `INPUT_CAPACITY_EXHAUSTED`): Task 3 source/oracle
    investigation; do not invent a mapping at the identity boundary.
-3. Capacity locking task review (snapshot read is not lock-free if `RwLock`; no new lock
-   cycle or lock across `await`): review before implementing Task 1.
+2. Production capacity integration lock order: the private capacity foundation is accepted,
+   but the live registry/invocation/catalog composition needs separate Task 3b review. No
+   callback under outer locks and no lock across `await`.
 
 ## First implementable assignment
 
@@ -672,8 +673,8 @@ Tradeoffs:
 - Deferring the HTTP switch means this subplan cannot claim `SchedulerSwitchHttpTest` parity;
   it claims engine-level switching only. The HTTP surface remains M5/runtime-config work; a
   partial namespace would expand this subplan and risks a half-module.
-- Using resolved `queueSize` avoids blocking on the unanswered function-default question, but
-  M3 queue caps follow the current default until M2 resolves it.
+- Using resolved `queueSize` reuses the accepted D13 startup defaults and API validation;
+  queue features add no second configuration authority.
 - Closing the queued-input gap changes the `max-input-references=1` path under a queue; the
   exact failure mapping needs the root decision above, and the change must be documented, not
   hidden.
