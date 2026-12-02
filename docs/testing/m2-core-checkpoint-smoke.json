@@ -136,5 +136,35 @@
   "toolSources": {
     "measure_local.py": "e95bad0875fb1bac2dbd7f89e65bddd1c261e07f7cdcde483d47388a0794f09e",
     "measure_support.py": "2387776b975998136264cbbce887ac71d3b26975f4d1866582a9663dcc03a133"
+  },
+  "sharedLibraries": {
+    "libraries": [
+      {
+        "bytes": 215000,
+        "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+        "sha256": "02bcda52c1a5dfc236f94d9e5255b4a0e26347d8a372a5223b650e31f291ce3c"
+      },
+      {
+        "bytes": 1926232,
+        "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+        "sha256": "6b4a45352fd0c540a9c7c718f35ce8c8e46a4e482f9d3885a910c32d1a0e1421"
+      }
+    ],
+    "notes": [],
+    "reason": null,
+    "source": "/proc/219568/maps",
+    "totalUniqueBytes": 2141232
+  },
+  "host": {
+    "cpuCount": 40,
+    "memoryBytes": 404333268992,
+    "os": {
+      "machine": "x86_64",
+      "release": "6.8.12-32-pve",
+      "system": "Linux",
+      "version": "#1 SMP PREEMPT_DYNAMIC PMX 6.8.12-32 (2026-06-23T09:50Z)"
+    },
+    "cgroupMemoryMax": "max",
+    "cgroupCpuMax": "max 100000"
   }
 }

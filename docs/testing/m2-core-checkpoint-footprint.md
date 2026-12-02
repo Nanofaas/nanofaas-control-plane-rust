@@ -11,7 +11,10 @@ Build da worktree pulito, preset `core`, profilo Cargo `release`, Rust 1.100.1,
 `x86_64-unknown-linux-gnu`, TLS Rustls, nessun modulo opzionale. SHA-256 binario:
 `8889fc0ffae0463211b09ea9f0b365d324f90511a29c03dcc7d4d0b8583b92fc`.
 La [sintesi verificabile](m2-core-checkpoint-smoke.json) conserva hash del
-manifest, report originale e strumenti, parametri e risultati.
+manifest, report originale e strumenti, parametri e risultati. Le due librerie
+condivise osservate (`libc` e loader) occupano separatamente 2.141.232 byte su
+disco; non sono incluse nella dimensione dell’eseguibile. Host Linux con 40 CPU
+visibili e circa 376,56 GiB RAM, senza limite cgroup di CPU/memoria: non hardware edge.
 
 Una prova con processo fresco: 1 secondo idle, 2 secondi a 10 richieste/s,
 concorrenza del driver 2; poi un ciclo di 2 secondi a 10 richieste/s.

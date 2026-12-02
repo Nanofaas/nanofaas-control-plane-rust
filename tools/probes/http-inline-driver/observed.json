@@ -1,0 +1,17 @@
+{
+  "scope": "Local standalone HTTP1 ownership diagnostics only",
+  "outputs": {
+    "reuse_and_cancel": "completed=2 accepted_sockets=1 canceled_held_request=1 peer_observed_eof=true client_driver_tasks=0",
+    "early_response": "early_response_completed=true payload_retained_before_driver_drop=true payload_released_after_driver_drop=true client_driver_tasks=0"
+  },
+  "filesSha256": {
+    "Cargo.toml": "f85da9281cf110a86314f08d23188a9b05425217d3bbc1e715a4b0108455b326",
+    "Cargo.lock": "7167bdc07256299fc074a9218ac595d7955c9d4f7be2a9411e8f3b28868314b1",
+    "src/main.rs": "c494fd38866383765cd4a0492ad2b95e41945d8d06fae05e58b637752a1f9adf",
+    "src/bin/early.rs": "43aa88aada237c4fb40eafa5efc1d551cbc1162f5fadf3ff73377aca2161d590"
+  },
+  "executedBinarySha256": {
+    "nanofaas-hyper-inline-probe": "40c8fb7fd670c154cb388d32c2ca050a0a3ae44bdd8f40f00954992c5f6dfbd6",
+    "early": "18edd264786ed453608113216a43a67e04e652ae815dac571a35d0cca83bed95"
+  }
+}
