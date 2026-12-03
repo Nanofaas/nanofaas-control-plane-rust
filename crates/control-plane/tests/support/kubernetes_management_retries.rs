@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-use crate::kubernetes_client::SharedTokenClient;
+use crate::kubernetes_client::{ManagementAttemptError, SharedTokenClient, management_fail_safe};
 use crate::kubernetes_http_fixture::{Fixture, Reply};
 use crate::kubernetes_resource_manager::{KubernetesResourceManager, ReplicaStatus};
 use crate::kubernetes_retry::{
@@ -168,6 +168,56 @@ fn management_with_observer(config: Config, published: &Arc<Mutex<Vec<u64>>>) ->
     });
     SharedTokenClient::for_management_with_observer(config, observer)
         .expect("explicit management client")
+}
+
+fn management_with_timeouts(
+    config: Config,
+    request_timeout: Duration,
+    fail_safe: Duration,
+) -> SharedTokenClient {
+    SharedTokenClient::for_management_with_timeouts(config, request_timeout, fail_safe)
+        .expect("explicit management client with short deadlines")
+}
+
+fn expect_header_timeout(error: &kube::Error) {
+    match error {
+        kube::Error::Service(error) => {
+            let timeout = error
+                .downcast_ref::<ManagementAttemptError>()
+                .expect("typed management timeout");
+            assert!(
+                matches!(timeout, ManagementAttemptError::HeaderTimeout),
+                "{timeout:?}"
+            );
+        }
+        other => panic!("expected a typed header timeout, got {other:?}"),
+    }
+}
+
+fn expect_action_fail_safe(error: &kube::Error) {
+    match error {
+        kube::Error::Service(error) => {
+            let timeout = error
+                .downcast_ref::<ManagementAttemptError>()
+                .expect("typed management timeout");
+            assert!(
+                matches!(timeout, ManagementAttemptError::ActionFailSafe),
+                "{timeout:?}"
+            );
+        }
+        other => panic!("expected a typed action fail-safe, got {other:?}"),
+    }
+}
+
+async fn wait_for_counter(counter: &AtomicUsize, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while counter.load(Ordering::SeqCst) != expected {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "counter did not reach {expected}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn deployment_json() -> Value {
@@ -1024,4 +1074,527 @@ async fn root_success_status_with_invalid_resource_body_is_not_retried() {
 async fn root_success_status_with_truncated_body_is_not_retried() {
     let error = root_post_body_failure(Reply::TruncatedCreatedBody).await;
     assert!(matches!(error, kube::Error::Service(_)), "{error:?}");
+}
+
+#[test]
+fn management_fail_safe_matches_fabric8_formula() {
+    assert_eq!(
+        management_fail_safe(Duration::from_millis(200)),
+        Duration::from_millis(400)
+    );
+    assert_eq!(
+        management_fail_safe(Duration::from_secs(1)),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        management_fail_safe(Duration::from_secs(5)),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        management_fail_safe(Duration::from_secs(6)),
+        Duration::from_secs(11)
+    );
+    assert_eq!(
+        management_fail_safe(Duration::from_secs(10)),
+        Duration::from_secs(15)
+    );
+}
+
+#[tokio::test]
+async fn management_header_timeout_retries_and_succeeds() {
+    // Original Java k8s-request-timeout case 4: first headers delayed beyond
+    // the request timeout, retry headers immediate, two requests.
+    let fixture = Fixture::start().await;
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Hold);
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    );
+
+    let text = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("bounded retry")
+    .expect("header timeout is retried");
+    assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert!(requests[0].received_at <= requests[1].received_at);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_header_timeout_does_not_cover_response_body() {
+    // Original Java k8s-request-timeout case 3: headers are immediate and the
+    // body remainder is slower than the request timeout; one request succeeds.
+    let fixture = Fixture::start().await;
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::DelayedJson {
+            code: 200,
+            value: deployment_json(),
+            delay: Duration::from_millis(800),
+        },
+    );
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    );
+
+    let text = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("body read is outside the send deadline")
+    .expect("slow body succeeds");
+    assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
+    assert_eq!(fixture.requests().len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_header_timeout_retry_replays_identical_post_bytes() {
+    let fixture = Fixture::start().await;
+    let bytes = br#"{"metadata":{"name":"fn-probe"}}"#;
+    fixture.push("POST", POST_PATH, Reply::Hold);
+    fixture.push("POST", POST_PATH, Reply::Json(201, deployment_json()));
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    );
+
+    let text = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.client().request_text(post_request(POST_PATH, bytes)),
+    )
+    .await
+    .expect("bounded retry")
+    .expect("POST header timeout is retried");
+    assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    for request in requests {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.body, bytes);
+        assert_eq!(request.content_type.as_deref(), Some("application/json"));
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_header_timeouts_have_no_overall_loop_deadline() {
+    // Two retryable header timeouts plus backoff exceed one action fail-safe,
+    // but the retry loop itself has no deadline; the third attempt succeeds.
+    let fixture = Fixture::start().await;
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Hold);
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Hold);
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(100),
+        Duration::from_millis(200),
+    );
+
+    let started = tokio::time::Instant::now();
+    let text = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("no overall retry-loop deadline")
+    .expect("third attempt succeeds");
+    let elapsed = started.elapsed();
+    assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
+    assert!(
+        elapsed > Duration::from_millis(400),
+        "two action fail-safes were exceeded: {elapsed:?}"
+    );
+    assert_eq!(fixture.requests().len(), 3);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_header_timeouts_exhaust_at_eleven_attempts() {
+    let fixture = Fixture::start().await;
+    for _ in 0..11 {
+        fixture.push("GET", DEPLOYMENT_PATH, Reply::Hold);
+    }
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    );
+
+    tokio::time::pause();
+    let error = tokio::time::timeout(
+        Duration::from_secs(30),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("bounded retry exhaustion")
+    .expect_err("header timeouts exhaust the bounded policy");
+    tokio::time::resume();
+
+    expect_header_timeout(&error);
+    assert_eq!(fixture.requests().len(), 11);
+    assert_eq!(client.generation(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_header_timeout_after_401_replay_is_retried() {
+    let fixture = Fixture::start().await;
+    let token_file = TokenFile::new("token1");
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    // Request 1: stale token -> 401. Replay: refreshed token -> headers held
+    // beyond the request timeout. Management retry 3: refreshed token -> 200.
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted: Arc::clone(&accepted),
+            authorized: Box::new(Reply::Status(500)),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted: Arc::clone(&accepted),
+            authorized: Box::new(Reply::Hold),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, deployment_json())),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let client = management_with_timeouts(
+        token_file_config(fixture.addr, &token_file),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    );
+    token_file.write("token2");
+
+    let text = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("bounded retry")
+    .expect("header timeout after 401 replay is retried");
+    assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
+    assert_eq!(client.generation(), 2);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 3, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
+    assert_eq!(requests[1].authorization.as_deref(), Some("Bearer token2"));
+    assert_eq!(requests[2].authorization.as_deref(), Some("Bearer token2"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_action_fail_safe_is_terminal_across_401_replay() {
+    // Original Java k8s-action-timeout shape: each of the first 401 headers
+    // and the replay headers arrives below the 6 s per-send deadline, but their
+    // sum exceeds the 11 s action fail-safe. The fail-safe covers the whole
+    // 401 refresh/replay action and is terminal.
+    let fixture = Fixture::start().await;
+    let token_file = TokenFile::new("token1");
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::DelayedResponse {
+            code: 401,
+            value: json!({"kind":"Status","status":"Failure","code":401}),
+            delay: Duration::from_millis(5_600),
+        },
+    );
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::DelayedResponse {
+            code: 200,
+            value: deployment_json(),
+            delay: Duration::from_millis(5_600),
+        },
+    );
+    let client = management_with_timeouts(
+        token_file_config(fixture.addr, &token_file),
+        Duration::from_secs(6),
+        Duration::from_secs(11),
+    );
+    token_file.write("token2");
+
+    tokio::time::pause();
+    let error = tokio::time::timeout(
+        Duration::from_secs(20),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("fail-safe is bounded")
+    .expect_err("action fail-safe is terminal");
+    tokio::time::resume();
+
+    expect_action_fail_safe(&error);
+    assert_eq!(client.generation(), 2, "refresh occurred inside the action");
+    let requests = fixture.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "original 401 plus one replay, no management retry"
+    );
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
+    assert_eq!(requests[1].authorization.as_deref(), Some("Bearer token2"));
+
+    // The terminal fail-safe must not schedule a later attempt.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fixture.requests().len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_watch_bypasses_new_deadlines_but_keeps_status_retries() {
+    let fixture = Fixture::start().await;
+    let counter = Arc::new(AtomicUsize::new(0));
+    let watch_target =
+        "/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices?watch=true&resourceVersion=1";
+    fixture.push_contains("GET", "watch=true", Reply::Status(503));
+    fixture.push_contains(
+        "GET",
+        "watch=true",
+        Reply::Watch {
+            events: Vec::new(),
+            hold: Some(Arc::clone(&counter)),
+        },
+    );
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+    );
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.client().send(
+            hyper::Request::get(watch_target)
+                .body(kube::client::Body::empty())
+                .expect("watch request"),
+        ),
+    )
+    .await
+    .expect("watch headers are not deadline-bound")
+    .expect("watch status retry succeeds");
+    assert_eq!(response.status(), hyper::StatusCode::OK);
+    assert_eq!(
+        fixture.requests().len(),
+        2,
+        "watch keeps the existing 503 status retry policy"
+    );
+
+    let stream = response.into_body();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        0,
+        "watch stream has no management deadline"
+    );
+    drop(stream);
+    wait_for_counter(&counter, 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_watch_handshake_has_no_header_deadline() {
+    let fixture = Fixture::start().await;
+    let counter = Arc::new(AtomicUsize::new(0));
+    let watch_target =
+        "/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices?watch=true&resourceVersion=1";
+    fixture.push_contains(
+        "GET",
+        "watch=true",
+        Reply::HoldWithCounter(Arc::clone(&counter)),
+    );
+    fixture.set_method_reply("GET", SERVICE_PATH, Reply::Json(200, service_json()));
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+    );
+
+    let pending = tokio::time::timeout(
+        Duration::from_millis(150),
+        client.client().send(
+            hyper::Request::get(watch_target)
+                .body(kube::client::Body::empty())
+                .expect("watch request"),
+        ),
+    )
+    .await;
+    assert!(
+        pending.is_err(),
+        "watch handshake must not receive the management header deadline"
+    );
+    wait_for_counter(&counter, 1).await;
+    assert_eq!(fixture.requests().len(), 1, "no retry after cancellation");
+
+    let second = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.client().request_text(get_request(SERVICE_PATH)),
+    )
+    .await
+    .expect("client remains usable")
+    .expect("second call succeeds");
+    assert!(second.contains("\"kind\":\"Service\""), "{second}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_cancellation_during_header_wait_prevents_retry() {
+    let fixture = Fixture::start().await;
+    let counter = Arc::new(AtomicUsize::new(0));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::HoldWithCounter(Arc::clone(&counter)),
+    );
+    fixture.set_method_reply("GET", SERVICE_PATH, Reply::Json(200, service_json()));
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    );
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(50),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await;
+    assert!(cancelled.is_err(), "header wait is cancelled");
+    wait_for_counter(&counter, 1).await;
+    // Stay alive beyond the 1 s header timer and the first 100 ms backoff so a
+    // detached retry would be observable.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        fixture.requests().len(),
+        1,
+        "no retry after cancellation during header wait"
+    );
+
+    let second = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.client().request_text(get_request(SERVICE_PATH)),
+    )
+    .await
+    .expect("client remains usable")
+    .expect("second call succeeds");
+    assert!(second.contains("\"kind\":\"Service\""), "{second}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_cancellation_during_timeout_backoff_prevents_retry() {
+    let fixture = Fixture::start().await;
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Hold);
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
+    fixture.set_method_reply("GET", SERVICE_PATH, Reply::Json(200, service_json()));
+    let client = management_with_timeouts(
+        base_config(fixture.addr),
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+    );
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(80),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await;
+    assert!(cancelled.is_err(), "timeout backoff is cancelled");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        fixture.requests().len(),
+        1,
+        "no retry after cancellation during timeout backoff"
+    );
+
+    let second = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.client().request_text(get_request(SERVICE_PATH)),
+    )
+    .await
+    .expect("client remains usable")
+    .expect("second call succeeds");
+    assert!(second.contains("\"kind\":\"Service\""), "{second}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_from_config_keeps_native_timeout_policy() {
+    let fixture = Fixture::start().await;
+    let counter = Arc::new(AtomicUsize::new(0));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::HoldWithCounter(Arc::clone(&counter)),
+    );
+    let client = SharedTokenClient::from_config(base_config(fixture.addr))
+        .expect("native constructor without a token file");
+    let request_client = client.client();
+
+    let task = tokio::spawn(async move {
+        request_client
+            .request_text(get_request(DEPLOYMENT_PATH))
+            .await
+    });
+
+    // Wait in real time, bounded, until the fixture has actually received the
+    // request. Then pause time and advance beyond both the 10 s request and
+    // 15 s action deadlines.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while fixture.requests().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "fixture did not observe the native request"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fixture.requests().len(), 1);
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(20)).await;
+    tokio::time::resume();
+    // Allow the first 100 ms retry backoff and I/O to complete if a wrong
+    // management timeout was applied.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert!(
+        !task.is_finished(),
+        "native from_config has no added management deadline"
+    );
+    assert_eq!(fixture.requests().len(), 1, "no native retry or replay");
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        0,
+        "the original connection is still open"
+    );
+
+    task.abort();
+    let _ = task.await;
+    wait_for_counter(&counter, 1).await;
+    assert_eq!(fixture.requests().len(), 1);
+    fixture.shutdown().await;
 }

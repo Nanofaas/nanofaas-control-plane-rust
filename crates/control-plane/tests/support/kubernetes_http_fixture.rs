@@ -48,6 +48,20 @@ pub(crate) enum Reply {
     StatusWithHeaders(u16, Vec<(String, String)>),
     /// Respond with this JSON body.
     Json(u16, Value),
+    /// Write response headers immediately, then wait before writing the body.
+    /// Used to prove that the management send deadline ends at headers.
+    DelayedJson {
+        code: u16,
+        value: Value,
+        delay: Duration,
+    },
+    /// Wait before writing the complete response, including headers. Used to
+    /// exercise per-send header deadlines across a 401 refresh/replay action.
+    DelayedResponse {
+        code: u16,
+        value: Value,
+        delay: Duration,
+    },
     /// Close the connection without writing a response (transport failure).
     Close,
     /// Abort a fully received request with a TCP reset.
@@ -351,6 +365,23 @@ async fn respond(
                 return Ok(ConnectionAction::Continue);
             }
             Reply::Json(code, value) => {
+                write_json(reader, code, &value.to_string(), &[]).await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::DelayedJson { code, value, delay } => {
+                let body = value.to_string();
+                let headers = format!(
+                    "HTTP/1.1 {code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                    http_reason(code),
+                    body.len()
+                );
+                reader.get_mut().write_all(headers.as_bytes()).await?;
+                tokio::time::sleep(delay).await;
+                reader.get_mut().write_all(body.as_bytes()).await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::DelayedResponse { code, value, delay } => {
+                tokio::time::sleep(delay).await;
                 write_json(reader, code, &value.to_string(), &[]).await?;
                 return Ok(ConnectionAction::Continue);
             }

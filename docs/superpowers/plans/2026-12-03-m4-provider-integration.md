@@ -61,3 +61,5 @@ Queued independently of pending compatibility decisions: [management timeout bou
 Fast-empty-watch increment accepted after root run49832:942 core tests/1 ignored, normal graph/SDK unchanged. Current next dispatch: management timeouts; bootstrap D26 and D25 remain pending user decisions.
 
 Bootstrap refresh evidence: [four original Java source-change cases](../../../tools/java-oracles/k8s-auth-source-refresh/README.md) prove kubeconfig/service-account re-evaluation on401, empty-token no replay and malformed refresh failure. Preserve original endpoint; proactive refresh/context/plugin cases remain separate. Do not pin the initial credential source kind.
+
+Management timeout boundary accepted privately:955 core tests/1 ignored, no dependency or SDK changes. [Review](../../reviews/2026-12-03-kubernetes-management-timeouts.md). Next compose resources/watch/pool behind the private provider boundary while bootstrap decisions remain pending; public enablement still requires both lifecycle and bootstrap gates.

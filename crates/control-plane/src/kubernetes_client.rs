@@ -44,6 +44,84 @@ const WATCH_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// before this age is treated as a stale resourceVersion and triggers a relist.
 const STALE_WATCH_THRESHOLD: Duration = Duration::from_secs(2);
 
+/// Fabric8's default management request timeout (`Config.DEFAULT_REQUEST_TIMEOUT`).
+const MANAGEMENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Fabric8 caps the per-action fail-safe margin at five seconds:
+/// fail-safe = request timeout + min(request timeout, 5 s).
+const MANAGEMENT_FAIL_SAFE_MARGIN: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+struct ManagementTimeouts {
+    request: Duration,
+    fail_safe: Duration,
+}
+
+pub(crate) fn management_fail_safe(request: Duration) -> Duration {
+    request + request.min(MANAGEMENT_FAIL_SAFE_MARGIN)
+}
+
+impl ManagementTimeouts {
+    fn java_default() -> Self {
+        Self::from_request(MANAGEMENT_REQUEST_TIMEOUT)
+    }
+
+    fn from_request(request: Duration) -> Self {
+        Self {
+            request,
+            fail_safe: management_fail_safe(request),
+        }
+    }
+}
+
+/// Typed management timeout categories. A per-send header timeout is a
+/// retryable transport failure; the action fail-safe is terminal and is not
+/// retried as transport I/O.
+#[derive(Debug)]
+pub(crate) enum ManagementAttemptError {
+    HeaderTimeout,
+    ActionFailSafe,
+    Kube(kube::Error),
+}
+
+impl std::fmt::Display for ManagementAttemptError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HeaderTimeout => formatter.write_str("management request headers timed out"),
+            Self::ActionFailSafe => formatter.write_str("management action fail-safe timed out"),
+            Self::Kube(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ManagementAttemptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Kube(error) => Some(error),
+            Self::HeaderTimeout | Self::ActionFailSafe => None,
+        }
+    }
+}
+
+impl ManagementAttemptError {
+    fn is_retryable_transport(&self) -> bool {
+        match self {
+            Self::HeaderTimeout => true,
+            Self::Kube(error) => is_retryable_transport(error),
+            Self::ActionFailSafe => false,
+        }
+    }
+
+    /// Preserve a native kube error's original chain at the facade boundary;
+    /// timeout categories are boxed as the typed enum.
+    fn into_box_error(self) -> BoxError {
+        match self {
+            Self::Kube(error) => error.into(),
+            other => Box::new(other),
+        }
+    }
+}
+
 /// Distinguishes a client without a facade registry from a namespace that
 /// already has an active observer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +367,7 @@ struct State {
     refresh: tokio::sync::Mutex<()>,
     observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     management: bool,
+    management_timeouts: ManagementTimeouts,
     refresh_enabled: bool,
     watch_registry: Mutex<HashMap<String, Arc<Notify>>>,
 }
@@ -314,7 +393,13 @@ impl SharedTokenClient {
     /// Builds from an explicit `Config`. Never calls `infer`, `try_default` or
     /// any environment/home/service-account discovery.
     pub(crate) fn from_config(config: Config) -> Result<Self, kube::Error> {
-        Self::build(config, None, false, false)
+        Self::build(
+            config,
+            None,
+            false,
+            false,
+            ManagementTimeouts::java_default(),
+        )
     }
 
     /// Test-only observer for published refresh generations.
@@ -322,7 +407,13 @@ impl SharedTokenClient {
         config: Config,
         observer: Arc<dyn Fn(u64) + Send + Sync>,
     ) -> Result<Self, kube::Error> {
-        Self::build(config, Some(observer), false, false)
+        Self::build(
+            config,
+            Some(observer),
+            false,
+            false,
+            ManagementTimeouts::java_default(),
+        )
     }
 
     /// Explicit private observer-enabled facade for watch pacing. Fixed
@@ -330,7 +421,13 @@ impl SharedTokenClient {
     /// intentionally not used so a watched client actually passes through the
     /// watch-only EOF adapter.
     pub(crate) fn for_watch(config: Config) -> Result<Self, kube::Error> {
-        Self::build(config, None, false, true)
+        Self::build(
+            config,
+            None,
+            false,
+            true,
+            ManagementTimeouts::java_default(),
+        )
     }
 
     /// Java management retry policy: native kube retry is disabled inside this
@@ -338,7 +435,7 @@ impl SharedTokenClient {
     /// Watch handshakes through this client also use the watch-only EOF pacing.
     pub(crate) fn for_management(mut config: Config) -> Result<Self, kube::Error> {
         config.default_retry = false;
-        Self::build(config, None, true, true)
+        Self::build(config, None, true, true, ManagementTimeouts::java_default())
     }
 
     /// Test-only management constructor with a refresh-generation observer.
@@ -347,7 +444,37 @@ impl SharedTokenClient {
         observer: Arc<dyn Fn(u64) + Send + Sync>,
     ) -> Result<Self, kube::Error> {
         config.default_retry = false;
-        Self::build(config, Some(observer), true, true)
+        Self::build(
+            config,
+            Some(observer),
+            true,
+            true,
+            ManagementTimeouts::java_default(),
+        )
+    }
+
+    /// Test-only short-deadline seam for the management boundary. Production
+    /// constructors use the Java defaults above.
+    pub(crate) fn for_management_with_timeouts(
+        mut config: Config,
+        request_timeout: Duration,
+        fail_safe: Duration,
+    ) -> Result<Self, kube::Error> {
+        assert!(
+            !request_timeout.is_zero() && !fail_safe.is_zero(),
+            "management deadlines must be positive"
+        );
+        config.default_retry = false;
+        Self::build(
+            config,
+            None,
+            true,
+            true,
+            ManagementTimeouts {
+                request: request_timeout,
+                fail_safe,
+            },
+        )
     }
 
     pub(crate) fn client(&self) -> Client {
@@ -399,6 +526,7 @@ impl SharedTokenClient {
         observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
         management: bool,
         force_facade: bool,
+        management_timeouts: ManagementTimeouts,
     ) -> Result<Self, kube::Error> {
         let inner = Client::try_from(config.clone())?;
         let refresh_enabled = effective_token_file(&config);
@@ -418,6 +546,7 @@ impl SharedTokenClient {
             refresh: tokio::sync::Mutex::new(()),
             observer,
             management,
+            management_timeouts,
             refresh_enabled,
             watch_registry: Mutex::new(HashMap::new()),
         });
@@ -432,6 +561,24 @@ impl SharedTokenClient {
             client,
             state: Some(state),
         })
+    }
+}
+
+async fn send_with_header_timeout(
+    client: &Client,
+    request: hyper::Request<Body>,
+    request_timeout: Option<Duration>,
+) -> Result<hyper::Response<Body>, ManagementAttemptError> {
+    let Some(timeout) = request_timeout else {
+        return client
+            .send(request)
+            .await
+            .map_err(ManagementAttemptError::Kube);
+    };
+    match tokio::time::timeout(timeout, client.send(request)).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(ManagementAttemptError::Kube(error)),
+        Err(_) => Err(ManagementAttemptError::HeaderTimeout),
     }
 }
 
@@ -451,22 +598,31 @@ impl State {
         if self.management {
             self.execute_management(request).await
         } else {
-            self.execute_once(request).await.map_err(Into::into)
+            self.execute_once(request, None)
+                .await
+                .map_err(ManagementAttemptError::into_box_error)
         }
     }
 
     /// One attempt, including the single token-file 401 refresh and replay.
+    /// The optional header deadline applies to each actual send; the response
+    /// body is never covered. This is the only 401 refresh/replay ownership
+    /// implementation for both native and management paths.
     async fn execute_once(
         &self,
         request: hyper::Request<Body>,
-    ) -> Result<hyper::Response<Body>, kube::Error> {
+        header_timeout: Option<Duration>,
+    ) -> Result<hyper::Response<Body>, ManagementAttemptError> {
         let (parts, body) = request.into_parts();
         let replay_body = body.try_clone();
         let (generation, client) = self.snapshot();
 
-        let response = client
-            .send(hyper::Request::from_parts(parts.clone(), body))
-            .await?;
+        let response = send_with_header_timeout(
+            &client,
+            hyper::Request::from_parts(parts.clone(), body),
+            header_timeout,
+        )
+        .await?;
 
         if response.status() != hyper::StatusCode::UNAUTHORIZED || !self.refresh_enabled {
             return Ok(response);
@@ -479,19 +635,31 @@ impl State {
         };
 
         drop(response);
-        let refreshed = self.refresh(generation).await?;
-        refreshed
-            .send(hyper::Request::from_parts(parts, replay_body))
+        let refreshed = self
+            .refresh(generation)
             .await
+            .map_err(ManagementAttemptError::Kube)?;
+        send_with_header_timeout(
+            &refreshed,
+            hyper::Request::from_parts(parts, replay_body),
+            header_timeout,
+        )
+        .await
     }
 
     /// Fabric8's bounded management retry policy. Each attempt keeps the
     /// existing one-401 refresh behavior. Retries use the same request parts and
     /// bytes; a non-cloneable body is attempted once and never collected.
+    ///
+    /// Ordinary management requests additionally have a per-send header
+    /// deadline and a per-attempt action fail-safe. A watch request bypasses
+    /// only those new deadlines; its status/transport retry policy and watch
+    /// streaming behavior remain unchanged.
     async fn execute_management(
         &self,
         request: hyper::Request<Body>,
     ) -> Result<hyper::Response<Body>, BoxError> {
+        let watch = is_watch_request(&request);
         let (parts, body) = request.into_parts();
         let replay_body = body.try_clone();
         let can_replay = replay_body.is_some();
@@ -510,11 +678,23 @@ impl State {
                         .expect("a cloneable body remains cloneable")
                 }
             };
+            let attempt_request = hyper::Request::from_parts(parts.clone(), attempt_body);
 
-            match self
-                .execute_once(hyper::Request::from_parts(parts.clone(), attempt_body))
+            let attempt = if watch {
+                self.execute_once(attempt_request, None).await
+            } else {
+                match tokio::time::timeout(
+                    self.management_timeouts.fail_safe,
+                    self.execute_once(attempt_request, Some(self.management_timeouts.request)),
+                )
                 .await
-            {
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(ManagementAttemptError::ActionFailSafe),
+                }
+            };
+
+            match attempt {
                 Ok(response) => {
                     if can_replay
                         && retries < MAX_MANAGEMENT_RETRIES
@@ -535,15 +715,18 @@ impl State {
                     return Ok(response);
                 }
                 Err(error) => {
+                    // Header timeouts and typed native transport failures share
+                    // the existing bounded retry; the action fail-safe is
+                    // terminal.
                     if can_replay
                         && retries < MAX_MANAGEMENT_RETRIES
-                        && is_retryable_transport(&error)
+                        && error.is_retryable_transport()
                     {
                         tokio::time::sleep(backoff(retries)).await;
                         retries += 1;
                         continue;
                     }
-                    return Err(error.into());
+                    return Err(error.into_box_error());
                 }
             }
         }

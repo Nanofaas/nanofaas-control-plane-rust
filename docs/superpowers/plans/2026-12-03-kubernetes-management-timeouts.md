@@ -64,3 +64,7 @@ documentation/commits/push; private tests do not establish public integration,
 full bootstrap parity, footprint or cluster behavior.
 
 Root clarification: watch=true bypasses newly introduced management deadlines, not the existing status/transport retry policy of for_management. Original WatchHTTPManager calls StandardHttpClient.consumeBytes, which still wraps streaming sends in retryWithExponentialBackoff. Preserve the separate native policy of for_watch.
+
+## Acceptance
+
+Accepted privately after root run88567:955 core tests passed/1 ignored, fmt/clippy clean, stable source hashes, normal dependency tree and262 SDK files unchanged. [Root review](../../reviews/2026-12-03-kubernetes-management-timeouts.md). Single401 path, header/action distinction, watch retry preservation and strengthened cancellation controls verified. Bootstrap/public lifecycle remain open.

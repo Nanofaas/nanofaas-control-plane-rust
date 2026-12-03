@@ -1,0 +1,39 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted_private_foundation",
+  "source_base": "71304d4",
+  "root_run": 88567,
+  "core": {
+    "passed": 955,
+    "failed": 0,
+    "ignored": 1
+  },
+  "fmt": "passed",
+  "clippy": "passed",
+  "stable_source_hashes": true,
+  "normal_core_dependency_tree": "unchanged",
+  "sdk_checked": 262,
+  "sdk_changed": 0,
+  "sdk_missing": 0,
+  "new_dependencies": 0,
+  "public_provider_enabled": false,
+  "artifacts": {
+    "before.json": "e24bcc1b3efad267fc1b4a6b2a0be490a2f1e6f9bf83369dc365f030d1348203",
+    "after.json": "e24bcc1b3efad267fc1b4a6b2a0be490a2f1e6f9bf83369dc365f030d1348203",
+    "core.log": "85b53e9e4a93f8131b31a37871c6ef64d6f7e415d7449cffef9649688184ff5b",
+    "fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "clippy.log": "8a10254974bbd1a52574924f2ba6e2e78269a27b8d61c996e00c4498f15edb56",
+    "core-tree.txt": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d"
+  },
+  "reference_oracles": [
+    "tools/java-oracles/k8s-request-timeout",
+    "tools/java-oracles/k8s-action-timeout",
+    "tools/java-oracles/k8s-response-body-boundary"
+  ],
+  "limits": [
+    "local loopback tests, no real cluster",
+    "explicit Config only; bootstrap and environment/connect/TLS mapping remain separate",
+    "no public provider/catalog/D23 integration",
+    "no new provider footprint claim"
+  ]
+}
