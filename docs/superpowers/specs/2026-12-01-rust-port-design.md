@@ -24,6 +24,11 @@ L'utente segnala una CI in corso per il caricamento dei moduli Fabric8. Prima de
 
 Fonte primaria: sorgenti e test al commit fissato; OpenAPI e documentazione completano il contratto. Una discordanza tra codice, test e specifica diventa una decisione documentata: non si assume automaticamente che sia un comportamento da correggere durante il porting.
 
+Aggiornamento del 2026-12-03: dopo il pull autorizzato dall'utente, il lavoro
+sui provider M4 usa `8a681ff4a83badd28f8350f68f227737e8cb5ce8`, secondo la
+[revisione circoscritta](../../reviews/2026-12-03-provider-source-update.md).
+Le prove e i contratti già accettati mantengono i propri riferimenti originali.
+
 ## Footprint e criterio economico
 
 Le cifre iniziali di 20 MiB per il binario core, 30 MiB RSS a riposo e 64 MiB RSS sotto carico sono **riferimenti esplorativi, non gate di accettazione**. L'utente ha esplicitamente chiesto di evitare obiettivi irrealistici e accanimento nell'ottimizzazione.
