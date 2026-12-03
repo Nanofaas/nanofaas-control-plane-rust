@@ -1,0 +1,13 @@
+false	initial	count=1	maxMs=61000.0	sumMs=61000.0
+false	record-at-100s	count=2	maxMs=61000.0	sumMs=61002.0
+false	wall-ms-179999	count=2	maxMs=61000.0	sumMs=61002.0
+false	wall-ms-180000	count=2	maxMs=2.0	sumMs=61002.0
+false	wall-ms-239999	count=2	maxMs=2.0	sumMs=61002.0
+false	wall-ms-240000	count=2	maxMs=0.0	sumMs=61002.0
+true	initial	count=1	maxMs=61000.0	sumMs=61000.0
+true	record-at-100s	count=2	maxMs=61000.0	sumMs=61002.0
+true	rollback-to-40s	count=2	maxMs=61000.0	sumMs=61002.0
+true	wall-ms-179999	count=2	maxMs=61000.0	sumMs=61002.0
+true	wall-ms-180000	count=2	maxMs=2.0	sumMs=61002.0
+true	wall-ms-239999	count=2	maxMs=2.0	sumMs=61002.0
+true	wall-ms-240000	count=2	maxMs=0.0	sumMs=61002.0

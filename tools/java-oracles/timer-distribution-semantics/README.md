@@ -1,0 +1,44 @@
+# Original timer distribution semantics
+
+Pinned Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
+One unchanged `MetricsProfileConfiguration` class, 18 hash-checked cached actual
+JARs (Micrometer 1.18.0 / Prometheus 1.10.0 and dependencies), no application
+stand-ins. Drivers create a latency timer directly with the original profile
+filter; they do not execute the original Metrics facade, invocation runtime,
+Spring application, HTTP, concurrent recording or lifecycle registration.
+
+`results.tsv`: 33 profile/phase observations, 1,683 selected timer/type lines.
+BASIC summary; ADVANCED/SOAK histograms with 69 bucket labels. Negative duration
+is ignored; zero counts. Seven samples (0ns, 1ns, 999999ns, 1ms, 2ms, 60s, 61s)
+produce count 7, sum 121.004 seconds and maximum 61 seconds. Count/sum/buckets
+remain cumulative when the maximum expires at 180 seconds in this clock setup.
+The exact finite bucket labels/counts are included, unlike the earlier exporter
+probe's bucket-line counts. A later 2ms sample updates count/sum/max.
+
+`max-window.tsv`: 13 rows over two steered-clock runs. A 61s sample at clock zero
+and a 2ms sample at wall time 100s yield max 61s through 179999ms, 2ms at 180000ms
+through 239999ms, and zero at 240000ms. The second sample therefore does not have
+its own 180-second TTL. A wall-clock rollback to 40s after recording at 100s,
+while monotonic time stays nondecreasing, preserves these wall-clock boundaries.
+This supports bounded rotating-window semantics, not an individual-sample list.
+
+These are finite examples for one timer family with default registry settings.
+They do not prove all clock jumps, overflow, custom distribution configuration,
+all timer families, event placement, or equivalence of a future Rust implementation.
+The driver clocks are explicit fixtures. Initial exploratory compilation used
+try-with-resources, which the registry does not implement; this fixture error was
+fixed to explicit close before obtaining the recorded results.
+
+Replay with a new output directory and the previously cached dependencies:
+
+```sh
+python3 -I tools/java-oracles/timer-distribution-semantics/run.py \
+  --java-repo ../nanofaas \
+  --jdk /home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2 \
+  --dependency-cache .local/java-probes/queue-metrics-export \
+  --output /tmp/nanofaas-timer-distribution-replay
+```
+
+The runner verifies source, driver, dependency and expected-result hashes,
+extracts the original source again, compiles with an empty sourcepath, and
+requires byte-identical results from fresh classes. It does not download files.
