@@ -24,6 +24,11 @@ use crate::config::{
     DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
     DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, MetricsProfile,
 };
+#[cfg(feature = "concurrency-control")]
+use crate::config::{
+    DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET, DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
+    default_concurrency_control_total_budget,
+};
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
@@ -226,12 +231,32 @@ const SYNC_INPUTS: &[(&str, &str)] = &[
 #[cfg(not(feature = "sync-queue"))]
 const SYNC_INPUTS: &[(&str, &str)] = &[];
 
+#[cfg(feature = "concurrency-control")]
+const CONTROLLER_INPUTS: &[(&str, &str)] = &[
+    (
+        "nanofaas.concurrency-control.poll-interval-ms",
+        "NANOFAAS_CONCURRENCYCONTROL_POLLINTERVALMS",
+    ),
+    (
+        "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+        "NANOFAAS_CONCURRENCYCONTROL_DEFAULTTARGETINFLIGHTPERPOD",
+    ),
+    (
+        "nanofaas.concurrency-control.total-budget",
+        "NANOFAAS_CONCURRENCYCONTROL_TOTALBUDGET",
+    ),
+];
+
+#[cfg(not(feature = "concurrency-control"))]
+const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
+
 fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
     SUPPORTED_INPUTS
         .iter()
         .copied()
         .chain(QUEUE_INPUTS.iter().copied())
         .chain(SYNC_INPUTS.iter().copied())
+        .chain(CONTROLLER_INPUTS.iter().copied())
 }
 
 /// Inventory keys recognized but not implemented in this increment. They fail
@@ -322,6 +347,21 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.k8s.callback-url",
         env: "NANOFAAS_K8S_CALLBACKURL",
         area: "the k8s-deployment-provider module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.concurrency-control.poll-interval-ms",
+        env: "NANOFAAS_CONCURRENCYCONTROL_POLLINTERVALMS",
+        area: "the concurrency-control module (not built in this binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+        env: "NANOFAAS_CONCURRENCYCONTROL_DEFAULTTARGETINFLIGHTPERPOD",
+        area: "the concurrency-control module (not built in this binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.concurrency-control.total-budget",
+        env: "NANOFAAS_CONCURRENCYCONTROL_TOTALBUDGET",
+        area: "the concurrency-control module (not built in this binary)",
     },
     UnsupportedInput {
         property: "nanofaas.scaling.poll-interval-ms",
@@ -839,6 +879,23 @@ fn apply_canonical_value(
             state.config.retry_max_backoff =
                 parse_retry_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
         }
+        #[cfg(feature = "concurrency-control")]
+        "nanofaas.concurrency-control.poll-interval-ms" => {
+            state.config.concurrency_control_poll_interval_ms =
+                parse_controller_poll_interval(source, value)?;
+        }
+        #[cfg(feature = "concurrency-control")]
+        "nanofaas.concurrency-control.default-target-in-flight-per-pod" => {
+            state
+                .config
+                .concurrency_control_default_target_in_flight_per_pod =
+                parse_controller_default_target(source, value)?;
+        }
+        #[cfg(feature = "concurrency-control")]
+        "nanofaas.concurrency-control.total-budget" => {
+            state.config.concurrency_control_total_budget =
+                parse_controller_total_budget(source, value)?;
+        }
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         "nanofaas.admission.profile" => {
             state.admission_profile = parse_admission_profile(source, value)?;
@@ -977,6 +1034,40 @@ fn parse_initial_strategy(value: &str) -> Option<String> {
         None
     } else {
         Some(value.to_string())
+    }
+}
+
+/// Spring `Long` binding for the nullable `pollIntervalMs`: empty binds null;
+/// whitespace-only fails; a positive value is used, otherwise 5000. Full
+/// Long.MAX_VALUE remains valid and is not narrowed here.
+#[cfg(feature = "concurrency-control")]
+fn parse_controller_poll_interval(source: &str, value: &str) -> Result<u64, String> {
+    match spring_long(value) {
+        Ok(Some(parsed)) if parsed > 0 => Ok(parsed as u64),
+        Ok(_) => Ok(DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS),
+        Err(()) => Err(format!("{source} is not a valid integer value")),
+    }
+}
+
+/// Spring `Integer` binding for the nullable adaptive fallback: empty/null or a
+/// nonpositive value uses 2; whitespace-only fails.
+#[cfg(feature = "concurrency-control")]
+fn parse_controller_default_target(source: &str, value: &str) -> Result<i32, String> {
+    match spring_integer(value) {
+        Ok(Some(parsed)) if parsed > 0 => Ok(parsed),
+        Ok(_) => Ok(DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET),
+        Err(()) => Err(format!("{source} is not a valid integer value")),
+    }
+}
+
+/// Spring `Integer` binding for the nullable budget: empty/null or nonpositive
+/// derives the runtime CPU-based default; whitespace-only fails.
+#[cfg(feature = "concurrency-control")]
+fn parse_controller_total_budget(source: &str, value: &str) -> Result<i32, String> {
+    match spring_integer(value) {
+        Ok(Some(parsed)) if parsed > 0 => Ok(parsed),
+        Ok(_) => Ok(default_concurrency_control_total_budget()),
+        Err(()) => Err(format!("{source} is not a valid integer value")),
     }
 }
 
@@ -2885,6 +2976,119 @@ mod tests {
             let error = parse_err(&[&format!("--{property}={value}")], &[]);
             assert!(error.contains(property), "{property}={value}: {error}");
         }
+    }
+
+    #[cfg(feature = "concurrency-control")]
+    #[test]
+    fn concurrency_control_properties_match_the_java_binder_defaults() {
+        let config = parse_ok(&[], &[]);
+        assert_eq!(config.concurrency_control_poll_interval_ms, 5_000);
+        assert_eq!(
+            config.concurrency_control_default_target_in_flight_per_pod,
+            2
+        );
+        assert_eq!(
+            config.concurrency_control_total_budget,
+            crate::config::default_concurrency_control_total_budget()
+        );
+
+        let config = parse_ok(
+            &[
+                "--nanofaas.concurrency-control.poll-interval-ms=0x10",
+                "--nanofaas.concurrency-control.default-target-in-flight-per-pod=+5",
+                "--nanofaas.concurrency-control.total-budget=0x20",
+            ],
+            &[],
+        );
+        assert_eq!(config.concurrency_control_poll_interval_ms, 16);
+        assert_eq!(
+            config.concurrency_control_default_target_in_flight_per_pod,
+            5
+        );
+        assert_eq!(config.concurrency_control_total_budget, 32);
+
+        let config = parse_ok(
+            &[
+                "--nanofaas.concurrency-control.poll-interval-ms=0",
+                "--nanofaas.concurrency-control.default-target-in-flight-per-pod=-3",
+                "--nanofaas.concurrency-control.total-budget=0",
+            ],
+            &[],
+        );
+        assert_eq!(config.concurrency_control_poll_interval_ms, 5_000);
+        assert_eq!(
+            config.concurrency_control_default_target_in_flight_per_pod,
+            2
+        );
+        assert_eq!(
+            config.concurrency_control_total_budget,
+            crate::config::default_concurrency_control_total_budget()
+        );
+
+        let config = parse_ok(
+            &[
+                "--nanofaas.concurrency-control.poll-interval-ms=",
+                "--nanofaas.concurrency-control.default-target-in-flight-per-pod=",
+                "--nanofaas.concurrency-control.total-budget=",
+            ],
+            &[],
+        );
+        assert_eq!(config.concurrency_control_poll_interval_ms, 5_000);
+        assert_eq!(
+            config.concurrency_control_default_target_in_flight_per_pod,
+            2
+        );
+
+        let config = parse_ok(
+            &["--nanofaas.concurrency-control.poll-interval-ms=9223372036854775807"],
+            &[],
+        );
+        assert_eq!(config.concurrency_control_poll_interval_ms, i64::MAX as u64);
+
+        for (property, value) in [
+            ("nanofaas.concurrency-control.poll-interval-ms", "   "),
+            (
+                "nanofaas.concurrency-control.poll-interval-ms",
+                "9223372036854775808",
+            ),
+            ("nanofaas.concurrency-control.poll-interval-ms", "nope"),
+            (
+                "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+                "   ",
+            ),
+            (
+                "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+                "2147483648",
+            ),
+            (
+                "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+                "nope",
+            ),
+            ("nanofaas.concurrency-control.total-budget", "   "),
+            ("nanofaas.concurrency-control.total-budget", "2147483648"),
+            ("nanofaas.concurrency-control.total-budget", "nope"),
+        ] {
+            let error = parse_err(&[&format!("--{property}={value}")], &[]);
+            assert!(error.contains(property), "{property}={value}: {error}");
+        }
+
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_CONCURRENCYCONTROL_POLLINTERVALMS", "0x20"),
+                (
+                    "NANOFAAS_CONCURRENCYCONTROL_DEFAULTTARGETINFLIGHTPERPOD",
+                    "7",
+                ),
+                ("NANOFAAS_CONCURRENCYCONTROL_TOTALBUDGET", "9"),
+            ],
+        );
+        assert_eq!(config.concurrency_control_poll_interval_ms, 32);
+        assert_eq!(
+            config.concurrency_control_default_target_in_flight_per_pod,
+            7
+        );
+        assert_eq!(config.concurrency_control_total_budget, 9);
     }
 
     #[cfg(feature = "async-queue")]

@@ -54,6 +54,19 @@ impl RegisteredFunction {
     }
 }
 
+/// Compact per-cycle governor input. It deliberately carries only the
+/// generation, name, capacity values and optional control block; the governor
+/// never clones a function's environment, command or resource spec per tick.
+#[cfg(feature = "concurrency-control")]
+#[derive(Debug, Clone)]
+pub(crate) struct ControlSnapshot {
+    pub(crate) generation: u64,
+    pub(crate) name: String,
+    pub(crate) concurrency: i32,
+    pub(crate) queue_size: i32,
+    pub(crate) control: Option<ConcurrencyControlConfig>,
+}
+
 /// The only parts of a registered function an EXTERNAL dispatch needs.
 ///
 /// Keeping this separate from `FunctionResponse` means an invocation does not
@@ -448,6 +461,29 @@ impl Registry {
             .values()
             .filter(|function| function.is_available())
             .map(|function| function.response.clone())
+            .collect()
+    }
+
+    /// Compact governor snapshot in the registry's existing catalog order.
+    /// Unavailable recovery records are excluded: they have no capacity and
+    /// must not receive an invented replica reading.
+    #[cfg(feature = "concurrency-control")]
+    pub(crate) fn control_snapshot(&self) -> Vec<ControlSnapshot> {
+        self.functions
+            .values()
+            .filter(|function| function.is_available())
+            .map(|function| ControlSnapshot {
+                generation: function.generation,
+                name: function.response.name.clone(),
+                concurrency: function.response.concurrency,
+                queue_size: function.response.queue_size,
+                control: function
+                    .entry
+                    .spec
+                    .scaling_config
+                    .as_ref()
+                    .and_then(|scaling| scaling.concurrency_control.clone()),
+            })
             .collect()
     }
 

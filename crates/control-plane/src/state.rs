@@ -1,6 +1,8 @@
 use crate::capacity::CapacityRegistry;
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
+#[cfg(feature = "concurrency-control")]
+use crate::concurrency_control::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
@@ -14,6 +16,8 @@ use axum::body::Bytes;
 use nanofaas_protocol::FunctionResponse;
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(feature = "concurrency-control")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -167,6 +171,12 @@ struct AppStateInner {
     registry: Arc<Mutex<Registry>>,
     invocation: Arc<InvocationShared>,
     background: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(feature = "concurrency-control")]
+    governor: Mutex<Option<Arc<ConcurrencyGovernor>>>,
+    /// Set before shutdown aborts or removes any governor. A later
+    /// `start_background` call must not create a new task after this boundary.
+    #[cfg(feature = "concurrency-control")]
+    shutdown_started: AtomicBool,
     catalog: Option<Arc<CatalogCoordinator>>,
     /// The async-queue module's single engine and worker. Admission and
     /// shutdown own its lifetime; the invocation store keeps only a weak edge.
@@ -266,6 +276,10 @@ impl AppState {
                 registry,
                 invocation,
                 background: Mutex::new(None),
+                #[cfg(feature = "concurrency-control")]
+                governor: Mutex::new(None),
+                #[cfg(feature = "concurrency-control")]
+                shutdown_started: AtomicBool::new(false),
                 catalog,
                 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 queue,
@@ -522,6 +536,10 @@ impl AppState {
     /// retention loop exits with maintenance. The task holds only a weak
     /// invocation reference, so it cannot keep `AppState` alive.
     pub fn start_background(&self) {
+        #[cfg(feature = "concurrency-control")]
+        if self.inner.shutdown_started.load(Ordering::Acquire) {
+            return;
+        }
         let mut background = self
             .inner
             .background
@@ -567,6 +585,35 @@ impl AppState {
             }
         });
         *background = Some(task);
+        drop(background);
+
+        #[cfg(feature = "concurrency-control")]
+        {
+            let mut governor = self
+                .inner
+                .governor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.inner.shutdown_started.load(Ordering::Acquire) {
+                return;
+            }
+            if governor.is_none() {
+                let governor_task = ConcurrencyGovernor::start(
+                    Arc::clone(&self.inner.registry),
+                    Arc::clone(self.inner.invocation.capacity()),
+                    Arc::clone(&self.inner.queue),
+                    crate::config::concurrency_control_poll_duration(
+                        self.inner.config.concurrency_control_poll_interval_ms,
+                    ),
+                    self.inner
+                        .config
+                        .concurrency_control_default_target_in_flight_per_pod,
+                    self.inner.config.concurrency_control_total_budget,
+                )
+                .expect("concurrency governor task must start");
+                *governor = Some(governor_task);
+            }
+        }
     }
 
     /// Stops new admissions, closes the outbound pool and its maintenance
@@ -575,6 +622,19 @@ impl AppState {
     /// joined by [`AppState::join_catalog_mutations`]; physical ownership is
     /// observed by [`AppState::join_shutdown`].
     pub fn begin_shutdown(&self) {
+        #[cfg(feature = "concurrency-control")]
+        {
+            self.inner.shutdown_started.store(true, Ordering::Release);
+            let governor = self
+                .inner
+                .governor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(governor) = governor {
+                governor.abort();
+            }
+        }
         self.inner.invocation.pool().close();
         if let Some(catalog) = &self.inner.catalog {
             catalog.begin_shutdown();
@@ -614,6 +674,36 @@ impl AppState {
                 .map(|error| format!("background task failed: {error}")),
             None => None,
         };
+        #[cfg(feature = "concurrency-control")]
+        {
+            let governor = self
+                .inner
+                .governor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(governor) = governor {
+                match governor.close().await {
+                    Ok(()) => {
+                        let mut slot = self
+                            .inner
+                            .governor
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if slot
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &governor))
+                        {
+                            slot.take();
+                        }
+                    }
+                    Err(message) if failure.is_none() => {
+                        failure = Some(format!("concurrency governor close failed: {message}"));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
         for task in self.inner.invocation.take_shutdown_handles() {
             // A task attached after its record was drained is intentionally
             // aborted. Observe its drop, but report only unexpected failures.
@@ -1338,3 +1428,58 @@ mod http_pool_lifecycle_review;
 #[cfg(all(test, feature = "async-queue"))]
 #[path = "../tests/support/async_state_root_review.rs"]
 mod async_state_root_review;
+
+#[cfg(all(
+    test,
+    feature = "concurrency-control",
+    any(feature = "async-queue", feature = "sync-queue")
+))]
+mod governor_shutdown_review {
+    use super::*;
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    #[tokio::test]
+    async fn cancelled_application_shutdown_retains_governor_join_ownership() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        state.start_background();
+        let maintenance = state.inner.background.lock().unwrap().take().unwrap();
+        maintenance.abort();
+        let _ = maintenance.await;
+        assert!(state.inner.governor.lock().unwrap().is_some());
+
+        let mut closing = Box::pin(state.join_shutdown());
+        let first_poll = poll_fn(|cx| Poll::Ready(closing.as_mut().poll(cx))).await;
+        assert!(
+            first_poll.is_pending(),
+            "governor task has not processed its abort yet"
+        );
+        drop(closing);
+        assert!(
+            state.inner.governor.lock().unwrap().is_some(),
+            "cancelling the caller must retain the governor owner for a later join"
+        );
+
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn start_background_after_shutdown_does_not_create_a_governor() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        state.begin_shutdown();
+        state.start_background();
+        assert!(state.inner.governor.lock().unwrap().is_none());
+        state.join_shutdown().await.unwrap();
+    }
+}

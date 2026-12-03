@@ -22,7 +22,12 @@ mod modules;
 #[path = "build_support/openapi_composition.rs"]
 mod openapi_composition;
 
-const IMPLEMENTED_MODULES: &[&str] = &["async-queue", "build-metadata", "sync-queue"];
+const IMPLEMENTED_MODULES: &[&str] = &[
+    "async-queue",
+    "build-metadata",
+    "concurrency-control",
+    "sync-queue",
+];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

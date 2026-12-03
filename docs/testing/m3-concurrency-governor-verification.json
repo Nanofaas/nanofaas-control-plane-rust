@@ -1,0 +1,1117 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted implementation; release checkpoint separate",
+  "java_baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "java_checkout_after_authorized_pull": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "final_matrix_exit": 0,
+  "source_manifest_sha256": "25d884b24c0da585dfee595a73a8fa7d8e2adb4d341c445e3cbe8a1d82080a25",
+  "source_unchanged": true,
+  "tests": {
+    "async-queue,concurrency-control": {
+      "passed": 837,
+      "ignored": 1,
+      "groups": 59
+    },
+    "async-queue,sync-queue,concurrency-control": {
+      "passed": 864,
+      "ignored": 1,
+      "groups": 59
+    },
+    "async-queue,sync-queue": {
+      "passed": 849,
+      "ignored": 1,
+      "groups": 59
+    },
+    "async-queue": {
+      "passed": 822,
+      "ignored": 1,
+      "groups": 59
+    },
+    "core": {
+      "passed": 865,
+      "ignored": 3,
+      "groups": 70
+    },
+    "metadata": {
+      "passed": 4,
+      "ignored": 0,
+      "groups": 2
+    },
+    "sync-queue,concurrency-control": {
+      "passed": 815,
+      "ignored": 1,
+      "groups": 59
+    },
+    "sync-queue": {
+      "passed": 801,
+      "ignored": 1,
+      "groups": 59
+    }
+  },
+  "clippy": "all targets, seven valid compositions plus combined controller/build-metadata; -D warnings",
+  "fmt": "passed",
+  "invalid_controller_only": "expected build failure: requires at least one of async-queue, sync-queue",
+  "root_extra_capacity_tests": 2,
+  "process_cases": {
+    "async": {
+      "controller": {
+        "modes_and_inactive_state": {
+          "modes": 3,
+          "inactive_state_retained": true,
+          "bounds_patch": true
+        },
+        "D21": {
+          "D21": true,
+          "following_function_updated": true,
+          "saved_mode": null
+        },
+        "floors_over_budget": {
+          "budget": 1,
+          "aggregate_floors": 4,
+          "no_new_global_cap": true
+        },
+        "held_capacity": {
+          "wake_after_increase": true,
+          "held_transports_survive_decrease": true,
+          "service_and_e2e_samples": 4
+        },
+        "basic_filter": {
+          "profile": "basic",
+          "controller_gauges_absent": true
+        },
+        "adaptive_real_timer": {
+          "actual_service_sample_caused_growth": true,
+          "target_before": 1,
+          "target_after": 2
+        },
+        "sojourn_real_pressure": {
+          "pressure_growth_without_completions": true,
+          "drained_calls": 11,
+          "idle_returns_to_floor": true
+        },
+        "generation_reset": {
+          "old_learned_target": 2,
+          "replacement_initial_target": 1,
+          "replacement_timer_count": 0
+        },
+        "fallback_property_scope": {
+          "configured_fallback": 7,
+          "static_missing_target": 1,
+          "adaptive_initial": 2
+        },
+        "large_delayed_first_tick": {
+          "long_max_interval_accepted": true,
+          "no_immediate_tick_or_panic": true
+        },
+        "callback_physical_observation": {
+          "settled_callbacks": 3,
+          "held_physical_inflight": 3,
+          "after_transport_drain": 1
+        },
+        "D22_BUDGETED_None": {
+          "mode": "BUDGETED",
+          "max": null,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_BUDGETED_6": {
+          "mode": "BUDGETED",
+          "max": 6,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_SOJOURN_None": {
+          "mode": "SOJOURN",
+          "max": null,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_SOJOURN_6": {
+          "mode": "SOJOURN",
+          "max": 6,
+          "D22": true,
+          "saved_minimum": 10
+        }
+      },
+      "timers": [
+        {
+          "case": "category_TIMEOUT",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_QUEUE_TIMEOUT",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_EXECUTION_EXPIRED",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_lowercase_timeout",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "zero_basic",
+          "composition": "async",
+          "result": {
+            "profile": "basic",
+            "registered": true
+          }
+        },
+        {
+          "case": "zero_advanced",
+          "composition": "async",
+          "result": {
+            "profile": "advanced",
+            "registered": true
+          }
+        },
+        {
+          "case": "zero_soak",
+          "composition": "async",
+          "result": {
+            "profile": "soak",
+            "registered": true
+          }
+        },
+        {
+          "case": "init_absent",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_zero",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "init_negative",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_other_negative",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_positive",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "init_large",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "held_callback",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "retry_final",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "warm_refusal",
+          "composition": "async",
+          "result": {
+            "latency": 0,
+            "e2e": 1,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "queued_callback",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 2,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "d18",
+          "composition": "async",
+          "result": {
+            "latency": 0,
+            "e2e": 1,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "replacement",
+          "composition": "async",
+          "result": {
+            "latency": 0,
+            "e2e": 0,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "d20_sum",
+          "composition": "async",
+          "result": {
+            "latency": 2,
+            "e2e": 2,
+            "queue": 2,
+            "init": 2,
+            "sum": 9223372036.855776
+          }
+        },
+        {
+          "case": "discarded_archive",
+          "composition": "async",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "multiple_functions",
+          "composition": "async",
+          "result": {
+            "registered_functions": 2,
+            "metadata_unique": true
+          }
+        }
+      ]
+    },
+    "sync": {
+      "controller": {
+        "modes_and_inactive_state": {
+          "modes": 3,
+          "inactive_state_retained": true,
+          "bounds_patch": true
+        },
+        "D21": {
+          "D21": true,
+          "following_function_updated": true,
+          "saved_mode": null
+        },
+        "floors_over_budget": {
+          "budget": 1,
+          "aggregate_floors": 4,
+          "no_new_global_cap": true
+        },
+        "held_capacity": {
+          "wake_after_increase": true,
+          "held_transports_survive_decrease": true,
+          "service_and_e2e_samples": 4
+        },
+        "basic_filter": {
+          "profile": "basic",
+          "controller_gauges_absent": true
+        },
+        "adaptive_real_timer": {
+          "actual_service_sample_caused_growth": true,
+          "target_before": 1,
+          "target_after": 2
+        },
+        "sojourn_real_pressure": {
+          "pressure_growth_without_completions": true,
+          "drained_calls": 11,
+          "idle_returns_to_floor": true
+        },
+        "generation_reset": {
+          "old_learned_target": 2,
+          "replacement_initial_target": 1,
+          "replacement_timer_count": 0
+        },
+        "fallback_property_scope": {
+          "configured_fallback": 7,
+          "static_missing_target": 1,
+          "adaptive_initial": 2
+        },
+        "large_delayed_first_tick": {
+          "long_max_interval_accepted": true,
+          "no_immediate_tick_or_panic": true
+        },
+        "callback_physical_observation": {
+          "settled_callbacks": 3,
+          "held_physical_inflight": 3,
+          "after_transport_drain": 1
+        },
+        "D22_BUDGETED_None": {
+          "mode": "BUDGETED",
+          "max": null,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_BUDGETED_6": {
+          "mode": "BUDGETED",
+          "max": 6,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_SOJOURN_None": {
+          "mode": "SOJOURN",
+          "max": null,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_SOJOURN_6": {
+          "mode": "SOJOURN",
+          "max": 6,
+          "D22": true,
+          "saved_minimum": 10
+        }
+      },
+      "timers": [
+        {
+          "case": "category_TIMEOUT",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_QUEUE_TIMEOUT",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_EXECUTION_EXPIRED",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_lowercase_timeout",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "zero_basic",
+          "composition": "sync",
+          "result": {
+            "profile": "basic",
+            "registered": true
+          }
+        },
+        {
+          "case": "zero_advanced",
+          "composition": "sync",
+          "result": {
+            "profile": "advanced",
+            "registered": true
+          }
+        },
+        {
+          "case": "zero_soak",
+          "composition": "sync",
+          "result": {
+            "profile": "soak",
+            "registered": true
+          }
+        },
+        {
+          "case": "init_absent",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_zero",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "init_negative",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_other_negative",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_positive",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "init_large",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "held_callback",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "retry_final",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "warm_refusal",
+          "composition": "sync",
+          "result": {
+            "latency": 0,
+            "e2e": 1,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "queued_callback",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 2,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "passive_expiry",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 2,
+            "timeout": 1,
+            "success": 1
+          }
+        },
+        {
+          "case": "d18",
+          "composition": "sync",
+          "result": {
+            "latency": 0,
+            "e2e": 1,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "replacement",
+          "composition": "sync",
+          "result": {
+            "latency": 0,
+            "e2e": 0,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "d20_sum",
+          "composition": "sync",
+          "result": {
+            "latency": 2,
+            "e2e": 2,
+            "queue": 2,
+            "init": 2,
+            "sum": 9223372036.855776
+          }
+        },
+        {
+          "case": "discarded_archive",
+          "composition": "sync",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "multiple_functions",
+          "composition": "sync",
+          "result": {
+            "registered_functions": 2,
+            "metadata_unique": true
+          }
+        }
+      ]
+    },
+    "both": {
+      "controller": {
+        "modes_and_inactive_state": {
+          "modes": 3,
+          "inactive_state_retained": true,
+          "bounds_patch": true
+        },
+        "D21": {
+          "D21": true,
+          "following_function_updated": true,
+          "saved_mode": null
+        },
+        "floors_over_budget": {
+          "budget": 1,
+          "aggregate_floors": 4,
+          "no_new_global_cap": true
+        },
+        "held_capacity": {
+          "wake_after_increase": true,
+          "held_transports_survive_decrease": true,
+          "service_and_e2e_samples": 4
+        },
+        "basic_filter": {
+          "profile": "basic",
+          "controller_gauges_absent": true
+        },
+        "adaptive_real_timer": {
+          "actual_service_sample_caused_growth": true,
+          "target_before": 1,
+          "target_after": 2
+        },
+        "sojourn_real_pressure": {
+          "pressure_growth_without_completions": true,
+          "drained_calls": 11,
+          "idle_returns_to_floor": true
+        },
+        "generation_reset": {
+          "old_learned_target": 2,
+          "replacement_initial_target": 1,
+          "replacement_timer_count": 0
+        },
+        "fallback_property_scope": {
+          "configured_fallback": 7,
+          "static_missing_target": 1,
+          "adaptive_initial": 2
+        },
+        "large_delayed_first_tick": {
+          "long_max_interval_accepted": true,
+          "no_immediate_tick_or_panic": true
+        },
+        "callback_physical_observation": {
+          "settled_callbacks": 3,
+          "held_physical_inflight": 3,
+          "after_transport_drain": 1
+        },
+        "D22_BUDGETED_None": {
+          "mode": "BUDGETED",
+          "max": null,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_BUDGETED_6": {
+          "mode": "BUDGETED",
+          "max": 6,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_SOJOURN_None": {
+          "mode": "SOJOURN",
+          "max": null,
+          "D22": true,
+          "saved_minimum": 10
+        },
+        "D22_SOJOURN_6": {
+          "mode": "SOJOURN",
+          "max": 6,
+          "D22": true,
+          "saved_minimum": 10
+        }
+      },
+      "timers": [
+        {
+          "case": "category_TIMEOUT",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_QUEUE_TIMEOUT",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_EXECUTION_EXPIRED",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "category_lowercase_timeout",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "zero_basic",
+          "composition": "both",
+          "result": {
+            "profile": "basic",
+            "registered": true
+          }
+        },
+        {
+          "case": "zero_advanced",
+          "composition": "both",
+          "result": {
+            "profile": "advanced",
+            "registered": true
+          }
+        },
+        {
+          "case": "zero_soak",
+          "composition": "both",
+          "result": {
+            "profile": "soak",
+            "registered": true
+          }
+        },
+        {
+          "case": "init_absent",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_zero",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "init_negative",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_other_negative",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "init_positive",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "init_large",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "held_callback",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "retry_final",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "warm_refusal",
+          "composition": "both",
+          "result": {
+            "latency": 0,
+            "e2e": 1,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "queued_callback",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 2,
+            "queue": 1,
+            "init": 0
+          }
+        },
+        {
+          "case": "passive_expiry",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 2,
+            "timeout": 1,
+            "success": 1
+          }
+        },
+        {
+          "case": "d18",
+          "composition": "both",
+          "result": {
+            "latency": 0,
+            "e2e": 1,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "replacement",
+          "composition": "both",
+          "result": {
+            "latency": 0,
+            "e2e": 0,
+            "queue": 0,
+            "init": 0
+          }
+        },
+        {
+          "case": "d20_sum",
+          "composition": "both",
+          "result": {
+            "latency": 2,
+            "e2e": 2,
+            "queue": 2,
+            "init": 2,
+            "sum": 9223372036.855776
+          }
+        },
+        {
+          "case": "discarded_archive",
+          "composition": "both",
+          "result": {
+            "latency": 1,
+            "e2e": 1,
+            "queue": 1,
+            "init": 1
+          }
+        },
+        {
+          "case": "multiple_functions",
+          "composition": "both",
+          "result": {
+            "registered_functions": 2,
+            "metadata_unique": true
+          }
+        }
+      ]
+    }
+  },
+  "existing_queue_checks": {
+    "async-process.json": {
+      "cases": [
+        "bounded-queue-drain-and-readable-ttl",
+        "d18-two-callbacks-before-drain",
+        "queued-reader-cap-1",
+        "queued-reader-cap-2",
+        "async-live-and-terminal-replay",
+        "async-gone-replay",
+        "function-queue-full-rolls-back-key-and-reservations",
+        "queued-retries-do-not-use-direct-executor-cap",
+        "terminal-reclaims-queue-before-old-transport-drains",
+        "profile-retry-refusal",
+        "profile-retry-refusal"
+      ],
+      "log_sha256": "17e678d9226ec027cd5b66887d8908bbf79f86198484f9029e157ec2bdf8a9a4"
+    },
+    "async-metrics.json": {
+      "cases": [
+        "gauges-physical-ownership-patch-and-generation",
+        "gauges-physical-ownership-patch-and-generation",
+        "async-admission-refusal-live-and-settled-replay",
+        "sync-replay-counted-before-waiter-refusal-and-terminal-replay",
+        "direct-capacity-refusal-still-counts-admission",
+        "queued-reader-limit-admission-accounting",
+        "queued-reader-limit-admission-accounting"
+      ],
+      "log_sha256": "b26f5e1f7b922661040dc80532cc6029bfaaa8e48224d961f6379c23d2f84385"
+    },
+    "sync-queue-process.json": {
+      "cases": [
+        "async-expiry-replay-202-get-canonical-timeout",
+        "deadline-overflow-before-admission",
+        "deadline-overflow-not-policy-refusal",
+        "depth-and-refused-key-reuse",
+        "estimated-wait-refusal",
+        "expiry-live-429-archive-200-get-timeout",
+        "door-specific-refusal-headers",
+        "async-depth-gateway-counters-without-sync-headers",
+        "disabled-direct-queued-retry-readers-64",
+        "disabled-direct-queued-retry-readers-2"
+      ],
+      "log_sha256": "5b2818b7c986171b7e5496689433aded9de676a7d549003a6c6c488699d24058"
+    },
+    "async-queue,sync-queue-process.json": {
+      "cases": [
+        "async-expiry-replay-202-get-canonical-timeout",
+        "deadline-overflow-before-admission",
+        "deadline-overflow-not-policy-refusal",
+        "depth-and-refused-key-reuse",
+        "estimated-wait-refusal",
+        "expiry-live-429-archive-200-get-timeout",
+        "door-specific-refusal-headers",
+        "async-depth-gateway-counters-without-sync-headers",
+        "disabled-direct-queued-retry-readers-64",
+        "disabled-direct-queued-retry-readers-2"
+      ],
+      "log_sha256": "5b2818b7c986171b7e5496689433aded9de676a7d549003a6c6c488699d24058"
+    }
+  },
+  "https": [
+    {
+      "case": "trusted",
+      "status": 200
+    },
+    {
+      "case": "untrusted",
+      "status": 502
+    },
+    {
+      "case": "wrong-host",
+      "status": 502
+    }
+  ],
+  "rust_sdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "python_sdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 200,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 404,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 500,
+      "replayDispatched": false
+    }
+  ],
+  "sdk_files": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0,
+    "rechecked_after_java_pull": true
+  },
+  "inventory": {
+    "contract_cases": 40,
+    "m2_scenarios": 15,
+    "configuration_keys": 72
+  },
+  "development_binaries": {
+    "async-queue": {
+      "bytes": 17007544,
+      "sha256": "57d3c4a4bf2a65bd6f6ef75518d000390951cba4cb486d5c6b87eb6d5878f44f"
+    },
+    "sync-queue": {
+      "bytes": 17166760,
+      "sha256": "d496c3f6a8f22144007286171008556586f6c2beb0c5e97ba40c9f72b7ea5ccf"
+    },
+    "async-queue,sync-queue": {
+      "bytes": 17166968,
+      "sha256": "7ffec8173e1600bbb8b6bc0d1e946af7bea17a0fcb8743e6bf432f1d57f79aea"
+    }
+  },
+  "oracle": {
+    "observations": 83,
+    "sha256": "3e526079b093daa8b3fead92f1294596263fa126dd848c8feb096d264a673b43",
+    "independent_fresh_replays": 2
+  },
+  "limitations": [
+    "No managed provider or live Kubernetes/container validation.",
+    "No whole-port or edge workload certification.",
+    "Processor-derived budget uses standard-library visible parallelism; no cross-platform discovery equivalence claim."
+  ]
+}

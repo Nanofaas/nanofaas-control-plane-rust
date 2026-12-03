@@ -28,12 +28,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(feature = "concurrency-control")]
+use crate::concurrency_control::{
+    AdaptiveState, ControllerDecision, ControllerState, Demand,
+    adaptive_effective_concurrency_core, adaptive_initial_target, latency_interval, slo_demand,
+    slo_record_grant, sojourn_limit, static_effective_concurrency_core,
+};
 use crate::config::MetricsProfile;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationKind;
 use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
 };
+#[cfg(feature = "concurrency-control")]
+use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityError {
@@ -110,23 +118,25 @@ pub(crate) struct CompletionObservation {
 
 /// Cheap duration totals read by the forthcoming governor. `total_millis` is
 /// the timer's cumulative nanosecond sum converted to milliseconds.
-#[allow(dead_code)] // consumed by the forthcoming governor increment
+#[allow(dead_code)] // observation contract is also tested in builds without the governor
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct DurationTotals {
     pub(crate) count: u64,
     pub(crate) total_millis: f64,
 }
 
-/// Generation-scoped scalar observation for the future governor. No histogram
+/// Generation-scoped scalar observation for the governor. No histogram
 /// or name map is copied; a stale caller receives `None` rather than a
 /// replacement generation's data.
-#[allow(dead_code)] // consumed by the forthcoming governor increment
+#[allow(dead_code)] // observation contract is also tested in builds without the governor
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FunctionMetricSnapshot {
     pub(crate) generation: FunctionGeneration,
     pub(crate) service: DurationTotals,
     pub(crate) end_to_end: DurationTotals,
     pub(crate) dispatched: u64,
+    /// Current retained slots, read under the same generation fence as the timer scalars.
+    pub(crate) in_flight: i32,
 }
 
 /// One name-scoped application counter observation. Retry is deliberately not
@@ -251,6 +261,15 @@ struct CapacityState {
     /// while copying buckets. BASIC keeps only latency/e2e summaries; detailed
     /// profiles allocate one additional box for the remaining series.
     timers: Option<Arc<Mutex<FunctionTimers>>>,
+    /// Optional per-generation controller state. It is allocated lazily by the
+    /// first governed mode and retained across inactive strategy switches until
+    /// retirement.
+    #[cfg(feature = "concurrency-control")]
+    controller: Option<Box<ControllerState>>,
+    /// Last decision exported to the advanced metrics profile. Lazy: no entry
+    /// exists until the governor first decides for this generation.
+    #[cfg(feature = "concurrency-control")]
+    decision: Option<ControllerDecision>,
 }
 
 impl CapacityState {
@@ -281,6 +300,10 @@ impl CapacityState {
                 wall_clock_millis(),
                 profile.is_detailed(),
             )))),
+            #[cfg(feature = "concurrency-control")]
+            controller: None,
+            #[cfg(feature = "concurrency-control")]
+            decision: None,
         }
     }
 
@@ -338,6 +361,13 @@ impl CapacityState {
         // Metrics are removed now; only physical capacity follows old transports.
         // A snapshot already in progress may retain its own short-lived owner.
         drop(self.timers.take());
+        // Controller history and the exported decision are generation-owned:
+        // retirement drops them even while old physical leases drain.
+        #[cfg(feature = "concurrency-control")]
+        {
+            self.controller = None;
+            self.decision = None;
+        }
         if self.retained == 0 {
             self.phase = GenerationPhase::Closed;
             true
@@ -360,9 +390,27 @@ impl CapacityState {
     }
 
     /// Java `FunctionCapacityState.setEffectiveConcurrency`: clamp to 0..configured.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "concurrency-control"))]
     fn set_effective(&mut self, effective: i32) {
         self.effective = effective.clamp(0, self.configured);
+    }
+
+    #[cfg(feature = "concurrency-control")]
+    fn controller_mut(&mut self) -> &mut ControllerState {
+        self.controller
+            .get_or_insert_with(|| Box::new(ControllerState::default()))
+            .as_mut()
+    }
+
+    /// Apply a computed limit under the current generation's configured
+    /// ceiling. Returns whether this transition newly made the generation
+    /// dispatchable; the caller must notify outside the capacity lock.
+    #[cfg(feature = "concurrency-control")]
+    fn apply_controller_decision(&mut self, effective: i32, decision: ControllerDecision) -> bool {
+        let was_dispatchable = self.can_dispatch();
+        self.set_effective(effective);
+        self.decision = Some(decision);
+        !was_dispatchable && self.can_dispatch()
     }
 }
 
@@ -916,13 +964,13 @@ impl CapacityRegistry {
 
     /// Generation-scoped governor scalars from the same timer authority used by
     /// export. No histogram access and no allocation of a replacement's state.
-    #[allow(dead_code)] // consumed by the forthcoming governor increment
+    #[allow(dead_code)] // observation contract is also tested in builds without the governor
     pub(crate) fn metric_snapshot(
         &self,
         function: &str,
         id: u64,
     ) -> Option<FunctionMetricSnapshot> {
-        let (timers, generation, dispatched) = {
+        let (timers, generation, dispatched, in_flight) = {
             let entries = self.inner.entries();
             let entry = entries.get(function)?;
             if !entry.lifecycle_owned {
@@ -941,6 +989,7 @@ impl CapacityRegistry {
                 ),
                 current.generation.clone(),
                 current.application_counters.dispatch,
+                i32::try_from(current.retained).unwrap_or(i32::MAX),
             )
         };
         let timers = timers
@@ -959,6 +1008,7 @@ impl CapacityRegistry {
                 total_millis: e2e_nanos as f64 / 1_000_000.0,
             },
             dispatched,
+            in_flight,
         })
     }
 
@@ -1348,6 +1398,249 @@ impl CapacityRegistry {
         if opened {
             self.inner.notify_capacity_available(function);
         }
+    }
+
+    /// Runs a synchronous controller operation only while the exact supplied
+    /// generation is the current active, lifecycle-owned one. The entry mutex is
+    /// held for the operation; callers must not notify or await inside it.
+    #[cfg(feature = "concurrency-control")]
+    fn with_current_controller<T>(
+        &self,
+        function: &str,
+        id: u64,
+        operation: impl FnOnce(&mut CapacityState) -> T,
+    ) -> Option<T> {
+        let mut entries = self.inner.entries();
+        let entry = entries.get_mut(function)?;
+        if !entry.lifecycle_owned {
+            return None;
+        }
+        let current = entry.current.as_mut()?;
+        if current.generation.id != id || !current.phase.admits_new_work() {
+            return None;
+        }
+        Some(operation(current))
+    }
+
+    /// FIXED selects the configured ceiling and exports target 0.
+    #[cfg(feature = "concurrency-control")]
+    pub(crate) fn controller_fixed(
+        &self,
+        function: &str,
+        id: u64,
+        configured: i32,
+    ) -> Option<bool> {
+        self.with_current_controller(function, id, |current| {
+            current.apply_controller_decision(
+                configured,
+                ControllerDecision {
+                    mode: ConcurrencyControlMode::Fixed,
+                    target_in_flight_per_pod: 0,
+                },
+            )
+        })
+    }
+
+    /// STATIC computes the per-pod target but exports the raw configured target
+    /// (0 when absent), matching the source coordinator.
+    #[cfg(feature = "concurrency-control")]
+    pub(crate) fn controller_static(
+        &self,
+        function: &str,
+        id: u64,
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        ready_replicas: i32,
+    ) -> Option<bool> {
+        self.with_current_controller(function, id, |current| {
+            let effective = static_effective_concurrency_core(configured, control, ready_replicas);
+            let target = control
+                .and_then(|control| control.target_in_flight_per_pod)
+                .unwrap_or(0)
+                .max(0);
+            current.apply_controller_decision(
+                effective,
+                ControllerDecision {
+                    mode: ConcurrencyControlMode::StaticPerPod,
+                    target_in_flight_per_pod: target,
+                },
+            )
+        })
+    }
+
+    /// ADAPTIVE lazily initializes per-generation state with the controller's
+    /// own defaults, then updates the target and effective limit.
+    #[cfg(feature = "concurrency-control")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn controller_adaptive(
+        &self,
+        function: &str,
+        id: u64,
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        default_target: i32,
+        ready_replicas: i32,
+        latency_count: i64,
+        latency_total_ms: f64,
+        now_epoch_ms: i64,
+    ) -> Option<bool> {
+        self.with_current_controller(function, id, |current| {
+            let (effective, target) = {
+                let controller = current.controller_mut();
+                if controller.adaptive.is_none() {
+                    let initial = control
+                        .map(adaptive_initial_target)
+                        .unwrap_or(default_target);
+                    controller.adaptive = Some(AdaptiveState::new(initial));
+                }
+                let state = controller.adaptive.as_mut().expect("adaptive state exists");
+                let effective = adaptive_effective_concurrency_core(
+                    configured,
+                    control,
+                    ready_replicas,
+                    state,
+                    latency_count,
+                    latency_total_ms,
+                    now_epoch_ms,
+                );
+                // The coordinator's property fallback is read after computation
+                // created the state; the state target is therefore authoritative.
+                let target = controller
+                    .adaptive
+                    .as_ref()
+                    .map_or(default_target, |state| state.target_in_flight_per_pod);
+                (effective, target)
+            };
+            current.apply_controller_decision(
+                effective,
+                ControllerDecision {
+                    mode: ConcurrencyControlMode::AdaptivePerPod,
+                    target_in_flight_per_pod: target,
+                },
+            )
+        })
+    }
+
+    /// BUDGETED phase one: sample the service interval and produce one numeric
+    /// demand. No capacity or decision is changed here; allocation happens once
+    /// after every demand is collected.
+    #[cfg(feature = "concurrency-control")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn controller_budgeted_demand(
+        &self,
+        function: &str,
+        id: u64,
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        in_flight: i32,
+        latency_count: i64,
+        latency_total_ms: f64,
+        now_epoch_ms: i64,
+    ) -> Option<Demand> {
+        self.with_current_controller(function, id, |current| {
+            let controller = current.controller_mut();
+            let interval = latency_interval(
+                &mut controller.slo.intervals,
+                latency_count,
+                latency_total_ms,
+                now_epoch_ms,
+            );
+            slo_demand(
+                configured,
+                control,
+                interval.mean_latency_ms,
+                interval.throughput_rps,
+                in_flight,
+                &mut controller.slo,
+            )
+        })
+    }
+
+    /// BUDGETED phase two: feed the accepted grant back into the SLO state and
+    /// apply it only if this is still the current active generation.
+    #[cfg(feature = "concurrency-control")]
+    pub(crate) fn controller_budgeted_grant(
+        &self,
+        function: &str,
+        id: u64,
+        granted: i32,
+    ) -> Option<bool> {
+        self.with_current_controller(function, id, |current| {
+            {
+                let controller = current.controller_mut();
+                slo_record_grant(&mut controller.slo, granted);
+            }
+            current.apply_controller_decision(
+                granted,
+                ControllerDecision {
+                    mode: ConcurrencyControlMode::Budgeted,
+                    target_in_flight_per_pod: granted,
+                },
+            )
+        })
+    }
+
+    /// SOJOURN samples its two intervals and forecast under the generation
+    /// fence, then applies the computed limit.
+    #[cfg(feature = "concurrency-control")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn controller_sojourn(
+        &self,
+        function: &str,
+        id: u64,
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        queue_size: i32,
+        in_flight: i32,
+        e2e_count: i64,
+        e2e_total_ms: f64,
+        service_count: i64,
+        service_total_ms: f64,
+        queue_depth: i32,
+        now_epoch_ms: i64,
+    ) -> Option<bool> {
+        self.with_current_controller(function, id, |current| {
+            let controller = current.controller_mut();
+            let limit = sojourn_limit(
+                configured,
+                queue_size,
+                control,
+                in_flight,
+                e2e_count,
+                e2e_total_ms,
+                service_count,
+                service_total_ms,
+                queue_depth,
+                now_epoch_ms,
+                &mut controller.sojourn,
+            );
+            current.apply_controller_decision(
+                limit,
+                ControllerDecision {
+                    mode: ConcurrencyControlMode::Sojourn,
+                    target_in_flight_per_pod: limit,
+                },
+            )
+        })
+    }
+
+    /// Generation-owned decisions for the advanced metrics renderer. Retirement
+    /// removes the decision immediately; a replacement starts without one.
+    #[cfg(feature = "concurrency-control")]
+    pub(crate) fn controller_decision_snapshot(&self) -> BTreeMap<String, ControllerDecision> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !entry.lifecycle_owned || !current.phase.admits_new_work() {
+                    return None;
+                }
+                current
+                    .decision
+                    .map(|decision| (function.clone(), decision))
+            })
+            .collect()
     }
 
     /// Replica lifecycle fence, independent of governor limits and temporary idle
@@ -2010,3 +2303,183 @@ mod sync_metrics_tests {
 #[cfg(test)]
 #[path = "../tests/support/timer_ownership_root_review.rs"]
 mod timer_ownership_root_review;
+
+#[cfg(all(test, feature = "concurrency-control"))]
+mod controller_state_tests {
+    use super::*;
+    use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn generation(function: &str, id: u64) -> FunctionGeneration {
+        FunctionGeneration::new(function, id).expect("valid generation")
+    }
+
+    fn adaptive_control(target: Option<i32>) -> ConcurrencyControlConfig {
+        ConcurrencyControlConfig {
+            mode: Some(ConcurrencyControlMode::AdaptivePerPod),
+            target_in_flight_per_pod: target,
+            min_target_in_flight_per_pod: Some(1),
+            max_target_in_flight_per_pod: Some(8),
+            upscale_cooldown_ms: Some(0),
+            downscale_cooldown_ms: Some(0),
+            high_load_threshold: Some(0.5),
+            low_load_threshold: Some(0.15),
+            target_latency_ms: None,
+            weight: None,
+        }
+    }
+
+    fn static_control(target: Option<i32>) -> ConcurrencyControlConfig {
+        ConcurrencyControlConfig {
+            mode: Some(ConcurrencyControlMode::StaticPerPod),
+            target_in_flight_per_pod: target,
+            min_target_in_flight_per_pod: None,
+            max_target_in_flight_per_pod: None,
+            upscale_cooldown_ms: None,
+            downscale_cooldown_ms: None,
+            high_load_threshold: None,
+            low_load_threshold: None,
+            target_latency_ms: None,
+            weight: None,
+        }
+    }
+
+    #[test]
+    fn adaptive_missing_target_uses_internal_two_not_property_fallback() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 20, 100);
+        let control = adaptive_control(None);
+        assert_eq!(
+            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 0, 0.0, 0),
+            Some(false)
+        );
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            2
+        );
+    }
+
+    #[test]
+    fn inactive_mode_retains_adaptive_state_until_retirement() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 20, 100);
+        let control = adaptive_control(Some(4));
+
+        assert_eq!(
+            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 10, 100.0, 0),
+            Some(false)
+        );
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            5
+        );
+        assert_eq!(registry.controller_fixed("fn", first.id, 20), Some(false));
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            0
+        );
+        assert_eq!(
+            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 20, 400.0, 1000),
+            Some(false)
+        );
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            4,
+            "a fixed tick must not recreate the adaptive target at its initial value"
+        );
+    }
+
+    #[test]
+    fn retirement_drops_decision_and_state_and_replacement_starts_empty() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 20, 100);
+        let control = adaptive_control(Some(4));
+        assert_eq!(
+            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 10, 100.0, 0),
+            Some(false)
+        );
+        assert!(registry.controller_decision_snapshot().contains_key("fn"));
+
+        registry.retire_generation(&first);
+        assert!(registry.controller_decision_snapshot().is_empty());
+        assert_eq!(
+            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 10, 100.0, 1),
+            None
+        );
+
+        let replacement = generation("fn", 2);
+        registry.install_generation("fn", replacement.clone(), 20, 100);
+        assert!(registry.controller_decision_snapshot().is_empty());
+        assert_eq!(
+            registry.controller_fixed("fn", replacement.id, 20),
+            Some(false)
+        );
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].mode,
+            ConcurrencyControlMode::Fixed
+        );
+    }
+
+    #[test]
+    fn patch_ceiling_is_applied_at_application_time() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 20, 100);
+        let control = static_control(Some(5));
+        assert_eq!(
+            registry.controller_static("fn", first.id, 20, Some(&control), 1),
+            Some(false)
+        );
+        assert_eq!(registry.effective_concurrency("fn"), 5);
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            5
+        );
+
+        // A PATCH install keeps the generation and controller history while
+        // lowering the configured ceiling. The application-time clamp wins.
+        registry.install_generation("fn", first.clone(), 4, 100);
+        assert_eq!(
+            registry.controller_static("fn", first.id, 4, Some(&control), 1),
+            Some(false)
+        );
+        assert_eq!(registry.effective_concurrency("fn"), 4);
+        assert_eq!(
+            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            5
+        );
+    }
+
+    #[test]
+    fn increased_effective_limit_reports_an_opening_without_releasing_leases() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 4, 100);
+        let lease = registry.try_acquire(&first, || {}).expect("capacity lease");
+        registry.set_effective_concurrency("fn", 0);
+        assert_eq!(registry.in_flight("fn"), 1);
+
+        let notified = Arc::new(AtomicUsize::new(0));
+        let listener = Arc::clone(&notified);
+        registry.add_capacity_listener(move |_| {
+            listener.fetch_add(1, Ordering::SeqCst);
+        });
+        let opened = registry
+            .controller_fixed("fn", first.id, 4)
+            .expect("active generation");
+        if opened {
+            registry.notify_capacity_available("fn");
+        }
+        assert_eq!(notified.load(Ordering::SeqCst), 1);
+        assert_eq!(registry.in_flight("fn"), 1, "held lease is not cancelled");
+        drop(lease);
+        assert_eq!(registry.in_flight("fn"), 0);
+    }
+}
+
+#[cfg(all(test, feature = "concurrency-control"))]
+#[path = "../tests/support/governor_capacity_root_review.rs"]
+mod governor_capacity_root_review;

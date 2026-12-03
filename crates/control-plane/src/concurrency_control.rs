@@ -1,20 +1,44 @@
-//! Private concurrency calculation foundation.
+//! Optional concurrency governor and source-derived calculations.
 //!
-//! Compiled only in tests until concurrency-control runtime integration is complete. It contains
-//! no governor task, timer authority, provider abstraction, public API, metric or configuration.
-//! Per-function state is passed by the eventual governor; this module owns no name maps or locks.
+//! One owned task samples the registry and existing timer authority. Per-function history and
+//! decisions belong to capacity generations; no parallel name registry is maintained. Formula
+//! tests also compile without the feature, while runtime integration requires a queue module.
 //!
 //! Source mapping (Java baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`):
 //! `StaticPerPodConcurrencyController`, `AdaptivePerPodConcurrencyController` and
 //! `AdaptiveConcurrencyState`, `LatencyIntervals`, `LoadForecast`, `ConcurrencyDemand` and
-//! `ConcurrencyBudgetAllocator`.
+//! `ConcurrencyBudgetAllocator`, `SloDemandEstimator`, `SojournConcurrencyController` and
+//! `ConcurrencyGovernor`.
 //!
 //! Arithmetic notes: signed deltas use wrapping i64 subtraction; the adaptive baseline uses Java
 //! `Math.min` NaN behavior; the budget allocator uses i32 wrapping floor/budget sums, the Java
 //! compensated double sum for total weight, and `floor`-then-`int` share casting. Nonfinite direct
 //! demand constructors are library-scope fixtures, not public-input validation proof.
 
-use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode, FunctionSpec};
+#[cfg(test)]
+use nanofaas_protocol::FunctionSpec;
+use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
+
+#[cfg(feature = "concurrency-control")]
+use crate::capacity::CapacityRegistry;
+#[cfg(feature = "concurrency-control")]
+use crate::queue::QueueRuntime;
+#[cfg(feature = "concurrency-control")]
+use crate::registry::Registry;
+#[cfg(feature = "concurrency-control")]
+use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(feature = "concurrency-control")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "concurrency-control")]
+use std::sync::{Arc, Mutex};
+#[cfg(feature = "concurrency-control")]
+use std::time::Duration;
+#[cfg(feature = "concurrency-control")]
+use tokio::sync::Mutex as TokioMutex;
+#[cfg(feature = "concurrency-control")]
+use tokio::task::{AbortHandle, JoinHandle};
+#[cfg(feature = "concurrency-control")]
+use tokio::time::MissedTickBehavior;
 
 /// Source `AdaptivePerPodConcurrencyController.BASELINE_DRIFT_PER_TICK`.
 const BASELINE_DRIFT_PER_TICK: f64 = 1.002;
@@ -33,7 +57,10 @@ const FORECAST_LEVEL_WEIGHT: f64 = 0.5;
 const FORECAST_TREND_WEIGHT: f64 = 0.3;
 const FORECAST_DAMPING: f64 = 0.8;
 
-/// Per-function adaptive state. The governor owns the map and lifecycle; this value is reset by
+/// Source `SloDemandEstimator.EXTREME_DECAY`.
+const EXTREME_DECAY: f64 = 1.01;
+
+/// Per-function adaptive state. Its capacity generation owns the lifecycle; this value is reset by
 /// dropping or replacing it. Inactive-mode calls leave it untouched, matching Java's retention
 /// until removal or observed generation change.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,12 +156,14 @@ fn java_max_zero(value: f64) -> f64 {
     }
 }
 
+#[cfg(test)]
 fn configured_concurrency(spec: &FunctionSpec) -> i32 {
     spec.concurrency
         .expect("resolved function spec has concurrency")
         .max(1)
 }
 
+#[cfg(test)]
 fn control(spec: &FunctionSpec) -> Option<&ConcurrencyControlConfig> {
     spec.scaling_config
         .as_ref()
@@ -142,9 +171,19 @@ fn control(spec: &FunctionSpec) -> Option<&ConcurrencyControlConfig> {
 }
 
 /// Source `StaticPerPodConcurrencyController.computeEffectiveConcurrency`.
+#[cfg(test)]
 pub(crate) fn static_effective_concurrency(spec: &FunctionSpec, ready_replicas: i32) -> i32 {
-    let configured = configured_concurrency(spec);
-    let Some(control) = control(spec) else {
+    static_effective_concurrency_core(configured_concurrency(spec), control(spec), ready_replicas)
+}
+
+/// Compact static calculation used by the governor's registry snapshot.
+pub(crate) fn static_effective_concurrency_core(
+    configured: i32,
+    control: Option<&ConcurrencyControlConfig>,
+    ready_replicas: i32,
+) -> i32 {
+    let configured = configured.max(1);
+    let Some(control) = control else {
         return configured;
     };
     if control.mode != Some(ConcurrencyControlMode::StaticPerPod) {
@@ -163,7 +202,10 @@ pub(crate) fn static_effective_concurrency(spec: &FunctionSpec, ready_replicas: 
     }
 }
 
-/// Source initial target: `clamp(targetOrDefault, min, max)` after the source min/max normalization.
+/// Source initial target: the controller's internal default 2 when the
+/// per-function target is omitted, then `clamp(target, min, max)`. The
+/// coordinator's property fallback is read only after the first computation has
+/// created this state, so it never changes initialization.
 pub(crate) fn adaptive_initial_target(control: &ConcurrencyControlConfig) -> i32 {
     AdaptiveBounds::from_control(control).initial
 }
@@ -191,6 +233,7 @@ impl AdaptiveState {
 }
 
 /// Source `AdaptivePerPodConcurrencyController.computeEffectiveConcurrency`.
+#[cfg(test)]
 pub(crate) fn adaptive_effective_concurrency(
     spec: &FunctionSpec,
     ready_replicas: i32,
@@ -199,8 +242,29 @@ pub(crate) fn adaptive_effective_concurrency(
     latency_total_ms: f64,
     now_epoch_ms: i64,
 ) -> i32 {
-    let configured = configured_concurrency(spec);
-    let Some(control) = control(spec) else {
+    adaptive_effective_concurrency_core(
+        configured_concurrency(spec),
+        control(spec),
+        ready_replicas,
+        state,
+        latency_count,
+        latency_total_ms,
+        now_epoch_ms,
+    )
+}
+
+/// Compact adaptive calculation used by the governor's registry snapshot.
+pub(crate) fn adaptive_effective_concurrency_core(
+    configured: i32,
+    control: Option<&ConcurrencyControlConfig>,
+    ready_replicas: i32,
+    state: &mut AdaptiveState,
+    latency_count: i64,
+    latency_total_ms: f64,
+    now_epoch_ms: i64,
+) -> i32 {
+    let configured = configured.max(1);
+    let Some(control) = control else {
         return configured;
     };
     if control.mode != Some(ConcurrencyControlMode::AdaptivePerPod) {
@@ -339,6 +403,284 @@ impl Demand {
     }
 }
 
+/// Java `Math.round(double)`: `floor(value + 0.5)` with NaN -> 0 and the
+/// double-to-long saturation of the Java narrowing conversion. The caller then
+/// narrows long to int exactly as the source does.
+fn java_round_to_int(value: f64) -> i32 {
+    let rounded = if value.is_nan() {
+        0
+    } else {
+        (value + 0.5).floor() as i64
+    };
+    rounded as i32
+}
+
+/// Java `(int) Math.ceil(double)`: NaN -> 0 and saturation at the int bounds.
+fn java_ceil_to_int(value: f64) -> i32 {
+    value.ceil() as i32
+}
+
+/// Java `Math.max(double, double)`: NaN wins over a finite operand.
+fn java_max_double(left: f64, right: f64) -> f64 {
+    if left.is_nan() || right.is_nan() {
+        f64::NAN
+    } else if left >= right {
+        left
+    } else {
+        right
+    }
+}
+
+/// Java `Math.clamp(long, int, int)` for `inFlight + 1L`.
+fn java_clamp_in_flight(value: i64, floor: i32, ceiling: i32) -> i32 {
+    if value < i64::from(floor) {
+        floor
+    } else if value > i64::from(ceiling) {
+        ceiling
+    } else {
+        value as i32
+    }
+}
+
+/// Source `SloDemandEstimator` per-function state. `limit` is the optional
+/// granted/estimated limit; the two extremes are absent until the first growth
+/// tick consults the knee. The interval state is the source's separate
+/// `LatencyIntervals` used by the BUDGETED controller.
+#[derive(Debug, Default)]
+pub(crate) struct SloState {
+    pub(crate) limit: Option<i32>,
+    pub(crate) best_latency_ms: Option<f64>,
+    pub(crate) best_throughput_rps: Option<f64>,
+    #[cfg(feature = "concurrency-control")]
+    pub(crate) intervals: LatencyIntervalState,
+}
+
+/// Source `LoadForecast` plus the two `LatencyIntervals` owned by SOJOURN.
+#[derive(Debug, Default)]
+pub(crate) struct SojournState {
+    pub(crate) sojourn_intervals: LatencyIntervalState,
+    pub(crate) service_intervals: LatencyIntervalState,
+    pub(crate) forecast: ForecastState,
+}
+
+/// Per-generation controller state. The capacity generation owns this box and
+/// drops it on retirement; inactive modes leave their independent slices alone.
+#[cfg(feature = "concurrency-control")]
+#[derive(Debug, Default)]
+pub(crate) struct ControllerState {
+    pub(crate) adaptive: Option<AdaptiveState>,
+    pub(crate) slo: SloState,
+    pub(crate) sojourn: SojournState,
+}
+
+/// Last decision exported by the governor. `target_in_flight_per_pod` is the
+/// actual gauge value: FIXED is 0, STATIC is the raw configured target (or 0),
+/// ADAPTIVE is the current target, and BUDGETED/SOJOURN are the actual grant.
+#[cfg(feature = "concurrency-control")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ControllerDecision {
+    pub(crate) mode: ConcurrencyControlMode,
+    pub(crate) target_in_flight_per_pod: i32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SloBounds {
+    floor: i32,
+    ceiling: i32,
+    weight: f64,
+    target_latency_ms: i64,
+}
+
+/// D22: clip the requested minimum to the configured ceiling before applying
+/// the optional maximum. The configured concurrency remains the ceiling.
+fn slo_bounds(configured: i32, control: Option<&ConcurrencyControlConfig>) -> SloBounds {
+    let configured_ceiling = configured.max(1);
+    let mut floor = control
+        .and_then(|control| control.min_target_in_flight_per_pod)
+        .map(|value| value.max(1))
+        .unwrap_or(1)
+        .min(configured_ceiling);
+    let mut ceiling = configured_ceiling;
+    if let Some(max) = control.and_then(|control| control.max_target_in_flight_per_pod) {
+        ceiling = max.clamp(floor, configured_ceiling);
+        floor = floor.min(ceiling);
+    }
+    SloBounds {
+        floor,
+        ceiling,
+        weight: control.and_then(|control| control.weight).unwrap_or(1.0),
+        target_latency_ms: control
+            .and_then(|control| control.target_latency_ms)
+            .unwrap_or(0),
+    }
+}
+
+/// Source `SloDemandEstimator.knee`, including the 1% decay of both remembered
+/// extremes. The returned cap is Java's `(int) Math.ceil(...)`.
+fn slo_knee(state: &mut SloState, observed_latency_ms: f64, throughput_rps: f64) -> i32 {
+    let best_latency = match state.best_latency_ms {
+        None => {
+            state.best_latency_ms = Some(observed_latency_ms);
+            observed_latency_ms
+        }
+        Some(remembered) => {
+            let next = java_min(observed_latency_ms, remembered * EXTREME_DECAY);
+            state.best_latency_ms = Some(next);
+            next
+        }
+    };
+    let best_throughput = match state.best_throughput_rps {
+        None => {
+            state.best_throughput_rps = Some(throughput_rps);
+            throughput_rps
+        }
+        Some(remembered) => {
+            let next = java_max_double(throughput_rps, remembered / EXTREME_DECAY);
+            state.best_throughput_rps = Some(next);
+            next
+        }
+    };
+    if best_throughput <= 0.0 || best_latency <= 0.0 {
+        return i32::MAX;
+    }
+    let concurrency = best_throughput * best_latency / 1000.0;
+    java_ceil_to_int(concurrency + java_max_double(1.0, concurrency).sqrt())
+}
+
+/// Source `SloDemandEstimator.estimate` for one function. D22 bounds are
+/// applied here; the caller owns the generation and lifecycle of `state`.
+pub(crate) fn slo_demand(
+    configured: i32,
+    control: Option<&ConcurrencyControlConfig>,
+    observed_latency_ms: f64,
+    throughput_rps: f64,
+    in_flight: i32,
+    state: &mut SloState,
+) -> Demand {
+    let bounds = slo_bounds(configured, control);
+    let current = state.limit.unwrap_or_else(|| {
+        java_clamp_in_flight(i64::from(in_flight) + 1, bounds.floor, bounds.ceiling)
+    });
+    let mut desired = current;
+    if observed_latency_ms > 0.0 && bounds.target_latency_ms > 0 {
+        let gradient = (bounds.target_latency_ms as f64 / observed_latency_ms).clamp(0.5, 1.0);
+        desired = java_round_to_int(current as f64 * gradient + (current as f64).sqrt());
+        if desired > current {
+            desired = desired.min(slo_knee(state, observed_latency_ms, throughput_rps));
+        }
+    }
+    desired = desired.clamp(bounds.floor, bounds.ceiling);
+    state.limit = Some(desired);
+    Demand::new(desired, bounds.floor, bounds.weight)
+}
+
+/// Source `SloDemandEstimator.recordGrant`: the next estimate steps from what
+/// the function actually received.
+pub(crate) fn slo_record_grant(state: &mut SloState, granted: i32) {
+    state.limit = Some(granted.max(1));
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SojournBounds {
+    floor: i32,
+    ceiling: i32,
+    target_latency_ms: i64,
+    queue_size: i32,
+}
+
+/// D22 SOJOURN bounds: clip the minimum to the configured ceiling before the
+/// optional maximum, then clamp the maximum to the resulting window.
+fn sojourn_bounds(
+    configured: i32,
+    queue_size: i32,
+    control: Option<&ConcurrencyControlConfig>,
+) -> SojournBounds {
+    let configured_ceiling = configured.max(1);
+    let mut floor = control
+        .and_then(|control| control.min_target_in_flight_per_pod)
+        .map(|value| value.max(1))
+        .unwrap_or(1)
+        .min(configured_ceiling);
+    let mut ceiling = configured_ceiling;
+    if let Some(max) = control.and_then(|control| control.max_target_in_flight_per_pod) {
+        ceiling = max.clamp(floor, configured_ceiling);
+        floor = floor.min(ceiling);
+    }
+    SojournBounds {
+        floor,
+        ceiling,
+        target_latency_ms: control
+            .and_then(|control| control.target_latency_ms)
+            .unwrap_or(0),
+        queue_size,
+    }
+}
+
+/// Source `SojournConcurrencyController.drainHorizonSeconds`.
+fn drain_horizon_seconds(target_ms: i64, sojourn_ms: f64) -> f64 {
+    if target_ms <= 0 || sojourn_ms <= target_ms as f64 {
+        return 5.0;
+    }
+    let urgency = target_ms as f64 / sojourn_ms;
+    java_max_double(1.0, 5.0 * urgency)
+}
+
+/// Source `SojournConcurrencyController.modelled`.
+fn sojourn_modelled(
+    bounds: SojournBounds,
+    service: LatencyInterval,
+    sojourn_ms: f64,
+    queue_depth: i32,
+    state: &mut SojournState,
+) -> i32 {
+    let service_seconds = service.mean_latency_ms / 1000.0;
+    let predicted_rps = forecast_next(&mut state.forecast, service.throughput_rps);
+    let to_serve = predicted_rps * service_seconds;
+    let to_drain = f64::from(queue_depth) * service_seconds
+        / drain_horizon_seconds(bounds.target_latency_ms, sojourn_ms);
+    java_ceil_to_int(to_serve + to_drain)
+}
+
+/// Source `SojournConcurrencyController.apply` decision. The caller owns the
+/// interval/forecast state and the generation lifecycle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sojourn_limit(
+    configured: i32,
+    queue_size: i32,
+    control: Option<&ConcurrencyControlConfig>,
+    in_flight: i32,
+    e2e_count: i64,
+    e2e_total_ms: f64,
+    service_count: i64,
+    service_total_ms: f64,
+    queue_depth: i32,
+    now_epoch_ms: i64,
+    state: &mut SojournState,
+) -> i32 {
+    let bounds = sojourn_bounds(configured, queue_size, control);
+    let service = latency_interval(
+        &mut state.service_intervals,
+        service_count,
+        service_total_ms,
+        now_epoch_ms,
+    );
+    let sojourn = latency_interval(
+        &mut state.sojourn_intervals,
+        e2e_count,
+        e2e_total_ms,
+        now_epoch_ms,
+    );
+    let mut needed = if service.mean_latency_ms <= 0.0 {
+        in_flight.max(bounds.floor)
+    } else {
+        sojourn_modelled(bounds, service, sojourn.mean_latency_ms, queue_depth, state)
+    };
+    if bounds.queue_size > 0 && f64::from(queue_depth) >= f64::from(bounds.queue_size) * 0.7 {
+        needed = needed.max(in_flight.wrapping_add(1).max(bounds.floor));
+    }
+    needed.clamp(bounds.floor, bounds.ceiling)
+}
+
 /// Java compensated `DoubleStream.sum` for total weight.
 fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
     let mut sum = 0.0;
@@ -407,6 +749,254 @@ pub(crate) fn allocate(demands: &[Demand], budget: i32) -> Vec<i32> {
             .collect();
     }
     granted
+}
+
+/// One serial fixed-rate governor owner. The task holds only registry,
+/// capacity and queue leaves; it never retains `AppState` or its owner.
+#[cfg(feature = "concurrency-control")]
+pub(crate) struct ConcurrencyGovernor {
+    handle: TokioMutex<Option<JoinHandle<()>>>,
+    abort_handle: AbortHandle,
+    closed: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "concurrency-control")]
+impl ConcurrencyGovernor {
+    pub(crate) fn start(
+        registry: Arc<Mutex<Registry>>,
+        capacity: Arc<CapacityRegistry>,
+        queue: Arc<QueueRuntime>,
+        poll_interval: Duration,
+        default_target: i32,
+        total_budget: i32,
+    ) -> Result<Arc<Self>, String> {
+        let closed = Arc::new(AtomicBool::new(false));
+        let task_closed = Arc::clone(&closed);
+        let interval = if poll_interval.is_zero() {
+            Duration::from_millis(5_000)
+        } else {
+            poll_interval
+        };
+        let handle = catch_unwind(AssertUnwindSafe(|| {
+            tokio::spawn(run_governor(
+                registry,
+                capacity,
+                queue,
+                interval,
+                default_target,
+                total_budget,
+                task_closed,
+            ))
+        }))
+        .map_err(|_| "failed to spawn the concurrency governor task".to_string())?;
+        let abort_handle = handle.abort_handle();
+        Ok(Arc::new(Self {
+            handle: TokioMutex::new(Some(handle)),
+            abort_handle,
+            closed,
+        }))
+    }
+
+    /// Stops future cycles without awaiting. The handle remains owned for a
+    /// later cancellation-safe close/join.
+    pub(crate) fn abort(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.abort_handle.abort();
+    }
+
+    /// Cancellation-safe close: the JoinHandle remains in the mutex until the
+    /// await has actually completed. A cancelled close therefore leaves the
+    /// same owner reachable through the AppState field.
+    pub(crate) async fn close(&self) -> Result<(), String> {
+        self.closed.store(true, Ordering::Release);
+        let mut handle = self.handle.lock().await;
+        let Some(join) = handle.as_mut() else {
+            return Ok(());
+        };
+        join.abort();
+        let result = (&mut *join).await;
+        handle.take();
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(feature = "concurrency-control")]
+impl Drop for ConcurrencyGovernor {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.abort_handle.abort();
+    }
+}
+
+#[cfg(feature = "concurrency-control")]
+async fn run_governor(
+    registry: Arc<Mutex<Registry>>,
+    capacity: Arc<CapacityRegistry>,
+    queue: Arc<QueueRuntime>,
+    interval: Duration,
+    default_target: i32,
+    total_budget: i32,
+    closed: Arc<AtomicBool>,
+) {
+    // Java scheduleAtFixedRate starts after one full interval. The caller has
+    // already applied TimeUnit.MILLISECONDS saturation to Long.MAX_VALUE nanos;
+    // if a Tokio deadline still cannot represent that saturated period, park
+    // until the owner aborts/closes rather than panicking or shortening it.
+    let start = tokio::time::Instant::now().checked_add(interval);
+    let Some(start) = start else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    let mut ticker = tokio::time::interval_at(start, interval);
+    // Burst preserves Java's fixed-rate catch-up semantics when a cycle
+    // overruns the period.
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Burst);
+    loop {
+        ticker.tick().await;
+        if closed.load(Ordering::Acquire) {
+            break;
+        }
+        // A panic in one cycle must not kill the serial governor or poison the
+        // capacity authority for later cycles.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            govern_once(&registry, &capacity, &queue, default_target, total_budget);
+        }));
+    }
+}
+
+#[cfg(feature = "concurrency-control")]
+fn govern_once(
+    registry: &Mutex<Registry>,
+    capacity: &CapacityRegistry,
+    queue: &QueueRuntime,
+    default_target: i32,
+    total_budget: i32,
+) {
+    let snapshots = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .control_snapshot();
+    // One maintained engine reservation map per cycle, not a per-function
+    // backlog scan. queueDepth includes pending, claimed and submitting.
+    let reserved = queue.reserved_counts();
+    let now_epoch_ms = crate::timer::wall_clock_millis();
+    let mut budgeted: Vec<(String, u64, Demand)> = Vec::new();
+
+    for snapshot in snapshots {
+        let mode = snapshot
+            .control
+            .as_ref()
+            .and_then(|control| control.mode)
+            .unwrap_or(ConcurrencyControlMode::Fixed);
+        let control = snapshot.control.as_ref();
+        match mode {
+            ConcurrencyControlMode::Fixed => {
+                if let Some(opened) = capacity.controller_fixed(
+                    &snapshot.name,
+                    snapshot.generation,
+                    snapshot.concurrency,
+                ) {
+                    notify_if_opened(capacity, &snapshot.name, opened);
+                }
+            }
+            ConcurrencyControlMode::StaticPerPod => {
+                if let Some(opened) = capacity.controller_static(
+                    &snapshot.name,
+                    snapshot.generation,
+                    snapshot.concurrency,
+                    control,
+                    1,
+                ) {
+                    notify_if_opened(capacity, &snapshot.name, opened);
+                }
+            }
+            ConcurrencyControlMode::AdaptivePerPod => {
+                let Some(metric) = capacity.metric_snapshot(&snapshot.name, snapshot.generation)
+                else {
+                    continue;
+                };
+                if let Some(opened) = capacity.controller_adaptive(
+                    &snapshot.name,
+                    snapshot.generation,
+                    snapshot.concurrency,
+                    control,
+                    default_target,
+                    1,
+                    metric.service.count as i64,
+                    metric.service.total_millis,
+                    now_epoch_ms,
+                ) {
+                    notify_if_opened(capacity, &snapshot.name, opened);
+                }
+            }
+            ConcurrencyControlMode::Budgeted => {
+                let Some(metric) = capacity.metric_snapshot(&snapshot.name, snapshot.generation)
+                else {
+                    continue;
+                };
+                if let Some(demand) = capacity.controller_budgeted_demand(
+                    &snapshot.name,
+                    snapshot.generation,
+                    snapshot.concurrency,
+                    control,
+                    metric.in_flight,
+                    metric.service.count as i64,
+                    metric.service.total_millis,
+                    now_epoch_ms,
+                ) {
+                    budgeted.push((snapshot.name, snapshot.generation, demand));
+                }
+            }
+            ConcurrencyControlMode::Sojourn => {
+                let Some(metric) = capacity.metric_snapshot(&snapshot.name, snapshot.generation)
+                else {
+                    continue;
+                };
+                let queue_depth = reserved
+                    .get(&snapshot.name)
+                    .copied()
+                    .map_or(0, |depth| i32::try_from(depth).unwrap_or(i32::MAX));
+                if let Some(opened) = capacity.controller_sojourn(
+                    &snapshot.name,
+                    snapshot.generation,
+                    snapshot.concurrency,
+                    control,
+                    snapshot.queue_size,
+                    metric.in_flight,
+                    metric.end_to_end.count as i64,
+                    metric.end_to_end.total_millis,
+                    metric.service.count as i64,
+                    metric.service.total_millis,
+                    queue_depth,
+                    now_epoch_ms,
+                ) {
+                    notify_if_opened(capacity, &snapshot.name, opened);
+                }
+            }
+        }
+    }
+
+    if budgeted.is_empty() {
+        return;
+    }
+    let demands: Vec<Demand> = budgeted.iter().map(|(_, _, demand)| *demand).collect();
+    let grants = allocate(&demands, total_budget);
+    for ((name, generation, _), grant) in budgeted.iter().zip(grants) {
+        if let Some(opened) = capacity.controller_budgeted_grant(name, *generation, grant) {
+            notify_if_opened(capacity, name, opened);
+        }
+    }
+}
+
+#[cfg(feature = "concurrency-control")]
+fn notify_if_opened(capacity: &CapacityRegistry, function: &str, opened: bool) {
+    if opened {
+        capacity.notify_capacity_available(function);
+    }
 }
 
 #[cfg(test)]
@@ -479,6 +1069,45 @@ mod tests {
             high_load_threshold,
             low_load_threshold,
             target_latency_ms: None,
+            weight: None,
+        }
+    }
+
+    fn budgeted_control(
+        target_latency_ms: i64,
+        weight: f64,
+        min: Option<i32>,
+        max: Option<i32>,
+    ) -> ConcurrencyControlConfig {
+        ConcurrencyControlConfig {
+            mode: Some(ConcurrencyControlMode::Budgeted),
+            target_in_flight_per_pod: None,
+            min_target_in_flight_per_pod: min,
+            max_target_in_flight_per_pod: max,
+            upscale_cooldown_ms: None,
+            downscale_cooldown_ms: None,
+            high_load_threshold: None,
+            low_load_threshold: None,
+            target_latency_ms: Some(target_latency_ms),
+            weight: Some(weight),
+        }
+    }
+
+    fn sojourn_control(
+        target_latency_ms: i64,
+        min: Option<i32>,
+        max: Option<i32>,
+    ) -> ConcurrencyControlConfig {
+        ConcurrencyControlConfig {
+            mode: Some(ConcurrencyControlMode::Sojourn),
+            target_in_flight_per_pod: None,
+            min_target_in_flight_per_pod: min,
+            max_target_in_flight_per_pod: max,
+            upscale_cooldown_ms: None,
+            downscale_cooldown_ms: None,
+            high_load_threshold: None,
+            low_load_threshold: None,
+            target_latency_ms: Some(target_latency_ms),
             weight: None,
         }
     }
@@ -982,6 +1611,455 @@ mod tests {
             3
         );
         assert_eq!(state.target_in_flight_per_pod, 3);
+    }
+
+    #[test]
+    fn slo_matches_original_oracle() {
+        let init = budgeted_control(100, 1.0, Some(1), None);
+        let mut first = SloState::default();
+        let demand = slo_demand(16, Some(&init), 0.0, 0.0, 4, &mut first);
+        assert_eq!((demand.desired, demand.floor, demand.weight), (5, 1, 1.0));
+        assert_eq!(first.limit, Some(5));
+        assert_eq!(first.best_latency_ms, None);
+        let demand = slo_demand(16, Some(&init), 100.0, 1000.0, 0, &mut first);
+        assert_eq!((demand.desired, demand.floor), (7, 1));
+        assert_eq!(first.limit, Some(7));
+        assert_eq!(first.best_latency_ms, Some(100.0));
+        assert_eq!(first.best_throughput_rps, Some(1000.0));
+
+        let gradient = budgeted_control(100, 1.0, Some(1), None);
+        let mut graded = SloState::default();
+        slo_record_grant(&mut graded, 20);
+        let demand = slo_demand(64, Some(&gradient), 90.0, 1000.0, 0, &mut graded);
+        assert_eq!((demand.desired, graded.limit), (24, Some(24)));
+        assert_eq!(graded.best_latency_ms, Some(90.0));
+        let demand = slo_demand(64, Some(&gradient), 100.0, 1000.0, 0, &mut graded);
+        assert_eq!((demand.desired, graded.limit), (29, Some(29)));
+        assert_eq!(graded.best_latency_ms, Some(90.9));
+        let demand = slo_demand(64, Some(&gradient), 200.0, 1000.0, 0, &mut graded);
+        assert_eq!((demand.desired, graded.limit), (20, Some(20)));
+        assert_eq!(graded.best_latency_ms, Some(90.9));
+        let demand = slo_demand(64, Some(&gradient), 150.0, 1000.0, 0, &mut graded);
+        assert_eq!((demand.desired, graded.limit), (18, Some(18)));
+        assert_eq!(graded.best_latency_ms, Some(90.9));
+
+        let knee = budgeted_control(10, 1.0, Some(1), None);
+        let mut knee_state = SloState::default();
+        slo_record_grant(&mut knee_state, 10);
+        assert_eq!(
+            slo_demand(100, Some(&knee), 10.0, 100.0, 0, &mut knee_state).desired,
+            2
+        );
+        assert_eq!(knee_state.best_latency_ms, Some(10.0));
+        assert_eq!(knee_state.best_throughput_rps, Some(100.0));
+        slo_record_grant(&mut knee_state, 2);
+        assert_eq!(
+            slo_demand(100, Some(&knee), 200.0, 1000.0, 0, &mut knee_state).desired,
+            2
+        );
+        assert_eq!(knee_state.best_latency_ms, Some(10.0));
+        assert_eq!(knee_state.best_throughput_rps, Some(100.0));
+        slo_record_grant(&mut knee_state, 2);
+        assert_eq!(
+            slo_demand(100, Some(&knee), 10.0, 50.0, 0, &mut knee_state).desired,
+            2
+        );
+        assert_eq!(knee_state.best_latency_ms, Some(10.0));
+        assert!((knee_state.best_throughput_rps.unwrap() - 99.009_900_990_099_01).abs() < 1e-12);
+        slo_record_grant(&mut knee_state, 2);
+        assert_eq!(
+            slo_demand(100, Some(&knee), 10.0, 50.0, 0, &mut knee_state).desired,
+            2
+        );
+        assert!((knee_state.best_throughput_rps.unwrap() - 98.029_604_940_692_1).abs() < 1e-12);
+
+        let grant = budgeted_control(100, 1.0, Some(1), None);
+        let mut grants = SloState::default();
+        slo_record_grant(&mut grants, 7);
+        assert_eq!(
+            slo_demand(16, Some(&grant), 0.0, 0.0, 0, &mut grants).desired,
+            7
+        );
+        slo_record_grant(&mut grants, 3);
+        assert_eq!(
+            slo_demand(16, Some(&grant), 0.0, 0.0, 0, &mut grants).desired,
+            3
+        );
+        assert_eq!(
+            slo_demand(16, Some(&grant), 100.0, 0.0, 0, &mut grants).desired,
+            5
+        );
+        assert_eq!(grants.best_latency_ms, Some(100.0));
+        assert_eq!(grants.best_throughput_rps, Some(0.0));
+
+        let no_target = budgeted_control(0, 1.0, Some(1), None);
+        let mut no_target_state = SloState::default();
+        slo_record_grant(&mut no_target_state, 4);
+        assert_eq!(
+            slo_demand(16, Some(&no_target), 100.0, 1000.0, 0, &mut no_target_state).desired,
+            4
+        );
+
+        let bounds = budgeted_control(100, 1.0, Some(3), Some(6));
+        let mut bounded = SloState::default();
+        let demand = slo_demand(20, Some(&bounds), 0.0, 0.0, 0, &mut bounded);
+        assert_eq!(
+            (demand.desired, demand.floor, bounded.limit),
+            (3, 3, Some(3))
+        );
+        slo_record_grant(&mut bounded, 20);
+        assert_eq!(
+            slo_demand(20, Some(&bounds), 0.0, 0.0, 0, &mut bounded).desired,
+            6
+        );
+
+        let ceiling = budgeted_control(100, 1.0, Some(1), Some(8));
+        let mut capped = SloState::default();
+        slo_record_grant(&mut capped, 10);
+        assert_eq!(
+            slo_demand(4, Some(&ceiling), 0.0, 0.0, 0, &mut capped).desired,
+            4
+        );
+
+        let floor = budgeted_control(100, 1.0, Some(3), None);
+        let mut floored = SloState::default();
+        assert_eq!(
+            slo_demand(20, Some(&floor), 0.0, 0.0, 0, &mut floored).desired,
+            3
+        );
+
+        let weighted = budgeted_control(100, 3.0, Some(1), None);
+        let mut weighted_state = SloState::default();
+        let demand = slo_demand(20, Some(&weighted), 0.0, 0.0, 0, &mut weighted_state);
+        assert_eq!((demand.desired, demand.weight), (1, 3.0));
+
+        let mut a = SloState::default();
+        let mut b = SloState::default();
+        slo_record_grant(&mut a, 10);
+        slo_record_grant(&mut b, 4);
+        assert_eq!(
+            slo_demand(20, Some(&grant), 0.0, 0.0, 0, &mut a).desired,
+            10
+        );
+        assert_eq!(slo_demand(20, Some(&grant), 0.0, 0.0, 0, &mut b).desired, 4);
+        a = SloState::default();
+        assert_eq!(slo_demand(20, Some(&grant), 0.0, 0.0, 2, &mut a).desired, 3);
+        assert_eq!(slo_demand(20, Some(&grant), 0.0, 0.0, 0, &mut b).desired, 4);
+    }
+
+    #[test]
+    fn slo_d22_clips_minimum_to_configured_ceiling_before_maximum() {
+        for max in [None, Some(6)] {
+            let control = budgeted_control(100, 1.0, Some(10), max);
+            let mut state = SloState::default();
+            let demand = slo_demand(4, Some(&control), 0.0, 0.0, 0, &mut state);
+            assert_eq!(demand.floor, 4);
+            assert_eq!(demand.desired, 4);
+            assert_eq!(state.limit, Some(4));
+            slo_record_grant(&mut state, 10);
+            let demand = slo_demand(4, Some(&control), 0.0, 0.0, 0, &mut state);
+            assert_eq!((demand.floor, demand.desired, state.limit), (4, 4, Some(4)));
+        }
+    }
+
+    #[test]
+    fn sojourn_matches_original_oracle() {
+        let pressure = sojourn_control(50, Some(1), None);
+        let mut state = SojournState::default();
+        assert_eq!(
+            sojourn_limit(
+                16,
+                100,
+                Some(&pressure),
+                0,
+                0,
+                0.0,
+                0,
+                0.0,
+                0,
+                0,
+                &mut state
+            ),
+            1
+        );
+        assert_eq!(
+            sojourn_limit(
+                16,
+                100,
+                Some(&pressure),
+                6,
+                100,
+                1000.0,
+                100,
+                1000.0,
+                69,
+                1000,
+                &mut state
+            ),
+            2
+        );
+        assert_eq!(
+            sojourn_limit(
+                16,
+                100,
+                Some(&pressure),
+                6,
+                200,
+                3000.0,
+                200,
+                2000.0,
+                70,
+                2000,
+                &mut state
+            ),
+            7
+        );
+        assert_eq!(
+            sojourn_limit(
+                16,
+                100,
+                Some(&pressure),
+                10,
+                200,
+                3000.0,
+                200,
+                2000.0,
+                95,
+                3000,
+                &mut state
+            ),
+            11
+        );
+        assert_eq!(
+            sojourn_limit(
+                16,
+                100,
+                Some(&pressure),
+                2,
+                200,
+                3000.0,
+                200,
+                2000.0,
+                0,
+                4000,
+                &mut state
+            ),
+            2
+        );
+
+        let throughput = sojourn_control(1000, Some(1), None);
+        let mut throughput_state = SojournState::default();
+        assert_eq!(
+            sojourn_limit(
+                32,
+                100,
+                Some(&throughput),
+                0,
+                0,
+                0.0,
+                0,
+                0.0,
+                0,
+                0,
+                &mut throughput_state
+            ),
+            1
+        );
+        assert_eq!(
+            sojourn_limit(
+                32,
+                100,
+                Some(&throughput),
+                0,
+                5000,
+                20000.0,
+                5000,
+                20000.0,
+                0,
+                5000,
+                &mut throughput_state
+            ),
+            4
+        );
+
+        let horizon = sojourn_control(50, Some(1), None);
+        let mut horizon_state = SojournState::default();
+        assert_eq!(
+            sojourn_limit(
+                64,
+                200,
+                Some(&horizon),
+                0,
+                0,
+                0.0,
+                0,
+                0.0,
+                100,
+                0,
+                &mut horizon_state
+            ),
+            1
+        );
+        assert_eq!(
+            sojourn_limit(
+                64,
+                200,
+                Some(&horizon),
+                0,
+                100,
+                2000.0,
+                100,
+                10000.0,
+                100,
+                1000,
+                &mut horizon_state
+            ),
+            12
+        );
+        assert_eq!(
+            sojourn_limit(
+                64,
+                200,
+                Some(&horizon),
+                0,
+                200,
+                12000.0,
+                200,
+                20000.0,
+                100,
+                2000,
+                &mut horizon_state
+            ),
+            14
+        );
+        assert_eq!(
+            sojourn_limit(
+                64,
+                200,
+                Some(&horizon),
+                0,
+                300,
+                62000.0,
+                300,
+                30000.0,
+                100,
+                3000,
+                &mut horizon_state
+            ),
+            20
+        );
+
+        let bounds6 = sojourn_control(50, Some(4), Some(6));
+        let bounds5 = sojourn_control(50, Some(4), Some(6));
+        let mut bounds_state = SojournState::default();
+        assert_eq!(
+            sojourn_limit(
+                20,
+                100,
+                Some(&bounds6),
+                10,
+                0,
+                0.0,
+                0,
+                0.0,
+                0,
+                0,
+                &mut bounds_state
+            ),
+            6
+        );
+        assert_eq!(
+            sojourn_limit(
+                5,
+                100,
+                Some(&bounds5),
+                10,
+                0,
+                0.0,
+                0,
+                0.0,
+                0,
+                1000,
+                &mut bounds_state
+            ),
+            5
+        );
+
+        let iso_a = sojourn_control(50, Some(1), None);
+        let iso_b = sojourn_control(50, Some(1), None);
+        let mut a = SojournState::default();
+        let mut b = SojournState::default();
+        assert_eq!(
+            sojourn_limit(32, 100, Some(&iso_a), 0, 0, 0.0, 0, 0.0, 0, 0, &mut a),
+            1
+        );
+        assert_eq!(
+            sojourn_limit(32, 100, Some(&iso_b), 0, 0, 0.0, 0, 0.0, 0, 0, &mut b),
+            1
+        );
+        assert_eq!(
+            sojourn_limit(
+                32,
+                100,
+                Some(&iso_a),
+                6,
+                100,
+                1000.0,
+                100,
+                1000.0,
+                69,
+                1000,
+                &mut a
+            ),
+            2
+        );
+        assert_eq!(
+            sojourn_limit(32, 100, Some(&iso_b), 0, 0, 0.0, 0, 0.0, 0, 2000, &mut b),
+            1
+        );
+        a = SojournState::default();
+        assert_eq!(
+            sojourn_limit(32, 100, Some(&iso_a), 0, 0, 0.0, 0, 0.0, 0, 3000, &mut a),
+            1
+        );
+    }
+
+    #[test]
+    fn sojourn_d22_clips_minimum_to_configured_ceiling_before_maximum() {
+        for max in [None, Some(6)] {
+            let control = sojourn_control(50, Some(10), max);
+            let mut state = SojournState::default();
+            assert_eq!(
+                sojourn_limit(4, 100, Some(&control), 0, 0, 0.0, 0, 0.0, 70, 0, &mut state),
+                4
+            );
+            assert_eq!(
+                sojourn_limit(
+                    4,
+                    100,
+                    Some(&control),
+                    10,
+                    0,
+                    0.0,
+                    0,
+                    0.0,
+                    70,
+                    1000,
+                    &mut state
+                ),
+                4
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_missing_target_initializes_from_internal_default_two() {
+        let control = adaptive_control(None, Some(1), Some(8), None, None, None, None);
+        assert_eq!(adaptive_initial_target(&control), 2);
+        let clamped = adaptive_control(None, Some(4), Some(8), None, None, None, None);
+        assert_eq!(adaptive_initial_target(&clamped), 4);
+        let explicit = adaptive_control(Some(3), Some(1), Some(8), None, None, None, None);
+        assert_eq!(adaptive_initial_target(&explicit), 3);
     }
 
     #[test]

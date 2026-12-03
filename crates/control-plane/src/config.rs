@@ -66,6 +66,35 @@ pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 /// every invocation without failing startup.
 pub const DEFAULT_RATE_MAX_PER_SECOND: i32 = 1_000_000;
 
+#[cfg(feature = "concurrency-control")]
+pub const DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS: u64 = 5_000;
+#[cfg(feature = "concurrency-control")]
+pub const DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET: i32 = 2;
+
+/// Java `ConcurrencyControlProperties.totalBudgetOrDefault`: a positive
+/// configured value, otherwise `max(8, availableProcessors() * 4)`. The host
+/// count is discovered at runtime and never embedded in the default.
+#[cfg(feature = "concurrency-control")]
+pub fn default_concurrency_control_total_budget() -> i32 {
+    let processors = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1);
+    let processors = i32::try_from(processors).unwrap_or(i32::MAX);
+    processors.saturating_mul(4).max(8)
+}
+
+/// Java `TimeUnit.MILLISECONDS.toNanos` saturation, applied before the
+/// governor builds its Tokio interval. Long.MAX_VALUE milliseconds therefore
+/// becomes Long.MAX_VALUE nanoseconds, not an unrepresentable millisecond
+/// deadline and not an arbitrary shorter period.
+#[cfg(feature = "concurrency-control")]
+pub(crate) fn concurrency_control_poll_duration(millis: u64) -> Duration {
+    let nanos = u128::from(millis)
+        .saturating_mul(1_000_000)
+        .min(i64::MAX as u128);
+    Duration::from_nanos(nanos as u64)
+}
+
 // Java `nanofaas.defaults` (`FunctionDefaults`). The resolver applies these to
 // omitted function fields; explicit request fields always win. D13 deliberately
 // validates them at startup even though the Java record itself does not.
@@ -233,6 +262,19 @@ pub struct Config {
     /// A signed Java `int`; nonpositive values are valid configuration that
     /// refuses invocations. It is deliberately not a positive-capacity limit.
     pub rate_max_per_second: i32,
+    /// `nanofaas.concurrency-control.poll-interval-ms`, normalized to a
+    /// positive value (default 5000).
+    #[cfg(feature = "concurrency-control")]
+    pub concurrency_control_poll_interval_ms: u64,
+    /// `nanofaas.concurrency-control.default-target-in-flight-per-pod`,
+    /// normalized to a positive value (default 2). This is the coordinator's
+    /// adaptive fallback, not an initialization override.
+    #[cfg(feature = "concurrency-control")]
+    pub concurrency_control_default_target_in_flight_per_pod: i32,
+    /// `nanofaas.concurrency-control.total-budget`, normalized to a positive
+    /// value; unset derives from the visible processor count.
+    #[cfg(feature = "concurrency-control")]
+    pub concurrency_control_total_budget: i32,
     /// Java `nanofaas.defaults`: resolver fallbacks for omitted function fields.
     pub function_defaults: FunctionDefaults,
     /// Java `nanofaas.admission.profile`. Derived from the registered strategy
@@ -341,6 +383,13 @@ impl Default for Config {
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
+            #[cfg(feature = "concurrency-control")]
+            concurrency_control_poll_interval_ms: DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
+            #[cfg(feature = "concurrency-control")]
+            concurrency_control_default_target_in_flight_per_pod:
+                DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET,
+            #[cfg(feature = "concurrency-control")]
+            concurrency_control_total_budget: default_concurrency_control_total_budget(),
             function_defaults: FunctionDefaults::default(),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             admission_profile: AdmissionProfile::default(),
@@ -512,6 +561,24 @@ impl Config {
                 return Err(ConfigError::InvalidFunctionDefault { property, minimum });
             }
         }
+        #[cfg(feature = "concurrency-control")]
+        {
+            if self.concurrency_control_poll_interval_ms == 0 {
+                return Err(ConfigError::InvalidLimit(
+                    "concurrency_control_poll_interval_ms",
+                ));
+            }
+            if self.concurrency_control_default_target_in_flight_per_pod <= 0 {
+                return Err(ConfigError::InvalidLimit(
+                    "concurrency_control_default_target_in_flight_per_pod",
+                ));
+            }
+            if self.concurrency_control_total_budget <= 0 {
+                return Err(ConfigError::InvalidLimit(
+                    "concurrency_control_total_budget",
+                ));
+            }
+        }
         for (name, value) in [
             ("max_functions", self.max_functions),
             ("max_registry_bytes", self.max_registry_bytes),
@@ -665,5 +732,30 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "concurrency-control"))]
+mod concurrency_control_poll_tests {
+    use super::*;
+
+    #[test]
+    fn poll_millis_saturate_to_java_long_nanos() {
+        assert_eq!(
+            concurrency_control_poll_duration(9_223_372_036_854),
+            Duration::from_nanos(9_223_372_036_854_000_000)
+        );
+        assert_eq!(
+            concurrency_control_poll_duration(9_223_372_036_855),
+            Duration::from_nanos(i64::MAX as u64)
+        );
+        assert_eq!(
+            concurrency_control_poll_duration(i64::MAX as u64),
+            Duration::from_nanos(i64::MAX as u64)
+        );
+        assert_eq!(
+            concurrency_control_poll_duration(5_000),
+            Duration::from_millis(5_000)
+        );
     }
 }

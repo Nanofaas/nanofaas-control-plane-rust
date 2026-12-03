@@ -11,7 +11,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
-| M3 — Queue e controllo carico | in corso: async-queue e sync-queue HTTP/ownership/configurazione/metriche per funzione accettati; metriche restanti e controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M3 — Queue e controllo carico | in corso: code, timer/profili e concurrency-control a cinque modalità accettati; autoscaler con provider ancora aperto | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
@@ -24,8 +24,8 @@ Il [sottopiano code/scheduler](superpowers/plans/2026-12-02-queue-scheduler.md) 
 fondazioni indipendenti mentre M2 resta aperta. Gli [indici M3-1](testing/m3-index-progress.md)
 sono stati accettati inizialmente dopo 191 test della libreria e confronto con 26 casi Java reali.
 Le successive fondazioni sono ora usate dall’incremento async-queue accettato,
-con i limiti e le prove riportati sotto. Autoscaler e concurrency-control
-restano consegne successive di M3. Il pool HTTP è ora accettato; residui di
+con i limiti e le prove riportati sotto. Concurrency-control è ora accettato; autoscaler
+resta da integrare con i provider in M4. Il pool HTTP è ora accettato; residui di
 configurazione, valutazione dei limiti edge e misura completa del core restano in M2.
 
 ## Matrice iniziale di copertura
@@ -323,11 +323,11 @@ conteggio. Verifica indipendente: 42 scenari outcome e 33 precedenti contatori
 su processi separati, matrice completa e SDK invariati. Timer, ADVANCED e residui
 di osservabilità core restano la consegna successiva; M3 resta aperta.
 
-D20 è [proposta in attesa di decisione](reviews/2026-12-03-timer-sum-overflow.md):
+D20 è [approvata e integrata nei timer](reviews/2026-12-03-timer-sum-overflow.md):
 somme dei timer Rust a 128 bit per non riprodurre l’overflow con cambio di segno
-di Java ([issue #295](https://github.com/Nanofaas/nanofaas/issues/295)). Nessuna
-implementazione dipendente viene accettata prima della risposta. Prosegue intanto
-il [residuo indipendente di metriche core](superpowers/plans/2026-12-03-core-workload-observability.md).
+di Java ([issue #295](https://github.com/Nanofaas/nanofaas/issues/295)). La verifica dei timer e del
+[residuo di metriche core](superpowers/plans/2026-12-03-core-workload-observability.md)
+è completata nei checkpoint successivi.
 
 M3: il [residuo dei contatori generici nel core](reviews/2026-12-03-core-path-counter-root-review.md)
 è accettato: sei celle fisse e hook diretti/replay, senza nuovi moduli o dipendenze.
@@ -338,16 +338,23 @@ HTTP, 75 precedenti sui contatori, controlli code/TLS/SDK e 262 file SDK invaria
 [Prove](testing/m3-core-path-counter-verification.json). Timer, ADVANCED,
 profile-info, autoscaler e concurrency-control restano aperti; M3 non è chiusa.
 
-Decisioni approvate esplicitamente il 2026-12-03, implementazione ancora da
-verificare: **D20** somme dei timer in u128 ([decisione](reviews/2026-12-03-timer-sum-overflow.md));
+Decisioni approvate esplicitamente il 2026-12-03 e ora verificate nei rispettivi incrementi: **D20** somme dei timer in u128 ([decisione](reviews/2026-12-03-timer-sum-overflow.md));
 **D21** modalità del controller omessa/null interpretata come FIXED;
 **D22** minimo BUDGETED/SOJOURN limitato al tetto della funzione
 ([decisioni e prove](reviews/2026-12-03-controller-invalid-config.md)).
 Nessun nuovo rifiuto API o riscrittura della configurazione salvata; SDK invariati.
 La nuova conferma D19 ribadisce una correzione già integrata e accettata.
 
-I [calcoli privati di concorrenza](reviews/2026-12-03-concurrency-calculation-root-review.md) sono accettati come fondazione compilata solo nei test: statico/adattivo, intervalli, previsione e allocatore. Restano da integrare timer, governor e SLO/SOJOURN; non è ancora un modulo pubblico abilitabile.
+I [calcoli privati di concorrenza](reviews/2026-12-03-concurrency-calculation-root-review.md) sono accettati come fondazione compilata solo nei test: statico/adattivo, intervalli, previsione e allocatore. Questa fondazione è ora integrata nel modulo opzionale completo, verificato nel checkpoint seguente.
 
-I [timer/profili M3](reviews/2026-12-03-function-timer-root-review.md) sono accettati dopo verifica indipendente: BASIC/ADVANCED/SOAK, durata dello switching, D20 e snapshot per il futuro governor. Gli owner metrici vengono liberati alla rimozione senza attendere i trasporti; resta distinta la capacità fisica. D21/D22 saranno applicate nell’integrazione concurrency-control.
+I [timer/profili M3](reviews/2026-12-03-function-timer-root-review.md) sono accettati dopo verifica indipendente: BASIC/ADVANCED/SOAK, durata dello switching, D20 e snapshot per il futuro governor. Gli owner metrici vengono liberati alla rimozione senza attendere i trasporti; resta distinta la capacità fisica. D21/D22 sono ora applicate e verificate nell’integrazione concurrency-control.
 
 Il [checkpoint release timer](testing/m3-function-timer-release-diagnostic.md) è accettato sul commit `4b58f47`: core 7,17 MiB, entrambe le code 7,57 MiB; tre processi per profilo con 64 funzioni inattive. Nessuna certificazione di carico, limite globale di RAM o completamento M3.
+
+M3: [concurrency-control](testing/m3-concurrency-governor-progress.md) accettato
+con FIXED/STATIC/ADAPTIVE/BUDGETED/SOJOURN, D21/D22 e ownership per generazione.
+Sette composizioni verificate, 45 prove HTTP del controller e 68 regressioni dei
+timer; nessuna nuova dipendenza o modifica SDK. M3 resta aperta per autoscaler,
+da integrare con provider reali. Dopo le prove, pull Java autorizzato a
+`8a681ff4`; novità TLS/token/Fabric8 e timeout runtime da valutare esplicitamente
+per M4, senza riscrivere la baseline degli oracoli precedenti.

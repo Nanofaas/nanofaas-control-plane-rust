@@ -21,6 +21,7 @@ default = []
 build-metadata = []
 async-queue = []
 sync-queue = []
+concurrency-control = []
 
 [build-dependencies]
 serde_json.workspace = true

@@ -35,8 +35,14 @@ pub use state::{AppState, AppStateError};
 
 pub(crate) mod http_pool;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "concurrency-control"))]
 mod concurrency_control;
+
+#[cfg(all(
+    feature = "concurrency-control",
+    not(any(feature = "async-queue", feature = "sync-queue"))
+))]
+compile_error!("concurrency-control requires async-queue or sync-queue");
 
 #[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]

@@ -8,8 +8,9 @@ L’incremento [async-queue HTTP/ownership](docs/testing/m3-async-queue-progress
 e le [metriche per funzione e percorso](docs/testing/m3-queue-admission-metrics-progress.md)
 sono accettati dopo revisione indipendente e prove locali. Anche la
 [coda sincrona integrata](docs/testing/m3-sync-queue-release-diagnostic.md) è ora
-accettata, da sola e insieme alla coda asincrona. Metriche restanti, autoscaler,
-concurrency-control e le altre consegne M3–M6 restano aperti.
+accettata, da sola e insieme alla coda asincrona. Il [controller di concorrenza](docs/testing/m3-concurrency-governor-progress.md)
+è accettato nelle tre composizioni con code; autoscaler e le altre consegne
+M3–M6 restano aperti.
 
 La [misura intermedia M2](docs/testing/m2-core-checkpoint-footprint.md) sul commit `8e63f8c` rileva **7,60 MiB di eseguibile** e **6,70 MiB di picco RSS** in una prova breve: 40 richieste di carico completate senza errori e due drain dei contatori monitorati a zero. Il protocollo è abbreviato e non certifica il port completo.
 
@@ -249,3 +250,9 @@ verificano la comunicazione HTTP senza richiedere modifiche agli SDK.
 I [timer e profili metrici](docs/reviews/2026-12-03-function-timer-root-review.md) sono accettati: snapshot coerenti, somma D20 a 128 bit e nessuno storico dei campioni. BASIC evita lo stato dettagliato; gli SDK restano invariati. Governor e controller SLO/SOJOURN non sono ancora integrati.
 
 Il [checkpoint release dei timer](docs/testing/m3-function-timer-release-diagnostic.md) misura **7,17 MiB** per il core e **7,57 MiB** con entrambe le code. Con 64 funzioni inattive, il core BASIC registra una mediana di **5,51 MiB RSS** dopo la registrazione. Sono prove locali di registrazione/scrape, non un limite di memoria sotto carico del port completo.
+
+Il [modulo concurrency-control](docs/testing/m3-concurrency-governor-progress.md)
+è accettato: cinque modalità, timer reali, D21/D22, stato associato alla
+generazione e chiusura cancellabile. Richiede almeno una coda e non aggiunge
+dipendenze. Verifica indipendente su sette composizioni, 45 scenari HTTP del
+controller e 68 regressioni dei timer; SDK invariati.

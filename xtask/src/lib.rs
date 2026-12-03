@@ -16,7 +16,12 @@ use std::process::Command;
 
 /// Modules that currently have a real Rust implementation. Everything else in
 /// the pinned descriptor set is architecturally selectable but not buildable.
-pub const IMPLEMENTED_MODULES: &[&str] = &["async-queue", "build-metadata", "sync-queue"];
+pub const IMPLEMENTED_MODULES: &[&str] = &[
+    "async-queue",
+    "build-metadata",
+    "concurrency-control",
+    "sync-queue",
+];
 
 /// Crates that must never enter the core server-only build. Providers and CLI
 /// tooling are separate artifacts; YAML parsing is a CLI concern.
@@ -698,7 +703,7 @@ mod tests {
         let modules = resolve_selection(Some("java-default"), None).unwrap();
         let (buildable, missing) = buildability(&modules);
         assert!(!buildable);
-        assert_eq!(missing.len(), 5);
+        assert_eq!(missing.len(), 4);
         assert!(describe_selection(&modules).contains("buildable now: no"));
         let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
         assert_eq!(async_queue, ["async-queue"]);
@@ -709,6 +714,13 @@ mod tests {
         let both = resolve_selection(None, Some("async-queue,sync-queue")).unwrap();
         assert_eq!(both, ["async-queue", "sync-queue"]);
         assert!(buildability(&both).0);
+        let controller_async =
+            resolve_selection(None, Some("async-queue,concurrency-control")).unwrap();
+        assert!(buildability(&controller_async).0);
+        let controller_sync =
+            resolve_selection(None, Some("sync-queue,concurrency-control")).unwrap();
+        assert!(buildability(&controller_sync).0);
+        assert!(resolve_selection(None, Some("concurrency-control")).is_err());
         assert!(resolve_selection(None, Some("autoscaler")).is_err());
         assert!(resolve_selection(None, Some("forecasting-wasm")).is_err());
         assert!(

@@ -8,6 +8,8 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
+#[cfg(feature = "concurrency-control")]
+use nanofaas_protocol::ConcurrencyControlMode;
 use nanofaas_protocol::HealthResponse;
 use std::collections::BTreeMap;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -118,6 +120,8 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         // and sync-module families.
         let capacity = state.invocation().capacity().queue_metric_snapshot();
         workload_gauge_metrics(&state, &capacity, &mut output);
+        #[cfg(feature = "concurrency-control")]
+        controller_metrics(&state, &mut output);
         path_counter_metrics_from(&capacity, &mut output);
         engine_metrics(&state, &mut output);
     }
@@ -563,6 +567,66 @@ fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, outp
             &[("function", name)],
             backlog,
         );
+    }
+}
+
+/// Generation-owned concurrency decisions. Lazy: the families appear only after
+/// the governor's first decision for an active function. BASIC excludes them.
+#[cfg(feature = "concurrency-control")]
+fn controller_metrics(state: &AppState, output: &mut String) {
+    if !state.config().metrics_profile.is_detailed() {
+        return;
+    }
+    let decisions = state.invocation().capacity().controller_decision_snapshot();
+    if decisions.is_empty() {
+        return;
+    }
+    labeled_header(
+        output,
+        "function_target_inflight_per_pod",
+        "Per-replica target chosen by the concurrency controller.",
+        "gauge",
+    );
+    for (name, decision) in &decisions {
+        labeled_sample(
+            output,
+            "function_target_inflight_per_pod",
+            &[("function", name)],
+            decision.target_in_flight_per_pod.max(0) as usize,
+        );
+    }
+    labeled_header(
+        output,
+        "function_concurrency_controller_mode",
+        "Concurrency controller mode; one-hot across all five modes.",
+        "gauge",
+    );
+    for (name, decision) in &decisions {
+        for mode in [
+            ConcurrencyControlMode::Fixed,
+            ConcurrencyControlMode::StaticPerPod,
+            ConcurrencyControlMode::AdaptivePerPod,
+            ConcurrencyControlMode::Budgeted,
+            ConcurrencyControlMode::Sojourn,
+        ] {
+            labeled_sample(
+                output,
+                "function_concurrency_controller_mode",
+                &[("function", name), ("mode", controller_mode_label(mode))],
+                if mode == decision.mode { 1 } else { 0 },
+            );
+        }
+    }
+}
+
+#[cfg(feature = "concurrency-control")]
+fn controller_mode_label(mode: ConcurrencyControlMode) -> &'static str {
+    match mode {
+        ConcurrencyControlMode::Fixed => "FIXED",
+        ConcurrencyControlMode::StaticPerPod => "STATIC_PER_POD",
+        ConcurrencyControlMode::AdaptivePerPod => "ADAPTIVE_PER_POD",
+        ConcurrencyControlMode::Budgeted => "BUDGETED",
+        ConcurrencyControlMode::Sojourn => "SOJOURN",
     }
 }
 
