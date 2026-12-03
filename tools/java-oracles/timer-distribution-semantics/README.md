@@ -54,3 +54,7 @@ that wraps on the second sample. The original ExternalDispatcher parses the
 header as Long and ExecutionCompletionHandler forwards non-null init values to
 Timer.record(..., MILLISECONDS). Those application callsites were reviewed,
 not executed by this driver: no full external HTTP dispatch claim.
+
+## Independent construction-phase boundary probe
+
+`ConstructionPhaseProbe.java` adds 36 observations across BASIC, ADVANCED and SOAK, using the same actual dependencies and unchanged profile configuration. Wall time starts at 7 seconds, independent of the monotonic clock. The initial maximum expires at wall 187 seconds; the 2 ms sample recorded at wall 107 seconds expires at 247 seconds. After a jump to 600 seconds and a rollback to 599 seconds, a new 3 ms maximum survives through 726999 ms and expires at 727000 ms: the construction phase remains aligned. Counts and sums do not expire. This finite primitive probe does not test application event placement or runtime scheduling.
