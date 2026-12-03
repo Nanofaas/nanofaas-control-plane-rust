@@ -17,8 +17,7 @@ fail-safe of request timeout + min(request timeout,5s). `consumeBytesOnce` inclu
 one401 refresh/replay in that action. The ordinary JDK request timeout applies
 to each send; `AsyncUtils` fail-safe is TimeoutException, not IOException, so
 it is not transport-retryable. Defaults are request/connect10s and fail-safe15s.
-Source inference for the fail-safe needs focused Rust checks; the published
-four-case fixture does not exercise401 or that outer boundary.
+The additional [original action-timeout proof](../../../tools/java-oracles/k8s-action-timeout/README.md) now exercises the outer boundary: two8.5s header delays around401 replay,10s request timeout/15s action fail-safe, typed TimeoutException and exactly2requests despite retry limit1. Focused Rust checks are still required.
 
 Preserve this management send/header contract in the existing facade, without
 putting a deadline around response-body consumption or the whole retry loop.
@@ -51,7 +50,7 @@ stream deadline. Bootstrap and D26 remain separate tasks.
 
 1. Failing regressions first: withheld headers, slow body, timeout retry with
    identical POST bytes, no overall retry-loop deadline, exhausted attempts.
-2.401 first/second send ownership; action fail-safe classification and no retry.
+2. 401 first/second send ownership; action fail-safe classification and no retry.
 3. Cancellation during header wait and backoff: no subsequent sends, actual
    connection closes while client stays alive, unrelated request succeeds.
 4. Positive/negative watch control and unchanged native-constructor policy.
@@ -63,3 +62,5 @@ Write `.local/m4-management-timeouts-progress.md` early. Report any mismatch
 between native APIs and this contract before expanding scope. Root owns final
 documentation/commits/push; private tests do not establish public integration,
 full bootstrap parity, footprint or cluster behavior.
+
+Root clarification: watch=true bypasses newly introduced management deadlines, not the existing status/transport retry policy of for_management. Original WatchHTTPManager calls StandardHttpClient.consumeBytes, which still wraps streaming sends in retryWithExponentialBackoff. Preserve the separate native policy of for_watch.
