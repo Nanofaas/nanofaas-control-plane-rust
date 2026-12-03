@@ -1,0 +1,95 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "unchangedProductionSources": [
+    {
+      "source": "platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/sync/SyncQueueMetrics.java",
+      "sha256": "e798621b4b0886e1b670e5c830311fcdd748e0f1e163dc8e5af656cac15b89c5"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueRejectReason.java",
+      "sha256": "c4dfab0b59289cace474486761f7fb31e9f365ff42182089ea9fa5b7d062ccd7"
+    }
+  ],
+  "standIns": [],
+  "dependencies": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-registry-prometheus/1.18.0/micrometer-registry-prometheus-1.18.0.jar",
+      "file": "micrometer-registry-prometheus-1.18.0.jar",
+      "sha256": "9cf9c1da8d20b4be3d9daa4997685a0b186e5c71f0ba71456cbde1c335b8a5a0"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
+      "file": "jspecify-1.0.1.jar",
+      "sha256": "070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-core/1.18.0/micrometer-core-1.18.0.jar",
+      "file": "micrometer-core-1.18.0.jar",
+      "sha256": "5683cfb4ac9627165805b8dd9f327688a22fd0529f1af5db222954de2c953c86"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-core/1.10.0/prometheus-metrics-core-1.10.0.jar",
+      "file": "prometheus-metrics-core-1.10.0.jar",
+      "sha256": "a83cb5935bf71c3c0595929d82a321f0c6fbd7dcfb963d9d6d2ef37407ecc470"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-common/1.10.0/prometheus-metrics-tracer-common-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-common-1.10.0.jar",
+      "sha256": "e017948cdb791ec042cb65dcd02634532304ef2facdfe661c7c8afa2ce1a5c6c"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-exposition-formats/1.10.0/prometheus-metrics-exposition-formats-1.10.0.jar",
+      "file": "prometheus-metrics-exposition-formats-1.10.0.jar",
+      "sha256": "ed1bd1a06eeb48edce026118740f8bfc9929c390b51b8317c07e22d0ff326504"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-commons/1.18.0/micrometer-commons-1.18.0.jar",
+      "file": "micrometer-commons-1.18.0.jar",
+      "sha256": "5cdeac0b935d3d669f5f10c7e5eca4150dc20c4f31681efb9052d2a384b2f8b0"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-observation/1.18.0/micrometer-observation-1.18.0.jar",
+      "file": "micrometer-observation-1.18.0.jar",
+      "sha256": "b79fc1c35c67623ec4c40c5a6b50409c2c8085bc8d3b82267be09b96b9ccec77"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.jar",
+      "file": "HdrHistogram-2.2.2.jar",
+      "sha256": "22d1d4316c4ec13a68b559e98c8256d69071593731da96136640f864fa14fad8"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-model/1.10.0/prometheus-metrics-model-1.10.0.jar",
+      "file": "prometheus-metrics-model-1.10.0.jar",
+      "sha256": "7f3aefbe01052f993e4b7fdee2e4c11770c347a48385d7cfd13c36b7c475d34f"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-config/1.10.0/prometheus-metrics-config-1.10.0.jar",
+      "file": "prometheus-metrics-config-1.10.0.jar",
+      "sha256": "c934d7b26cbd21a03f0a60c94b813272de261673c5a0b6ca053d6bf54f35ee96"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-initializer/1.10.0/prometheus-metrics-tracer-initializer-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-initializer-1.10.0.jar",
+      "sha256": "58ba0a1926ec19148c34a20e5c1bb1c387dad0541f460b498e8c804a88a144ce"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-exposition-textformats/1.10.0/prometheus-metrics-exposition-textformats-1.10.0.jar",
+      "file": "prometheus-metrics-exposition-textformats-1.10.0.jar",
+      "sha256": "3feb08530c19c961d358d0379bb40beb4b1a7bc42d32164188524306ce5ffb70"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-otel/1.10.0/prometheus-metrics-tracer-otel-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-otel-1.10.0.jar",
+      "sha256": "c2d86486a4b5d7fa5499ad41a077ed495c74fd8d5b82e4a28aa65b0ea6d243d4"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-otel-agent/1.10.0/prometheus-metrics-tracer-otel-agent-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-otel-agent-1.10.0.jar",
+      "sha256": "160eb34b3414fe9e364034cfbe3695cc9d96563a6b61b0026fdeacd0a06ee4ef"
+    }
+  ],
+  "driverSha256": "2abf20b79fbd8a522a469cacaf538b53387092525552baa65724f1a2d49ea90d",
+  "resultsSha256": "77c2e350654e72ba70822889f8017efdababf365989a6e4685c5d7001f880585",
+  "scrapes": 6,
+  "scope": "Original SyncQueueMetrics and reject enum with real registry; supplied constant depth reader SPI fixtures, no Spring config, gateway, HTTP or concurrent execution; global capacity registered by module configuration is not part of this probe"
+}
