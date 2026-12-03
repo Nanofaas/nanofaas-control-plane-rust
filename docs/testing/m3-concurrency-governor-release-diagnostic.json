@@ -1,0 +1,1276 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted scoped release diagnostic",
+  "source_commit": "766810a081e8dc8b57d4c247db3c11cab18529d0",
+  "artifacts": {
+    "core": {
+      "binarySha256": "f536e0b95d05a035feb9743d201bd60cc5ed0909b02c822808b348d08a5be6e6",
+      "dependencyFeatures": [
+        "aws-lc-rs/aws-lc-sys",
+        "aws-lc-rs/prebuilt-nasm",
+        "aws-lc-sys/prebuilt-nasm",
+        "axum/http1",
+        "axum/json",
+        "axum/tokio",
+        "base64/alloc",
+        "base64/default",
+        "base64/simd-unsafe",
+        "base64/std",
+        "bytes/default",
+        "bytes/std",
+        "cc/parallel",
+        "chacha20/rng",
+        "errno/default",
+        "errno/std",
+        "form_urlencoded/alloc",
+        "form_urlencoded/std",
+        "futures-channel/alloc",
+        "futures-channel/default",
+        "futures-channel/std",
+        "futures-core/alloc",
+        "futures-core/default",
+        "futures-core/std",
+        "futures-task/alloc",
+        "futures-util/alloc",
+        "futures-util/slab",
+        "getrandom/std",
+        "getrandom/sys_rng",
+        "http-body-util/default",
+        "http/default",
+        "http/std",
+        "httparse/default",
+        "httparse/std",
+        "hyper-rustls/aws-lc-rs",
+        "hyper-rustls/http1",
+        "hyper-rustls/rustls-platform-verifier",
+        "hyper-rustls/tls12",
+        "hyper-util/client",
+        "hyper-util/client-legacy",
+        "hyper-util/default",
+        "hyper-util/http1",
+        "hyper-util/server",
+        "hyper-util/service",
+        "hyper-util/tokio",
+        "hyper/client",
+        "hyper/default",
+        "hyper/http1",
+        "hyper/server",
+        "icu_locale_core/zerovec",
+        "icu_normalizer/compiled_data",
+        "icu_properties/compiled_data",
+        "icu_provider/baked",
+        "idna/alloc",
+        "idna/compiled_data",
+        "idna/std",
+        "idna_adapter/compiled_data",
+        "libc/default",
+        "libc/std",
+        "matchit/default",
+        "memchr/alloc",
+        "memchr/default",
+        "memchr/std",
+        "mio/net",
+        "mio/os-ext",
+        "mio/os-poll",
+        "nanofaas-protocol/default",
+        "once_cell/alloc",
+        "once_cell/default",
+        "once_cell/race",
+        "once_cell/std",
+        "percent-encoding/alloc",
+        "percent-encoding/default",
+        "percent-encoding/std",
+        "potential_utf/zerovec",
+        "proc-macro2/default",
+        "proc-macro2/proc-macro",
+        "quote/default",
+        "quote/proc-macro",
+        "rand/alloc",
+        "rand/std",
+        "rand/std_rng",
+        "rand/sys_rng",
+        "rand/thread_rng",
+        "rustls-pki-types/alloc",
+        "rustls-pki-types/default",
+        "rustls-pki-types/std",
+        "rustls-webpki/alloc",
+        "rustls-webpki/aws-lc-rs",
+        "rustls-webpki/std",
+        "rustls/aws-lc-rs",
+        "rustls/aws_lc_rs",
+        "rustls/std",
+        "rustls/tls12",
+        "serde/default",
+        "serde/derive",
+        "serde/serde_derive",
+        "serde/std",
+        "serde_core/alloc",
+        "serde_core/default",
+        "serde_core/result",
+        "serde_core/std",
+        "serde_derive/default",
+        "serde_json/arbitrary_precision",
+        "serde_json/default",
+        "serde_json/raw_value",
+        "serde_json/std",
+        "shlex/default",
+        "shlex/std",
+        "smallvec/const_generics",
+        "smallvec/const_new",
+        "socket2/all",
+        "syn/clone-impls",
+        "syn/default",
+        "syn/derive",
+        "syn/extra-traits",
+        "syn/fold",
+        "syn/full",
+        "syn/parsing",
+        "syn/printing",
+        "syn/proc-macro",
+        "syn/visit",
+        "synstructure/default",
+        "synstructure/proc-macro",
+        "tinystr/zerovec",
+        "tokio-rustls/aws-lc-rs",
+        "tokio-rustls/aws_lc_rs",
+        "tokio-rustls/tls12",
+        "tokio/bytes",
+        "tokio/default",
+        "tokio/io-util",
+        "tokio/libc",
+        "tokio/macros",
+        "tokio/mio",
+        "tokio/net",
+        "tokio/rt",
+        "tokio/signal",
+        "tokio/signal-hook-registry",
+        "tokio/socket2",
+        "tokio/sync",
+        "tokio/time",
+        "tokio/tokio-macros",
+        "tower/futures-core",
+        "tower/futures-util",
+        "tower/make",
+        "tower/pin-project-lite",
+        "tower/sync_wrapper",
+        "tower/tokio",
+        "tower/util",
+        "tracing-core/once_cell",
+        "tracing-core/std",
+        "tracing/std",
+        "url/default",
+        "url/std",
+        "yoke/derive",
+        "yoke/zerofrom",
+        "zerofrom/derive",
+        "zeroize/alloc",
+        "zeroize/default",
+        "zerotrie/yoke",
+        "zerotrie/zerofrom",
+        "zerovec/derive",
+        "zerovec/yoke"
+      ],
+      "dependencyFeaturesScope": "compiler artifacts, including host/build dependencies; not a linked-runtime inventory",
+      "effectiveModules": [],
+      "lockfileSha256": "fa43513d0da6842b63a0076c3f30ac2e5f0334d4a8ea446203d529f27a97963c",
+      "profile": "release",
+      "requestedModules": [],
+      "rustcVersion": "1.100.1",
+      "schemaVersion": 1,
+      "sourceCommit": "766810a081e8dc8b57d4c247db3c11cab18529d0",
+      "target": "x86_64-unknown-linux-gnu",
+      "tls": "rustls"
+    },
+    "both": {
+      "binarySha256": "f8614dfa1356ea4581de6243fe19b1fda4c7cbb7885202e64c746f6348a6ee7c",
+      "dependencyFeatures": [
+        "aws-lc-rs/aws-lc-sys",
+        "aws-lc-rs/prebuilt-nasm",
+        "aws-lc-sys/prebuilt-nasm",
+        "axum/http1",
+        "axum/json",
+        "axum/tokio",
+        "base64/alloc",
+        "base64/default",
+        "base64/simd-unsafe",
+        "base64/std",
+        "bytes/default",
+        "bytes/std",
+        "cc/parallel",
+        "chacha20/rng",
+        "errno/default",
+        "errno/std",
+        "form_urlencoded/alloc",
+        "form_urlencoded/std",
+        "futures-channel/alloc",
+        "futures-channel/default",
+        "futures-channel/std",
+        "futures-core/alloc",
+        "futures-core/default",
+        "futures-core/std",
+        "futures-task/alloc",
+        "futures-util/alloc",
+        "futures-util/slab",
+        "getrandom/std",
+        "getrandom/sys_rng",
+        "http-body-util/default",
+        "http/default",
+        "http/std",
+        "httparse/default",
+        "httparse/std",
+        "hyper-rustls/aws-lc-rs",
+        "hyper-rustls/http1",
+        "hyper-rustls/rustls-platform-verifier",
+        "hyper-rustls/tls12",
+        "hyper-util/client",
+        "hyper-util/client-legacy",
+        "hyper-util/default",
+        "hyper-util/http1",
+        "hyper-util/server",
+        "hyper-util/service",
+        "hyper-util/tokio",
+        "hyper/client",
+        "hyper/default",
+        "hyper/http1",
+        "hyper/server",
+        "icu_locale_core/zerovec",
+        "icu_normalizer/compiled_data",
+        "icu_properties/compiled_data",
+        "icu_provider/baked",
+        "idna/alloc",
+        "idna/compiled_data",
+        "idna/std",
+        "idna_adapter/compiled_data",
+        "libc/default",
+        "libc/std",
+        "matchit/default",
+        "memchr/alloc",
+        "memchr/default",
+        "memchr/std",
+        "mio/net",
+        "mio/os-ext",
+        "mio/os-poll",
+        "nanofaas-protocol/default",
+        "once_cell/alloc",
+        "once_cell/default",
+        "once_cell/race",
+        "once_cell/std",
+        "percent-encoding/alloc",
+        "percent-encoding/default",
+        "percent-encoding/std",
+        "potential_utf/zerovec",
+        "proc-macro2/default",
+        "proc-macro2/proc-macro",
+        "quote/default",
+        "quote/proc-macro",
+        "rand/alloc",
+        "rand/std",
+        "rand/std_rng",
+        "rand/sys_rng",
+        "rand/thread_rng",
+        "rustls-pki-types/alloc",
+        "rustls-pki-types/default",
+        "rustls-pki-types/std",
+        "rustls-webpki/alloc",
+        "rustls-webpki/aws-lc-rs",
+        "rustls-webpki/std",
+        "rustls/aws-lc-rs",
+        "rustls/aws_lc_rs",
+        "rustls/std",
+        "rustls/tls12",
+        "serde/default",
+        "serde/derive",
+        "serde/serde_derive",
+        "serde/std",
+        "serde_core/alloc",
+        "serde_core/default",
+        "serde_core/result",
+        "serde_core/std",
+        "serde_derive/default",
+        "serde_json/arbitrary_precision",
+        "serde_json/default",
+        "serde_json/raw_value",
+        "serde_json/std",
+        "shlex/default",
+        "shlex/std",
+        "smallvec/const_generics",
+        "smallvec/const_new",
+        "socket2/all",
+        "syn/clone-impls",
+        "syn/default",
+        "syn/derive",
+        "syn/extra-traits",
+        "syn/fold",
+        "syn/full",
+        "syn/parsing",
+        "syn/printing",
+        "syn/proc-macro",
+        "syn/visit",
+        "synstructure/default",
+        "synstructure/proc-macro",
+        "tinystr/zerovec",
+        "tokio-rustls/aws-lc-rs",
+        "tokio-rustls/aws_lc_rs",
+        "tokio-rustls/tls12",
+        "tokio/bytes",
+        "tokio/default",
+        "tokio/io-util",
+        "tokio/libc",
+        "tokio/macros",
+        "tokio/mio",
+        "tokio/net",
+        "tokio/rt",
+        "tokio/signal",
+        "tokio/signal-hook-registry",
+        "tokio/socket2",
+        "tokio/sync",
+        "tokio/time",
+        "tokio/tokio-macros",
+        "tower/futures-core",
+        "tower/futures-util",
+        "tower/make",
+        "tower/pin-project-lite",
+        "tower/sync_wrapper",
+        "tower/tokio",
+        "tower/util",
+        "tracing-core/once_cell",
+        "tracing-core/std",
+        "tracing/std",
+        "url/default",
+        "url/std",
+        "yoke/derive",
+        "yoke/zerofrom",
+        "zerofrom/derive",
+        "zeroize/alloc",
+        "zeroize/default",
+        "zerotrie/yoke",
+        "zerotrie/zerofrom",
+        "zerovec/derive",
+        "zerovec/yoke"
+      ],
+      "dependencyFeaturesScope": "compiler artifacts, including host/build dependencies; not a linked-runtime inventory",
+      "effectiveModules": [
+        "async-queue",
+        "concurrency-control",
+        "sync-queue"
+      ],
+      "lockfileSha256": "fa43513d0da6842b63a0076c3f30ac2e5f0334d4a8ea446203d529f27a97963c",
+      "profile": "release",
+      "requestedModules": [
+        "async-queue",
+        "concurrency-control",
+        "sync-queue"
+      ],
+      "rustcVersion": "1.100.1",
+      "schemaVersion": 1,
+      "sourceCommit": "766810a081e8dc8b57d4c247db3c11cab18529d0",
+      "target": "x86_64-unknown-linux-gnu",
+      "tls": "rustls"
+    }
+  },
+  "checks": {
+    "core_smoke": {
+      "case": "zero_basic",
+      "composition": "core",
+      "result": {
+        "profile": "basic",
+        "registered": true
+      }
+    },
+    "controller": {
+      "modes_and_inactive_state": {
+        "modes": 3,
+        "inactive_state_retained": true,
+        "bounds_patch": true
+      },
+      "D21": {
+        "D21": true,
+        "following_function_updated": true,
+        "saved_mode": null
+      },
+      "floors_over_budget": {
+        "budget": 1,
+        "aggregate_floors": 4,
+        "no_new_global_cap": true
+      },
+      "held_capacity": {
+        "wake_after_increase": true,
+        "held_transports_survive_decrease": true,
+        "service_and_e2e_samples": 4
+      },
+      "basic_filter": {
+        "profile": "basic",
+        "controller_gauges_absent": true
+      },
+      "adaptive_real_timer": {
+        "actual_service_sample_caused_growth": true,
+        "target_before": 1,
+        "target_after": 2
+      },
+      "sojourn_real_pressure": {
+        "pressure_growth_without_completions": true,
+        "drained_calls": 11,
+        "idle_returns_to_floor": true
+      },
+      "generation_reset": {
+        "old_learned_target": 2,
+        "replacement_initial_target": 1,
+        "replacement_timer_count": 0
+      },
+      "fallback_property_scope": {
+        "configured_fallback": 7,
+        "static_missing_target": 1,
+        "adaptive_initial": 2
+      },
+      "large_delayed_first_tick": {
+        "long_max_interval_accepted": true,
+        "no_immediate_tick_or_panic": true
+      },
+      "callback_physical_observation": {
+        "settled_callbacks": 3,
+        "held_physical_inflight": 3,
+        "after_transport_drain": 1
+      },
+      "D22_BUDGETED_None": {
+        "mode": "BUDGETED",
+        "max": null,
+        "D22": true,
+        "saved_minimum": 10
+      },
+      "D22_BUDGETED_6": {
+        "mode": "BUDGETED",
+        "max": 6,
+        "D22": true,
+        "saved_minimum": 10
+      },
+      "D22_SOJOURN_None": {
+        "mode": "SOJOURN",
+        "max": null,
+        "D22": true,
+        "saved_minimum": 10
+      },
+      "D22_SOJOURN_6": {
+        "mode": "SOJOURN",
+        "max": 6,
+        "D22": true,
+        "saved_minimum": 10
+      }
+    },
+    "https": [
+      {
+        "case": "trusted",
+        "status": 200
+      },
+      {
+        "case": "untrusted",
+        "status": 502
+      },
+      {
+        "case": "wrong-host",
+        "status": 502
+      }
+    ],
+    "rust_sdk": [
+      {
+        "functionStatus": 200,
+        "terminalStatus": "success"
+      },
+      {
+        "functionStatus": 404,
+        "terminalStatus": "success"
+      },
+      {
+        "functionStatus": 500,
+        "terminalStatus": "success"
+      }
+    ],
+    "python_sdk": [
+      {
+        "functionStatus": 200,
+        "terminalStatus": "success",
+        "physicalDispatches": 2,
+        "callbackStatus": 204,
+        "dispatchAttempt": "2",
+        "keyedReplayStatus": 200,
+        "replayDispatched": false
+      },
+      {
+        "functionStatus": 404,
+        "terminalStatus": "success",
+        "physicalDispatches": 2,
+        "callbackStatus": 204,
+        "dispatchAttempt": "2",
+        "keyedReplayStatus": 404,
+        "replayDispatched": false
+      },
+      {
+        "functionStatus": 500,
+        "terminalStatus": "success",
+        "physicalDispatches": 2,
+        "callbackStatus": 204,
+        "dispatchAttempt": "2",
+        "keyedReplayStatus": 500,
+        "replayDispatched": false
+      }
+    ],
+    "sdk_files": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "measurement_script_sha256": "11d7e58366caf93ff07b7bf7f344632f464f5cb85fbefe093887ec3f58bedae5",
+  "measurement": {
+    "binarySha256": "f8614dfa1356ea4581de6243fe19b1fda4c7cbb7885202e64c746f6348a6ee7c",
+    "executableBytes": 8002856,
+    "composition": "both",
+    "platform": "Linux-6.8.12-32-pve-x86_64-with-glibc2.36",
+    "functions": 64,
+    "repeats": 3,
+    "cycles": 5,
+    "modes": [
+      "FIXED",
+      "STATIC_PER_POD",
+      "ADAPTIVE_PER_POD",
+      "BUDGETED",
+      "SOJOURN"
+    ],
+    "pollIntervalMs": 50,
+    "settleWaitMs": 150,
+    "scope": "Fresh processes, repeated register/scrape/remove of inert EXTERNAL functions across five controller modes. No endpoint contacted. ADVANCED/SOAK confirm every controller decision; BASIC hides these gauges and uses only the settle wait. RSS checkpoints and maximum observed during chunked scrape, not continuous peak/HWM, invocation workload, soak, full-port or edge certification. Allocator retention after removal is not itself a leak.",
+    "runs": [
+      {
+        "profile": "basic",
+        "repeat": 0,
+        "readyRssBytes": 5746688,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6516736,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6631424,
+            "afterScrapeRssBytes": 6631424,
+            "afterRemovalRssBytes": 6631424,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6635520,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6656000,
+            "afterScrapeRssBytes": 6656000,
+            "afterRemovalRssBytes": 6647808,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 6647808,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6660096,
+            "afterScrapeRssBytes": 6660096,
+            "afterRemovalRssBytes": 6651904,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 6651904,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6668288,
+            "afterScrapeRssBytes": 6668288,
+            "afterRemovalRssBytes": 6660096,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 6660096,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6676480,
+            "afterScrapeRssBytes": 6676480,
+            "afterRemovalRssBytes": 6660096,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "basic",
+        "repeat": 1,
+        "readyRssBytes": 5713920,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6283264,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6397952,
+            "afterScrapeRssBytes": 6397952,
+            "afterRemovalRssBytes": 6463488,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6467584,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6488064,
+            "afterScrapeRssBytes": 6488064,
+            "afterRemovalRssBytes": 6488064,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 6488064,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6504448,
+            "afterScrapeRssBytes": 6504448,
+            "afterRemovalRssBytes": 6500352,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 6500352,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6512640,
+            "afterScrapeRssBytes": 6512640,
+            "afterRemovalRssBytes": 6504448,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 6504448,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6512640,
+            "afterScrapeRssBytes": 6512640,
+            "afterRemovalRssBytes": 6504448,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "basic",
+        "repeat": 2,
+        "readyRssBytes": 5623808,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6328320,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6443008,
+            "afterScrapeRssBytes": 6443008,
+            "afterRemovalRssBytes": 6443008,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6447104,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6471680,
+            "afterScrapeRssBytes": 6471680,
+            "afterRemovalRssBytes": 6471680,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 6471680,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6479872,
+            "afterScrapeRssBytes": 6479872,
+            "afterRemovalRssBytes": 6479872,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 6479872,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6492160,
+            "afterScrapeRssBytes": 6492160,
+            "afterRemovalRssBytes": 6492160,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 6492160,
+            "scrapeBytes": 92266,
+            "functionTimers": 64,
+            "controllerDecisions": 0,
+            "maxObservedDuringScrapeRssBytes": 6496256,
+            "afterScrapeRssBytes": 6496256,
+            "afterRemovalRssBytes": 6492160,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "advanced",
+        "repeat": 0,
+        "readyRssBytes": 5656576,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6815744,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11853824,
+            "afterScrapeRssBytes": 6934528,
+            "afterRemovalRssBytes": 6934528,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6934528,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11800576,
+            "afterScrapeRssBytes": 11800576,
+            "afterRemovalRssBytes": 11800576,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 11800576,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11816960,
+            "afterScrapeRssBytes": 11816960,
+            "afterRemovalRssBytes": 11816960,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 11816960,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11825152,
+            "afterScrapeRssBytes": 11825152,
+            "afterRemovalRssBytes": 11825152,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 11825152,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11833344,
+            "afterScrapeRssBytes": 11833344,
+            "afterRemovalRssBytes": 11833344,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "advanced",
+        "repeat": 1,
+        "readyRssBytes": 5677056,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6705152,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11743232,
+            "afterScrapeRssBytes": 6823936,
+            "afterRemovalRssBytes": 6893568,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6893568,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11759616,
+            "afterScrapeRssBytes": 11759616,
+            "afterRemovalRssBytes": 11759616,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 11759616,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11792384,
+            "afterScrapeRssBytes": 11792384,
+            "afterRemovalRssBytes": 11792384,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 11792384,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11800576,
+            "afterScrapeRssBytes": 11800576,
+            "afterRemovalRssBytes": 11800576,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 11800576,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11816960,
+            "afterScrapeRssBytes": 11816960,
+            "afterRemovalRssBytes": 11816960,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "advanced",
+        "repeat": 2,
+        "readyRssBytes": 5791744,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6754304,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11796480,
+            "afterScrapeRssBytes": 6877184,
+            "afterRemovalRssBytes": 6942720,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6942720,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11808768,
+            "afterScrapeRssBytes": 11808768,
+            "afterRemovalRssBytes": 11808768,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 11808768,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11829248,
+            "afterScrapeRssBytes": 11829248,
+            "afterRemovalRssBytes": 11829248,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 11829248,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11837440,
+            "afterScrapeRssBytes": 11837440,
+            "afterRemovalRssBytes": 11837440,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 11837440,
+            "scrapeBytes": 4918370,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11857920,
+            "afterScrapeRssBytes": 11857920,
+            "afterRemovalRssBytes": 11857920,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "soak",
+        "repeat": 0,
+        "readyRssBytes": 5595136,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6623232,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11665408,
+            "afterScrapeRssBytes": 6746112,
+            "afterRemovalRssBytes": 6746112,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6746112,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11612160,
+            "afterScrapeRssBytes": 11612160,
+            "afterRemovalRssBytes": 11612160,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 11612160,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11616256,
+            "afterScrapeRssBytes": 11616256,
+            "afterRemovalRssBytes": 11616256,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 11616256,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11632640,
+            "afterScrapeRssBytes": 11632640,
+            "afterRemovalRssBytes": 11632640,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 11632640,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11653120,
+            "afterScrapeRssBytes": 11653120,
+            "afterRemovalRssBytes": 11653120,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "soak",
+        "repeat": 1,
+        "readyRssBytes": 5804032,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6766592,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11804672,
+            "afterScrapeRssBytes": 6885376,
+            "afterRemovalRssBytes": 6885376,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6885376,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11759616,
+            "afterScrapeRssBytes": 11759616,
+            "afterRemovalRssBytes": 11759616,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 11759616,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11771904,
+            "afterScrapeRssBytes": 11771904,
+            "afterRemovalRssBytes": 11771904,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 11771904,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11788288,
+            "afterScrapeRssBytes": 11788288,
+            "afterRemovalRssBytes": 11788288,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 11788288,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11808768,
+            "afterScrapeRssBytes": 11808768,
+            "afterRemovalRssBytes": 11808768,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      },
+      {
+        "profile": "soak",
+        "repeat": 2,
+        "readyRssBytes": 5664768,
+        "cycles": [
+          {
+            "cycle": 0,
+            "registeredRssBytes": 6754304,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11792384,
+            "afterScrapeRssBytes": 6873088,
+            "afterRemovalRssBytes": 6873088,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 1,
+            "registeredRssBytes": 6877184,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11747328,
+            "afterScrapeRssBytes": 11747328,
+            "afterRemovalRssBytes": 11747328,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 2,
+            "registeredRssBytes": 11747328,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11751424,
+            "afterScrapeRssBytes": 11751424,
+            "afterRemovalRssBytes": 11751424,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 3,
+            "registeredRssBytes": 11751424,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11759616,
+            "afterScrapeRssBytes": 11759616,
+            "afterRemovalRssBytes": 11759616,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          },
+          {
+            "cycle": 4,
+            "registeredRssBytes": 11759616,
+            "scrapeBytes": 4918858,
+            "functionTimers": 64,
+            "controllerDecisions": 64,
+            "maxObservedDuringScrapeRssBytes": 11771904,
+            "afterScrapeRssBytes": 11771904,
+            "afterRemovalRssBytes": 11771904,
+            "emptyCatalog": true,
+            "removedMetricFamilies": true
+          }
+        ]
+      }
+    ],
+    "medians": {
+      "basic": {
+        "readyRssBytes": 5713920,
+        "cycles": [
+          {
+            "registeredRssBytes": 6328320,
+            "afterScrapeRssBytes": 6443008,
+            "maxObservedDuringScrapeRssBytes": 6443008,
+            "afterRemovalRssBytes": 6463488,
+            "scrapeBytes": 92266
+          },
+          {
+            "registeredRssBytes": 6467584,
+            "afterScrapeRssBytes": 6488064,
+            "maxObservedDuringScrapeRssBytes": 6488064,
+            "afterRemovalRssBytes": 6488064,
+            "scrapeBytes": 92266
+          },
+          {
+            "registeredRssBytes": 6488064,
+            "afterScrapeRssBytes": 6504448,
+            "maxObservedDuringScrapeRssBytes": 6504448,
+            "afterRemovalRssBytes": 6500352,
+            "scrapeBytes": 92266
+          },
+          {
+            "registeredRssBytes": 6500352,
+            "afterScrapeRssBytes": 6512640,
+            "maxObservedDuringScrapeRssBytes": 6512640,
+            "afterRemovalRssBytes": 6504448,
+            "scrapeBytes": 92266
+          },
+          {
+            "registeredRssBytes": 6504448,
+            "afterScrapeRssBytes": 6512640,
+            "maxObservedDuringScrapeRssBytes": 6512640,
+            "afterRemovalRssBytes": 6504448,
+            "scrapeBytes": 92266
+          }
+        ]
+      },
+      "advanced": {
+        "readyRssBytes": 5677056,
+        "cycles": [
+          {
+            "registeredRssBytes": 6754304,
+            "afterScrapeRssBytes": 6877184,
+            "maxObservedDuringScrapeRssBytes": 11796480,
+            "afterRemovalRssBytes": 6934528,
+            "scrapeBytes": 4918370
+          },
+          {
+            "registeredRssBytes": 6934528,
+            "afterScrapeRssBytes": 11800576,
+            "maxObservedDuringScrapeRssBytes": 11800576,
+            "afterRemovalRssBytes": 11800576,
+            "scrapeBytes": 4918370
+          },
+          {
+            "registeredRssBytes": 11800576,
+            "afterScrapeRssBytes": 11816960,
+            "maxObservedDuringScrapeRssBytes": 11816960,
+            "afterRemovalRssBytes": 11816960,
+            "scrapeBytes": 4918370
+          },
+          {
+            "registeredRssBytes": 11816960,
+            "afterScrapeRssBytes": 11825152,
+            "maxObservedDuringScrapeRssBytes": 11825152,
+            "afterRemovalRssBytes": 11825152,
+            "scrapeBytes": 4918370
+          },
+          {
+            "registeredRssBytes": 11825152,
+            "afterScrapeRssBytes": 11833344,
+            "maxObservedDuringScrapeRssBytes": 11833344,
+            "afterRemovalRssBytes": 11833344,
+            "scrapeBytes": 4918370
+          }
+        ]
+      },
+      "soak": {
+        "readyRssBytes": 5664768,
+        "cycles": [
+          {
+            "registeredRssBytes": 6754304,
+            "afterScrapeRssBytes": 6873088,
+            "maxObservedDuringScrapeRssBytes": 11792384,
+            "afterRemovalRssBytes": 6873088,
+            "scrapeBytes": 4918858
+          },
+          {
+            "registeredRssBytes": 6877184,
+            "afterScrapeRssBytes": 11747328,
+            "maxObservedDuringScrapeRssBytes": 11747328,
+            "afterRemovalRssBytes": 11747328,
+            "scrapeBytes": 4918858
+          },
+          {
+            "registeredRssBytes": 11747328,
+            "afterScrapeRssBytes": 11751424,
+            "maxObservedDuringScrapeRssBytes": 11751424,
+            "afterRemovalRssBytes": 11751424,
+            "scrapeBytes": 4918858
+          },
+          {
+            "registeredRssBytes": 11751424,
+            "afterScrapeRssBytes": 11759616,
+            "maxObservedDuringScrapeRssBytes": 11759616,
+            "afterRemovalRssBytes": 11759616,
+            "scrapeBytes": 4918858
+          },
+          {
+            "registeredRssBytes": 11759616,
+            "afterScrapeRssBytes": 11771904,
+            "maxObservedDuringScrapeRssBytes": 11771904,
+            "afterRemovalRssBytes": 11771904,
+            "scrapeBytes": 4918858
+          }
+        ]
+      }
+    }
+  },
+  "limitations": [
+    "Inert EXTERNAL registration/removal, no invocation workload or provider deployment.",
+    "RSS sampled at checkpoints/during chunked scrape, not continuously sampled peak or HWM.",
+    "BASIC hides controller decisions: settle wait is not proof every function was governed before sampling.",
+    "Binary sizes exclude dynamic libraries, container images and CLI.",
+    "Development Linux host, not constrained edge hardware or certification of the complete port."
+  ]
+}

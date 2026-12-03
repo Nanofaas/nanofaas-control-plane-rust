@@ -59,7 +59,7 @@ Files: `crates/control-plane/Cargo.toml`, `crates/control-plane/src/{config,star
 
 - [x] Review DeepSeek diff and lifecycle/locking paths; verify no SDK/Java modifications or new dependencies. Fix concrete findings, not speculative abstractions.
 - [x] Run relevant unit/integration suites and all-target Clippy/fmt for valid compositions, existing queue/timer process checks, controller real-process checks, HTTPS and both SDK probes. Record exact commands/results and source hashes.
-- [ ] Run release composition from accepted clean source, binary size and bounded local controller workload/retirement measurement. Distinguish partial port, sampled RSS and full edge certification.
+- [x] Run release composition from accepted clean source, binary size and bounded local controller workload/retirement measurement. Distinguish partial port, sampled RSS and full edge certification.
 - [x] Update README, ROADMAP and concise verification/progress evidence. Codex alone commits/pushes accepted work. No completion claim from an agent report alone.
 
 ## Handoff rules

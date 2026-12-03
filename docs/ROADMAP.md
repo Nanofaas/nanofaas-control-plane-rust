@@ -358,3 +358,9 @@ timer; nessuna nuova dipendenza o modifica SDK. M3 resta aperta per autoscaler,
 da integrare con provider reali. Dopo le prove, pull Java autorizzato a
 `8a681ff4`; novità TLS/token/Fabric8 e timeout runtime da valutare esplicitamente
 per M4, senza riscrivere la baseline degli oracoli precedenti.
+
+Il [checkpoint release controller](testing/m3-concurrency-governor-release-diagnostic.md)
+è accettato su `766810a`: core 7,17 MiB, entrambe le code con controller 7,63 MiB.
+Nove processi e 45 cicli a 64 funzioni inattive, metriche/catalogo rimossi a ogni
+ciclo; RSS finale mediano 6,2 MiB BASIC, circa 11,3 MiB con istogrammi.
+Nessuna certificazione di carico o completamento M3/M4.

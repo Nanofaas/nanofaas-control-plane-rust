@@ -38,3 +38,8 @@ alla rimozione, mentre le chiamate fisiche già partite possono drenare.
 L'autoscaler e i provider gestiti restano aperti. Il modulo non simula repliche
 Kubernetes o runtime container mancanti. Questo checkpoint non certifica il
 footprint del port completo; la misura release è separata.
+
+Il [checkpoint release](m3-concurrency-governor-release-diagnostic.md) è ora
+accettato sul commit `766810a`: 7,63 MiB con entrambe le code e il controller.
+Il report distingue esplicitamente registrazione/scrape, memoria osservata e
+verifiche ancora necessarie per il port completo.

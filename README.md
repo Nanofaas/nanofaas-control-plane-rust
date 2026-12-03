@@ -256,3 +256,8 @@ Il [modulo concurrency-control](docs/testing/m3-concurrency-governor-progress.md
 generazione e chiusura cancellabile. Richiede almeno una coda e non aggiunge
 dipendenze. Verifica indipendente su sette composizioni, 45 scenari HTTP del
 controller e 68 regressioni dei timer; SDK invariati.
+
+Il [release con controller](docs/testing/m3-concurrency-governor-release-diagnostic.md)
+occupa **7,63 MiB** (core **7,17 MiB**). Nel diagnostico locale a 64 funzioni e
+cinque cicli di registrazione/rimozione, RSS mediano finale circa **6,2 MiB BASIC**
+e **11,3 MiB con istogrammi**. Non è una misura del port completo sotto carico.

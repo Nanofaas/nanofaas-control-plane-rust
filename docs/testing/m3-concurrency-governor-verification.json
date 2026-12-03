@@ -1113,5 +1113,6 @@
     "No managed provider or live Kubernetes/container validation.",
     "No whole-port or edge workload certification.",
     "Processor-derived budget uses standard-library visible parallelism; no cross-platform discovery equivalence claim."
-  ]
+  ],
+  "implementation_commit": "766810a081e8dc8b57d4c247db3c11cab18529d0"
 }
