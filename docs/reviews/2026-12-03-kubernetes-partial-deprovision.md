@@ -49,3 +49,30 @@ L'utente ha scelto la correzione rispetto alla riproduzione dell'errore Java
 e del rollback senza riconciliazione. La produzione del provider resta
 aperta; gli oracoli dei builder proseguono in parallelo alla preparazione
 del lifecycle.
+
+## Verifiche richieste per l'accettazione M4
+
+Queste prove sono pianificate, non ancora eseguite sul provider Rust:
+
+- HPA rimosso, Service in errore, Deployment rimovibile: verificare che anche
+  il DELETE del Deployment sia tentato e che il risultato sia 409
+  `FUNCTION_REMOVAL_PENDING`.
+- Ripetere con errore sulla prima e sull'ultima risorsa, e con più errori:
+  nessun errore deve saltare le altre rimozioni; risorse assenti sono già pulite.
+- Durante la rimozione pendente, invocazione, PATCH e registrazione dello
+  stesso nome non devono rendere nuovamente utilizzabile la funzione.
+- Un nuovo DELETE, dopo il ripristino dell'API Kubernetes, deve completare
+  la pulizia; verificare catalogo, pool e stato per generazione prima di
+  consentire una nuova registrazione dello stesso nome.
+- La disconnessione del chiamante durante DELETE non deve abbandonare il
+  lavoro posseduto né lasciare la funzione disponibile dopo una pulizia parziale.
+- Riavviare il processo dopo una pulizia parziale e verificare il recupero
+  contro il contratto del catalogo Java. Non assumere che lo stato pendente
+  sia già persistito: questa prova precede qualsiasi dichiarazione sul riavvio.
+
+Le prove HTTP useranno un'API Kubernetes simulata locale con registro delle
+richieste e stato delle risorse. Verificano il lifecycle e l'ownership del
+port; non attestano comportamento di garbage collection o controller di un
+cluster reale. Il percorso di rimozione pendente citato sopra è quello del
+lifecycle Java da portare: il Rust attuale gestisce soltanto i record di
+recupero `FUNCTION_APPLICATION_PENDING`, distinti da questo nuovo caso.

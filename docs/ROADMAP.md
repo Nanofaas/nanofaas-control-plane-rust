@@ -364,3 +364,11 @@ Il [checkpoint release controller](testing/m3-concurrency-governor-release-diagn
 Nove processi e 45 cicli a 64 funzioni inattive, metriche/catalogo rimossi a ogni
 ciclo; RSS finale mediano 6,2 MiB BASIC, circa 11,3 MiB con istogrammi.
 Nessuna certificazione di carico o completamento M3/M4.
+
+**D23 approvata:** il provider Kubernetes dovrà tentare tutte le rimozioni
+possedute e mantenere la funzione in rimozione pendente quando la pulizia è
+incompleta: HTTP 409 `FUNCTION_REMOVAL_PENDING`, invocazioni e modifiche
+bloccate, nuovo DELETE per completarla. La [decisione e riproduzione Java
+#298](reviews/2026-12-03-kubernetes-partial-deprovision.md) sono pubblicate;
+il comportamento Rust deve ancora essere implementato e verificato in M4,
+compreso il recupero al riavvio. SDK invariati.
