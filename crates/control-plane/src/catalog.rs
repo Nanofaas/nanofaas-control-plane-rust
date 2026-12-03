@@ -1163,6 +1163,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn catalog_save_and_load_preserve_nullable_image_pull_secrets() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        let catalog = Catalog::new(&path);
+        let spec: FunctionSpec = serde_json::from_str(
+            r#"{"name":"pull","image":"unused","imagePullSecrets":[null,"","  secret  ","secret",null]}"#,
+        )
+        .expect("spec JSON");
+        catalog
+            .save(&[CatalogEntry::new(spec, None)], limits(8, 16 * 1024))
+            .expect("save");
+
+        let saved = fs::read_to_string(&path).expect("read saved catalog");
+        assert!(
+            saved.contains(r#""imagePullSecrets":[null,"","  secret  ","secret",null]"#),
+            "saved catalog: {saved}"
+        );
+
+        let loaded = catalog.load(limits(8, 16 * 1024)).expect("load");
+        assert_eq!(
+            serde_json::to_value(&loaded[0].spec.image_pull_secrets).expect("loaded secrets"),
+            serde_json::json!([null, "", "  secret  ", "secret", null])
+        );
+    }
+
     /// Historical Java experiment snapshot tracked at the pinned baseline.
     /// Exact source path/hash are in the contract manifest; this is not a
     /// fresh execution of that revision. Includes explicit nulls and objects.

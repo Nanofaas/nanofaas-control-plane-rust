@@ -1,10 +1,10 @@
 //! Published Java resource-builder fixture comparison.
 //!
 //! The 59-row JSONL file is authoritative. Inputs are reconstructed from the
-//! fixture itself; expected resources are never copied into this module. One
-//! raw input (a null imagePullSecret element) is not representable by the
-//! current public `Vec<String>` binding and is compared as a labelled non-null
-//! subset, not claimed as full binding parity.
+//! fixture itself; expected resources are never copied into this module. All
+//! recorded inputs, including null imagePullSecret elements, are now
+//! representable by the standard nullable-element binding and are compared
+//! exactly.
 
 use crate::kubernetes_resources::{BuildError, KubernetesResourceBuilder, is_headless};
 use k8s_openapi::api::apps::v1::Deployment;
@@ -183,7 +183,7 @@ fn runtime_mode(value: Option<&str>) -> Option<RuntimeMode> {
     }
 }
 
-fn to_spec(input: &FixtureSpec, id: &str) -> (FunctionSpec, bool) {
+fn to_spec(input: &FixtureSpec) -> FunctionSpec {
     let env = input.env_entries.as_ref().map(|entries| {
         let mut env = FunctionEnv::new();
         for entry in entries {
@@ -191,24 +191,7 @@ fn to_spec(input: &FixtureSpec, id: &str) -> (FunctionSpec, bool) {
         }
         env
     });
-    let mut binding_gap = false;
-    let image_pull_secrets = input.image_pull_secrets.as_ref().map(|secrets| {
-        let mut names = Vec::new();
-        for secret in secrets {
-            match secret {
-                Some(name) => names.push(name.clone()),
-                None => {
-                    assert_eq!(
-                        id, "imagepull-blank-trim-duplicates",
-                        "unexpected null imagePullSecret in fixture row {id}"
-                    );
-                    binding_gap = true;
-                }
-            }
-        }
-        names
-    });
-    let spec = FunctionSpec {
+    FunctionSpec {
         name: input.name.clone(),
         image: input.image.clone(),
         command: input.command.clone(),
@@ -223,10 +206,9 @@ fn to_spec(input: &FixtureSpec, id: &str) -> (FunctionSpec, bool) {
         runtime_mode: runtime_mode(input.runtime_mode.as_deref()),
         runtime_command: input.runtime_command.clone(),
         scaling_config: scaling(input.scaling.as_ref()),
-        image_pull_secrets,
+        image_pull_secrets: input.image_pull_secrets.clone(),
         offload: None,
-    };
-    (spec, binding_gap)
+    }
 }
 
 fn builder_for(input: &FixtureSpec) -> KubernetesResourceBuilder {
@@ -295,7 +277,6 @@ fn matches_all_published_resource_builder_rows() {
     assert_eq!(rows.len(), 59);
 
     let mut accounted = 0;
-    let mut binding_gaps = 0;
     let mut exceptions = 0;
 
     for row in &rows {
@@ -305,8 +286,7 @@ fn matches_all_published_resource_builder_rows() {
             let input: BeforeAfterInput =
                 serde_json::from_value(row.input.clone()).expect("before/after input");
             for (key, spec_input) in [("before", &input.before), ("after", &input.after)] {
-                let (spec, gap) = to_spec(spec_input, &row.id);
-                assert!(!gap, "{} unexpected binding gap", row.id);
+                let spec = to_spec(spec_input);
                 let deployment = builder_for(spec_input)
                     .deployment(&spec)
                     .expect("deployment");
@@ -369,8 +349,7 @@ fn matches_all_published_resource_builder_rows() {
             if row.id == "headless-built-service" {
                 let input: FixtureSpec =
                     serde_json::from_value(row.input.clone()).expect("fixture spec");
-                let (spec, gap) = to_spec(&input, &row.id);
-                assert!(!gap, "{} unexpected binding gap", row.id);
+                let spec = to_spec(&input);
                 let built = builder_for(&input).service(&spec).expect("service");
                 assert_serialized(&row.id, "service", &built, &row.output["service"]);
             }
@@ -378,19 +357,7 @@ fn matches_all_published_resource_builder_rows() {
         }
 
         let input: FixtureSpec = serde_json::from_value(row.input.clone()).expect("fixture spec");
-        let (spec, gap) = to_spec(&input, &row.id);
-        if gap {
-            binding_gaps += 1;
-            assert_eq!(row.id, "imagepull-blank-trim-duplicates");
-            assert!(
-                row.input["imagePullSecrets"]
-                    .as_array()
-                    .expect("fixture imagePullSecrets")
-                    .iter()
-                    .any(Value::is_null),
-                "binding gap row must contain a null list element"
-            );
-        }
+        let spec = to_spec(&input);
         let builder = builder_for(&input);
 
         if let Some(exception) = &row.exception {
@@ -448,7 +415,6 @@ fn matches_all_published_resource_builder_rows() {
     }
 
     assert_eq!(accounted, 59);
-    assert_eq!(binding_gaps, 1);
     assert_eq!(exceptions, 2);
 }
 
@@ -478,10 +444,11 @@ fn image_pull_policy_defaults_follow_java_blank() {
 fn image_pull_secret_trim_uses_java_trim_not_rust_trim() {
     let mut spec = minimal_spec();
     spec.image_pull_secrets = Some(vec![
-        "\u{001C} secret \u{001C}".to_string(),
-        "\u{00A0}secret\u{00A0}".to_string(),
-        "\u{001C}".to_string(),
-        "\u{00A0}".to_string(),
+        None,
+        Some("\u{001C} secret \u{001C}".to_string()),
+        Some("\u{00A0}secret\u{00A0}".to_string()),
+        Some("\u{001C}".to_string()),
+        Some("\u{00A0}".to_string()),
     ]);
     let deployment = KubernetesResourceBuilder::new(None, None)
         .deployment(&spec)
@@ -677,15 +644,32 @@ fn empty_optional_arrays_are_omitted() {
 }
 
 #[test]
-fn fixture_contains_the_expected_binding_gap_row() {
+fn fixture_null_image_pull_secret_elements_are_preserved_and_filtered_only_by_the_builder() {
     let row: FixtureRow = FIXTURE
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).expect("fixture row"))
         .find(|row: &FixtureRow| row.id == "imagepull-blank-trim-duplicates")
-        .expect("binding gap row");
+        .expect("null-element fixture row");
     assert_eq!(
         row.input["imagePullSecrets"],
         json!([null, "", "  secret  ", "secret", "secret2", "   "])
     );
+
+    let input: FixtureSpec = serde_json::from_value(row.input.clone()).expect("fixture spec");
+    let spec = to_spec(&input);
+    assert_eq!(
+        serde_json::to_value(&spec.image_pull_secrets).expect("stored secrets"),
+        json!([null, "", "  secret  ", "secret", "secret2", "   "])
+    );
+
+    let deployment = builder_for(&input).deployment(&spec).expect("deployment");
+    let names: Vec<String> = pod_spec(&deployment)
+        .image_pull_secrets
+        .as_ref()
+        .expect("imagePullSecrets")
+        .iter()
+        .map(|reference| reference.name.clone())
+        .collect();
+    assert_eq!(names, ["secret", "secret", "secret2"]);
 }

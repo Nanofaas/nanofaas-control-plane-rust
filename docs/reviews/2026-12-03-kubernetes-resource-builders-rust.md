@@ -11,3 +11,5 @@ Limiti espliciti: una riga contiene un null in imagePullSecrets, non rappresenta
 Verifica indipendente locale: 783 test passati, zero falliti e uno ignorato, inclusi nove test dei builder; fmt e clippy all-targets riusciti. Gli hash sorgente prima e dopo sono identici. Il grafo normale del core è identico alla baseline 4e67123: nessuna dipendenza Kubernetes aggiunta al binario core. SDK: 262 file verificati, zero modificati o mancanti. Il nuovo probe JDK è stato rieseguito dalla posizione pubblicata con risultato identico. Nessuna nuova misura di footprint in questo incremento.
 
 [Evidenza riproducibile](../testing/m4-kubernetes-resource-builders.json), [probe JDK](../../tools/java-oracles/k8s-metric-target-digits/README.md), [piano](../superpowers/plans/2026-12-03-kubernetes-resource-builders.md). L'incremento è accettato come fondazione privata; M4 e D23 restano aperte.
+
+Aggiornamento successivo: il gap `imagePullSecrets` è [chiuso e verificato](2026-12-03-null-image-pull-secrets.md); le prove di questo documento descrivono il precedente incremento 3493f3e.

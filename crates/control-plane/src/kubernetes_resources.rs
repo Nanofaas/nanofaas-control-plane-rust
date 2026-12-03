@@ -299,6 +299,9 @@ fn scales_to_zero(scaling: &ScalingConfig) -> bool {
 fn image_pull_secrets(spec: &FunctionSpec) -> Option<Vec<LocalObjectReference>> {
     let mut references = Vec::new();
     for name in spec.image_pull_secrets.as_ref()? {
+        let Some(name) = name else {
+            continue;
+        };
         if !java_is_blank(name) {
             references.push(LocalObjectReference {
                 name: java_trim(name).to_string(),

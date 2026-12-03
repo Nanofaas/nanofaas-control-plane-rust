@@ -386,3 +386,5 @@ core isolato, code/controller e SDK verificati indipendentemente. È una
 preparazione del provider, senza nuova capacità DEPLOYMENT o misura di footprint.
 
 M4: accettata la [fondazione privata dei builder Kubernetes](reviews/2026-12-03-kubernetes-resource-builders-rust.md), compilata solo nei test: 59 osservazioni Java con un gap di binding esplicito, 783 test core passati / 1 ignorato, nessuna dipendenza Kubernetes nel grafo normale. Provider HTTP/watch/lifecycle e D23 restano da implementare; nessuna capacità pubblica nuova.
+
+M4: [chiuso il gap degli elementi nulli in imagePullSecrets](reviews/2026-12-03-null-image-pull-secrets.md): 59 input Java esatti nei builder, conservazione API/CLI/catalogo/riavvio, workspace899 e core786 test passati. SDK e dipendenze invariati. Nessun provider pubblico o completamento D23 implicito.

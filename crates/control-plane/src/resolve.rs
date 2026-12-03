@@ -25,7 +25,7 @@ pub struct ResolvedFunctionSpec {
     pub runtime_mode: Option<nanofaas_protocol::RuntimeMode>,
     pub runtime_command: Option<String>,
     pub scaling_config: Option<ScalingConfig>,
-    pub image_pull_secrets: Option<Vec<String>>,
+    pub image_pull_secrets: Option<Vec<Option<String>>>,
     pub offload: Option<nanofaas_protocol::OffloadPolicy>,
 }
 
@@ -417,6 +417,32 @@ mod tests {
         assert_eq!(
             response.env.keys().cloned().collect::<Vec<_>>(),
             ["Z_BASE", "A_USE", "M_USE"]
+        );
+    }
+
+    #[test]
+    fn resolver_preserves_nullable_image_pull_secrets_in_durable_spec_and_response() {
+        let spec: FunctionSpec = serde_json::from_str(
+            r#"{"name":"pull","image":"unused","executionMode":"LOCAL","imagePullSecrets":[null,"","  secret  ","secret",null]}"#,
+        )
+        .expect("spec JSON");
+        let expected = serde_json::json!([null, "", "  secret  ", "secret", null]);
+        let resolved = resolve(spec, defaults(), Duration::from_secs(30 * 60)).expect("valid spec");
+        assert_eq!(
+            serde_json::to_value(&resolved.image_pull_secrets).expect("resolved secrets"),
+            expected
+        );
+
+        let durable = resolved.to_function_spec();
+        assert_eq!(
+            serde_json::to_value(&durable.image_pull_secrets).expect("durable secrets"),
+            expected
+        );
+
+        let response = resolved.to_response();
+        assert_eq!(
+            serde_json::to_value(&response.image_pull_secrets).expect("response secrets"),
+            expected
         );
     }
 

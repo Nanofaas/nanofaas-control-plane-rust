@@ -102,6 +102,27 @@ async fn register_defaults_omissions_and_delete() {
 }
 
 #[tokio::test]
+async fn nullable_image_pull_secrets_survive_registration_get_and_list() {
+    let server = TestServer::start(experimental_config()).await;
+    let expected = json!([null, "", "  secret  ", "secret", null]);
+
+    let mut body = external_body("pull");
+    body["imagePullSecrets"] = expected.clone();
+    let response = post_function(&server, &body).await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    assert_eq!(response.json()["imagePullSecrets"], expected);
+
+    let get = request(server.api_addr, "GET", "/v1/functions/pull", &[], &[]).await;
+    assert_eq!(get.status, 200);
+    assert_eq!(get.json()["imagePullSecrets"], expected);
+
+    let list = request(server.api_addr, "GET", "/v1/functions", &[], &[]).await;
+    assert_eq!(list.json()[0]["imagePullSecrets"], expected);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn external_scaling_config_is_kept_as_supplied() {
     let server = TestServer::start(experimental_config()).await;
 

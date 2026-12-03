@@ -44,3 +44,23 @@ timeouts. The runner also verifies explicit input environment order.
 Accepted result: 59 rows, both Java commands exit 0, SHA-256
 `40825fb051fe7ffcb9f598c38ea0d3c55dada410285bb6d6fe9fd497fd287e19`.
 The JSONL fixture is committed; the larger JSON report is generated on replay.
+
+## Supplemental nullable imagePullSecrets binding probe
+
+`ImagePullBindingProbe.java` uses the same original FunctionSpec classes and
+Fabric8 KubernetesSerialization to deserialize four inputs: absent list, null
+list, empty list, and a mixed list with null elements. Expected stdout is
+`image-pull-binding-results.txt`. This is a mapper observation, not a full Spring
+HTTP or validation test; the original builder fixture independently verifies
+that null elements are omitted from the resulting Pod references.
+
+After replaying the oracle above, set `builder_classpath` to the replay output's
+`classes` directory followed by the same verified binary JAR paths from
+`provenance.json` (colon-separated), and run with JDK 25:
+
+```sh
+/path/to/jdk-25/bin/java -cp "$builder_classpath" tools/java-oracles/k8s-resource-builders/ImagePullBindingProbe.java > /tmp/image-pull-binding-results.txt
+cmp tools/java-oracles/k8s-resource-builders/image-pull-binding-results.txt /tmp/image-pull-binding-results.txt
+```
+
+The original 59-row fixture and its provenance remain unchanged.

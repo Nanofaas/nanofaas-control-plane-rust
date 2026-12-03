@@ -68,6 +68,37 @@ fn absent_null_and_empty_env_remain_distinct_inputs() {
 }
 
 #[test]
+fn image_pull_secrets_preserve_null_elements_and_absent_null_empty_shapes() {
+    let absent: FunctionSpec =
+        serde_json::from_str(r#"{"name":"e","image":"i"}"#).expect("absent JSON");
+    assert_eq!(absent.image_pull_secrets, None);
+
+    let null: FunctionSpec =
+        serde_json::from_str(r#"{"name":"e","image":"i","imagePullSecrets":null}"#)
+            .expect("null JSON");
+    assert_eq!(null.image_pull_secrets, None);
+
+    let empty: FunctionSpec =
+        serde_json::from_str(r#"{"name":"e","image":"i","imagePullSecrets":[]}"#)
+            .expect("empty JSON");
+    assert_eq!(empty.image_pull_secrets, Some(Vec::new()));
+
+    let mixed: FunctionSpec = serde_json::from_str(
+        r#"{"name":"e","image":"i","imagePullSecrets":[null,"","  secret  ","secret",null]}"#,
+    )
+    .expect("mixed JSON");
+    assert_eq!(
+        serde_json::to_value(&mixed.image_pull_secrets).expect("serialize secrets"),
+        serde_json::json!([null, "", "  secret  ", "secret", null])
+    );
+    let encoded = serde_json::to_string(&mixed).expect("serialize mixed");
+    assert!(
+        encoded.contains(r#""imagePullSecrets":[null,"","  secret  ","secret",null]"#),
+        "{encoded}"
+    );
+}
+
+#[test]
 fn function_response_serializes_env_in_insertion_order() {
     let response = FunctionResponse {
         name: "e".to_string(),

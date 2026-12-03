@@ -159,7 +159,7 @@ pub struct FunctionSpec {
     pub runtime_mode: Option<RuntimeMode>,
     pub runtime_command: Option<String>,
     pub scaling_config: Option<ScalingConfig>,
-    pub image_pull_secrets: Option<Vec<String>>,
+    pub image_pull_secrets: Option<Vec<Option<String>>>,
     pub offload: Option<OffloadPolicy>,
 }
 
@@ -195,7 +195,7 @@ pub struct FunctionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scaling_config: Option<ScalingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_pull_secrets: Option<Vec<String>>,
+    pub image_pull_secrets: Option<Vec<Option<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offload: Option<OffloadPolicy>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

@@ -957,6 +957,96 @@ env:
 }
 
 #[test]
+fn apply_json_preserves_nullable_image_pull_secrets() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "pull.json",
+        r#"{"name":"echo","image":"example/echo:1","executionMode":"EXTERNAL","endpointUrl":"http://127.0.0.1:1/echo","maxRetries":0,"imagePullSecrets":[null,"","  secret  ","secret",null]}"#,
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        server.requests()[0].json()["imagePullSecrets"],
+        json!([null, "", "  secret  ", "secret", null])
+    );
+}
+
+#[test]
+fn apply_yaml_preserves_nullable_image_pull_secrets() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "pull.yaml",
+        "\
+name: echo
+image: example/echo:1
+executionMode: EXTERNAL
+endpointUrl: http://127.0.0.1:1/echo
+maxRetries: 0
+imagePullSecrets:
+  - null
+  - \"\"
+  - \"  secret  \"
+  - secret
+  - null
+",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        server.requests()[0].json()["imagePullSecrets"],
+        json!([null, "", "  secret  ", "secret", null])
+    );
+}
+
+#[test]
+fn get_prints_nullable_image_pull_secrets() {
+    let home = TempDir::new();
+    let mut details = function_details("echo", "example/echo:1");
+    details["imagePullSecrets"] = json!([null, "", "  secret  ", "secret", null]);
+    let server = FakeServer::start(vec![FakeResponse::json(200, details.clone())]);
+    let run = run_cli(
+        &["fn", "get", "echo", "--endpoint", &server.url()],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_stdout_json(&run, &details);
+}
+
+#[test]
 fn apply_duplicate_top_level_env_uses_the_last_valid_object_and_preserves_its_order() {
     let home = TempDir::new();
     let spec = home.write(
