@@ -1,0 +1,4 @@
+{"case":"immediate","failed":false,"requests":1}
+{"case":"delayed-headers","failed":true,"requests":1}
+{"case":"delayed-body","failed":false,"requests":1}
+{"case":"delayed-headers-retry","failed":false,"requests":2}

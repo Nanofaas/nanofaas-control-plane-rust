@@ -31,7 +31,7 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 | Resource operations | Accepted |3a386c7;827 core tests/1 ignored; root corrected absent-replica handling and removed dead rollback state. |
 | Environment PATCH | Accepted |3f59475;840 core tests/1 ignored;13 environment tests, typed response decoding checked against original Java. |
 | Shared token-file client | Accepted private foundation |852 core tests/1 ignored;12 HTTP tests; coalescing, replay ownership, auth precedence and concurrent progress verified. Bootstrap/TLS remain open. |
-| Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Original Java body-failure boundary established in778f244: truncated201 and invalid Deployment JSON fail without retry; Rust runtime regression and full timeout mapping remain open. |
+| Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Original Java body-failure boundary established in778f244: truncated201 and invalid Deployment JSON fail without retry; Both Rust body regressions passed in2c3dbd9; full timeout mapping remains open. |
 | Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
 | EndpointSlice watch / ordinary Pod pool | Private watch and ordinary pool foundations accepted |910 core tests/1 ignored; compact state, relist/cancellation and paced EOF. Full Fabric8 recovery mapping remains a public gate. 925 core tests/1 ignored after pool; generation/physical transport integration remains open. |
 | Provider/catalog/API and D23 | Planned |Owned transaction, removal pending409, retry cleanup, restart and generation lifecycle; then expose optional provider. |
@@ -41,10 +41,17 @@ SDKs remain unchanged. No VM or remote application test is used. D24 is implemen
 
 Next bounded implementation: fast empty-watch recovery after private ordinary pool acceptance. Bootstrap/auth-source evidence and complete watch-recovery mapping proceed independently; bootstrap and timeout semantics remain required before exposing the provider. This ordering advances task3 without claiming task2 publicly complete.
 
-Queued after watcher acceptance: [ordinary Pod pool](2026-12-03-ordinary-replica-pool.md). Six original Java in-process ownership scenarios replayed locally from seven unchanged classes; no HTTP/provider integration claim.
+Original [ordinary Pod pool plan](2026-12-03-ordinary-replica-pool.md) is now accepted privately. Six Java in-process ownership scenarios replayed locally from seven unchanged classes; no HTTP/provider integration claim.
 
-Watch private foundation accepted: [root review](../../reviews/2026-12-03-kubernetes-endpointslice-watch.md). Next dispatch: ordinary Pod pool. Root independently resolves bootstrap and full watch-recovery mapping before public task4; neither accepted private foundation implies those gates are closed. Both original Java body-failure cases now have passing Rust HTTP regressions; full timeout mapping remains open.
+Watch private foundation accepted: [root review](../../reviews/2026-12-03-kubernetes-endpointslice-watch.md). Ordinary pool is also accepted below. Root independently resolves bootstrap and full watch-recovery mapping before public task4; neither accepted private foundation implies those gates are closed. Both original Java body-failure cases now have passing Rust HTTP regressions; full timeout mapping remains open.
 
 Ordinary pool private foundation accepted: [root review](../../reviews/2026-12-03-ordinary-replica-pool.md).925 core tests/1 ignored; no dependencies or SDK changes. Next close the proven fast-empty-watch recovery gap while root refines bootstrap/timeouts, then connect the provider lifecycle.
 
 Current dispatch: [fast empty-watch recovery](2026-12-03-kubernetes-fast-empty-watch-recovery.md), preserving the three original Java recovery controls through the native watcher and a bounded observer-scoped signal. No public capability or broad watch-protocol replacement.
+
+Bootstrap evidence now includes [11 Java and 6 native Rust selection cases](../../../tools/java-oracles/k8s-kubeconfig-selection/README.md).
+D26 selected-context validation is proposed, not approved; D25 label-move
+notification remains pending. Continue unrelated work without assuming either.
+The [original request-timeout proof](../../../tools/java-oracles/k8s-request-timeout/README.md)
+distinguishes header deadlines/retries from body completion. Next client task
+must preserve this boundary instead of applying an overall operation timeout.
