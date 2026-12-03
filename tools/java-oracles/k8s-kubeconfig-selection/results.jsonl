@@ -1,0 +1,11 @@
+{"case":"valid-kubeconfig","context":"ctx-a","credentialSource":"kube-a","exception":null,"namespace":"ns-a"}
+{"case":"missing-file","context":null,"credentialSource":"service-account","exception":null,"namespace":"ns-sa"}
+{"case":"empty-file","context":null,"credentialSource":"service-account","exception":null,"namespace":"ns-sa"}
+{"case":"directory-path","context":null,"credentialSource":"service-account","exception":null,"namespace":"ns-sa"}
+{"case":"whitespace-file","exception":"java.lang.NullPointerException"}
+{"case":"malformed-file","exception":"org.snakeyaml.engine.v2.exceptions.ParserException"}
+{"case":"no-context","context":null,"credentialSource":"none","exception":null,"namespace":null}
+{"case":"two-valid-files","context":"ctx-a","credentialSource":"kube-a","exception":null,"namespace":"ns-a"}
+{"case":"first-current-context-missing","context":"ctx-b","credentialSource":"kube-b","exception":null,"namespace":"ns-b"}
+{"case":"empty-then-valid","context":"ctx-b","credentialSource":"kube-b","exception":null,"namespace":"ns-b"}
+{"case":"malformed-then-valid","exception":"org.snakeyaml.engine.v2.exceptions.ParserException"}

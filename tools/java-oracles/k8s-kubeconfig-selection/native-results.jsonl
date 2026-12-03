@@ -1,0 +1,6 @@
+{"case":"valid-kubeconfig","error":null,"namespace":"ns-a"}
+{"case":"no-context","error":"CurrentContextNotSet","namespace":null}
+{"case":"two-valid-files","error":null,"namespace":"ns-a"}
+{"case":"first-current-context-missing","error":"LoadContext","namespace":null}
+{"case":"empty-then-valid","error":null,"namespace":"ns-b"}
+{"case":"malformed-then-valid","error":"Parse","namespace":null}
