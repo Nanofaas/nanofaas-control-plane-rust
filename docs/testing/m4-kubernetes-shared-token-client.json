@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-03",
+  "base_commit": "3986509",
+  "scope": "Private cfg(test) shared explicit token-file client",
+  "source_sha256": {
+    "crates/control-plane/src/kubernetes_client.rs": "3c39f81ca28067a0c508afb1e44cbd976c14e2925ac1c21156dfcf8dcf78f7d7",
+    "crates/control-plane/src/lib.rs": "cf7b509bba379167e92d1acb02a751735c6c2158829d96b283a35bb2370ee927",
+    "crates/control-plane/tests/support/kubernetes_http_fixture.rs": "d3f1b28d433db484386f9c86b978f3af9b6abf12f06ad01e8ceac91299ce73ea",
+    "crates/control-plane/tests/support/kubernetes_shared_token_client.rs": "f82ff3640a4e996dd95005939fe7ed07255677b18aa0854b5ff09467a86e2bfa",
+    "crates/control-plane/Cargo.toml": "374409ffa57d9b66630e9d0b54f431c404a5eb41952f4c0360be2a8750188dce",
+    "Cargo.lock": "44686905057f425f9fdc557dc1f59e0588d76f2217fdc58137e52b055ae78e7f"
+  },
+  "checks": {
+    "core": {
+      "passed": 852,
+      "failed": 0,
+      "ignored": 1,
+      "log_sha256": "3b0d833011c2cee3ce8eebd0606dda2aa79e7f47613c3bb40439509706115393"
+    },
+    "focused_http_tests": 12,
+    "fmt_exit_code": 0,
+    "clippy_exit_code": 0,
+    "source_hashes_unchanged": true,
+    "normal_core_dependency_tree_unchanged": true,
+    "sdk": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "root_changes": [
+    "Bypass facade and retained config for non-file authentication",
+    "Remove redundant generation check under exclusive refresh guard",
+    "Assert typed Auth failure on refresh rebuild failure",
+    "Add native retry preservation, concurrent HTTP progress and non-replayable body tests"
+  ],
+  "limitations": [
+    "Explicit token-file configuration only; bootstrap and inline kubeconfig refresh remain open",
+    "Local HTTP only; shared TLS/watch lifecycle integration remains open",
+    "One extra bounded 1024-message buffer/worker for token-file facade",
+    "No public Kubernetes feature or new footprint measurement"
+  ]
+}

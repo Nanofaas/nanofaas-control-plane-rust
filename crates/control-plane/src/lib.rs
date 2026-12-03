@@ -71,6 +71,13 @@ mod kubernetes_resource_operations_tests;
 mod kubernetes_environment_update_tests;
 
 #[cfg(test)]
+mod kubernetes_client;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_shared_token_client.rs"]
+mod kubernetes_shared_token_client_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 

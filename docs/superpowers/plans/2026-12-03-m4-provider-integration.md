@@ -11,7 +11,7 @@
 ## Ordered tasks and gates
 
 1. **Resource operations:** provision, reconcile, scale and replica status. Existing objects survive restore, only acknowledged newly-created objects are cleaned on provision failure, Service replacement waits for absence. Gate: recorded local HTTP interactions and error/rollback cases, core/fmt/clippy, no normal dependency growth.
-2. **Environment updates and client ownership:** field-scoped patch preserving sidecars/replicas; shared client configuration/TLS and one coalesced 401 refresh. Gate: original Java wire/source evidence plus local HTTPS/HTTP fault tests; no blind POST retry.
+2. **Environment updates and client ownership:** field-scoped patch preserving sidecars/replicas; shared client configuration/TLS and one coalesced 401 refresh. Gate: original Java wire/source evidence plus local HTTPS/HTTP fault tests; preserve verified Java management POST retries with bounded attempts and cancellation.
 3. **EndpointSlice watch and ordinary Pod pool:** compact per-slice state, union/dedup/ready filtering, relist410/backoff/drop, round-robin per-pod/global limits and generation-fenced target ownership. Gate: cancellation/races, no retained full-object store, physical attempt releases before outer capacity wake.
 4. **Provider/catalog/API integration:** DEPLOYMENT scaling normalization, register/restore/update/scale/remove, rollback and D23 pending-removal409. Reuse owned catalog transaction; provider I/O outside registry locks. Gate: public API + persistent restart + caller disconnect + partial cleanup/retry + re-registration generation tests. Expose optional feature only when coherent lifecycle works.
 5. **Autoscaler and end-to-end acceptance:** integrate replica observation/forecast/control loops, CLI/provider contracts, optional-feature matrix and SDK consumers. Measure release binary/RSS and retained-state behavior under local load; label fake cluster limitations.
@@ -30,7 +30,7 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 |---|---|---|
 | Resource operations | Accepted |3a386c7;827 core tests/1 ignored; root corrected absent-replica handling and removed dead rollback state. |
 | Environment PATCH | Accepted |3f59475;840 core tests/1 ignored;13 environment tests, typed response decoding checked against original Java. |
-| Shared token-file client | DeepSeek active, xhigh |`2026-12-03-kubernetes-shared-token-client.md`; review coalescing, replay ownership, cancellation and auth precedence. |
+| Shared token-file client | Accepted private foundation |852 core tests/1 ignored;12 HTTP tests; coalescing, replay ownership, auth precedence and concurrent progress verified. Bootstrap/TLS remain open. |
 | Management retry policy | Planned, D24 approved | Preserve Java limits/backoff and fix ignored Retry-After (#299); explicitly map timeouts, cancellation and status/transport classification. |
 | Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
 | EndpointSlice watch / ordinary Pod pool | Planned |Compact per-slice state, union and readiness, relist/cancellation, per-pod plus global leases. |

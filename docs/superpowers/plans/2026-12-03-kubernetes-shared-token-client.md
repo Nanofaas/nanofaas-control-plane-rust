@@ -36,3 +36,7 @@ Use actual local HTTP with recorded headers/requests, finite deadlines and joine
 7. Preserve existing manager/deletion/environment regressions. Add a manager operation using the shared facade so tests do not exercise only a standalone helper. Watch handshake/body cancellation and TLS are subsequent explicit integration proofs, not implied by HTTP tests.
 
 Test-first baseline before implementation, targeted suite then full isolated core/fmt/clippy locked/offline, unchanged normal core tree and262 SDK hashes. No release matrix needed for cfg(test)-only code. Record actual commands/counts and limits early in `.local/m4-shared-token-client-progress.md`. Root owns independent acceptance, commits and the next assignment.
+
+## Acceptance
+
+Accepted after independent root review:852 passed/1 ignored,12 focused HTTP tests, fmt/clippy clean, unchanged normal core dependencies and262 SDK hashes. See `docs/reviews/2026-12-03-kubernetes-shared-token-client.md`. Bootstrap/auth-source/TLS and management retry gates remain open.

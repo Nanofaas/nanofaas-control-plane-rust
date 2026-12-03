@@ -10,13 +10,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,7 @@ pub(crate) struct RecordedRequest {
     pub(crate) method: String,
     pub(crate) target: String,
     pub(crate) content_type: Option<String>,
+    pub(crate) authorization: Option<String>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -37,7 +39,7 @@ impl RecordedRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) enum Reply {
     /// Respond with a Kubernetes `Status` object carrying this HTTP code.
     Status(u16),
@@ -48,6 +50,46 @@ pub(crate) enum Reply {
     /// Read the request and never respond until the client closes or the
     /// fixture shuts down (bounded by the client's read timeout).
     Hold,
+    /// Hold the first `expected` requests at a shared barrier, then respond.
+    Gate {
+        gate: Arc<Gate>,
+        response: Box<Reply>,
+    },
+    /// Compare the full `Authorization` header with `accepted`.
+    Authorization {
+        accepted: Arc<Mutex<String>>,
+        authorized: Box<Reply>,
+        unauthorized: Box<Reply>,
+    },
+}
+
+/// Barrier for deterministic concurrent stale-token tests.
+pub(crate) struct Gate {
+    expected: usize,
+    arrived: AtomicUsize,
+    notify: Notify,
+}
+
+impl Gate {
+    pub(crate) fn new(expected: usize) -> Self {
+        Self {
+            expected,
+            arrived: AtomicUsize::new(0),
+            notify: Notify::new(),
+        }
+    }
+
+    async fn arrive_and_wait(&self) {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        self.notify.notify_waiters();
+        loop {
+            let notified = self.notify.notified();
+            if self.arrived.load(Ordering::SeqCst) >= self.expected {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -186,7 +228,8 @@ async fn handle_connection(
             .push(RecordedRequest {
                 method: head.method.clone(),
                 target: head.target.clone(),
-                content_type: head.content_type,
+                content_type: head.content_type.clone(),
+                authorization: head.authorization.clone(),
                 body,
             });
 
@@ -196,23 +239,64 @@ async fn handle_connection(
             head.target.trim_end_matches('?'),
         );
 
+        if respond(&mut reader, reply, head.authorization.as_deref()).await?
+            == ConnectionAction::Close
+        {
+            return Ok(());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionAction {
+    Continue,
+    Close,
+}
+
+async fn respond(
+    reader: &mut BufReader<TcpStream>,
+    mut reply: Reply,
+    authorization: Option<&str>,
+) -> io::Result<ConnectionAction> {
+    loop {
         match reply {
             Reply::Status(code) => {
                 let body = status_body(code);
-                write_json(&mut reader, code, &body).await?;
+                write_json(reader, code, &body).await?;
+                return Ok(ConnectionAction::Continue);
             }
             Reply::Json(code, value) => {
-                write_json(&mut reader, code, &value.to_string()).await?;
+                write_json(reader, code, &value.to_string()).await?;
+                return Ok(ConnectionAction::Continue);
             }
-            Reply::Close => return Ok(()),
+            Reply::Close => return Ok(ConnectionAction::Close),
             Reply::Hold => {
                 let mut buf = [0u8; 256];
                 loop {
                     match reader.read(&mut buf).await {
-                        Ok(0) | Err(_) => return Ok(()),
+                        Ok(0) | Err(_) => return Ok(ConnectionAction::Close),
                         Ok(_) => {}
                     }
                 }
+            }
+            Reply::Gate { gate, response } => {
+                gate.arrive_and_wait().await;
+                reply = *response;
+            }
+            Reply::Authorization {
+                accepted,
+                authorized,
+                unauthorized,
+            } => {
+                let accepted = accepted
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                reply = if authorization == Some(accepted.as_str()) {
+                    *authorized
+                } else {
+                    *unauthorized
+                };
             }
         }
     }
@@ -239,6 +323,7 @@ struct RequestHead {
     target: String,
     content_length: usize,
     content_type: Option<String>,
+    authorization: Option<String>,
 }
 
 async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Option<RequestHead>> {
@@ -252,6 +337,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
 
     let mut content_length = 0usize;
     let mut content_type = None;
+    let mut authorization = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).await? == 0 {
@@ -266,6 +352,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
         match name.to_ascii_lowercase().as_str() {
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
             "content-type" => content_type = Some(value.trim().to_string()),
+            "authorization" => authorization = Some(value.trim().to_string()),
             _ => {}
         }
     }
@@ -274,6 +361,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
         target,
         content_length,
         content_type,
+        authorization,
     }))
 }
 
@@ -301,6 +389,8 @@ fn http_reason(code: u16) -> &'static str {
     match code {
         200 => "OK",
         201 => "Created",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
         500 => "Internal Server Error",
@@ -314,6 +404,8 @@ fn status_body(code: u16) -> String {
         ("Success", "", String::new())
     } else {
         let reason = match code {
+            401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "NotFound",
             409 => "Conflict",
             500 => "InternalError",
