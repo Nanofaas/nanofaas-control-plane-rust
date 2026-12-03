@@ -83,7 +83,7 @@
   "scope": "Original Fabric8 package-private parser helper, synthetic response proxy; not HTTP transport",
   "artifacts": {
     "RetryAfterParserProbe.java": "7afa95d128154fed8395ad214287b1c43dac1f610e7285094a0117460249f157",
-    "cases.json": "16256eb5af28f70ad49a66d6007b06c44c976ae3b0cd16da2717b942a5d098d8",
+    "cases.json": "4cd35aad71836bd003d27a3f31c265d7703c0d65576c7bb78281f20c944f92f3",
     "run.py": "721d2836ff4e131bf95ee63ff008c00e052332aefe566446dbb094b1278c4bd0"
   }
 }

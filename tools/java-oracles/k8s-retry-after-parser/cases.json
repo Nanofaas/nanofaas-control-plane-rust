@@ -218,5 +218,35 @@
     "header": "٥",
     "kind": "delay",
     "value": 5000
+  },
+  {
+    "header": "32 Jan 2050 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "99 Feb 2051 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "0 Jan 2050 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +19",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 -19",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "31 Apr 2050 00:00:00 GMT",
+    "kind": "date",
+    "value": 2534889600000
   }
 ]
