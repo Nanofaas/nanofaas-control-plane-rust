@@ -261,3 +261,5 @@ Il [release con controller](docs/testing/m3-concurrency-governor-release-diagnos
 occupa **7,63 MiB** (core **7,17 MiB**). Nel diagnostico locale a 64 funzioni e
 cinque cicli di registrazione/rimozione, RSS mediano finale circa **6,2 MiB BASIC**
 e **11,3 MiB con istogrammi**. Non è una misura del port completo sotto carico.
+
+Il [checkpoint release `46c82bc`](docs/testing/m4-core-release-checkpoint.md) aggiorna le misure: core **7,18 MiB**, code e controller **7,64 MiB**. Il core BASIC osserva **5,58 MiB RSS mediana** dopo 64 registrazioni inattive e uno scrape; la composizione con controller osserva fino a **11,29 MiB** durante gli scrape del protocollo ripetuto. Sono diagnostici locali senza carico di invocazioni; Kubernetes non è ancora incluso negli artefatti.
