@@ -70,6 +70,29 @@ pub(crate) struct CapacitySnapshot {
     pub(crate) can_dispatch: bool,
 }
 
+/// Fixed application scalar counters owned by the capacity generation. They
+/// exist independently of queue modules: the core build registers, retires and
+/// exports them too. `retry` is generation-fenced; the other four are
+/// name-scoped, matching the original `Metrics` call sites.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ApplicationCounters {
+    pub(crate) enqueue: u64,
+    pub(crate) queue_rejected: u64,
+    pub(crate) dispatch: u64,
+    pub(crate) retry: u64,
+    pub(crate) timeout: u64,
+}
+
+/// One name-scoped application counter observation. Retry is deliberately not
+/// here because it carries a generation fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApplicationMetric {
+    Enqueue,
+    QueueRejected,
+    Dispatch,
+    Timeout,
+}
+
 /// The fixed per-door admission observations. Each array is indexed by
 /// `InvocationKind`: index 0 is sync, index 1 is async. These six counters are
 /// the only queue-admission counters in this increment.
@@ -162,6 +185,9 @@ struct CapacityState {
     dispatch_paused: bool,
     /// Replica lifecycle pause, independent of the temporary idle pause.
     replica_paused: bool,
+    /// Five application scalar counters for this generation. Present in every
+    /// build; reset only by a new generation install.
+    application_counters: ApplicationCounters,
     /// Fixed admission/replay counters for this generation. They are owned by
     /// the same entry mutex as the capacity state and are reset only by a new
     /// generation install.
@@ -187,6 +213,7 @@ impl CapacityState {
             effective: configured,
             dispatch_paused: false,
             replica_paused: false,
+            application_counters: ApplicationCounters::default(),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             queue_counters: QueueCounters::default(),
             #[cfg(feature = "sync-queue")]
@@ -636,6 +663,86 @@ impl CapacityRegistry {
             .get(function)
             .and_then(|entry| entry.current.as_ref())
             .is_some_and(|current| current.generation.id == id && current.phase.admits_new_work())
+    }
+
+    /// Records one name-scoped application counter in the current active,
+    /// lifecycle-owned generation. This matches Java's `Metrics.metersOrNull`:
+    /// an absent/unowned/retired name is a no-op, while a late event after
+    /// re-registration may increment the replacement's current series. Never
+    /// creates an entry and never invokes a callback.
+    pub(crate) fn record_application_metric(&self, function: &str, metric: ApplicationMetric) {
+        let mut entries = self.inner.entries();
+        let Some(entry) = entries.get_mut(function) else {
+            return;
+        };
+        if !entry.lifecycle_owned {
+            return;
+        }
+        let Some(current) = entry.current.as_mut() else {
+            return;
+        };
+        if !current.phase.admits_new_work() {
+            return;
+        }
+        match metric {
+            ApplicationMetric::Enqueue => {
+                current.application_counters.enqueue =
+                    current.application_counters.enqueue.saturating_add(1);
+            }
+            ApplicationMetric::QueueRejected => {
+                current.application_counters.queue_rejected = current
+                    .application_counters
+                    .queue_rejected
+                    .saturating_add(1);
+            }
+            ApplicationMetric::Dispatch => {
+                current.application_counters.dispatch =
+                    current.application_counters.dispatch.saturating_add(1);
+            }
+            ApplicationMetric::Timeout => {
+                current.application_counters.timeout =
+                    current.application_counters.timeout.saturating_add(1);
+            }
+        }
+    }
+
+    /// Records one retry observation only when the immutable logical generation
+    /// is still the current active, lifecycle-owned incarnation. The check and
+    /// increment are atomic under the entry mutex. An absent/unowned/stale name
+    /// is a no-op; this never recreates a removed series.
+    pub(crate) fn record_retry_if_generation(&self, function: &str, id: u64) {
+        let mut entries = self.inner.entries();
+        let Some(entry) = entries.get_mut(function) else {
+            return;
+        };
+        if !entry.lifecycle_owned {
+            return;
+        }
+        let Some(current) = entry.current.as_mut() else {
+            return;
+        };
+        if current.generation.id != id || !current.phase.admits_new_work() {
+            return;
+        }
+        current.application_counters.retry = current.application_counters.retry.saturating_add(1);
+    }
+
+    /// The five application counters for every active, lifecycle-owned
+    /// registration. Eager zero series are therefore emitted in the core build
+    /// too; removal excludes the entry immediately and re-registration starts
+    /// from a fresh generation's zero cells.
+    pub(crate) fn application_metric_snapshot(&self) -> BTreeMap<String, ApplicationCounters> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !entry.lifecycle_owned || !current.phase.admits_new_work() {
+                    return None;
+                }
+                Some((function.clone(), current.application_counters))
+            })
+            .collect()
     }
 
     /// Records one admission/replay observation in the current active,
@@ -1157,6 +1264,106 @@ mod root_review;
 #[cfg(all(test, feature = "async-queue"))]
 #[path = "../tests/support/queue_metrics_review.rs"]
 mod queue_metrics_review;
+
+#[cfg(test)]
+mod application_metric_tests {
+    use super::*;
+
+    fn generation(function: &str, id: u64) -> FunctionGeneration {
+        FunctionGeneration::new(function, id).expect("valid generation")
+    }
+
+    #[test]
+    fn zero_series_preserve_on_update_and_remove_immediately() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, i32::MAX);
+        assert_eq!(
+            registry.application_metric_snapshot()["fn"],
+            ApplicationCounters::default(),
+            "registered functions expose eager zero cells"
+        );
+
+        registry.record_application_metric("fn", ApplicationMetric::Enqueue);
+        registry.record_application_metric("fn", ApplicationMetric::QueueRejected);
+        registry.record_application_metric("fn", ApplicationMetric::Dispatch);
+        registry.record_application_metric("fn", ApplicationMetric::Timeout);
+        registry.record_retry_if_generation("fn", 99);
+        registry.record_retry_if_generation("fn", 1);
+        let counted = registry.application_metric_snapshot()["fn"];
+        assert_eq!(
+            counted,
+            ApplicationCounters {
+                enqueue: 1,
+                queue_rejected: 1,
+                dispatch: 1,
+                retry: 1,
+                timeout: 1,
+            }
+        );
+
+        // An idempotent update adopts the live generation and preserves cells.
+        registry.install_generation("fn", generation("fn", 2), 2, i32::MAX);
+        assert_eq!(registry.application_metric_snapshot()["fn"], counted);
+
+        registry.retire_generation(&first);
+        assert!(
+            !registry.application_metric_snapshot().contains_key("fn"),
+            "removal hides every application series immediately"
+        );
+        registry.record_application_metric("fn", ApplicationMetric::Dispatch);
+        registry.record_retry_if_generation("fn", 1);
+        assert!(
+            !registry.application_metric_snapshot().contains_key("fn"),
+            "late events cannot recreate removed series"
+        );
+    }
+
+    #[test]
+    fn re_registration_starts_at_zero_and_name_scope_differs_from_retry_fence() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, i32::MAX);
+        registry.record_application_metric("fn", ApplicationMetric::Enqueue);
+        registry.retire_generation(&first);
+
+        let replacement = generation("fn", 3);
+        registry.install_generation("fn", replacement.clone(), 1, i32::MAX);
+        assert_eq!(
+            registry.application_metric_snapshot()["fn"],
+            ApplicationCounters::default(),
+            "re-registration starts from a fresh generation's zero cells"
+        );
+
+        // Java's name-scoped events may land on the replacement's current meters.
+        registry.record_application_metric("fn", ApplicationMetric::Timeout);
+        assert_eq!(
+            registry.application_metric_snapshot()["fn"].timeout,
+            1,
+            "name-scoped late events follow the replacement by name"
+        );
+
+        // Retry is generation-fenced: the old identity cannot touch the replacement.
+        registry.record_retry_if_generation("fn", 1);
+        assert_eq!(registry.application_metric_snapshot()["fn"].retry, 0);
+        registry.record_retry_if_generation("fn", 3);
+        assert_eq!(registry.application_metric_snapshot()["fn"].retry, 1);
+    }
+
+    #[test]
+    fn standalone_unowned_entries_are_no_ops() {
+        let registry = CapacityRegistry::new();
+        registry
+            .register_inner("standalone", 1, false)
+            .expect("standalone registration");
+        registry.record_application_metric("standalone", ApplicationMetric::Enqueue);
+        registry.record_retry_if_generation("standalone", 1);
+        assert!(
+            registry.application_metric_snapshot().is_empty(),
+            "standalone/unowned capacity never installs lifecycle series"
+        );
+    }
+}
 
 #[cfg(all(test, feature = "sync-queue"))]
 mod sync_metrics_tests {

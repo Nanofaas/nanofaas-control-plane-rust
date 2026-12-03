@@ -250,6 +250,10 @@ pub(crate) struct SchedulerEngine<T> {
     now: Arc<dyn Fn() -> Instant + Send + Sync>,
     worker: Arc<WorkerControl>,
     switch_observer: Mutex<Option<SwitchObserver>>,
+    /// Fixed lazy switch-outcome cells: committed, noop, refused. Incremented
+    /// after the gate is released, at the same boundary as the observer. No
+    /// per-switch allocation or dynamic label map.
+    switch_counts: Mutex<[u64; 3]>,
     #[cfg(test)]
     passes: AtomicU64,
 }
@@ -477,6 +481,7 @@ where
             now,
             worker: WorkerControl::new(),
             switch_observer: Mutex::new(None),
+            switch_counts: Mutex::new([0; 3]),
             #[cfg(test)]
             passes: AtomicU64::new(0),
         }
@@ -635,6 +640,20 @@ where
         // The superseded index owns ordering metadata only; dropping it outside the gate
         // keeps payload ownership out of the switch transaction.
         drop(superseded);
+        {
+            // Same boundary as the observer: outside the gate, after the outcome
+            // is fixed. A refused switch leaves active/reservations untouched.
+            let mut counts = self
+                .switch_counts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let index = match outcome {
+                SwitchOutcome::Committed => 0,
+                SwitchOutcome::Noop => 1,
+                SwitchOutcome::Refused => 2,
+            };
+            counts[index] = counts[index].saturating_add(1);
+        }
         let duration = (self.now)().saturating_duration_since(started);
         if let Some(observer) = self.switch_observer() {
             let _ = catch_unwind(AssertUnwindSafe(move || {
@@ -657,6 +676,15 @@ where
             .replace(observer);
         // Captured destructors may reenter the observer setter.
         drop(previous);
+    }
+
+    /// Lazy switch-outcome counts: committed, noop, refused. A zero cell has no
+    /// exported series, matching the original observer's lazy registration.
+    pub(crate) fn switch_counts(&self) -> [u64; 3] {
+        *self
+            .switch_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn active_strategy(&self) -> StrategyKind {

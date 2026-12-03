@@ -1308,6 +1308,16 @@ impl InvocationShared {
         self.capacity.record_queue_metric(function, metric);
     }
 
+    /// Records one name-scoped application counter through the same capacity
+    /// generation authority; present in every build.
+    pub(crate) fn record_application_metric(
+        &self,
+        function: &str,
+        metric: crate::capacity::ApplicationMetric,
+    ) {
+        self.capacity.record_application_metric(function, metric);
+    }
+
     /// A UUIDv4-shaped id. Uniqueness, not unpredictability, is the contract.
     pub fn next_execution_id(&self) -> String {
         let counter = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
@@ -1802,6 +1812,12 @@ impl InvocationShared {
         answer: &Arc<TerminalAnswer>,
     ) -> AttemptConclusion {
         let mut queued_terminal = false;
+        // Recorded after the invocation monitor is released. Java notifies
+        // `retried` after preparation and a generation check, and counts
+        // enqueue/queue-rejected at the publication boundary; the scheduling
+        // decisions themselves stay unchanged.
+        // One name copy carries both observations out of the monitor.
+        let mut retry_observation = None;
         let (conclusion, wake) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
@@ -1830,13 +1846,32 @@ impl InvocationShared {
                 let fits_lifetime =
                     retry_fits_lifetime(due, record.admitted_at, self.config.max_lifetime);
                 if fits_lifetime {
-                    // With the async feature compiled, the engine owns the
-                    // RetryScheduler even when the admission profile is DIRECT
-                    // or SYNC_QUEUE without its gateway. Java's
-                    // EngineInvocationEnqueuer refuses those retry
-                    // publications, so the invocation concludes with the
-                    // triggering answer instead of scheduling another attempt.
-                    if self.retry_refused_by_profile() {
+                    // Java's `prepareRetry` always runs `prepareForQueue`
+                    // before publication, including for publications that will
+                    // later be refused. D18 input-preparation failure therefore
+                    // happens before `retried` and before any queue counter.
+                    let queued_guard = if record.queued {
+                        record.input_references.retain().ok()
+                    } else {
+                        None
+                    };
+                    if record.queued && queued_guard.is_none() {
+                        retry_exhausted = true;
+                        false
+                    } else if self.retry_refused_by_profile() {
+                        // With the async feature compiled, the engine owns the
+                        // RetryScheduler even when the admission profile is DIRECT
+                        // or SYNC_QUEUE without its gateway. Java prepares and
+                        // notifies `retried`, then the publication returns false:
+                        // queueRejected, no enqueue.
+                        drop(queued_guard);
+                        retry_observation = Some((
+                            record.name.clone(),
+                            self.gate
+                                .is_current(&record.name, record.generation)
+                                .then_some(record.generation),
+                            Some(crate::capacity::ApplicationMetric::QueueRejected),
+                        ));
                         retry_exhausted = true;
                         false
                     } else {
@@ -1858,38 +1893,43 @@ impl InvocationShared {
                             || replaces_pending
                             || inner.retry_jobs < self.config.retry_max_outstanding;
                         if generation_current && has_retry_slot {
-                            // The queued path retains the next attempt's input
-                            // reader under the record monitor, exactly where Java's
-                            // `prepareForQueue` runs. D18: a refusal concludes with
-                            // the preceding error instead of resetting to QUEUED
-                            // with no ticket.
-                            let queued_guard = if record.queued {
-                                record.input_references.retain().ok()
-                            } else {
-                                None
-                            };
-                            if record.queued && queued_guard.is_none() {
-                                retry_exhausted = true;
-                                false
-                            } else {
-                                // A callback may prepare a newer retry before the
-                                // coordinator published the previous one. Release
-                                // that still-record-held reader; a ticket already
-                                // handed to the engine owns its own guard.
-                                if let Some(previous) = record.retry_queued_input.take() {
-                                    drop(previous);
-                                }
-                                record.attempt = record.attempt.saturating_add(1);
-                                record.retry_due = due;
-                                record.retry_answer = Some(Arc::clone(answer));
-                                record.retry_queued_input = queued_guard;
-                                record.status = "queued";
-                                if !replaces_pending && !record.queued {
-                                    inner.retry_jobs += 1;
-                                }
-                                true
+                            // A callback may prepare a newer retry before the
+                            // coordinator published the previous one. Release
+                            // that still-record-held reader; a ticket already
+                            // handed to the engine owns its own guard.
+                            if let Some(previous) = record.retry_queued_input.take() {
+                                drop(previous);
                             }
+                            record.attempt = record.attempt.saturating_add(1);
+                            record.retry_due = due;
+                            record.retry_answer = Some(Arc::clone(answer));
+                            record.retry_queued_input = queued_guard;
+                            record.status = "queued";
+                            if !replaces_pending && !record.queued {
+                                inner.retry_jobs += 1;
+                            }
+                            // Java notifies `retried` after preparation and the
+                            // generation check, before publication. A direct
+                            // retry's scheduler acceptance is also its enqueue;
+                            // a queued retry's enqueue is counted only when its
+                            // ticket publication succeeds later.
+                            retry_observation = Some((
+                                record.name.clone(),
+                                Some(record.generation),
+                                (!record.queued)
+                                    .then_some(crate::capacity::ApplicationMetric::Enqueue),
+                            ));
+                            true
                         } else {
+                            // Java publication returns false: queueRejected.
+                            // `retried` fires only if the generation was current
+                            // at the notification check.
+                            drop(queued_guard);
+                            retry_observation = Some((
+                                record.name.clone(),
+                                generation_current.then_some(record.generation),
+                                Some(crate::capacity::ApplicationMetric::QueueRejected),
+                            ));
                             retry_exhausted = true;
                             false
                         }
@@ -1980,6 +2020,17 @@ impl InvocationShared {
         }
         #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
         let _ = queued_terminal;
+        // Observations run outside the invocation monitor. Retry is
+        // generation-fenced atomically in the capacity entry; enqueue and
+        // queue-rejected are name-scoped, as in the original call sites.
+        if let Some((name, generation, publication)) = retry_observation {
+            if let Some(generation) = generation {
+                self.capacity.record_retry_if_generation(&name, generation);
+            }
+            if let Some(metric) = publication {
+                self.capacity.record_application_metric(&name, metric);
+            }
+        }
         wake.notify_one();
         if terminal {
             self.idempotency_wake.notify_waiters();
@@ -2293,54 +2344,71 @@ impl InvocationShared {
         // The immutable profile is the gate; the mutable enabled flag is not
         // consulted. FUNCTION_QUEUE keeps the existing engine admission.
         #[cfg(feature = "sync-queue")]
-        let result: Result<(), ()> =
+        let (published, policy_rejection): (bool, bool) =
             if self.config.admission_profile == crate::config::AdmissionProfile::SyncQueue {
-                runtime
-                    .sync_enqueue_retry(
-                        execution_id,
-                        prepared.attempt,
-                        &prepared.name,
-                        prepared.queue_size,
-                        prepared.generation,
-                        prepared.due,
-                        ticket,
-                    )
-                    .map_err(|_| ())
+                match runtime.sync_enqueue_retry(
+                    execution_id,
+                    prepared.attempt,
+                    &prepared.name,
+                    prepared.queue_size,
+                    prepared.generation,
+                    prepared.due,
+                    ticket,
+                ) {
+                    Ok(()) => (true, false),
+                    // A source rejection is a policy false return; an
+                    // arithmetic/identity failure is generic and counts nowhere.
+                    Err(crate::queue::SyncEnqueueError::Rejected(_)) => (false, true),
+                    Err(crate::queue::SyncEnqueueError::Refused) => (false, false),
+                }
             } else {
-                runtime
-                    .enqueue(
-                        execution_id,
-                        prepared.attempt,
-                        generation,
-                        prepared.due,
-                        ticket,
-                        cap,
-                    )
-                    .map_err(drop)
+                match runtime.enqueue(
+                    execution_id,
+                    prepared.attempt,
+                    generation,
+                    prepared.due,
+                    ticket,
+                    cap,
+                ) {
+                    Ok(()) => (true, false),
+                    Err(_) => (false, true),
+                }
             };
         #[cfg(not(feature = "sync-queue"))]
-        let result: Result<(), ()> = runtime
-            .enqueue(
-                execution_id,
-                prepared.attempt,
-                generation,
-                prepared.due,
-                ticket,
-                cap,
-            )
-            .map_err(drop);
-        match result {
-            Ok(()) => {
-                // The engine clock callback may have advanced or terminated the
-                // record while this ticket was being admitted. A ticket for a
-                // superseded attempt must not occupy a queue slot next to the
-                // newer attempt's ticket.
-                if !self.retry_publication_is_current(execution_id, prepared.attempt) {
-                    runtime.remove_ticket(execution_id, prepared.attempt);
-                }
-                None
+        let (published, policy_rejection): (bool, bool) = match runtime.enqueue(
+            execution_id,
+            prepared.attempt,
+            generation,
+            prepared.due,
+            ticket,
+            cap,
+        ) {
+            Ok(()) => (true, false),
+            Err(_) => (false, true),
+        };
+        if published {
+            // Java's retry publication success counts `enqueue` after the
+            // prepared `retried` notification.
+            self.capacity.record_application_metric(
+                &prepared.name,
+                crate::capacity::ApplicationMetric::Enqueue,
+            );
+            // The engine clock callback may have advanced or terminated the
+            // record while this ticket was being admitted. A ticket for a
+            // superseded attempt must not occupy a queue slot next to the
+            // newer attempt's ticket.
+            if !self.retry_publication_is_current(execution_id, prepared.attempt) {
+                runtime.remove_ticket(execution_id, prepared.attempt);
             }
-            Err(_) => self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer),
+            None
+        } else {
+            if policy_rejection {
+                self.capacity.record_application_metric(
+                    &prepared.name,
+                    crate::capacity::ApplicationMetric::QueueRejected,
+                );
+            }
+            self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer)
         }
     }
 
@@ -3601,6 +3669,12 @@ fn spawn_queued_attempt(
                 answer: None,
             };
         }
+        // The existing owner provides the function name without a dispatch-time
+        // allocation. Observation remains outside the record monitor and is name-scoped.
+        shared.capacity().record_application_metric(
+            &grant_ownership.name,
+            crate::capacity::ApplicationMetric::Dispatch,
+        );
         let answer = dispatch(&shared, attempt_context).await;
         drop(physical_input);
         drop(lease);
@@ -3631,7 +3705,7 @@ fn spawn_attempt(
     in_flight.spawn(async move {
         // This transport keeps the canonical input charged until its future is
         // dropped, even if the coordinator has already been cancelled.
-        let _ownership = ownership;
+        let attempt_ownership = ownership;
         // The second terminal check, after the lease: a callback may have
         // settled or advanced the record between preparation and submission.
         let answer = match shared.begin_attempt(&attempt_context.execution_id, attempt) {
@@ -3655,6 +3729,12 @@ fn spawn_attempt(
                 )
             }
             AttemptStart::Started(input_reference) => {
+                // Java `submitted` fires after a successful attempt/input begin
+                // and before transport submission; name-scoped.
+                shared.capacity().record_application_metric(
+                    &attempt_ownership.name,
+                    crate::capacity::ApplicationMetric::Dispatch,
+                );
                 // The guard stays alive across the whole transport future:
                 // timeout, cancellation and a failed submission all drop the
                 // request before this guard is released.
@@ -5639,6 +5719,209 @@ mod tests {
 
         first.release();
         second.release();
+    }
+
+    #[test]
+    fn direct_retry_preparation_counts_enqueue_and_retry_once() {
+        let capacity = Arc::new(CapacityRegistry::new());
+        let shared = InvocationShared::with_capacity(
+            Config {
+                experimental_in_memory: true,
+                ..Config::default()
+            },
+            capacity.clone(),
+            Arc::clone(&capacity),
+        )
+        .expect("client");
+        let generation = capacity.register("fn", 1).expect("lifecycle registration");
+        let ownership = Arc::new(
+            shared
+                .admit_execution("fn", generation.id, 0)
+                .expect("admission"),
+        );
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "retry",
+            "fn",
+            generation.id,
+            1,
+            SystemTime::now(),
+            ownership.logical_released(),
+            Arc::new(Notify::new()),
+            waiter,
+        ));
+        let answer = Arc::new(TerminalAnswer::error(
+            "BOOM",
+            "failure".to_string(),
+            Some(502),
+        ));
+        assert!(
+            shared
+                .complete_callback("retry", Some(1), &answer)
+                .is_empty(),
+            "a prepared retry does not settle the caller"
+        );
+        let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(
+            counters.enqueue, 1,
+            "direct retry acceptance is its enqueue"
+        );
+        assert_eq!(counters.retry, 1, "one prepared retry observation");
+        assert_eq!(counters.queue_rejected, 0);
+        assert_eq!(counters.dispatch, 0, "preparation does not dispatch");
+
+        // A duplicate callback is ignored; no second retry observation.
+        let _ = shared.complete_callback("retry", Some(1), &answer);
+        let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(counters.retry, 1);
+        assert_eq!(counters.enqueue, 1);
+        drop(ownership);
+    }
+
+    #[test]
+    fn saturated_direct_retry_counts_retry_and_queue_rejection() {
+        let capacity = Arc::new(CapacityRegistry::new());
+        let shared = InvocationShared::with_capacity(
+            Config {
+                experimental_in_memory: true,
+                retry_max_outstanding: 1,
+                ..Config::default()
+            },
+            capacity.clone(),
+            Arc::clone(&capacity),
+        )
+        .expect("client");
+        let generation = capacity.register("fn", 2).expect("lifecycle registration");
+        let answer = Arc::new(TerminalAnswer::error(
+            "BOOM",
+            "failure".to_string(),
+            Some(502),
+        ));
+        let mut ownership = Vec::new();
+        for id in ["first", "second"] {
+            let owner = Arc::new(
+                shared
+                    .admit_execution("fn", generation.id, 0)
+                    .expect("admission"),
+            );
+            let (waiter, _receiver) = oneshot::channel();
+            assert!(shared.publish_live(
+                id,
+                "fn",
+                generation.id,
+                1,
+                SystemTime::now(),
+                owner.logical_released(),
+                Arc::new(Notify::new()),
+                waiter,
+            ));
+            let _ = shared.complete_callback(id, Some(1), &answer);
+            ownership.push(owner);
+        }
+        let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(counters.enqueue, 1, "only the first retry has a slot");
+        assert_eq!(
+            counters.queue_rejected, 1,
+            "the saturated publication is a false return"
+        );
+        assert_eq!(counters.retry, 2, "both preparations notified retried");
+        drop(ownership);
+    }
+
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[test]
+    fn profile_refused_retry_counts_retry_and_queue_rejection_without_enqueue() {
+        let capacity = Arc::new(CapacityRegistry::new());
+        let shared = InvocationShared::with_capacity(
+            Config {
+                experimental_in_memory: true,
+                admission_profile: crate::config::AdmissionProfile::Direct,
+                async_enabled: false,
+                ..Config::default()
+            },
+            capacity.clone(),
+            Arc::clone(&capacity),
+        )
+        .expect("client");
+        let generation = capacity.register("fn", 1).expect("lifecycle registration");
+        let ownership = Arc::new(
+            shared
+                .admit_execution("fn", generation.id, 0)
+                .expect("admission"),
+        );
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "profile",
+            "fn",
+            generation.id,
+            1,
+            SystemTime::now(),
+            ownership.logical_released(),
+            Arc::new(Notify::new()),
+            waiter,
+        ));
+        let answer = Arc::new(TerminalAnswer::error(
+            "BOOM",
+            "failure".to_string(),
+            Some(502),
+        ));
+        let _ = shared.complete_callback("profile", Some(1), &answer);
+        let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(counters.retry, 1, "prepared before the publication refusal");
+        assert_eq!(counters.queue_rejected, 1, "the publication returned false");
+        assert_eq!(counters.enqueue, 0);
+        drop(ownership);
+    }
+
+    #[test]
+    fn stale_generation_retry_counts_rejection_but_not_retry() {
+        let capacity = Arc::new(CapacityRegistry::new());
+        let shared = InvocationShared::with_capacity(
+            Config {
+                experimental_in_memory: true,
+                ..Config::default()
+            },
+            capacity.clone(),
+            Arc::clone(&capacity),
+        )
+        .expect("client");
+        let original = capacity.register("fn", 1).expect("lifecycle registration");
+        let ownership = Arc::new(
+            shared
+                .admit_execution("fn", original.id, 0)
+                .expect("admission"),
+        );
+        let (waiter, _receiver) = oneshot::channel();
+        assert!(shared.publish_live(
+            "stale",
+            "fn",
+            original.id,
+            1,
+            SystemTime::now(),
+            ownership.logical_released(),
+            Arc::new(Notify::new()),
+            waiter,
+        ));
+
+        capacity.remove("fn");
+        capacity.register("fn", 1).expect("replacement");
+        let answer = Arc::new(TerminalAnswer::error(
+            "BOOM",
+            "failure".to_string(),
+            Some(502),
+        ));
+        let _ = shared.complete_callback("stale", Some(1), &answer);
+        let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(
+            counters.retry, 0,
+            "the notification generation check failed"
+        );
+        assert_eq!(
+            counters.queue_rejected, 1,
+            "the false publication is name-scoped to the replacement"
+        );
+        assert_eq!(counters.enqueue, 0);
+        drop(ownership);
     }
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]

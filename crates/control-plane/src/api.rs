@@ -524,7 +524,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             "EXTERNAL_ERROR",
                             "Execution failed before publishing a result",
                         ),
-                        Err(_) => waiter_timeout(&execution_id),
+                        Err(_) => caller_timeout_response(&state, &name, &execution_id),
                     };
                 }
                 KeyedLookup::Fresh { token } => {
@@ -594,7 +594,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                                 "EXTERNAL_ERROR",
                                 "Execution failed before publishing a result",
                             ),
-                            Err(_) => waiter_timeout(&execution_id),
+                            Err(_) => caller_timeout_response(&state, &name, &execution_id),
                         };
                     }
 
@@ -659,7 +659,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             "EXTERNAL_ERROR",
                             "Execution failed before publishing a result",
                         ),
-                        Err(_) => waiter_timeout(&execution_id),
+                        Err(_) => caller_timeout_response(&state, &name, &execution_id),
                     };
                 }
                 KeyedLookup::Pending | KeyedLookup::Unresolved => {
@@ -679,6 +679,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             &name,
             crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Sync),
         );
+        state
+            .invocation()
+            .record_application_metric(&name, crate::capacity::ApplicationMetric::QueueRejected);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let input_bytes = match validate_input(input, config) {
@@ -745,7 +748,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                 "EXTERNAL_ERROR",
                 "Execution failed before publishing a result",
             ),
-            Err(_) => waiter_timeout(&execution_id),
+            Err(_) => caller_timeout_response(&state, &name, &execution_id),
         };
     }
     let execution_id = state.invocation().next_execution_id();
@@ -799,7 +802,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             "EXTERNAL_ERROR",
             "Execution failed before publishing a result",
         ),
-        Err(_) => waiter_timeout(&execution_id),
+        Err(_) => caller_timeout_response(&state, &name, &execution_id),
     }
 }
 
@@ -978,6 +981,9 @@ async fn enqueue_async(
             &name,
             crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Async),
         );
+        state
+            .invocation()
+            .record_application_metric(&name, crate::capacity::ApplicationMetric::QueueRejected);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
 
@@ -1299,9 +1305,16 @@ async fn admit_queued(
                     .queue()
                     .sync_enqueue_fresh(&execution_id, 1, name, queue_size, ticket)
                 {
-                    Ok(()) => state
-                        .invocation()
-                        .record_queue_metric(name, crate::capacity::QueueMetric::Admitted(kind)),
+                    Ok(()) => {
+                        state.invocation().record_queue_metric(
+                            name,
+                            crate::capacity::QueueMetric::Admitted(kind),
+                        );
+                        state.invocation().record_application_metric(
+                            name,
+                            crate::capacity::ApplicationMetric::Enqueue,
+                        );
+                    }
                     Err(error) => {
                         // A source rejection is a policy refusal and counts on
                         // the generic path; an arithmetic/identity failure is a
@@ -1311,6 +1324,10 @@ async fn admit_queued(
                             state.invocation().record_queue_metric(
                                 name,
                                 crate::capacity::QueueMetric::Refused(kind),
+                            );
+                            state.invocation().record_application_metric(
+                                name,
+                                crate::capacity::ApplicationMetric::QueueRejected,
                             );
                         }
                         state.invocation().cleanup_spawned_admission(
@@ -1334,6 +1351,12 @@ async fn admit_queued(
                     state
                         .invocation()
                         .record_queue_metric(name, crate::capacity::QueueMetric::Refused(kind));
+                    // The publication cannot resolve a current generation: a
+                    // false publication, so the generic rejection counts.
+                    state.invocation().record_application_metric(
+                        name,
+                        crate::capacity::ApplicationMetric::QueueRejected,
+                    );
                     drop(queued);
                     state.invocation().cleanup_spawned_admission(
                         &execution_id,
@@ -1356,6 +1379,10 @@ async fn admit_queued(
                 state
                     .invocation()
                     .record_queue_metric(name, crate::capacity::QueueMetric::Refused(kind));
+                state.invocation().record_application_metric(
+                    name,
+                    crate::capacity::ApplicationMetric::QueueRejected,
+                );
                 drop(guard);
                 state.invocation().cleanup_spawned_admission(
                     &execution_id,
@@ -1367,6 +1394,9 @@ async fn admit_queued(
             state
                 .invocation()
                 .record_queue_metric(name, crate::capacity::QueueMetric::Admitted(kind));
+            state
+                .invocation()
+                .record_application_metric(name, crate::capacity::ApplicationMetric::Enqueue);
         }
     }
 
@@ -1873,6 +1903,16 @@ fn idempotency_key(headers: &HeaderMap) -> Option<String> {
     } else {
         Some(key)
     }
+}
+
+/// The one caller-budget expiry path: Java counts every caller waiter whose own
+/// timeout elapses, independently of the execution's later outcome. Name-scoped,
+/// matching `Metrics.timeout(function)`; a closed channel is not this path.
+fn caller_timeout_response(state: &AppState, function: &str, execution_id: &str) -> Response {
+    state
+        .invocation()
+        .record_application_metric(function, crate::capacity::ApplicationMetric::Timeout);
+    waiter_timeout(execution_id)
 }
 
 fn waiter_timeout(execution_id: &str) -> Response {

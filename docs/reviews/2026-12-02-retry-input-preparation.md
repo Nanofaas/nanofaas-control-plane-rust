@@ -1,6 +1,6 @@
 # D18 — Fallimento della preparazione dell’input di un retry
 
-Data: 2026-12-02. **Decisione approvata dall’utente:** concludere con l’errore dell’ultimo tentativo se la preparazione dell’input del retry fallisce. Approvazione «ok» dopo la spiegazione di D18. L’implementazione e i test restano da completare.
+Data: 2026-12-02. **Decisione approvata dall’utente:** concludere con l’errore dell’ultimo tentativo se la preparazione dell’input del retry fallisce. Approvazione «ok» dopo la spiegazione di D18. Implementazione e regressioni accettate con la coda asincrona (`ce33c35`); vedere l’aggiornamento in fondo.
 
 La preparazione del retry Java può fallire dopo aver già portato il record allo stato `QUEUED` e al tentativo successivo: `AttemptCompletion.prepareRetry` chiama `resetForRetry` prima di `prepareForQueue`, che può esaurire i riferimenti all’input. Il recupero di `publishRetry` non copre questa eccezione precedente alla pubblicazione.
 
@@ -35,3 +35,17 @@ Codex ha eseguito una seconda prova sui medesimi 35 sorgenti originali e cinque 
 Dopo la pulizia esplicita del task e il settlement manuale, la prenotazione dell’input resta occupata fino alla chiusura del reader fisico. Solo allora le quote tornano a zero. Engine, controller HTTP e cache reali non sono eseguiti. Il mantenimento del ticket precedente nel percorso engine è tracciato in EngineInvocationEnqueuer, non provato end-to-end.
 
 Artefatti locali: .local/java-probes/queued-callback-replacement-root/. SHA-256 del risultato: fe944c48bde6d80e21fb09577f0a715020a9ad4175294beed5496f7f7e77b406. Questo caso guida la regressione HTTP Rust indipendente, non ancora eseguita sulla nuova implementazione.
+
+## Aggiornamento di accettazione — 2026-12-03
+
+Le indicazioni «non ancora implementati/eseguita» sopra descrivono lo stato della
+proposta iniziale. Il percorso Rust accettato con `ce33c35` conclude il fallimento
+di preparazione con l’errore precedente, rimuove i ticket pendenti e conserva
+l’ownership del trasporto fino al drain. La regressione locale con due callback
+e limite reader 3 è inclusa in `scripts/check_async_queue_local.py`, eseguita
+anche sull’artefatto release. Il percorso diretto resta quello esistente, come
+richiesto dalla decisione: non introduce un reader di coda aggiuntivo.
+
+L’incremento dei contatori aggiunge una prova che in questo caso registra un solo
+retry preparato, due enqueue e un dispatch fisico. La sua accettazione finale è
+tracciata separatamente nella [revisione dei contatori](2026-12-03-application-counter-root-review.md).

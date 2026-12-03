@@ -310,3 +310,9 @@ l'eseguibile è 7,51 MiB. La [diagnostica breve](testing/m3-sync-queue-release-d
 riporta tre checkpoint RSS, non un picco o il footprint completo. Restano aperti
 contatori aggregati/timer, autoscaler e concurrency-control; runtime-config HTTP
 è in M5. Non viene eliminato il cambio a caldo privato dello scheduler.
+
+L’incremento [contatori applicativi](reviews/2026-12-03-application-counter-root-review.md)
+è accettato: cinque contatori anche nel core e tre esiti lazy del cambio scheduler,
+celle fisse nel lifecycle esistente. Matrice core/async/sync/combinate, 33 prove
+HTTP su processi separati e SDK invariati. Esiti success/error/cold/warm, timer,
+ADVANCED e residui di osservabilità core restano aperti; M3 non è chiusa.

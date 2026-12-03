@@ -77,6 +77,10 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         "Current pending outbound connection acquisitions across destination pools.",
         pool.pending_acquisitions,
     );
+    // Scalar application counters exist in every build, independent of queue
+    // modules. Eager zero series are emitted only for lifecycle-owned active
+    // registrations; removal hides them immediately.
+    application_metrics(&state, &mut output);
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         let queue = state.queue().snapshot();
@@ -133,6 +137,48 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         )],
         output,
     )
+}
+
+/// The five application scalar counters, present in the core build too.
+fn application_metrics(state: &AppState, output: &mut String) {
+    let counters = state.invocation().capacity().application_metric_snapshot();
+    if counters.is_empty() {
+        return;
+    }
+    type CounterSelector = fn(crate::capacity::ApplicationCounters) -> u64;
+    let families: [(&str, &str, CounterSelector); 5] = [
+        (
+            "function_enqueue_total",
+            "Successful queue publications, fresh and retry.",
+            |counters| counters.enqueue,
+        ),
+        (
+            "function_queue_rejected_total",
+            "Queue publication refusals, fresh and retry.",
+            |counters| counters.queue_rejected,
+        ),
+        (
+            "function_dispatch_total",
+            "Physical attempts submitted after a successful begin.",
+            |counters| counters.dispatch,
+        ),
+        (
+            "function_retry_total",
+            "Retries prepared for publication under the current generation.",
+            |counters| counters.retry,
+        ),
+        (
+            "function_timeout_total",
+            "Caller waiters whose own budget elapsed.",
+            |counters| counters.timeout,
+        ),
+    ];
+    for (metric, help, pick) in families {
+        labeled_header(output, metric, help, "counter");
+        for (name, counters) in &counters {
+            labeled_sample(output, metric, &[("function", name)], pick(*counters));
+        }
+    }
 }
 
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -284,8 +330,35 @@ fn queue_metrics(state: &AppState, output: &mut String) {
         );
     }
 
+    switch_metrics(output, state.queue().switch_counts());
+
     #[cfg(feature = "sync-queue")]
     sync_queue_metrics(state, output);
+}
+
+/// Lazy switch-outcome series: Java creates an outcome's counter on its first
+/// switch, so a zero cell has no exported series.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+fn switch_metrics(output: &mut String, counts: [u64; 3]) {
+    if !counts.iter().any(|&count| count > 0) {
+        return;
+    }
+    labeled_header(
+        output,
+        "scheduler_switch_total",
+        "Scheduler switch outcomes.",
+        "counter",
+    );
+    for (outcome, count) in ["committed", "noop", "refused"].into_iter().zip(counts) {
+        if count > 0 {
+            labeled_sample(
+                output,
+                "scheduler_switch_total",
+                &[("outcome", outcome)],
+                count,
+            );
+        }
+    }
 }
 
 /// The sync module's six registry scrapes: global depth and configuration-owned
@@ -407,13 +480,11 @@ fn fn_replayed(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.replayed
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn labeled_header(output: &mut String, name: &str, help: &str, kind: &str) {
     writeln!(output, "# HELP {name} {help}\n# TYPE {name} {kind}")
         .expect("writing to a String cannot fail");
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn labeled_sample(
     output: &mut String,
     name: &str,
@@ -431,7 +502,6 @@ fn labeled_sample(
     writeln!(output, "}} {value}").expect("writing to a String cannot fail");
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn escape_label(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
@@ -485,4 +555,25 @@ async fn liveness() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "UP".to_string(),
     })
+}
+
+#[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_outcome_series_are_lazy_and_labeled() {
+        let mut output = String::new();
+        switch_metrics(&mut output, [0, 0, 0]);
+        assert!(output.is_empty(), "no series before the first switch");
+
+        switch_metrics(&mut output, [2, 1, 0]);
+        assert!(output.contains("# TYPE scheduler_switch_total counter"));
+        assert!(output.contains("scheduler_switch_total{outcome=\"committed\"} 2"));
+        assert!(output.contains("scheduler_switch_total{outcome=\"noop\"} 1"));
+        assert!(
+            !output.contains("scheduler_switch_total{outcome=\"refused\"}"),
+            "a zero outcome cell stays lazy"
+        );
+    }
 }

@@ -1,0 +1,464 @@
+{
+  "date": "2026-12-03",
+  "java_baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "status": "accepted",
+  "source_manifest_sha256": "b218df8e9f3251d2cf42f9f66275803265adb03bb2e46708f58022c635236c0d",
+  "source_unchanged": true,
+  "tests": {
+    "core": {
+      "passed": 812,
+      "ignored": 3,
+      "groups": 67
+    },
+    "async-queue": {
+      "passed": 773,
+      "ignored": 1,
+      "groups": 56
+    },
+    "sync-queue": {
+      "passed": 750,
+      "ignored": 1,
+      "groups": 56
+    },
+    "async-queue,sync-queue": {
+      "passed": 797,
+      "ignored": 1,
+      "groups": 56
+    },
+    "composed": {
+      "passed": 4,
+      "ignored": 0,
+      "groups": 2
+    }
+  },
+  "development_binaries": {
+    "core": {
+      "bytes": 15989640,
+      "sha256": "c9fa50a497614fac97f57a332a5dde7e2e2144b0ab0d7a709e459b09dca0cc54"
+    },
+    "async-queue": {
+      "bytes": 16772152,
+      "sha256": "76af6b46e9f1d884d346ebe0cc668243bceb61b4f807a5c280400e5e832a83b8"
+    },
+    "sync-queue": {
+      "bytes": 16936328,
+      "sha256": "ff4fb3eb33de42962916ad76b0bdfd9a46d2a8037470ffd6002145befdcf67b6"
+    },
+    "async-queue,sync-queue": {
+      "bytes": 16940584,
+      "sha256": "b1cb89d53d7207b426769ae4a4baa91879765c0f624a7e6ee01b58e7888b5985"
+    }
+  },
+  "application_process_cases": {
+    "core": [
+      {
+        "case": "timeout-replay-update-remove-reregister",
+        "composition": "core",
+        "settled": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 0.0,
+          "timeout": 2.0
+        }
+      },
+      {
+        "case": "actual-retry-publication-and-dispatch",
+        "composition": "core",
+        "counters": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 2.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "warm-reader-refusal-is-not-dispatch",
+        "composition": "core",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "basic-retains-all-five-scalars",
+        "composition": "core",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      }
+    ],
+    "async": [
+      {
+        "case": "timeout-replay-update-remove-reregister",
+        "composition": "async",
+        "settled": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 0.0,
+          "timeout": 2.0
+        }
+      },
+      {
+        "case": "actual-retry-publication-and-dispatch",
+        "composition": "async",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 0.0,
+          "dispatch": 2.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "warm-reader-refusal-is-not-dispatch",
+        "composition": "async",
+        "counters": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "d18-counts-only-prepared-retry",
+        "composition": "async",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "queue-full-counts-once",
+        "composition": "async",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 1.0,
+          "dispatch": 2.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "composition": "async",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "basic-retains-all-five-scalars",
+        "composition": "async",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "direct-profile-refusal-after-input-preparation",
+        "composition": "async",
+        "readers": 2,
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 1.0
+        }
+      },
+      {
+        "case": "direct-profile-refusal-after-input-preparation",
+        "composition": "async",
+        "readers": 64,
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 1.0
+        }
+      }
+    ],
+    "sync": [
+      {
+        "case": "timeout-replay-update-remove-reregister",
+        "composition": "sync",
+        "settled": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 0.0,
+          "timeout": 2.0
+        }
+      },
+      {
+        "case": "actual-retry-publication-and-dispatch",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 0.0,
+          "dispatch": 2.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "warm-reader-refusal-is-not-dispatch",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "d18-counts-only-prepared-retry",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "queue-full-counts-once",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 1.0,
+          "dispatch": 2.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "basic-retains-all-five-scalars",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "generic-retry-overflow-counts-retry-not-refusal",
+        "composition": "sync",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "direct-profile-refusal-after-input-preparation",
+        "composition": "sync",
+        "readers": 2,
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 1.0
+        }
+      },
+      {
+        "case": "direct-profile-refusal-after-input-preparation",
+        "composition": "sync",
+        "readers": 64,
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 1.0
+        }
+      }
+    ],
+    "both": [
+      {
+        "case": "timeout-replay-update-remove-reregister",
+        "composition": "both",
+        "settled": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 0.0,
+          "timeout": 2.0
+        }
+      },
+      {
+        "case": "actual-retry-publication-and-dispatch",
+        "composition": "both",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 0.0,
+          "dispatch": 2.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "warm-reader-refusal-is-not-dispatch",
+        "composition": "both",
+        "counters": {
+          "enqueue": 1.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "d18-counts-only-prepared-retry",
+        "composition": "both",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "queue-full-counts-once",
+        "composition": "both",
+        "counters": {
+          "enqueue": 2.0,
+          "queue_rejected": 1.0,
+          "dispatch": 2.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "composition": "both",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "basic-retains-all-five-scalars",
+        "composition": "both",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 0.0,
+          "retry": 0.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "generic-retry-overflow-counts-retry-not-refusal",
+        "composition": "both",
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 0.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 0.0
+        }
+      },
+      {
+        "case": "direct-profile-refusal-after-input-preparation",
+        "composition": "both",
+        "readers": 2,
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 1.0
+        }
+      },
+      {
+        "case": "direct-profile-refusal-after-input-preparation",
+        "composition": "both",
+        "readers": 64,
+        "counters": {
+          "enqueue": 0.0,
+          "queue_rejected": 1.0,
+          "dispatch": 1.0,
+          "retry": 1.0,
+          "timeout": 1.0
+        }
+      }
+    ]
+  },
+  "other_checks": {
+    "clippy": "workspace all targets; async; sync; both; both with build-metadata",
+    "fmt": "passed",
+    "async_process": 11,
+    "async_metrics_process": 7,
+    "sync_process": 10,
+    "combined_process": 10,
+    "https": 3,
+    "rust_sdk": 3,
+    "python_sdk_callback_retry_idempotency": 3,
+    "sdk_files_checked": 262,
+    "sdk_files_changed": 0,
+    "contract_inventory": {
+      "contract_cases": 40,
+      "m2_scenarios": 15,
+      "config_keys": 72
+    }
+  },
+  "initial_failure": {
+    "composition": "both",
+    "target": "http_pool_configuration",
+    "failures": [
+      "max-life process failed to bind: Address already in use; competing owner not captured",
+      "pending-acquire elapsed assertion >=750ms; exact elapsed and cause not established"
+    ],
+    "diagnostic": "Three unchanged isolated full-target runs passed eight tests each. Full combined suite subsequently passed. No source, timeout, concurrency or assertion changes.",
+    "initial_matrix_exit": 101,
+    "resume_matrix_exit": 0
+  },
+  "limits": [
+    "Development binaries; no release size or RSS claim",
+    "Outcome counters, timers, ADVANCED and core path/workload observability remain open"
+  ]
+}

@@ -1,6 +1,6 @@
 # Application counter integration
 
-Status: next bounded increment after accepted sync source `a786103` and release
+Status: accepted; [root review](../../reviews/2026-12-03-application-counter-root-review.md). Bounded increment after accepted sync source `a786103` and release
 acceptance `4242594`. It implements part of queue-plan Tasks 4/5; it does not close
 M2/M3 or timer/outcome parity. Codex owns source review and independent acceptance;
 DeepSeek implements with explicit xhigh. Java baseline

@@ -731,6 +731,11 @@ impl QueueRuntime {
         }
     }
 
+    /// Lazy switch-outcome counts: committed, noop, refused.
+    pub(crate) fn switch_counts(&self) -> [u64; 3] {
+        self.engine.switch_counts()
+    }
+
     pub(crate) fn active_strategy_id(&self) -> &'static str {
         self.engine.active_strategy().id()
     }

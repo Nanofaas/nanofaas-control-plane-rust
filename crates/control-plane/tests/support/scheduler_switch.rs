@@ -317,6 +317,10 @@ impl Harness {
         self.engine.switch_to(target)
     }
 
+    fn switch_counts(&self) -> [u64; 3] {
+        self.engine.switch_counts()
+    }
+
     fn set_observer(&self, observer: SwitchObserver) {
         self.engine.set_switch_observer(observer);
     }
@@ -846,6 +850,26 @@ fn switch_cap_boundary_allows_exactly_10000_reserved_with_a_submitting_ticket() 
 }
 
 #[test]
+fn switch_outcome_cells_are_lazy_and_count_committed_noop() {
+    let harness = Harness::new(StrategyKind::PerFunction, 16);
+    assert_eq!(
+        harness.switch_counts(),
+        [0, 0, 0],
+        "no outcome series before a switch"
+    );
+    assert_eq!(
+        harness.switch(StrategyKind::PerFunction),
+        Ok(SwitchOutcome::Noop)
+    );
+    assert_eq!(harness.switch_counts(), [0, 1, 0]);
+    assert_eq!(
+        harness.switch(StrategyKind::SharedQueue),
+        Ok(SwitchOutcome::Committed)
+    );
+    assert_eq!(harness.switch_counts(), [1, 1, 0]);
+}
+
+#[test]
 fn switch_refuses_10001_reserved_and_the_old_strategy_still_dispatches() {
     let harness = Harness::new(StrategyKind::PerFunction, 10_001);
     let generation = harness.register("echo", 20_000);
@@ -876,6 +900,7 @@ fn switch_refuses_10001_reserved_and_the_old_strategy_still_dispatches() {
         *outcomes.lock().expect("outcome lock"),
         vec![SwitchOutcome::Noop, SwitchOutcome::Refused]
     );
+    assert_eq!(harness.switch_counts(), [0, 1, 1]);
 
     harness.engine.pass().expect("pass");
     assert_eq!(harness.submitted_ids(), vec!["e0"]);
