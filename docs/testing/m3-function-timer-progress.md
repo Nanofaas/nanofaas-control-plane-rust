@@ -123,3 +123,5 @@ Environment: `.local/toolchain-env.sh` equivalents, locked/offline Cargo,
 ## Root acceptance
 
 Accepted after [independent review](../reviews/2026-12-03-function-timer-root-review.md) and [final verification](m3-function-timer-verification.json). Root added immediate retirement cleanup for timer owners and exact administrative-expiry/ownership regressions. Historical implementer counts above precede those additions. Release footprint is a separate checkpoint.
+
+The [release checkpoint](m3-function-timer-release-diagnostic.md) is also accepted: core 7.17 MiB, both queues 7.57 MiB, three fresh processes per metric profile with 64 inert functions. This does not certify invocation-load or complete-port memory.

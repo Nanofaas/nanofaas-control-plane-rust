@@ -1,6 +1,6 @@
 # Function timers, profiles and observation snapshots
 
-Status: implementation accepted after independent root verification; release footprint checkpoint pending.
+Status: accepted after independent root verification and scoped release footprint checkpoint.
 D20 is explicitly approved: accumulate timer sums in u128. No further approval
 is needed for that decision or restoring the original ADVANCED profile.
 
@@ -121,7 +121,7 @@ for a stale owner. No governor task is part of this timer increment.
 - [x] Root reviews lock/ownership/snapshot cost and all finalization callers,
       adds independent tests, runs a stable-source four-composition all-target
       Clippy/test/process/SDK matrix and verifies unchanged SDK hashes.
-- [ ] Accept only the complete timer/profile increment. Build clean release
+- [x] Accept only the complete timer/profile increment. Build clean release
       artifacts and measure a small documented local checkpoint if needed for
       the new detailed-storage cost; do not label it full-port or edge certification.
 

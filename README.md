@@ -247,3 +247,5 @@ Gradle resta negli SDK e negli altri componenti Java originali. Le prove con
 verificano la comunicazione HTTP senza richiedere modifiche agli SDK.
 
 I [timer e profili metrici](docs/reviews/2026-12-03-function-timer-root-review.md) sono accettati: snapshot coerenti, somma D20 a 128 bit e nessuno storico dei campioni. BASIC evita lo stato dettagliato; gli SDK restano invariati. Governor e controller SLO/SOJOURN non sono ancora integrati.
+
+Il [checkpoint release dei timer](docs/testing/m3-function-timer-release-diagnostic.md) misura **7,17 MiB** per il core e **7,57 MiB** con entrambe le code. Con 64 funzioni inattive, il core BASIC registra una mediana di **5,51 MiB RSS** dopo la registrazione. Sono prove locali di registrazione/scrape, non un limite di memoria sotto carico del port completo.
