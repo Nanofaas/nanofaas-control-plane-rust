@@ -1,6 +1,8 @@
 use crate::CliError;
 use crate::input::{MAX_SPEC_BYTES, read_file_capped};
-use nanofaas_protocol::{ExecutionMode, OffloadPolicy, ResourceSpec, RuntimeMode, ScalingConfig};
+use nanofaas_protocol::{
+    ExecutionMode, FunctionEnv, OffloadPolicy, ResourceSpec, RuntimeMode, ScalingConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -17,7 +19,7 @@ pub struct Spec {
     pub name: Option<String>,
     pub image: Option<String>,
     pub command: Option<Vec<String>>,
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: Option<FunctionEnv>,
     pub resources: Option<ResourceSpec>,
     pub timeout_ms: Option<i32>,
     pub concurrency: Option<i32>,
@@ -42,7 +44,7 @@ pub struct FunctionDetails {
     pub name: String,
     pub image: String,
     pub command: Vec<String>,
-    pub env: BTreeMap<String, String>,
+    pub env: FunctionEnv,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<ResourceSpec>,
     pub timeout_ms: i32,

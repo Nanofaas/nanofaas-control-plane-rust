@@ -5,6 +5,7 @@
 //! (`RootCommand`, `ControlPlaneClient`, `FunctionApplier`, `InvokeCommand`,
 //! `ExecGetCommand`, `ConfigStore`, `JsonInput`), not from the Rust output.
 
+use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -463,6 +464,16 @@ fn apply_request_body() -> Value {
     })
 }
 
+fn request_env_keys(request: &RecordedRequest) -> Vec<String> {
+    let spec: FunctionSpec =
+        serde_json::from_slice(&request.body).expect("request body is a FunctionSpec");
+    spec.env
+        .expect("request env present")
+        .keys()
+        .cloned()
+        .collect()
+}
+
 fn invocation_response(execution_id: &str, status: &str, status_code: u16) -> Value {
     json!({
         "executionId": execution_id,
@@ -874,6 +885,178 @@ fn apply_accepts_json_spec_files() {
 }
 
 #[test]
+fn apply_json_preserves_env_insertion_order() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "ordered.json",
+        r#"{"name":"echo","image":"example/echo:1","executionMode":"EXTERNAL","endpointUrl":"http://127.0.0.1:1/echo","maxRetries":0,"env":{"Z_BASE":"value","A_USE":"$(Z_BASE)","M_USE":"$(A_USE)"}}"#,
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        request_env_keys(&server.requests()[0]),
+        ["Z_BASE", "A_USE", "M_USE"]
+    );
+}
+
+#[test]
+fn apply_yaml_preserves_env_insertion_order() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "ordered.yaml",
+        "\
+name: echo
+image: example/echo:1
+executionMode: EXTERNAL
+endpointUrl: http://127.0.0.1:1/echo
+maxRetries: 0
+env:
+  M_USE: $(A_USE)
+  A_USE: $(Z_BASE)
+  Z_BASE: value
+",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        request_env_keys(&server.requests()[0]),
+        ["M_USE", "A_USE", "Z_BASE"]
+    );
+}
+
+#[test]
+fn apply_duplicate_top_level_env_uses_the_last_valid_object_and_preserves_its_order() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "duplicate-env.json",
+        r#"{"name":"echo","image":"example/echo:1","executionMode":"EXTERNAL","endpointUrl":"http://127.0.0.1:1/echo","maxRetries":0,"env":123,"env":{"Z_BASE":"value","A_USE":"$(Z_BASE)","M_USE":"$(A_USE)"}}"#,
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        request_env_keys(&server.requests()[0]),
+        ["Z_BASE", "A_USE", "M_USE"]
+    );
+}
+
+#[test]
+fn apply_duplicate_top_level_name_uses_the_last_valid_value() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "duplicate-name.json",
+        r#"{"name":123,"name":"echo","image":"example/echo:1","executionMode":"EXTERNAL","endpointUrl":"http://127.0.0.1:1/echo","maxRetries":0}"#,
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(server.requests()[0].json()["name"], "echo");
+}
+
+#[test]
+fn apply_yaml_duplicate_env_key_uses_the_last_valid_value() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "duplicate-env.yaml",
+        "\
+name: echo
+image: example/echo:1
+executionMode: EXTERNAL
+endpointUrl: http://127.0.0.1:1/echo
+maxRetries: 0
+env:
+  Z: [bad]
+  A: a
+  Z: last
+",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        server.requests()[0].json()["env"],
+        json!({"A": "a", "Z": "last"})
+    );
+}
+
+#[test]
 fn apply_duplicate_with_same_effective_spec_is_a_noop() {
     let home = TempDir::new();
     let spec = home.write("spec.yaml", SPEC_YAML);
@@ -905,6 +1088,60 @@ fn apply_duplicate_with_same_effective_spec_is_a_noop() {
     let methods: Vec<&str> = requests.iter().map(|r| r.method.as_str()).collect();
     assert_eq!(methods, ["POST", "GET"]);
     assert_eq!(requests[1].target, "/v1/functions/echo");
+}
+
+#[test]
+fn apply_env_equality_ignores_insertion_order() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "ordered.yaml",
+        "\
+name: echo
+image: example/echo:1
+executionMode: EXTERNAL
+endpointUrl: http://127.0.0.1:1/echo
+maxRetries: 0
+env:
+  Z_BASE: value
+  A_USE: $(Z_BASE)
+  M_USE: $(A_USE)
+",
+    );
+    let mut existing = function_details("echo", "example/echo:1");
+    existing["env"] = json!({
+        "M_USE": "$(A_USE)",
+        "A_USE": "$(Z_BASE)",
+        "Z_BASE": "value"
+    });
+    let server = FakeServer::start(vec![
+        FakeResponse::json(
+            409,
+            json!({"error": "FUNCTION_ALREADY_EXISTS", "message": "Function already exists"}),
+        ),
+        FakeResponse::json(200, existing),
+    ]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "");
+    let methods: Vec<String> = server
+        .requests()
+        .iter()
+        .map(|request| request.method.clone())
+        .collect();
+    assert_eq!(methods, ["POST", "GET"]);
 }
 
 #[test]
@@ -1881,6 +2118,162 @@ fn apply_yaml_preserves_cpu_precision_and_scale() {
     );
 }
 
+#[test]
+fn apply_yaml_preserves_a_long_cpu_lexeme() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "long-cpu.yaml",
+        "name: echo\nimage: echo:1\nexecutionMode: EXTERNAL\nmaxRetries: 0\nresources:\n  requests:\n    cpu: 0.1234567890123456789\n",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        400,
+        json!({"error":"VALIDATION_ERROR"}),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    let body = server.requests()[0].json();
+    assert!(body["resources"]["requests"]["cpu"].is_number());
+    assert_eq!(
+        body["resources"]["requests"]["cpu"].to_string(),
+        "0.1234567890123456789"
+    );
+}
+
+#[test]
+fn apply_yaml_preserves_a_quoted_large_exponent_cpu_lexeme() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "quoted-exponent.yaml",
+        "name: echo\nimage: echo:1\nexecutionMode: EXTERNAL\nmaxRetries: 0\nresources:\n  requests:\n    cpu: \"1e400\"\n",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        400,
+        json!({"error":"VALIDATION_ERROR"}),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    let body = server.requests()[0].json();
+    assert!(body["resources"]["requests"]["cpu"].is_number());
+    assert_eq!(body["resources"]["requests"]["cpu"].to_string(), "1e+400");
+}
+
+#[test]
+fn apply_yaml_accepts_a_quoted_numeric_cpu_lexeme() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "quoted-cpu.yaml",
+        "name: echo\nimage: echo:1\nexecutionMode: EXTERNAL\nmaxRetries: 0\nresources:\n  requests:\n    cpu: \"0.1234567890123456789\"\n",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        400,
+        json!({"error":"VALIDATION_ERROR"}),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    let body = server.requests()[0].json();
+    assert!(body["resources"]["requests"]["cpu"].is_number());
+    assert_eq!(
+        body["resources"]["requests"]["cpu"].to_string(),
+        "0.1234567890123456789"
+    );
+}
+
+#[test]
+fn apply_rejects_non_numeric_json_cpu_with_the_existing_read_error() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "bad-cpu.json",
+        r#"{"name":"echo","image":"echo:1","executionMode":"EXTERNAL","maxRetries":0,"resources":{"requests":{"cpu":"not-a-number"}}}"#,
+    );
+    let server = FakeServer::start(Vec::new());
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(
+        run.stderr.contains("Failed to read YAML"),
+        "stderr: {}",
+        run.stderr
+    );
+    assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn apply_rejects_non_numeric_yaml_cpu_with_the_existing_read_error() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "bad-cpu.yaml",
+        "name: echo\nimage: echo:1\nexecutionMode: EXTERNAL\nmaxRetries: 0\nresources:\n  requests:\n    cpu: not-a-number\n",
+    );
+    let server = FakeServer::start(Vec::new());
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(
+        run.stderr.contains("Failed to read YAML"),
+        "stderr: {}",
+        run.stderr
+    );
+    assert_eq!(server.requests().len(), 0);
+}
+
 fn assert_apply_cpu_lexemes(extension: &str, text: &str) {
     let home = TempDir::new();
     let spec = home.write(&format!("precision.{extension}"), text);
@@ -1906,6 +2299,8 @@ fn assert_apply_cpu_lexemes(extension: &str, text: &str) {
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
     let body = requests[0].json();
+    assert!(body["resources"]["requests"]["cpu"].is_number());
+    assert!(body["resources"]["limits"]["cpu"].is_number());
     assert_eq!(
         body["resources"]["requests"]["cpu"].to_string(),
         "1.000000000000000000001"

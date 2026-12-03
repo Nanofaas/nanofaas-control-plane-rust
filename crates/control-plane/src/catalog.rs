@@ -1128,6 +1128,41 @@ mod tests {
         assert_eq!(first, second);
     }
 
+    #[test]
+    fn catalog_save_and_load_preserve_env_insertion_order() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        let catalog = Catalog::new(&path);
+        let spec: FunctionSpec = serde_json::from_str(
+            r#"{"name":"env-order","image":"unused","env":{"Z_BASE":"value","A_USE":"$(Z_BASE)","M_USE":"$(A_USE)"}}"#,
+        )
+        .expect("spec JSON");
+        catalog
+            .save(&[CatalogEntry::new(spec, None)], limits(8, 16 * 1024))
+            .expect("save");
+
+        let saved = fs::read_to_string(&path).expect("read saved catalog");
+        let env_start = saved.find("\"env\":").expect("env field");
+        let env = &saved[env_start..];
+        let z = env.find("\"Z_BASE\"").expect("Z_BASE");
+        let a = env.find("\"A_USE\"").expect("A_USE");
+        let m = env.find("\"M_USE\"").expect("M_USE");
+        assert!(z < a && a < m, "saved env order: {env}");
+
+        let loaded = catalog.load(limits(8, 16 * 1024)).expect("load");
+        assert_eq!(
+            loaded[0]
+                .spec
+                .env
+                .as_ref()
+                .expect("loaded env")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["Z_BASE", "A_USE", "M_USE"]
+        );
+    }
+
     /// Historical Java experiment snapshot tracked at the pinned baseline.
     /// Exact source path/hash are in the contract manifest; this is not a
     /// fresh execution of that revision. Includes explicit nulls and objects.
@@ -1156,7 +1191,7 @@ mod tests {
         assert_eq!(entry.spec.name.as_deref(), Some("p19-t3-false"));
         assert_eq!(entry.spec.image.as_deref(), Some("unused"));
         assert_eq!(entry.spec.command.as_ref().map(Vec::len), Some(0));
-        assert_eq!(entry.spec.env.as_ref().map(BTreeMap::len), Some(0));
+        assert_eq!(entry.spec.env.as_ref().map(|env| env.len()), Some(0));
         assert_eq!(entry.spec.timeout_ms, Some(5000));
         assert_eq!(entry.spec.execution_mode, Some(ExecutionMode::External));
         assert_eq!(

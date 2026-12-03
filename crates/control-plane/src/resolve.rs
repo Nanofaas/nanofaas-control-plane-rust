@@ -1,8 +1,8 @@
 use crate::config::FunctionDefaults;
 use crate::java_text::java_is_blank;
 use nanofaas_protocol::{
-    CapabilityUnavailable, ExecutionMode, FunctionResponse, FunctionSpec, ResourceQuantity,
-    ResourceSpec, ScalingConfig, ScalingStrategy,
+    CapabilityUnavailable, ExecutionMode, FunctionEnv, FunctionResponse, FunctionSpec,
+    ResourceQuantity, ResourceSpec, ScalingConfig, ScalingStrategy,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -14,7 +14,7 @@ pub struct ResolvedFunctionSpec {
     pub name: String,
     pub image: String,
     pub command: Vec<String>,
-    pub env: BTreeMap<String, String>,
+    pub env: FunctionEnv,
     pub resources: Option<ResourceSpec>,
     pub timeout_ms: i32,
     pub concurrency: i32,
@@ -386,6 +386,37 @@ mod tests {
                 Duration::from_secs(u64::MAX)
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn resolver_preserves_env_order_in_durable_spec_and_response() {
+        let spec: FunctionSpec = serde_json::from_str(
+            r#"{"name":"env","image":"unused","executionMode":"LOCAL","env":{"Z_BASE":"value","A_USE":"$(Z_BASE)","M_USE":"$(A_USE)"}}"#,
+        )
+        .expect("spec JSON");
+        let resolved = resolve(spec, defaults(), Duration::from_secs(30 * 60)).expect("valid spec");
+        assert_eq!(
+            resolved.env.keys().cloned().collect::<Vec<_>>(),
+            ["Z_BASE", "A_USE", "M_USE"]
+        );
+
+        let durable = resolved.to_function_spec();
+        assert_eq!(
+            durable
+                .env
+                .as_ref()
+                .expect("durable env")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["Z_BASE", "A_USE", "M_USE"]
+        );
+
+        let response = resolved.to_response();
+        assert_eq!(
+            response.env.keys().cloned().collect::<Vec<_>>(),
+            ["Z_BASE", "A_USE", "M_USE"]
         );
     }
 

@@ -378,3 +378,9 @@ M4: accettato come riferimento l'[oracolo originale dei builder Kubernetes](revi
 revisore. Corretto il formato della fixture per conservare l'ordine dell'env;
 il percorso Rust CLI/catalogo deve ancora preservarlo. Nessuna dichiarazione
 di implementazione del provider o verifica su cluster.
+
+M4: accettata la [conservazione dell'ordine dell'ambiente funzione](reviews/2026-12-03-function-environment-order.md)
+attraverso API, CLI e catalogo/riavvio. Tipo condiviso `IndexMap` e feature
+standard nella sola CLI; il parser precedente è conservato. Workspace,
+core isolato, code/controller e SDK verificati indipendentemente. È una
+preparazione del provider, senza nuova capacità DEPLOYMENT o misura di footprint.

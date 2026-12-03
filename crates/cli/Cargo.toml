@@ -16,7 +16,7 @@ default = []
 [dependencies]
 nanofaas-protocol = { path = "../protocol" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 serde_yaml = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 tokio.workspace = true

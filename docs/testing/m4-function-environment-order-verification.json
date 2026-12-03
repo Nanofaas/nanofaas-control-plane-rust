@@ -1,0 +1,119 @@
+{
+  "status": "accepted after independent root verification",
+  "date": "2026-12-03",
+  "baseline_commit": "24e1081",
+  "scope": "Function environment order in protocol, resolver, CLI and catalog; no Kubernetes provider implementation",
+  "source_hash_manifest_sha256": "78faa98742284efa9957c429f0e3dc757e4f4f985e74b2c274e5440cd1d05416",
+  "source_unchanged_during_root_checks": true,
+  "tests": {
+    "workspace": {
+      "passed": 883,
+      "failed": 0,
+      "ignored": 3
+    },
+    "controller-both": {
+      "passed": 866,
+      "failed": 0,
+      "ignored": 1
+    },
+    "core-isolated-rerun": {
+      "passed": 774,
+      "failed": 0,
+      "ignored": 1
+    }
+  },
+  "fmt": "passed",
+  "clippy": [
+    "workspace all-targets",
+    "control-plane async-queue,sync-queue,concurrency-control all-targets"
+  ],
+  "process_checks": {
+    "environment_order": "PASS: CLI JSON/YAML submission, catalog save, process restart and GET preserve forward and reversed function env insertion order",
+    "catalog": "PASS: 16 concurrent registrations survive abrupt restart; no-op avoids storage; failed save preserves disk/memory; deletion survives restart\nPASS: bounded unavailable reason preserves complete recovery metadata"
+  },
+  "sdk_rust": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "sdk_python": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "sdk_hashes": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "dependency_delta": {
+    "core_normal_packages_before": 99,
+    "after": 102,
+    "added": [
+      "indexmap 2.14.2",
+      "equivalent 1.0.3",
+      "hashbrown 0.17.2"
+    ],
+    "cli_only_new_lock_package": "foldhash 0.2.0",
+    "preserve_order_standalone_core": false,
+    "preserve_order_cli": true,
+    "workspace_features_unify": true
+  },
+  "independent_baseline": {
+    "source": "766810a",
+    "input_keys": [
+      "Z_BASE",
+      "A_USE"
+    ],
+    "response_keys": [
+      "A_USE",
+      "Z_BASE"
+    ],
+    "restart_keys": [
+      "A_USE",
+      "Z_BASE"
+    ],
+    "preserved": false,
+    "binary_sha256": "f536e0b95d05a035feb9743d201bd60cc5ed0909b02c822808b348d08a5be6e6"
+  },
+  "cli_parser_matrix": {
+    "cases": 12,
+    "baseline_sha256": "0c60750f6aa8a0c49b24c0afdd10e5ca49e95d050faca8ae740561ef63fb62b6",
+    "corrected_sha256": "279e9435f957d19b8b44ddb680651fba9d03d563c0cc14b87d58bf0da3ba1f67",
+    "all_acceptance_and_exact_values_match": true,
+    "initial_candidate_regressions": [
+      "YAML duplicate environment key",
+      "JSON duplicate name field",
+      "JSON duplicate env field"
+    ],
+    "corrected_by": "CLI-only serde_json preserve_order; original parser restored"
+  },
+  "debug_binary_sha256": {
+    "core": "8c8782d3c714bfe10b2358b10a79d78439a37a8539697e6d4ce72ef5f215e5af",
+    "cli": "c0e04817690ee6280e97dcd0fcf1334387cb14c710603dd34bc10c4de371df7d"
+  },
+  "infrastructure_interruption": "Isolated core compilation ran out of disk after workspace/controller checks passed. Removed only stale rebuildable caches, resumed core checks successfully on unchanged source.",
+  "limitations": [
+    "No new release footprint measurement",
+    "No Kubernetes provider, cluster or D23 implementation",
+    "Full port remains incomplete"
+  ]
+}

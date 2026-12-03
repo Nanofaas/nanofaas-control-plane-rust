@@ -9,6 +9,13 @@ use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Function environment entries retain their input insertion order.
+///
+/// This is deliberately separate from the sorted maps used for headers,
+/// deployment metadata and other internal maps. Equality remains
+/// order-insensitive, matching the existing map contract.
+pub type FunctionEnv = indexmap::IndexMap<String, String>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionMode {
@@ -141,7 +148,7 @@ pub struct FunctionSpec {
     pub name: Option<String>,
     pub image: Option<String>,
     pub command: Option<Vec<String>>,
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: Option<FunctionEnv>,
     pub resources: Option<ResourceSpec>,
     pub timeout_ms: Option<i32>,
     pub concurrency: Option<i32>,
@@ -166,7 +173,7 @@ pub struct FunctionResponse {
     pub name: String,
     pub image: String,
     pub command: Vec<String>,
-    pub env: BTreeMap<String, String>,
+    pub env: FunctionEnv,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<ResourceSpec>,
     pub timeout_ms: i32,
