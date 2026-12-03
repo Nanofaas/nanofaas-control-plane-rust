@@ -1,0 +1,24 @@
+# M4 provider integration — resumed execution plan
+
+> DeepSeek implements bounded tasks via the authorized launcher at xhigh. Codex owns design, review, independent local checks and acceptance. Continuous execution is authorized; no routine milestone approval pause.
+
+**Goal:** Turn the verified Kubernetes foundations into a usable optional provider, including approved D23, then complete the other deployment providers and provider-dependent autoscaler work.
+
+**Architecture:** Reuse the existing resource builders, concrete resource manager, generation/capacity ownership and owned catalog transactions. No parallel registry or generic provider framework. Keep provider dependencies outside the normal core. SDKs immutable; Java reference 8a681ff4 for provider, earlier accepted core references unchanged. All execution tests local; no VM.
+
+**Baseline:** 7400c67, core796/1 ignored; private builder59 Java observations and deletion10 HTTP scenarios. No public Kubernetes feature yet.
+
+## Ordered tasks and gates
+
+1. **Resource operations:** provision, reconcile, scale and replica status. Existing objects survive restore, only acknowledged newly-created objects are cleaned on provision failure, Service replacement waits for absence. Gate: recorded local HTTP interactions and error/rollback cases, core/fmt/clippy, no normal dependency growth.
+2. **Environment updates and client ownership:** field-scoped patch preserving sidecars/replicas; shared client configuration/TLS and one coalesced 401 refresh. Gate: original Java wire/source evidence plus local HTTPS/HTTP fault tests; no blind POST retry.
+3. **EndpointSlice watch and ordinary Pod pool:** compact per-slice state, union/dedup/ready filtering, relist410/backoff/drop, round-robin per-pod/global limits and generation-fenced target ownership. Gate: cancellation/races, no retained full-object store, physical attempt releases before outer capacity wake.
+4. **Provider/catalog/API integration:** DEPLOYMENT scaling normalization, register/restore/update/scale/remove, rollback and D23 pending-removal409. Reuse owned catalog transaction; provider I/O outside registry locks. Gate: public API + persistent restart + caller disconnect + partial cleanup/retry + re-registration generation tests. Expose optional feature only when coherent lifecycle works.
+5. **Autoscaler and end-to-end acceptance:** integrate replica observation/forecast/control loops, CLI/provider contracts, optional-feature matrix and SDK consumers. Measure release binary/RSS and retained-state behavior under local load; label fake cluster limitations.
+6. **Other providers and remaining modules:** local container/containerd (real runtime only if available), then M5/M6 tasks from roadmap. Reuse proven lifecycle and keep unavailable capabilities explicit.
+
+Do not confuse a private test foundation with an enabled module. D23 is approved, but public pending state/409 and complete restart reconciliation remain open until task4. The Java catalog probe proves only durable recovery record plus volatile removal marker.
+
+## Current dispatch
+
+Task1 is delegated first; detailed contract is in `2026-12-03-kubernetes-resource-operations.md`. Task2 environment-patch evidence can be prepared independently by Codex while task1 runs. Existing accepted work is not repeated unless changed or required for regression coverage.
