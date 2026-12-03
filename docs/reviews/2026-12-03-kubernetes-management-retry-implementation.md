@@ -22,3 +22,5 @@ Original evidence: [50 parser assertions](../../tools/java-oracles/k8s-retry-aft
 ## Remaining integration gates
 
 Failures while consuming a response body occur beyond this facade's send/header retry loop. Full Java body-consumption and timeout behavior must be mapped before public management parity is claimed. Bootstrap/source discovery, inline kubeconfig token refresh, watch lifecycle, provider/catalog integration and D23 remain open. No new release footprint was measured. Fixed-auth management mode adds the existing bounded facade buffer/worker; no third client layer or per-request retry task was introduced.
+
+Follow-up original-Java evidence: the [response-body boundary probe](../../tools/java-oracles/k8s-response-body-boundary/README.md) verifies that truncated201 bodies and complete but incompatible JSON fail after one POST, without native management replay. This agrees with the Rust facade's send/header boundary in source; it removes the assumption that body failures require a new buffering/retry layer. An explicit Rust integration regression and full timeout mapping remain gates.

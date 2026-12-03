@@ -1,0 +1,12 @@
+[
+  {
+    "name": "jackson-dataformat-yaml-3.1.8.jar",
+    "url": "https://repo.maven.apache.org/maven2/tools/jackson/dataformat/jackson-dataformat-yaml/3.1.8/jackson-dataformat-yaml-3.1.8.jar",
+    "sha256": "d9af45708a554b36a79eff6ca3f6740bffb5a1e9e64294dd91aff329996917a4"
+  },
+  {
+    "name": "jackson-dataformat-yaml-3.1.8.pom",
+    "url": "https://repo.maven.apache.org/maven2/tools/jackson/dataformat/jackson-dataformat-yaml/3.1.8/jackson-dataformat-yaml-3.1.8.pom",
+    "sha256": "39dd557970e3233843c222e4e46bfb7484f0f5fc250a20ae75317c22deb1cdfe"
+  }
+]
