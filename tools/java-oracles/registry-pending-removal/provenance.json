@@ -1,0 +1,166 @@
+{
+  "reference": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "original_sources": [
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlConfig.java",
+      "sha256": "0bbbb79c9ef745ca549dcd27259982a4950ede604c9005cfad03fa26ecff7edd",
+      "bytes": 7688
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlMode.java",
+      "sha256": "7cc8f2a449a03bbfac6e228efb7420e36668a10a050a3c3ec7960aaf363937fc",
+      "bytes": 2379
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ExecutionMode.java",
+      "sha256": "8f6e69af0068b02f75b5e90680f99a2f4e005e2665938987608504c2a6eb86a1",
+      "bytes": 118
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "sha256": "e86f42499c1bb63ce0517f6402c3758b2d0f94d352ad89209bfd6b63fb5e3c34",
+      "bytes": 3253
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/OffloadPolicy.java",
+      "sha256": "143abf45816495fb2b442df3060f406924b017038cc75865b6156f4371065d35",
+      "bytes": 680
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java",
+      "sha256": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f",
+      "bytes": 315
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceSpec.java",
+      "sha256": "683855589b65393afdeb1ab52e276ce94ba0d6c38ca61ea2dfae1d2e41fba18f",
+      "bytes": 822
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/RuntimeMode.java",
+      "sha256": "e1428e05cd3c63dc4bebc0e148eafc497f4062b16e099f79c5e3b5668c9bcceb",
+      "bytes": 638
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingConfig.java",
+      "sha256": "cf7a6ae6d26dbff598d4ed52ce335ef1321b72cb9a8124f82e4c543287b05254",
+      "bytes": 596
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingMetric.java",
+      "sha256": "45d138104097e857882d32f1fefe278028fcd216661210c606c355cbdd973c7a",
+      "bytes": 148
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingStrategy.java",
+      "sha256": "29f1a8916303098b1ebdabb3ffb30c3b0734210f83e9dccce1c16da88a53d582",
+      "bytes": 112
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionApplicationPendingException.java",
+      "sha256": "3deef72cfe29fcbfd930972a42337a8fc9094ce7e68291fe8f3cd27946c6d755"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionApplicationState.java",
+      "sha256": "f9bf0f98d2caaefa33d5617309481e71f04ed1075d9d27a632b89a6fa0549945"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalog.java",
+      "sha256": "ea405d548ab394f72b17b1e89d3391cb1e2935636070af1de9ee0aff7802a8c2"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogProperties.java",
+      "sha256": "d911370087fae3338e14d9fdcae6f042f2be67487b7dbd238e4c139efd824694"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogSnapshot.java",
+      "sha256": "e7e55a577d90779aadfff2d6195fb68fa59632c25498dbeddf46442040e89ca2"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionRegistry.java",
+      "sha256": "490864453b01a2cc99127996f7a4eb16b58b321a842ea2fa076faaba4014ae42"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionRemovalPendingException.java",
+      "sha256": "9940c4b2178f7538dac07527253bfad7cb3821b979dde8374bafeb10e1060d68"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentTarget.java",
+      "sha256": "15695bda0c1fcd207bded506577b72589aa02f56df29fcbb687419753d6a59b9"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ProvisionResult.java",
+      "sha256": "dfa2307af2aecf1f5fa97dd45571e94c0ae349e53393ab90b42c55979dadc5ec"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/DeploymentMetadata.java",
+      "sha256": "c99f68bbb606fa16ba866135f768f4253b2ae4d5249f5815dda590df8ee282f0"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogView.java",
+      "sha256": "73abf0810a9dc26fac2293290df7a2620ba7dcc04cab9b4e48b46c9e0694058c"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/RegisteredFunction.java",
+      "sha256": "13d86b468106c2c2ba8b6af823e9caebe8f593c4f87a1dccd329c60bf9a0c846"
+    }
+  ],
+  "external_jars": [
+    {
+      "name": "jackson-core-3.1.8.jar",
+      "coordinate": "tools.jackson.core:jackson-core:3.1.8",
+      "sha256": "762caa009970e8c35527fcc2cfbde50afed0d6a195ee4a7fac22d80fea72c471",
+      "bytes": 606159,
+      "url": "https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-core/3.1.8/jackson-core-3.1.8.jar"
+    },
+    {
+      "name": "jackson-databind-3.1.8.jar",
+      "coordinate": "tools.jackson.core:jackson-databind:3.1.8",
+      "sha256": "2e7583c96f3eaf11591a727c75278b25a0f1227d29a7c5e8306f252f441bfb58",
+      "bytes": 1958993,
+      "url": "https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-databind/3.1.8/jackson-databind-3.1.8.jar"
+    },
+    {
+      "name": "jackson-annotations-2.21.jar",
+      "coordinate": "com.fasterxml.jackson.core:jackson-annotations:2.21",
+      "sha256": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b",
+      "bytes": 82104,
+      "url": "https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.jar"
+    },
+    {
+      "name": "spring-boot-4.2.0.jar",
+      "coordinate": "org.springframework.boot:spring-boot:4.2.0",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661",
+      "bytes": 1395854,
+      "scope": "Compile-only annotation classes ConfigurationProperties and ConstructorBinding used by the unchanged KubernetesProperties.",
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0.jar"
+    },
+    {
+      "name": "spring-core-7.1.0.jar",
+      "coordinate": "org.springframework:spring-core:7.1.0",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a",
+      "bytes": 2076285,
+      "scope": "Compile/runtime support required by Spring Boot 4.2.0 annotations.",
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.1.0/spring-core-7.1.0.jar"
+    },
+    {
+      "name": "jakarta.validation-api-3.1.1.jar",
+      "coordinate": "jakarta.validation:jakarta.validation-api:3.1.1",
+      "sha256": "63ce00156388c365f3ac1be71fcfaf114682fc0c452020b5df6e7ec236e142ab",
+      "bytes": 106136,
+      "scope": "Validation annotations on the unchanged common models.",
+      "url": "https://repo.maven.apache.org/maven2/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
+    },
+    {
+      "name": "spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33",
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-context/7.1.0/spring-context-7.1.0.jar"
+    }
+  ],
+  "driver_sha256": "b039ea488e9935cc6593d6269294b938317ed4652a753c94a68350794a71d81f",
+  "results_sha256": "4ec1c4be552b494a3f1d98cb965a3608bf4c8c2276cc8370989974295a51990e",
+  "standins": [
+    "Validator dynamic proxy returns empty violations only for validate; all other methods throw. Validation is outside scope."
+  ],
+  "scope": "Original catalog persistence and new-registry reload, not full process restart/FunctionCatalogRestorer/provider"
+}

@@ -76,3 +76,9 @@ port; non attestano comportamento di garbage collection o controller di un
 cluster reale. Il percorso di rimozione pendente citato sopra è quello del
 lifecycle Java da portare: il Rust attuale gestisce soltanto i record di
 recupero `FUNCTION_APPLICATION_PENDING`, distinti da questo nuovo caso.
+
+## Verifica separata del catalogo Java
+
+È stato eseguito il [probe del caricamento in una nuova registry](../../tools/java-oracles/registry-pending-removal/README.md): 23 classi originali, catalogo su disco reale e un sostituto esplicito del solo Validator. Prima del caricamento `requireAvailable` rifiuta con FunctionRemovalPendingException; il salvataggio del record pendente non cambia i byte del catalogo. La nuova registry conserva il record di recupero con backend `k8s`, senza marcatore di indisponibilità, e mantiene la funzione gestita nascosta dalla vista pubblica.
+
+Questo conferma separatamente record durevole e marcatore volatile. Non è una prova di riavvio completo, di FunctionCatalogRestorer o di riconciliazione del provider: quelle verifiche restano richieste per l'integrazione Rust. Riproduzione pubblicata rieseguita da una nuova estrazione/compilazione, SHA risultato `4ec1c4be552b494a3f1d98cb965a3608bf4c8c2276cc8370989974295a51990e`.
