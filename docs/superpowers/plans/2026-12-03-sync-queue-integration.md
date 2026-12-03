@@ -1,10 +1,10 @@
 # Sync queue integration plan
 
-Status: binding implementation plan after Codex review of DeepSeek's source
-analysis. D19 was approved by the user on 2026-12-03. No sync module delivery is
-claimed. Implement the independent Stage 2 estimator first as a test-only
-foundation, then Stage 1 and the gateway integration; acceptance requires all
-stages, including direct-origin queued retries.
+Status: sync integration accepted on 2026-12-03 at source `a786103`, after the
+independent feature/process/SDK matrix and both release compositions. See
+[final evidence](../../testing/m3-sync-queue-release-diagnostic.md). The stages
+below record the binding implementation requirements and completed sequence;
+remaining generic observability/control work is tracked in the queue/scheduler plan.
 
 Goal: deliver usable `sync-queue` and combined async/sync artifacts on the existing
 engine, preserving admission policy, retries, deadlines, lifecycle, metrics and
@@ -227,4 +227,5 @@ verification: 440 core-library and 458 async-library tests passed, one existing
 ignored test in each; Clippy, formatting and SDK hashes passed. Root added ten
 original Java epoch observations and a native concurrent dispatch/maintenance
 regression. See [review](../../reviews/2026-12-03-sync-estimator-root-review.md).
-All production integration stages remain open; no sync module is available yet.
+This was the earlier component-only acceptance. Production integration and
+release verification subsequently completed at `a786103`, as recorded above.

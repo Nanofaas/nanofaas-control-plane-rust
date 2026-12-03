@@ -1,7 +1,7 @@
 # Sync queue: independent review
 
-Final acceptance is pending the stable-source feature/process/SDK matrix and
-release diagnostic. DeepSeek implemented the
+The sync-queue increment is accepted after the stable-source feature/process/SDK
+matrix and release diagnostic. DeepSeek implemented the
 [binding plan](../superpowers/plans/2026-12-03-sync-queue-integration.md), with
 Codex independently reviewing and correcting the integration. Java and SDKs
 remain read-only. Original-source component oracles are not whole-Java-server
@@ -16,7 +16,7 @@ parity tests.
 | Immediate maintenance | Paused clock shows state removed before the first 500 ms | Initial sleep and fixed delay after each maintenance; regression passes |
 | Generic overflow counted as refusal | Real HTTP returns 500 and drains but increments fresh refusal count | Count only actual policy rejections; both sync/async zero-counter checks passed on diagnostic v3 |
 | Cancelled durable DELETE skips cleanup | Owned save commits after caller cancellation, but estimate stays 15 seconds instead of global fallback 2.5 seconds | Cleanup in existing owned retirement hook; regression passes after joining mutation and shutdown |
-| Wrong deadline/policy ordering | Overflowing duration with estimated-wait limit zero returns 429 instead of generic 500 | Capture generation, compute deadline, evaluate policy, then check missing generation; nine-case implementer process run passed, root final rerun pending |
+| Wrong deadline/policy ordering | Overflowing duration with estimated-wait limit zero returns 429 instead of generic 500 | Capture generation, compute deadline, evaluate policy, then check missing generation; ten-case root process runs passed on both debug and release compositions |
 | BASIC exports named sync metrics | HTTP scrape returns seven named series that Java's original profile filter denies | Preserve global empty-tag depth/capacity; return before named snapshots for BASIC. Root HTTP regression and all 13 sync integration tests pass |
 
 The first, second, third and fifth failures were reproduced against an isolated
@@ -86,11 +86,11 @@ local evidence, not reported as passing matrices.
 
 ## Acceptance boundary
 
-Final checks must cover core/async/sync/both full suites, composition, Clippy,
+Acceptance required core/async/sync/both full suites, composition, Clippy,
 formatting, local process contracts, relevant SDK/TLS probes, source hash stability
 and SDK hash equality. Commands use actual exit statuses; a Cargo command piped
 to `tail` without `pipefail` is not proof. Release manifests and scoped local
-footprint remain required before module acceptance.
+footprint were also required and are recorded below.
 
 The module does not close M3: aggregate metrics/timers, autoscaling and concurrency
 control remain open. Public runtime-config HTTP is M5; private engine hot
@@ -108,4 +108,7 @@ passed its 11 ownership cases and seven metric cases. Combined default
 FUNCTION_QUEUE passed Rust/Python SDK cases, HTTPS and pool deadlines.
 [Exact evidence](../testing/m3-sync-queue-verification.json) records the source
 manifest hash, suite counts and artifact identities. SDK hashes are unchanged.
-Release verification remains the only outstanding acceptance step for this slice.
+Release verification also passed on both exact compositions: ten process cases,
+41-row/four-precedence config comparison, SDK Rust/Python and HTTPS, plus a scoped
+16-invocation retention/drain diagnostic. See the [release receipt](../testing/m3-sync-queue-release-diagnostic.md).
+The sync increment is accepted; remaining M3 work stays open.

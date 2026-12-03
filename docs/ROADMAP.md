@@ -11,7 +11,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
-| M3 — Queue e controllo carico | in corso: async-queue HTTP/ownership e metriche per funzione accettati; estimatore sincrono verificato come componente; integrazione sync-queue, metriche restanti e controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M3 — Queue e controllo carico | in corso: async-queue e sync-queue HTTP/ownership/configurazione/metriche per funzione accettati; metriche restanti e controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
@@ -292,3 +292,21 @@ non l’ammissione HTTP o il consumo RSS del modulo. Vedere la
 [evidenze](testing/m3-sync-estimator-verification.json).
 L’[integrazione sync-queue](superpowers/plans/2026-12-03-sync-queue-integration.md)
 è in implementazione e revisione: non è ancora accettata.
+
+
+## Accettazione sync-queue e composizione async/sync
+
+Il sorgente `a786103` integra la coda sincrona sullo stesso engine, con D19,
+retry/deadline, lifecycle e filtro delle metriche BASIC/SOAK. La revisione ha
+corretto campionamento anticipato, cleanup dopo DELETE cancellato e ordinamento
+delle eccezioni; una correzione solo nei test evita il riuso interno delle porte.
+[Revisione e limiti](reviews/2026-12-03-sync-queue-root-review.md).
+
+La matrice indipendente passa: core 803, async 761, sync 738, entrambe 785 test;
+CLI reale, composizione metadata/OpenAPI, Clippy, processi e SDK invariati.
+[Conteggi e hash](testing/m3-sync-queue-verification.json). Entrambi i release
+passano dieci contratti di processo e le prove SDK/TLS; con entrambi i moduli
+l'eseguibile è 7,51 MiB. La [diagnostica breve](testing/m3-sync-queue-release-diagnostic.md)
+riporta tre checkpoint RSS, non un picco o il footprint completo. Restano aperti
+contatori aggregati/timer, autoscaler e concurrency-control; runtime-config HTTP
+è in M5. Non viene eliminato il cambio a caldo privato dello scheduler.

@@ -1,5 +1,5 @@
 {
-  "status": "independent source/feature/process verification passed; release diagnostic and module acceptance pending",
+  "status": "accepted sync-queue increment; full M3 remains open",
   "date": "2026-12-03",
   "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
   "verificationOwner": "Codex",
@@ -249,10 +249,12 @@
   },
   "priorFailedRuns": "Two earlier matrices stopped at catalog process port assumptions; test helper correction prevents within-binary address reissue, not unrelated-process binding. Original failures retained. Final run completed with exit0.",
   "limitations": [
-    "Debug artifacts, no release footprint yet",
+    "Feature/process evidence below uses debug builds; release contracts and scoped footprint are separate",
     "Original Java component/source comparisons, not full Java HTTP server parity",
     "SDK runtime cases cover Rust/Python only",
     "M3 aggregate metrics/timers/autoscaling/concurrency control remain open",
     "Public runtime-config HTTP remains M5"
-  ]
+  ],
+  "verifiedSourceCommit": "a78610389e0f7ab6a0288c8995eaf6205ccdb721",
+  "releaseEvidence": "m3-sync-queue-release-diagnostic.json"
 }

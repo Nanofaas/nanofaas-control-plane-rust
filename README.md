@@ -2,13 +2,13 @@
 
 Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per ridurre dimensione degli artefatti e consumo di memoria su sistemi edge. Gli SDK multilinguaggio esistenti restano invariati.
 
-**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente. Provider DEPLOYMENT, coda sincrona e route repliche restano da completare. Gli SDK restano invariati.
+**Stato: M1 accettata, porting ancora parziale.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente. Provider DEPLOYMENT e route repliche restano da completare. Gli SDK restano invariati.
 
 L’incremento [async-queue HTTP/ownership](docs/testing/m3-async-queue-progress.md)
 e le [metriche per funzione e percorso](docs/testing/m3-queue-admission-metrics-progress.md)
-sono accettati dopo revisione indipendente e prove locali. La coda sincrona è in
-integrazione: il suo [estimatore](docs/reviews/2026-12-03-sync-estimator-root-review.md)
-è verificato come componente, ma il modulo non è ancora accettato. Autoscaler,
+sono accettati dopo revisione indipendente e prove locali. Anche la
+[coda sincrona integrata](docs/testing/m3-sync-queue-release-diagnostic.md) è ora
+accettata, da sola e insieme alla coda asincrona. Metriche restanti, autoscaler,
 concurrency-control e le altre consegne M3–M6 restano aperti.
 
 La [misura intermedia M2](docs/testing/m2-core-checkpoint-footprint.md) sul commit `8e63f8c` rileva **7,60 MiB di eseguibile** e **6,70 MiB di picco RSS** in una prova breve: 40 richieste di carico completate senza errori e due drain dei contatori monitorati a zero. Il protocollo è abbreviato e non certifica il port completo.
@@ -36,6 +36,13 @@ Le [metriche per funzione e percorso sync/async](docs/reviews/2026-12-03-queue-a
 sono ora accettate: profondità, chiamate in corso, capacità, backlog dispatchabile,
 ammissioni, rifiuti e replay. Riutilizzano lo stato esistente senza nuove dipendenze.
 Contatori aggregati e distribuzioni dei tempi restano da completare.
+
+La [coda sincrona](docs/reviews/2026-12-03-sync-queue-root-review.md) è accettata:
+politica di profondità/attesa stimata, deadline, retry da chiamate inizialmente
+dirette, replay e metriche con filtro BASIC/SOAK. Con entrambe le code il
+[release verificato](docs/testing/m3-sync-queue-release-diagnostic.md) occupa
+**7,51 MiB**, con **5,59–6,21 MiB RSS nei tre checkpoint** della prova a 16
+invocazioni. Sono misure brevi, non un limite di memoria o il footprint finale.
 
 ## Avvio della slice attuale
 
@@ -218,9 +225,9 @@ cargo run -p xtask --locked -- build --preset core --profile release --output ar
 ```
 
 Il core non include moduli opzionali. Per includere i moduli disponibili,
-sostituire `--preset core` con `--modules async-queue`, `--modules build-metadata`
-o `--modules async-queue,build-metadata` e scegliere un’altra directory di output.
-Gli altri undici moduli sono ancora da implementare:
+sostituire `--preset core` con `--modules async-queue`, `--modules sync-queue`,
+`--modules build-metadata` o una combinazione separata da virgole, e scegliere
+un’altra directory di output. Gli altri dieci moduli sono ancora da implementare:
 la validità della loro selezione non implica che siano costruibili.
 Vedere [composizione e prove degli artefatti](docs/testing/composition-progress.md).
 

@@ -1,6 +1,9 @@
 # M3 sync-queue integration — progress evidence
 
-Date: 2026-12-03. Baseline `bfeb994` plus the uncommitted sync-gateway candidate.
+Final status: accepted; see the independent verification and module acceptance
+sections below. The following implementer handoff is historical evidence.
+
+Handoff date: 2026-12-03. Baseline `bfeb994` plus the then-uncommitted sync-gateway candidate.
 This is implementation and correction evidence, not final acceptance, not M3
 closure and not a full Java HTTP parity claim. The pinned Java tree and the SDKs
 were not modified; no default module or new dependency was added; nothing was
@@ -123,4 +126,14 @@ suite counts, frozen debug artifact hashes and SDK/TLS cases are recorded in
 [m3-sync-queue-verification.json](m3-sync-queue-verification.json). The source
 manifest was identical before and after the checks; all 262 SDK files are unchanged.
 This supersedes the implementer-only verification above. Release artifact checks
-and the scoped footprint diagnostic remain pending before module acceptance.
+and the scoped footprint diagnostic subsequently passed, as recorded below.
+
+
+## Module acceptance
+
+The source commit `a786103` and both exact release compositions are accepted
+following Codex's independent final matrix and release checks. The historical
+implementer-only section above is not the final acceptance record. See
+[release evidence and limits](m3-sync-queue-release-diagnostic.md). No new default
+module/dependency or SDK change; M3's remaining observability/control work stays
+open.

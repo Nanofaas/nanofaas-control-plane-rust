@@ -1,0 +1,334 @@
+{
+  "date": "2026-12-03",
+  "status": "release contracts and scoped queue diagnostic passed",
+  "execution": "local only; no VM or inference-host runtime test",
+  "measurementScript": "scripts/measure_sync_queue_local.py",
+  "measurementScriptSha256": "af91478f33167acd905de938ad88965b32f2450cb956794c303fdb8776532dcc",
+  "measurementSourceIdenticalToExecutedIgnoredPrototype": true,
+  "artifacts": [
+    {
+      "manifest": {
+        "binarySha256": "3cb5cad3cb272141eaaf7ba0e7b2e18f25330f6e6a91f53978092b19818cf068",
+        "effectiveModules": [
+          "sync-queue"
+        ],
+        "lockfileSha256": "fa43513d0da6842b63a0076c3f30ac2e5f0334d4a8ea446203d529f27a97963c",
+        "profile": "release",
+        "requestedModules": [
+          "sync-queue"
+        ],
+        "rustcVersion": "1.100.1",
+        "schemaVersion": 1,
+        "sourceCommit": "a78610389e0f7ab6a0288c8995eaf6205ccdb721",
+        "target": "x86_64-unknown-linux-gnu",
+        "tls": "rustls"
+      },
+      "manifestSha256": "b6eef5695eb1a21cee1b896032e6a9f47ddba62284cfa54ace853589e4bc633d",
+      "executableBytes": 7874872,
+      "processCases": [
+        {
+          "case": "async-expiry-replay-202-get-canonical-timeout",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "deadline-overflow-before-admission",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "deadline-overflow-not-policy-refusal",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "depth-and-refused-key-reuse",
+          "upstreamCalls": 3
+        },
+        {
+          "case": "estimated-wait-refusal",
+          "upstreamCalls": 2
+        },
+        {
+          "case": "expiry-live-429-archive-200-get-timeout",
+          "upstreamCalls": 1
+        },
+        {
+          "case": "door-specific-refusal-headers",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "async-depth-gateway-counters-without-sync-headers",
+          "upstreamCalls": 2
+        },
+        {
+          "case": "disabled-direct-queued-retry-readers-64",
+          "upstreamCalls": 2
+        },
+        {
+          "case": "disabled-direct-queued-retry-readers-2",
+          "upstreamCalls": 1
+        }
+      ],
+      "configComparison": {
+        "binarySha256": "3cb5cad3cb272141eaaf7ba0e7b2e18f25330f6e6a91f53978092b19818cf068",
+        "binderRows": 41,
+        "sourceValidationOverrides": 5,
+        "precedenceCases": 4,
+        "scope": "Native startup against real Binder component observations; five final rejections follow source Bean Validation constraints, not an executed Java context."
+      },
+      "rustSdk": [
+        {
+          "functionStatus": 200,
+          "terminalStatus": "success"
+        },
+        {
+          "functionStatus": 404,
+          "terminalStatus": "success"
+        },
+        {
+          "functionStatus": 500,
+          "terminalStatus": "success"
+        }
+      ],
+      "pythonSdk": [
+        {
+          "functionStatus": 200,
+          "terminalStatus": "success",
+          "physicalDispatches": 2,
+          "callbackStatus": 204,
+          "dispatchAttempt": "2",
+          "keyedReplayStatus": 200,
+          "replayDispatched": false
+        },
+        {
+          "functionStatus": 404,
+          "terminalStatus": "success",
+          "physicalDispatches": 2,
+          "callbackStatus": 204,
+          "dispatchAttempt": "2",
+          "keyedReplayStatus": 404,
+          "replayDispatched": false
+        },
+        {
+          "functionStatus": 500,
+          "terminalStatus": "success",
+          "physicalDispatches": 2,
+          "callbackStatus": 204,
+          "dispatchAttempt": "2",
+          "keyedReplayStatus": 500,
+          "replayDispatched": false
+        }
+      ],
+      "https": [
+        {
+          "case": "trusted",
+          "status": 200
+        },
+        {
+          "case": "untrusted",
+          "status": 502
+        },
+        {
+          "case": "wrong-host",
+          "status": 502
+        }
+      ],
+      "queueDiagnostic": {
+        "accepted": 16,
+        "physicalCalls": 16,
+        "inputPayloadStringBytes": 16384,
+        "ttl": "3s",
+        "startupArguments": [
+          "--nanofaas.admission.profile=SYNC_QUEUE",
+          "--nanofaas.invocation.async-enabled=true",
+          "--sync-queue.admission-enabled=false",
+          "--sync-queue.max-queue-wait=10s"
+        ],
+        "rssAtCheckpointsBytes": {
+          "before": 6017024,
+          "queued": 6787072,
+          "afterExpiry": 6848512
+        },
+        "drained": {
+          "invocation_execution_reservations": 0.0,
+          "invocation_canonical_input_bytes": 0.0,
+          "execution_waiters_retained": 0.0,
+          "execution_in_flight_records": 0.0,
+          "nanofaas_http_pool_active_connections": 0.0,
+          "nanofaas_http_pool_pending_acquisitions": 0.0,
+          "scheduler_pending": 0.0,
+          "scheduler_claimed": 0.0,
+          "scheduler_submitting": 0.0
+        },
+        "outcomesExpired": true
+      }
+    },
+    {
+      "manifest": {
+        "binarySha256": "246ca2de72b7f9d43c5089827a342c3fc456a9f37a4eb70da2dd8466b81ff525",
+        "effectiveModules": [
+          "async-queue",
+          "sync-queue"
+        ],
+        "lockfileSha256": "fa43513d0da6842b63a0076c3f30ac2e5f0334d4a8ea446203d529f27a97963c",
+        "profile": "release",
+        "requestedModules": [
+          "async-queue",
+          "sync-queue"
+        ],
+        "rustcVersion": "1.100.1",
+        "schemaVersion": 1,
+        "sourceCommit": "a78610389e0f7ab6a0288c8995eaf6205ccdb721",
+        "target": "x86_64-unknown-linux-gnu",
+        "tls": "rustls"
+      },
+      "manifestSha256": "390e246d9affd2bf746a3d0c8718196565101173c4100b9a44c1cf237591b2fc",
+      "executableBytes": 7879192,
+      "processCases": [
+        {
+          "case": "async-expiry-replay-202-get-canonical-timeout",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "deadline-overflow-before-admission",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "deadline-overflow-not-policy-refusal",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "depth-and-refused-key-reuse",
+          "upstreamCalls": 3
+        },
+        {
+          "case": "estimated-wait-refusal",
+          "upstreamCalls": 2
+        },
+        {
+          "case": "expiry-live-429-archive-200-get-timeout",
+          "upstreamCalls": 1
+        },
+        {
+          "case": "door-specific-refusal-headers",
+          "upstreamCalls": 0
+        },
+        {
+          "case": "async-depth-gateway-counters-without-sync-headers",
+          "upstreamCalls": 2
+        },
+        {
+          "case": "disabled-direct-queued-retry-readers-64",
+          "upstreamCalls": 2
+        },
+        {
+          "case": "disabled-direct-queued-retry-readers-2",
+          "upstreamCalls": 1
+        }
+      ],
+      "configComparison": {
+        "binarySha256": "246ca2de72b7f9d43c5089827a342c3fc456a9f37a4eb70da2dd8466b81ff525",
+        "binderRows": 41,
+        "sourceValidationOverrides": 5,
+        "precedenceCases": 4,
+        "scope": "Native startup against real Binder component observations; five final rejections follow source Bean Validation constraints, not an executed Java context."
+      },
+      "rustSdk": [
+        {
+          "functionStatus": 200,
+          "terminalStatus": "success"
+        },
+        {
+          "functionStatus": 404,
+          "terminalStatus": "success"
+        },
+        {
+          "functionStatus": 500,
+          "terminalStatus": "success"
+        }
+      ],
+      "pythonSdk": [
+        {
+          "functionStatus": 200,
+          "terminalStatus": "success",
+          "physicalDispatches": 2,
+          "callbackStatus": 204,
+          "dispatchAttempt": "2",
+          "keyedReplayStatus": 200,
+          "replayDispatched": false
+        },
+        {
+          "functionStatus": 404,
+          "terminalStatus": "success",
+          "physicalDispatches": 2,
+          "callbackStatus": 204,
+          "dispatchAttempt": "2",
+          "keyedReplayStatus": 404,
+          "replayDispatched": false
+        },
+        {
+          "functionStatus": 500,
+          "terminalStatus": "success",
+          "physicalDispatches": 2,
+          "callbackStatus": 204,
+          "dispatchAttempt": "2",
+          "keyedReplayStatus": 500,
+          "replayDispatched": false
+        }
+      ],
+      "https": [
+        {
+          "case": "trusted",
+          "status": 200
+        },
+        {
+          "case": "untrusted",
+          "status": 502
+        },
+        {
+          "case": "wrong-host",
+          "status": 502
+        }
+      ],
+      "queueDiagnostic": {
+        "accepted": 16,
+        "physicalCalls": 16,
+        "inputPayloadStringBytes": 16384,
+        "ttl": "3s",
+        "startupArguments": [
+          "--nanofaas.admission.profile=SYNC_QUEUE",
+          "--nanofaas.invocation.async-enabled=true",
+          "--sync-queue.admission-enabled=false",
+          "--sync-queue.max-queue-wait=10s"
+        ],
+        "rssAtCheckpointsBytes": {
+          "before": 5861376,
+          "queued": 6463488,
+          "afterExpiry": 6516736
+        },
+        "drained": {
+          "invocation_execution_reservations": 0.0,
+          "invocation_canonical_input_bytes": 0.0,
+          "execution_waiters_retained": 0.0,
+          "execution_in_flight_records": 0.0,
+          "nanofaas_http_pool_active_connections": 0.0,
+          "nanofaas_http_pool_pending_acquisitions": 0.0,
+          "scheduler_pending": 0.0,
+          "scheduler_claimed": 0.0,
+          "scheduler_submitting": 0.0
+        },
+        "outcomesExpired": true
+      }
+    }
+  ],
+  "sdkFiles": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "limits": [
+    "Three process RSS checkpoints, not a sampled peak or VmHWM",
+    "Development host and loopback HTTP, not constrained edge hardware",
+    "Executable size excludes shared libraries/images",
+    "No soak, aggregate memory ceiling or full-port footprint",
+    "No Java whole-server parity or full language SDK matrix"
+  ]
+}
