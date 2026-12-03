@@ -6,7 +6,7 @@
 
 **Architecture:** Reuse the existing resource builders, concrete resource manager, generation/capacity ownership and owned catalog transactions. No parallel registry or generic provider framework. Keep provider dependencies outside the normal core. SDKs immutable; Java reference 8a681ff4 for provider, earlier accepted core references unchanged. All execution tests local; no VM.
 
-**Baseline:** 7400c67, core796/1 ignored; private builder59 Java observations and deletion10 HTTP scenarios. No public Kubernetes feature yet.
+**Current accepted code:**46c82bc, core942 passed/1 ignored; private resource operations, shared token client/retries, compact watch with fast-empty recovery and ordinary Pod pool. Latest reference proofs are in d9a83f4. No public Kubernetes feature yet. Original starting baseline:7400c67.
 
 ## Ordered tasks and gates
 
