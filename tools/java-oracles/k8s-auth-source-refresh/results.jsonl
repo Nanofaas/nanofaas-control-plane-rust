@@ -1,0 +1,4 @@
+{"case":"inline-disappears-service-account","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"service-account-kubeconfig-appears","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"inline-empty-token","errorCode":401,"exception":"io.fabric8.kubernetes.client.KubernetesClientException","presentedCredentials":["first","first"]}
+{"case":"inline-malformed-refresh","errorCode":-1,"exception":"io.fabric8.kubernetes.client.KubernetesClientException","presentedCredentials":["first","first"]}

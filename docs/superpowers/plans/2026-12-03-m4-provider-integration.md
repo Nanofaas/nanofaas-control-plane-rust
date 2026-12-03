@@ -59,3 +59,5 @@ must preserve this boundary instead of applying an overall operation timeout.
 Queued independently of pending compatibility decisions: [management timeout boundary](2026-12-03-kubernetes-management-timeouts.md), after watcher acceptance. Preserve header-only deadlines, retry classification and streaming ownership before bootstrap/provider wiring.
 
 Fast-empty-watch increment accepted after root run49832:942 core tests/1 ignored, normal graph/SDK unchanged. Current next dispatch: management timeouts; bootstrap D26 and D25 remain pending user decisions.
+
+Bootstrap refresh evidence: [four original Java source-change cases](../../../tools/java-oracles/k8s-auth-source-refresh/README.md) prove kubeconfig/service-account re-evaluation on401, empty-token no replay and malformed refresh failure. Preserve original endpoint; proactive refresh/context/plugin cases remain separate. Do not pin the initial credential source kind.
