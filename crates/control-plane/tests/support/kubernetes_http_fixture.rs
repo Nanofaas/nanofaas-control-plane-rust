@@ -27,6 +27,7 @@ pub(crate) struct RecordedRequest {
     pub(crate) content_type: Option<String>,
     pub(crate) authorization: Option<String>,
     pub(crate) body: Vec<u8>,
+    pub(crate) received_at: tokio::time::Instant,
 }
 
 impl RecordedRequest {
@@ -43,10 +44,16 @@ impl RecordedRequest {
 pub(crate) enum Reply {
     /// Respond with a Kubernetes `Status` object carrying this HTTP code.
     Status(u16),
+    /// Respond with a `Status` body and extra response headers.
+    StatusWithHeaders(u16, Vec<(String, String)>),
     /// Respond with this JSON body.
     Json(u16, Value),
     /// Close the connection without writing a response (transport failure).
     Close,
+    /// Abort a fully received request with a TCP reset.
+    Reset,
+    /// Return an invalid HTTP status line, then close.
+    MalformedResponse,
     /// Read the request and never respond until the client closes or the
     /// fixture shuts down (bounded by the client's read timeout).
     Hold,
@@ -231,6 +238,7 @@ async fn handle_connection(
                 content_type: head.content_type.clone(),
                 authorization: head.authorization.clone(),
                 body,
+                received_at: tokio::time::Instant::now(),
             });
 
         let reply = next_reply(
@@ -262,14 +270,30 @@ async fn respond(
         match reply {
             Reply::Status(code) => {
                 let body = status_body(code);
-                write_json(reader, code, &body).await?;
+                write_json(reader, code, &body, &[]).await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::StatusWithHeaders(code, headers) => {
+                let body = status_body(code);
+                write_json(reader, code, &body, &headers).await?;
                 return Ok(ConnectionAction::Continue);
             }
             Reply::Json(code, value) => {
-                write_json(reader, code, &value.to_string()).await?;
+                write_json(reader, code, &value.to_string(), &[]).await?;
                 return Ok(ConnectionAction::Continue);
             }
             Reply::Close => return Ok(ConnectionAction::Close),
+            Reply::Reset => {
+                reader.get_ref().set_zero_linger()?;
+                return Ok(ConnectionAction::Close);
+            }
+            Reply::MalformedResponse => {
+                reader
+                    .get_mut()
+                    .write_all(b"THIS IS NOT HTTP\r\n\r\n")
+                    .await?;
+                return Ok(ConnectionAction::Close);
+            }
             Reply::Hold => {
                 let mut buf = [0u8; 256];
                 loop {
@@ -376,12 +400,25 @@ async fn read_body(
     Ok(body)
 }
 
-async fn write_json(reader: &mut BufReader<TcpStream>, code: u16, body: &str) -> io::Result<()> {
-    let response = format!(
-        "HTTP/1.1 {code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+async fn write_json(
+    reader: &mut BufReader<TcpStream>,
+    code: u16,
+    body: &str,
+    headers: &[(String, String)],
+) -> io::Result<()> {
+    let mut response = format!(
+        "HTTP/1.1 {code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
         http_reason(code),
         body.len()
     );
+    for (name, value) in headers {
+        response.push_str(name);
+        response.push_str(": ");
+        response.push_str(value);
+        response.push_str("\r\n");
+    }
+    response.push_str("\r\n");
+    response.push_str(body);
     reader.get_mut().write_all(response.as_bytes()).await
 }
 

@@ -394,3 +394,7 @@ M4/D23: accettata la [primitiva privata di rimozione HTTP Kubernetes](reviews/20
 Piano M4 ripreso: [sequenza di integrazione e gate](superpowers/plans/2026-12-03-m4-provider-integration.md). Incarico attivo: [provision/reconcile/scale/stato](superpowers/plans/2026-12-03-kubernetes-resource-operations.md). Preparato e verificato il [contratto Java del PATCH ambiente](reviews/2026-12-03-kubernetes-environment-update-wire.md), inclusa resourceVersion; implementazione Rust nel passo successivo.
 
 D24 approvata il2026-12-03: il port rispetterà il massimo fra backoff e Retry-After valido nelle richieste di gestione Kubernetes, correggendo il difetto Fabric8 riprodotto nell’[issue Java #299](https://github.com/Nanofaas/nanofaas/issues/299). Limiti dei tentativi, cancellazione e SDK invariati. [Decisione e prova](reviews/2026-12-03-kubernetes-retry-after.md); implementazione ancora aperta, separata dal client condiviso401.
+
+### 2026-12-03 — client Kubernetes condiviso e retry D24
+
+Fondazioni private accettate: rinnovo token condiviso e retry di gestione con attesa Retry-After,878 test core passati/1 ignorato; SDK262 invariati. [Revisione](reviews/2026-12-03-kubernetes-management-retry-implementation.md). Nessuna feature pubblica Kubernetes ancora abilitata: bootstrap, corpi/timeout, watch e lifecycle provider/D23 restano aperti. Prossimo incremento: osservazione compatta degli EndpointSlice.

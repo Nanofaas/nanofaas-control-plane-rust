@@ -6,7 +6,9 @@
 //! request once. It does not implement bootstrap discovery, inline kubeconfig
 //! token reload, exec/OIDC, watch integration or a public capability.
 //!
-//! Fixed/non-file authentication uses the native client directly. For token-file
+//! Fixed/non-file authentication uses the native client directly unless the
+//! management policy is selected, in which case the facade is always used so
+//! the bounded Fabric8 retries apply without kube's native retry. For token-file
 //! authentication, `Client::new` wraps the facade service in kube's bounded
 //! 1024-message `Buffer` worker, while each native inner `Client` has its own
 //! bounded `Buffer`. The facade therefore adds one buffer/worker over the
@@ -14,6 +16,10 @@
 //! requests/streams own them; there is no per-request task or unbounded client
 //! list.
 
+use crate::kubernetes_retry::{
+    MAX_MANAGEMENT_RETRIES, backoff, is_retryable_transport, retry_delay, should_retry_status,
+};
+use k8s_openapi::jiff::Timestamp;
 use kube::client::Body;
 use kube::{Client, Config};
 use std::sync::{Arc, Mutex};
@@ -31,6 +37,8 @@ struct State {
     current: Mutex<Current>,
     refresh: tokio::sync::Mutex<()>,
     observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    management: bool,
+    refresh_enabled: bool,
 }
 
 /// Shared facade over a native kube client. Api clones created from `client()`
@@ -44,7 +52,7 @@ impl SharedTokenClient {
     /// Builds from an explicit `Config`. Never calls `infer`, `try_default` or
     /// any environment/home/service-account discovery.
     pub(crate) fn from_config(config: Config) -> Result<Self, kube::Error> {
-        Self::build(config, None)
+        Self::build(config, None, false)
     }
 
     /// Test-only observer for published refresh generations.
@@ -52,7 +60,23 @@ impl SharedTokenClient {
         config: Config,
         observer: Arc<dyn Fn(u64) + Send + Sync>,
     ) -> Result<Self, kube::Error> {
-        Self::build(config, Some(observer))
+        Self::build(config, Some(observer), false)
+    }
+
+    /// Java management retry policy: native kube retry is disabled inside this
+    /// constructor only, and the facade applies the bounded Fabric8 policy.
+    pub(crate) fn for_management(mut config: Config) -> Result<Self, kube::Error> {
+        config.default_retry = false;
+        Self::build(config, None, true)
+    }
+
+    /// Test-only management constructor with a refresh-generation observer.
+    pub(crate) fn for_management_with_observer(
+        mut config: Config,
+        observer: Arc<dyn Fn(u64) + Send + Sync>,
+    ) -> Result<Self, kube::Error> {
+        config.default_retry = false;
+        Self::build(config, Some(observer), true)
     }
 
     pub(crate) fn client(&self) -> Client {
@@ -66,9 +90,11 @@ impl SharedTokenClient {
     fn build(
         config: Config,
         observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+        management: bool,
     ) -> Result<Self, kube::Error> {
         let inner = Client::try_from(config.clone())?;
-        if !effective_token_file(&config) {
+        let refresh_enabled = effective_token_file(&config);
+        if !refresh_enabled && !management {
             return Ok(Self {
                 client: inner,
                 state: None,
@@ -83,6 +109,8 @@ impl SharedTokenClient {
             }),
             refresh: tokio::sync::Mutex::new(()),
             observer,
+            management,
+            refresh_enabled,
         });
 
         let service_state = Arc::clone(&state);
@@ -111,6 +139,18 @@ impl State {
         &self,
         request: hyper::Request<Body>,
     ) -> Result<hyper::Response<Body>, BoxError> {
+        if self.management {
+            self.execute_management(request).await
+        } else {
+            self.execute_once(request).await.map_err(Into::into)
+        }
+    }
+
+    /// One attempt, including the single token-file 401 refresh and replay.
+    async fn execute_once(
+        &self,
+        request: hyper::Request<Body>,
+    ) -> Result<hyper::Response<Body>, kube::Error> {
         let (parts, body) = request.into_parts();
         let replay_body = body.try_clone();
         let (generation, client) = self.snapshot();
@@ -119,7 +159,7 @@ impl State {
             .send(hyper::Request::from_parts(parts.clone(), body))
             .await?;
 
-        if response.status() != hyper::StatusCode::UNAUTHORIZED {
+        if response.status() != hyper::StatusCode::UNAUTHORIZED || !self.refresh_enabled {
             return Ok(response);
         }
 
@@ -134,10 +174,73 @@ impl State {
         refreshed
             .send(hyper::Request::from_parts(parts, replay_body))
             .await
-            .map_err(Into::into)
     }
 
-    async fn refresh(&self, snapshot_generation: u64) -> Result<Client, BoxError> {
+    /// Fabric8's bounded management retry policy. Each attempt keeps the
+    /// existing one-401 refresh behavior. Retries use the same request parts and
+    /// bytes; a non-cloneable body is attempted once and never collected.
+    async fn execute_management(
+        &self,
+        request: hyper::Request<Body>,
+    ) -> Result<hyper::Response<Body>, BoxError> {
+        let (parts, body) = request.into_parts();
+        let replay_body = body.try_clone();
+        let can_replay = replay_body.is_some();
+        let mut original_body = Some(body);
+        let mut retries = 0u32;
+
+        loop {
+            let attempt_body = match original_body.take() {
+                Some(body) => body,
+                None => {
+                    let Some(replay_body) = &replay_body else {
+                        unreachable!("retry requested without a replayable body");
+                    };
+                    replay_body
+                        .try_clone()
+                        .expect("a cloneable body remains cloneable")
+                }
+            };
+
+            match self
+                .execute_once(hyper::Request::from_parts(parts.clone(), attempt_body))
+                .await
+            {
+                Ok(response) => {
+                    if can_replay
+                        && retries < MAX_MANAGEMENT_RETRIES
+                        && should_retry_status(response.status())
+                    {
+                        let retry_after = response
+                            .headers()
+                            .get(hyper::header::RETRY_AFTER)
+                            .and_then(|value| value.to_str().ok());
+                        let delay = retry_delay(backoff(retries), retry_after, Timestamp::now());
+                        // Release the failed response before waiting and
+                        // replaying, as Fabric8 does.
+                        drop(response);
+                        tokio::time::sleep(delay).await;
+                        retries += 1;
+                        continue;
+                    }
+                    return Ok(response);
+                }
+                Err(error) => {
+                    if can_replay
+                        && retries < MAX_MANAGEMENT_RETRIES
+                        && is_retryable_transport(&error)
+                    {
+                        tokio::time::sleep(backoff(retries)).await;
+                        retries += 1;
+                        continue;
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+
+    async fn refresh(&self, snapshot_generation: u64) -> Result<Client, kube::Error> {
         let _guard = self.refresh.lock().await;
 
         // Another caller may have published a refresh while we waited.

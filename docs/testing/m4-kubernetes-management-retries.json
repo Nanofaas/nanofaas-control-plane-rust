@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-03",
+  "base_commit": "f877131",
+  "scope": "Private cfg(test) Kubernetes management retry foundation and D24",
+  "source_sha256": {
+    "crates/control-plane/src/kubernetes_client.rs": "a95a5a241f9bc849aae3a66d67a125718f993755d9897dc1f6343bcaf5b7e2f0",
+    "crates/control-plane/src/kubernetes_retry.rs": "0cab7bf35d3b7e92441c433e1cc0c26623645d0c2d295fb35cf34112bd3f78f9",
+    "crates/control-plane/src/lib.rs": "d23bca597c81d1cdf1f24e631e775a66b8876480e3bc3d6f82e2ef7594966f54",
+    "crates/control-plane/tests/support/kubernetes_http_fixture.rs": "8f2765c594dbaf18d90e4523ac88ad7678f819476074e06de0a894df328d9aef",
+    "crates/control-plane/tests/support/kubernetes_management_retries.rs": "e01358ea52cf0dc7aca53f85f3238521fe1206cac6ec2877c61c3e3a493642c7",
+    "crates/control-plane/Cargo.toml": "374409ffa57d9b66630e9d0b54f431c404a5eb41952f4c0360be2a8750188dce",
+    "Cargo.lock": "44686905057f425f9fdc557dc1f59e0588d76f2217fdc58137e52b055ae78e7f"
+  },
+  "checks": {
+    "core": {
+      "passed": 878,
+      "failed": 0,
+      "ignored": 1,
+      "log_sha256": "bf6a8cc08376bcab09a865288f1984e574970bdfaf804129b8d3dfdf8c856b55"
+    },
+    "focused_retry_tests": 26,
+    "fmt_exit_code": 0,
+    "clippy_exit_code": 0,
+    "normal_core_dependency_tree_unchanged": true,
+    "source_hashes_unchanged": true,
+    "sdk": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "root_red": {
+    "passed": 0,
+    "failed": 4,
+    "log_sha256": "fc5f7ac249331c74148651aeffff692bf0dbdcd8db7f14da2cd3109f65350814"
+  },
+  "original_java_probes": {
+    "retry_after_parser": {
+      "cases": 50,
+      "sha256": "4cd35aad71836bd003d27a3f31c265d7703c0d65576c7bb78281f20c944f92f3"
+    },
+    "raw_transport": {
+      "cases": 2,
+      "sha256": "ffb88cd73c89fea7495fa21936c495124b2abc728e818a4f46aac25d8e4eabbf"
+    }
+  },
+  "limitations": [
+    "Private explicit Config only; no public provider",
+    "Transport retry covers send/response-header failures; response-body consumption and full timeout parity remain an integration gate",
+    "Finite parser cases; non-ASCII helper-only numeric observation does not map to readable HTTP header input",
+    "No new footprint measurement; no real Kubernetes cluster"
+  ]
+}

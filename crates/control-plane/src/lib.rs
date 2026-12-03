@@ -74,8 +74,15 @@ mod kubernetes_environment_update_tests;
 mod kubernetes_client;
 
 #[cfg(test)]
+mod kubernetes_retry;
+
+#[cfg(test)]
 #[path = "../tests/support/kubernetes_shared_token_client.rs"]
 mod kubernetes_shared_token_client_tests;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_management_retries.rs"]
+mod kubernetes_management_retries_tests;
 
 #[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
