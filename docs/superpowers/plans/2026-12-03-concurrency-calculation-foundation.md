@@ -1,7 +1,8 @@
 # Concurrency calculation foundation
 
-Status: planned; implementation assignment follows the original-Java defect
-probe. No public module is enabled by this increment.
+Status: implementation in progress after the original-Java defect probe.
+No public module is enabled by this increment. D20/D21/D22 are now explicitly
+approved; this does not broaden the already assigned calculation scope.
 
 **Goal:** Port the source-backed calculations needed by concurrency-control,
 without a governor task, timer authority, provider abstraction or partial public
@@ -55,15 +56,15 @@ library scope, not proof of valid API inputs or a new validation policy.
 
 ## Deliberate exclusions
 
-SLO estimator and SOJOURN bounds are excluded until the pending source defect
-probe is reviewed. Their integration must not silently choose a correction for
-floor above configured ceiling. Autoscaler calculations belong to a separate
+SLO estimator and SOJOURN bounds are excluded from this bounded increment.
+The source defect probe has been reviewed and D22 explicitly approves capping
+the minimum to the configured ceiling; apply that in their later integration. Autoscaler calculations belong to a separate
 provider-oriented increment; do not expand this task to every class in the
 analysis report. No public FIXED/STATIC-only module: all required modes and real
 observations must exist before concurrency-control is advertised as usable.
 
-D20 timer sums await user decision. These calculations accept explicit numeric
-samples and do not implement or select timer accumulation. ADVANCED, timer
+D20 explicitly approves u128 timer sums. These calculations accept explicit
+numeric samples and do not implement timer accumulation. ADVANCED, timer
 export, observation snapshots, governor lifecycle, workload/capacity production
 hooks, provider replicas and deployment defaults remain required later work.
 No rejected D15 hard global physical-dispatch limit is introduced: the existing
