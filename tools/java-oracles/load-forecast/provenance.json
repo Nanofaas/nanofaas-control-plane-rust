@@ -1,0 +1,14 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "original_sources": [
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/LoadForecast.java",
+      "sha256": "2df2956fdfa6c951e74573107d36688e3450b35b2b7fea3cd246ed04e366a74a"
+    }
+  ],
+  "standins": 0,
+  "external_jars": 0,
+  "scope": "One unchanged LoadForecast class, sequential explicit rates; no forecasting/WASM module or runtime integration.",
+  "driver_sha256": "6650a00df85f0af17b23256191f54e942931659dbab5dfac9852a327e970aa68",
+  "results_sha256": "5c4e65054d09d5bd1ead57fc3cffbf14e72d931dfc805fbc7f6dd1a2f483570e"
+}
