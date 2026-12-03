@@ -85,6 +85,13 @@ mod kubernetes_endpoints;
 mod kubernetes_endpointslice_watch_tests;
 
 #[cfg(test)]
+mod managed_replica_pool;
+
+#[cfg(test)]
+#[path = "../tests/support/managed_replica_pool.rs"]
+mod managed_replica_pool_tests;
+
+#[cfg(test)]
 mod kubernetes_retry;
 
 #[cfg(test)]

@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted_private_unit_ownership_foundation",
+  "baseline": "c56caac",
+  "root_session": 67130,
+  "exit_code": 0,
+  "core": {
+    "passed": 925,
+    "failed": 0,
+    "ignored": 1
+  },
+  "focused_pool_tests": 15,
+  "agent_red_tests": {
+    "passed": 13,
+    "failed": 2,
+    "cases": [
+      "readiness_clear_does_not_remove_current_membership_on_release",
+      "dropping_the_last_pool_owner_closes_outstanding_leases"
+    ]
+  },
+  "fmt": "pass",
+  "clippy_all_targets": "pass",
+  "source_hashes_stable": true,
+  "normal_core_tree_unchanged": true,
+  "manifest_lock_unchanged": true,
+  "sdk": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "artifacts_sha256": {
+    "after.json": "92993f7e1d969810feae9cc70110f185fcde451a69b1ed0f230f30ba528746ee",
+    "before.json": "92993f7e1d969810feae9cc70110f185fcde451a69b1ed0f230f30ba528746ee",
+    "check.sh": "ec43f5a054308f5ff57f5df2c33341149f26176804b9e0267d64c05e3758abd8",
+    "clippy.log": "06f176f95982571108184b7f0e11057170b12931eba4830f39fdb2e92def18cc",
+    "core-tree.txt": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d",
+    "core.log": "a79c0fa5e50c6a2d64ec11cd706752f29805a523a43f9b5ce4b49ac4a8d04ff3",
+    "fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "limitations": [
+    "cfg(test) only",
+    "pool tests are unit ownership; no new HTTP/provider/catalog/D23 proof",
+    "logical generation and physical transport lease integration remain open",
+    "churn checks retained slots, not allocator capacity or RSS",
+    "no new footprint measurement"
+  ]
+}

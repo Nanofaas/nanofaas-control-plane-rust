@@ -1,0 +1,306 @@
+//! Test-only ordinary Kubernetes Pod admission pool.
+//!
+//! This is the private `cfg(test)` foundation for the ordinary (non-physical
+//! slot) path of the original Java `ManagedReplicaPool`. One mutex-protected
+//! state owns ordered membership, readiness, round-robin cursor, limits,
+//! closed state and global/per-Pod in-flight counts. It performs no I/O, has no
+//! tasks/timers/probes/executors, and does not integrate logical-generation
+//! fencing or physical HTTP dispatch ownership. Those remain provider gates.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub(crate) const DEFAULT_LIMIT: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PoolLimitError;
+
+impl std::fmt::Display for PoolLimitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("positive global and per-Pod limits required")
+    }
+}
+
+impl std::error::Error for PoolLimitError {}
+
+#[derive(Debug, Default)]
+struct Slot {
+    in_flight: usize,
+    draining: bool,
+}
+
+#[derive(Debug)]
+struct State {
+    /// Ordered membership exactly as supplied by the caller; duplicates are
+    /// preserved. The watcher already supplies sorted, deduplicated addresses.
+    backends: Vec<String>,
+    /// Java's `Set.copyOf(ready)` semantics for readiness checks.
+    ready: HashSet<String>,
+    slots: HashMap<String, Slot>,
+    cursor: usize,
+    in_flight: usize,
+    max_in_flight: usize,
+    per_pod: usize,
+    closed: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            backends: Vec::new(),
+            ready: HashSet::new(),
+            slots: HashMap::new(),
+            cursor: 0,
+            in_flight: 0,
+            max_in_flight: DEFAULT_LIMIT,
+            per_pod: DEFAULT_LIMIT,
+            closed: false,
+        }
+    }
+}
+
+/// Private ordinary admission pool. All mutation and accounting goes through
+/// the single `State` mutex; leases share the same authority.
+pub(crate) struct ManagedReplicaPool {
+    state: Arc<Mutex<State>>,
+}
+
+impl ManagedReplicaPool {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State::default())),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Validates both limits before mutating. Limit reduction keeps every
+    /// outstanding lease and its accounting.
+    pub(crate) fn update_limits(
+        &self,
+        max_in_flight: usize,
+        per_pod: usize,
+    ) -> Result<(), PoolLimitError> {
+        if max_in_flight == 0 || per_pod == 0 {
+            return Err(PoolLimitError);
+        }
+        let mut state = self.lock();
+        state.max_in_flight = max_in_flight;
+        state.per_pod = per_pod;
+        Ok(())
+    }
+
+    /// Readiness-only update; membership and slots are untouched.
+    pub(crate) fn update_ready_backends(&self, ready: Vec<String>) {
+        self.lock().ready = ready.into_iter().collect();
+    }
+
+    /// Full membership update. Supplied addresses become ready; removed
+    /// addresses with active leases remain draining and counted. Empty removed
+    /// slots are dropped immediately, so retained state never accumulates
+    /// historical addresses.
+    pub(crate) fn update_backends(&self, backends: Vec<String>) {
+        let mut state = self.lock();
+        let ready: HashSet<String> = backends.iter().cloned().collect();
+
+        for (backend, slot) in state.slots.iter_mut() {
+            if !ready.contains(backend) {
+                slot.draining = true;
+            }
+        }
+        state
+            .slots
+            .retain(|backend, slot| ready.contains(backend) || slot.in_flight > 0);
+        for backend in &backends {
+            state.slots.entry(backend.clone()).or_default().draining = false;
+        }
+
+        state.backends = backends;
+        state.ready = ready;
+    }
+
+    pub(crate) fn begin_drain(&self, backend: &str) {
+        let mut state = self.lock();
+        if let Some(slot) = state.slots.get_mut(backend) {
+            slot.draining = true;
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.lock().closed = true;
+    }
+
+    /// Admits at most one lease, skipping unready, draining and per-Pod-full
+    /// slots while respecting the global cap. The round-robin cursor advances
+    /// only after a successful selection.
+    pub(crate) fn acquire(&self) -> Option<ManagedReplicaLease> {
+        let mut state = self.lock();
+        if state.closed || state.in_flight >= state.max_in_flight || state.backends.is_empty() {
+            return None;
+        }
+
+        let len = state.backends.len();
+        let mut selected = None;
+        for offset in 0..len {
+            let index = (state.cursor + offset) % len;
+            let backend = &state.backends[index];
+            let Some(slot) = state.slots.get(backend) else {
+                continue;
+            };
+            if state.ready.contains(backend) && !slot.draining && slot.in_flight < state.per_pod {
+                selected = Some((index, backend.clone()));
+                break;
+            }
+        }
+
+        let (index, backend) = selected?;
+        state.cursor = (index + 1) % len;
+        let slot = state
+            .slots
+            .get_mut(&backend)
+            .expect("selected slot remains in membership");
+        slot.in_flight += 1;
+        state.in_flight += 1;
+
+        Some(ManagedReplicaLease {
+            state: Arc::clone(&self.state),
+            backend,
+            dispatched: false,
+            finished: false,
+        })
+    }
+
+    pub(crate) fn in_flight(&self) -> usize {
+        self.lock().in_flight
+    }
+
+    pub(crate) fn retained_slot_count(&self) -> usize {
+        self.lock().slots.len()
+    }
+
+    pub(crate) fn slot_in_flight(&self, backend: &str) -> Option<usize> {
+        self.lock().slots.get(backend).map(|slot| slot.in_flight)
+    }
+
+    pub(crate) fn backend_order(&self) -> Vec<String> {
+        self.lock().backends.clone()
+    }
+
+    pub(crate) fn limits(&self) -> (usize, usize) {
+        let state = self.lock();
+        (state.max_in_flight, state.per_pod)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+}
+
+impl Drop for ManagedReplicaPool {
+    fn drop(&mut self) {
+        // The last owner closes the admission authority even without an
+        // explicit `close()`. Outstanding leases keep the shared state alive
+        // and can still release safely, but cannot dispatch.
+        self.close();
+    }
+}
+
+/// Non-cloneable admission lease. Explicit release and `Drop` both decrement
+/// the global and per-Pod counts exactly once. The lease holds only an `Arc` to
+/// the shared state; the pool holds no lease references, so there is no cycle.
+pub(crate) struct ManagedReplicaLease {
+    state: Arc<Mutex<State>>,
+    backend: String,
+    dispatched: bool,
+    finished: bool,
+}
+
+impl ManagedReplicaLease {
+    pub(crate) fn backend(&self) -> &str {
+        &self.backend
+    }
+
+    pub(crate) fn endpoint_url(&self) -> String {
+        format!("{}/invoke", self.backend)
+    }
+
+    /// Ordinary admission is immediately ready; there is no runtime probe.
+    pub(crate) fn is_ready(&self) -> bool {
+        true
+    }
+
+    /// The ordinary path has no physical execution evidence.
+    pub(crate) fn execution_evidence(&self) -> bool {
+        false
+    }
+
+    /// Rechecks the state that can invalidate an unsent lease. Successful only
+    /// once per lease.
+    pub(crate) fn mark_dispatched(&mut self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.finished || self.dispatched || state.closed {
+            return false;
+        }
+        if !state.ready.contains(&self.backend) {
+            return false;
+        }
+        let Some(slot) = state.slots.get(&self.backend) else {
+            return false;
+        };
+        if slot.draining {
+            return false;
+        }
+        self.dispatched = true;
+        true
+    }
+
+    /// Idempotent explicit release.
+    pub(crate) fn release(&mut self) {
+        self.release_inner();
+    }
+
+    fn release_inner(&mut self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+
+        debug_assert!(state.in_flight > 0, "lease global count is positive");
+        state.in_flight -= 1;
+
+        // Membership is the ordered backend list, not the independently
+        // mutable readiness set. A cleared readiness must not delete a current
+        // member slot on release.
+        let is_member = state
+            .backends
+            .iter()
+            .any(|backend| backend == &self.backend);
+        let slot = state
+            .slots
+            .get_mut(&self.backend)
+            .expect("active lease slot remains retained");
+        debug_assert!(slot.in_flight > 0, "lease per-Pod count is positive");
+        slot.in_flight -= 1;
+        let removed_empty = slot.in_flight == 0 && !is_member;
+        if removed_empty {
+            state.slots.remove(&self.backend);
+        }
+    }
+}
+
+impl Drop for ManagedReplicaLease {
+    fn drop(&mut self) {
+        self.release_inner();
+    }
+}

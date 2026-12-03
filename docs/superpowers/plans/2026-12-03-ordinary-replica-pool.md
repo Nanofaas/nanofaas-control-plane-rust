@@ -2,7 +2,7 @@
 
 DeepSeek implements through the persistent authorized launcher at xhigh after
 EndpointSlice review is complete. Codex reviews and verifies independently.
-This task is queued, not yet dispatched or implemented.
+This private task is accepted after independent root verification; see the checkpoint below.
 
 ## Scope and evidence
 
@@ -59,3 +59,7 @@ normal dependency tree and262 SDK hashes. No application execution on the
 inference host. Publish exact counts and limitations; do not claim public
 provider integration or physical dispatch/callback ownership from unit tests.
 Root owns acceptance docs and commit/push.
+
+## Acceptance checkpoint
+
+Root67130 passed925 core tests/1 ignored, fmt/clippy, stable source hashes, unchanged dependency graph and262 SDK files. Fifteen pool tests include root-requested readiness/membership and owner-Drop corrections, reproduced red first, and root-strengthened churn across100 unique addresses. See ../../reviews/2026-12-03-ordinary-replica-pool.md. Public provider/dispatch/catalog/D23 integration remains open.

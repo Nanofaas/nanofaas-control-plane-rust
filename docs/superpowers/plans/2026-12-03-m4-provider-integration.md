@@ -33,7 +33,7 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 | Shared token-file client | Accepted private foundation |852 core tests/1 ignored;12 HTTP tests; coalescing, replay ownership, auth precedence and concurrent progress verified. Bootstrap/TLS remain open. |
 | Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Original Java body-failure boundary established in778f244: truncated201 and invalid Deployment JSON fail without retry; Rust runtime regression and full timeout mapping remain open. |
 | Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
-| EndpointSlice watch / ordinary Pod pool | Private watch foundation accepted; pool next |910 core tests/1 ignored; compact state, relist/cancellation and paced EOF. Full Fabric8 recovery mapping remains a public gate. Per-Pod/global leases next. |
+| EndpointSlice watch / ordinary Pod pool | Private watch and ordinary pool foundations accepted |910 core tests/1 ignored; compact state, relist/cancellation and paced EOF. Full Fabric8 recovery mapping remains a public gate. 925 core tests/1 ignored after pool; generation/physical transport integration remains open. |
 | Provider/catalog/API and D23 | Planned |Owned transaction, removal pending409, retry cleanup, restart and generation lifecycle; then expose optional provider. |
 | Autoscaler / feature matrix / footprint | Planned |Provider integration first, then local end-to-end checks and measured optional-module costs. |
 
@@ -44,3 +44,5 @@ Next bounded implementation: ordinary Pod pool after private EndpointSlice accep
 Queued after watcher acceptance: [ordinary Pod pool](2026-12-03-ordinary-replica-pool.md). Six original Java in-process ownership scenarios replayed locally from seven unchanged classes; no HTTP/provider integration claim.
 
 Watch private foundation accepted: [root review](../../reviews/2026-12-03-kubernetes-endpointslice-watch.md). Next dispatch: ordinary Pod pool. Root independently resolves bootstrap and full watch-recovery mapping before public task4; neither accepted private foundation implies those gates are closed. Both original Java body-failure cases now have passing Rust HTTP regressions; full timeout mapping remains open.
+
+Ordinary pool private foundation accepted: [root review](../../reviews/2026-12-03-ordinary-replica-pool.md).925 core tests/1 ignored; no dependencies or SDK changes. Next close the proven fast-empty-watch recovery gap while root refines bootstrap/timeouts, then connect the provider lifecycle.
