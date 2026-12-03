@@ -1,0 +1,56 @@
+=== CANDIDATE 1: EXTERNAL/LOCAL concurrencyControl.mode=null
+PASS resolver accepts EXTERNAL concurrencyControl with null mode :: resolved mode=null
+PASS resolver accepts LOCAL concurrencyControl with null mode :: resolved mode=null
+PASS healthy control resolves to STATIC_PER_POD :: resolved mode=STATIC_PER_POD
+RUN 1A healthy-only control updates={healthy=2} errors=[]
+PASS healthy-only control receives effective concurrency 2 :: updates={healthy=2}
+PASS healthy-only control logs no governor error :: errors=[]
+RUN 1B null-mode EXTERNAL first, healthy second updates={} errors=[ERROR Error in concurrency governor loop [java.lang.NullPointerException: Cannot invoke "it.unimib.datai.nanofaas.common.model.ConcurrencyControlMode.ordinal()" because the return value of "it.unimib.datai.nanofaas.modules.concurrencycontrol.ConcurrencyGovernor.modeOf(it.unimib.datai.nanofaas.common.model.FunctionSpec)" is null]]
+PASS null-mode EXTERNAL first prevents every later capacity update :: updates={}
+PASS actual governLoop caught the null-enum switch failure :: errors=[ERROR Error in concurrency governor loop [java.lang.NullPointerException: Cannot invoke "it.unimib.datai.nanofaas.common.model.ConcurrencyControlMode.ordinal()" because the return value of "it.unimib.datai.nanofaas.modules.concurrencycontrol.ConcurrencyGovernor.modeOf(it.unimib.datai.nanofaas.common.model.FunctionSpec)" is null]]
+RUN 1C healthy first, null-mode EXTERNAL second updates={healthy=2} errors=[ERROR Error in concurrency governor loop [java.lang.NullPointerException: Cannot invoke "it.unimib.datai.nanofaas.common.model.ConcurrencyControlMode.ordinal()" because the return value of "it.unimib.datai.nanofaas.modules.concurrencycontrol.ConcurrencyGovernor.modeOf(it.unimib.datai.nanofaas.common.model.FunctionSpec)" is null]]
+PASS healthy function is governed when it precedes the null-mode function :: updates={healthy=2}
+PASS null-mode function receives no update :: updates={healthy=2}
+PASS null-mode failure occurs after the preceding healthy update :: errors=[ERROR Error in concurrency governor loop [java.lang.NullPointerException: Cannot invoke "it.unimib.datai.nanofaas.common.model.ConcurrencyControlMode.ordinal()" because the return value of "it.unimib.datai.nanofaas.modules.concurrencycontrol.ConcurrencyGovernor.modeOf(it.unimib.datai.nanofaas.common.model.FunctionSpec)" is null]]
+PASS same function with FIXED mode is accepted :: resolved mode=FIXED
+RUN 1D FIXED EXTERNAL first, healthy second updates={bad-external=12, healthy=2} errors=[]
+PASS FIXED control receives its configured concurrency :: updates={bad-external=12, healthy=2}
+PASS healthy function is governed after the same function uses FIXED :: updates={bad-external=12, healthy=2}
+PASS FIXED control logs no governor error :: errors=[]
+RUN 1E null-mode LOCAL first, healthy second updates={} errors=[ERROR Error in concurrency governor loop [java.lang.NullPointerException: Cannot invoke "it.unimib.datai.nanofaas.common.model.ConcurrencyControlMode.ordinal()" because the return value of "it.unimib.datai.nanofaas.modules.concurrencycontrol.ConcurrencyGovernor.modeOf(it.unimib.datai.nanofaas.common.model.FunctionSpec)" is null]]
+PASS null-mode LOCAL first prevents every later capacity update :: updates={}
+PASS actual governLoop caught the null-enum switch failure for LOCAL :: errors=[ERROR Error in concurrency governor loop [java.lang.NullPointerException: Cannot invoke "it.unimib.datai.nanofaas.common.model.ConcurrencyControlMode.ordinal()" because the return value of "it.unimib.datai.nanofaas.modules.concurrencycontrol.ConcurrencyGovernor.modeOf(it.unimib.datai.nanofaas.common.model.FunctionSpec)" is null]]
+=== CANDIDATE 2: BUDGETED/SOJOURN floor above configured concurrency
+PASS DEPLOYMENT resolver accepts and normalizes BUDGETED min=10 with concurrency=4 :: control=mode=BUDGETED,target=null,min=10,max=null,targetLatency=250,weight=1.0
+RUN 2A invalid BUDGETED DEPLOYMENT first, healthy second updates={healthy=2} errors=[ERROR Error in concurrency governor loop [java.lang.IllegalArgumentException: 10 > 4]]
+PASS invalid BUDGETED DEPLOYMENT skips its capacity update :: updates={healthy=2}
+PASS later non-BUDGETED healthy function is governed before the shared allocation :: updates={healthy=2}
+PASS actual governor logged the estimator clamp exception at the loop boundary :: errors=[ERROR Error in concurrency governor loop [java.lang.IllegalArgumentException: 10 > 4]]
+RUN 2A2 invalid BUDGETED + valid BUDGETED share one allocation updates={} errors=[ERROR Error in concurrency governor loop [java.lang.IllegalArgumentException: 10 > 4]]
+PASS one invalid BUDGETED ask aborts the shared allocation, so no BUDGETED function is published :: updates={}
+PASS the shared allocation failure is logged at the loop boundary :: errors=[ERROR Error in concurrency governor loop [java.lang.IllegalArgumentException: 10 > 4]]
+PASS EXTERNAL resolver preserves BUDGETED min=10 and null target latency :: control=mode=BUDGETED,target=null,min=10,max=null,targetLatency=null,weight=1.0
+RUN 2B invalid BUDGETED EXTERNAL updates={} errors=[ERROR Error in concurrency governor loop [java.lang.IllegalArgumentException: 10 > 4]]
+PASS invalid BUDGETED EXTERNAL skips its capacity update :: updates={}
+PASS actual governor logged the estimator clamp exception at the loop boundary for EXTERNAL :: errors=[ERROR Error in concurrency governor loop [java.lang.IllegalArgumentException: 10 > 4]]
+PASS valid BUDGETED DEPLOYMENT control resolves :: control=mode=BUDGETED,target=null,min=1,max=null,targetLatency=250,weight=1.0
+RUN 2C valid BUDGETED DEPLOYMENT control updates={valid-budgeted=1} errors=[]
+PASS valid BUDGETED control receives a capacity update :: updates={valid-budgeted=1}
+PASS valid BUDGETED control logs no governor error :: errors=[]
+PASS DEPLOYMENT resolver accepts and normalizes SOJOURN min=10 max=10 with concurrency=4 :: control=mode=SOJOURN,target=null,min=10,max=10,targetLatency=50,weight=null
+RUN 2D invalid SOJOURN DEPLOYMENT updates={} errors=[ERROR Error governing sojourn concurrency for function {} [java.lang.IllegalArgumentException: 10 > 4]]
+PASS invalid SOJOURN DEPLOYMENT skips its capacity update :: updates={}
+PASS actual governor logged the Bounds clamp exception :: errors=[ERROR Error governing sojourn concurrency for function {} [java.lang.IllegalArgumentException: 10 > 4]]
+RUN 2D2 invalid SOJOURN DEPLOYMENT first, healthy second updates={healthy=2} errors=[ERROR Error governing sojourn concurrency for function {} [java.lang.IllegalArgumentException: 10 > 4]]
+PASS invalid SOJOURN function skips its own capacity update :: updates={healthy=2}
+PASS SOJOURN failure is isolated per function; later healthy function is governed :: updates={healthy=2}
+PASS SOJOURN failure is logged inside its per-function guard :: errors=[ERROR Error governing sojourn concurrency for function {} [java.lang.IllegalArgumentException: 10 > 4]]
+PASS EXTERNAL resolver preserves SOJOURN min=10 max=6 :: control=mode=SOJOURN,target=null,min=10,max=6,targetLatency=50,weight=null
+RUN 2E invalid SOJOURN EXTERNAL updates={} errors=[ERROR Error governing sojourn concurrency for function {} [java.lang.IllegalArgumentException: 10 > 4]]
+PASS invalid SOJOURN EXTERNAL skips its capacity update :: updates={}
+PASS actual governor logged the Bounds clamp exception for EXTERNAL :: errors=[ERROR Error governing sojourn concurrency for function {} [java.lang.IllegalArgumentException: 10 > 4]]
+PASS valid SOJOURN DEPLOYMENT control resolves :: control=mode=SOJOURN,target=null,min=1,max=8,targetLatency=50,weight=null
+RUN 2F valid SOJOURN DEPLOYMENT control updates={valid-sojourn=1} errors=[]
+PASS valid SOJOURN control receives a capacity update :: updates={valid-sojourn=1}
+PASS valid SOJOURN control logs no governor error :: errors=[]
+OVERALL PASS

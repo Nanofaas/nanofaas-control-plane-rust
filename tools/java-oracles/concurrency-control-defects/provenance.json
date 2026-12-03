@@ -1,0 +1,286 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "original_sources": [
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "output": "it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "sha256": "e86f42499c1bb63ce0517f6402c3758b2d0f94d352ad89209bfd6b63fb5e3c34"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingConfig.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ScalingConfig.java",
+      "sha256": "cf7a6ae6d26dbff598d4ed52ce335ef1321b72cb9a8124f82e4c543287b05254"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlConfig.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ConcurrencyControlConfig.java",
+      "sha256": "0bbbb79c9ef745ca549dcd27259982a4950ede604c9005cfad03fa26ecff7edd"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlMode.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ConcurrencyControlMode.java",
+      "sha256": "7cc8f2a449a03bbfac6e228efb7420e36668a10a050a3c3ec7960aaf363937fc"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingMetric.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ScalingMetric.java",
+      "sha256": "45d138104097e857882d32f1fefe278028fcd216661210c606c355cbdd973c7a"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingStrategy.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ScalingStrategy.java",
+      "sha256": "29f1a8916303098b1ebdabb3ffb30c3b0734210f83e9dccce1c16da88a53d582"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ExecutionMode.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ExecutionMode.java",
+      "sha256": "8f6e69af0068b02f75b5e90680f99a2f4e005e2665938987608504c2a6eb86a1"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/RuntimeMode.java",
+      "output": "it/unimib/datai/nanofaas/common/model/RuntimeMode.java",
+      "sha256": "e1428e05cd3c63dc4bebc0e148eafc497f4062b16e099f79c5e3b5668c9bcceb"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceSpec.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ResourceSpec.java",
+      "sha256": "683855589b65393afdeb1ab52e276ce94ba0d6c38ca61ea2dfae1d2e41fba18f"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java",
+      "output": "it/unimib/datai/nanofaas/common/model/ResourceQuantity.java",
+      "sha256": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/OffloadPolicy.java",
+      "output": "it/unimib/datai/nanofaas/common/model/OffloadPolicy.java",
+      "sha256": "143abf45816495fb2b442df3060f406924b017038cc75865b6156f4371065d35"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentTarget.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/deployment/ManagedDeploymentTarget.java",
+      "sha256": "15695bda0c1fcd207bded506577b72589aa02f56df29fcbb687419753d6a59b9"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ReplicaObservation.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/deployment/ReplicaObservation.java",
+      "sha256": "6302acf4a4e34c04f6137f2e6420cd7c36a469adef30238e0eea4c8ee3b4c6e4"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ReplicaStatus.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/deployment/ReplicaStatus.java",
+      "sha256": "e468b45b83e013dbc1896b22a6d63cfc17b1252d3877c850caba8fe78c603934"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ProvisionResult.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/deployment/ProvisionResult.java",
+      "sha256": "dfa2307af2aecf1f5fa97dd45571e94c0ae349e53393ab90b42c55979dadc5ec"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ReplicaAdmissionToken.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/deployment/ReplicaAdmissionToken.java",
+      "sha256": "1c259329ae9e6e426a01669fff8c9c60b0793a31a614c93773a9fb33a96c7d3e"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogView.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/FunctionCatalogView.java",
+      "sha256": "73abf0810a9dc26fac2293290df7a2620ba7dcc04cab9b4e48b46c9e0694058c"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/RegisteredFunction.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/RegisteredFunction.java",
+      "sha256": "13d86b468106c2c2ba8b6af823e9caebe8f593c4f87a1dccd329c60bf9a0c846"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/DeploymentMetadata.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/DeploymentMetadata.java",
+      "sha256": "c99f68bbb606fa16ba866135f768f4253b2ae4d5249f5815dda590df8ee282f0"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/ManagedReplicaControl.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/ManagedReplicaControl.java",
+      "sha256": "63330db7800d95c53f918b544c5eadb4cde4d96b1909e58f7d96226e8058a24f"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/ReplicaControlLease.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/ReplicaControlLease.java",
+      "sha256": "144102538cba8c52cfba49febf0b15f45901e8e1d025bb2d809f5382702af208"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/ReplicaQuiesceToken.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/ReplicaQuiesceToken.java",
+      "sha256": "cfa8f090257fb1044c9e2b6830f0e1832e8abec3dfd9f06c179e2cb3f5688907"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationObservations.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/service/InvocationObservations.java",
+      "sha256": "87ed9d8076235d650fcc44f7b1129f4377edfd24ca7a7062079610363169af5b"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulerLifecycleSupport.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/scheduler/SchedulerLifecycleSupport.java",
+      "sha256": "41314a415e06774365adfeaa908cb05f3f1529f0693d6c3d1236a4db0ed5cb88"
+    },
+    {
+      "path": "platform/libs/workload-metrics/src/main/java/it/unimib/datai/nanofaas/workloadmetrics/WorkloadMetricsSource.java",
+      "output": "it/unimib/datai/nanofaas/workloadmetrics/WorkloadMetricsSource.java",
+      "sha256": "f1173414c0588d06be63c14fee1c202d486a4348fad3c7d0f12a551e4e5169d3"
+    },
+    {
+      "path": "platform/libs/workload-metrics/src/main/java/it/unimib/datai/nanofaas/workloadmetrics/WorkloadCapacityController.java",
+      "output": "it/unimib/datai/nanofaas/workloadmetrics/WorkloadCapacityController.java",
+      "sha256": "6b83d262514d06b728cc28151e1dc8ff9ee5b44c62872c1bd7a342da66851f46"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java",
+      "sha256": "dafe0cc198636258ddb08b416e2aa0123edaf9c1b9e4fbc1e260e6c7b19647f8"
+    },
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+      "output": "it/unimib/datai/nanofaas/controlplane/registry/FunctionSpecResolver.java",
+      "sha256": "c83b494203c2b4b2227af67aa3ae770b6b27dfcc32239a66edd3948f4ba1b102"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/AdaptiveConcurrencyState.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/AdaptiveConcurrencyState.java",
+      "sha256": "66abe1a7a7bebc40e60497cd1f04a82dacc9114cef09938daebc0ec953b20e97"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/AdaptivePerPodConcurrencyController.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/AdaptivePerPodConcurrencyController.java",
+      "sha256": "7202e8490ecaa46b6b437a7291579690237337fbafb756ca3ebcaf58d06a609c"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/BudgetedConcurrencyController.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/BudgetedConcurrencyController.java",
+      "sha256": "ba4dfdf01ae98a617f7bdc1661adc3240d97021b691f4ac261c65645cfb3932b"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyBudgetAllocator.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyBudgetAllocator.java",
+      "sha256": "292f5434360ddb639b88e48bd529b276a8500c8c16c16040ef91ee5a461896ea"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyControlCoordinator.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyControlCoordinator.java",
+      "sha256": "e18d550943ba0c10d2ab515e0aa20b57d3115d099f6756c76ed99ab20fdc02c9"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyControlMetrics.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyControlMetrics.java",
+      "sha256": "e8e20b01eb56a03cad0b6f64002b233dcaed7cf995fd5bc2edc9532cfc73c7d9"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyControlProperties.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyControlProperties.java",
+      "sha256": "fd9762e533226037c665033461446f45b7d5f45c62c5af21b501f63812781469"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyDemand.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyDemand.java",
+      "sha256": "df58bd6ade266017e7bc760b1b68ffda22fc38cf526faca59411f16caeb0da85"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyGovernor.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyGovernor.java",
+      "sha256": "0a36cf10351e8046543ef3bf97cdfd2a7735c8f6e7917776c6c197ee21b7b57b"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/LatencyIntervals.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/LatencyIntervals.java",
+      "sha256": "06b4a3876352068b6794f02e0daf34ead398dfee47af84f6fc4dd5257c75c247"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/LoadForecast.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/LoadForecast.java",
+      "sha256": "2df2956fdfa6c951e74573107d36688e3450b35b2b7fea3cd246ed04e366a74a"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/SloDemandEstimator.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/SloDemandEstimator.java",
+      "sha256": "d9462f7fb38f5f1d79b5df12b0fa59f31dae5f58cf409702a0cdc5321f8275c5"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/SojournConcurrencyController.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/SojournConcurrencyController.java",
+      "sha256": "059c3ec38ee91516a0eda32b9818d14e32c5b6608abe4215b83f4826732e7f31"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/StaticPerPodConcurrencyController.java",
+      "output": "it/unimib/datai/nanofaas/modules/concurrencycontrol/StaticPerPodConcurrencyController.java",
+      "sha256": "b026f7f5bf8ce93ac884142fb1b5d3197ecd06f9d87483f62a10054219b1bb75"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "fixtures/org/slf4j/LoggerFactory.java",
+      "sha256": "e656e436cac60b2aa0b29593f3677309e7340908554d5299338bc14303dc4e7e"
+    },
+    {
+      "path": "fixtures/org/slf4j/Logger.java",
+      "sha256": "56c5d7ff8df9f51d8c1ebdab780998168e3cc6b5eb618e1352d4d1117aeb9e0c"
+    },
+    {
+      "path": "fixtures/org/slf4j/RecordingLogger.java",
+      "sha256": "e94cf0ec3cb857d4e6ba1b1a424643878aa6ad4318098f369555bf3c2cfa9331"
+    },
+    {
+      "path": "fixtures/com/fasterxml/jackson/annotation/JsonIgnore.java",
+      "sha256": "4ad5dabba713fc79957e38c6c249f2c1bd783774e63a7e9424915b12b8e2e2e4"
+    },
+    {
+      "path": "driver/it/unimib/datai/nanofaas/modules/concurrencycontrol/DefectProbe.java",
+      "sha256": "1365d7319e100a9a361cc06440fb83e2c236a4fa78de0354ad0ff4ca02f6215a"
+    }
+  ],
+  "jars": [
+    {
+      "path": "queue-metrics-export/micrometer-core-1.18.0.jar",
+      "sha256": "5683cfb4ac9627165805b8dd9f327688a22fd0529f1af5db222954de2c953c86"
+    },
+    {
+      "path": "queue-metrics-export/micrometer-commons-1.18.0.jar",
+      "sha256": "5cdeac0b935d3d669f5f10c7e5eca4150dc20c4f31681efb9052d2a384b2f8b0"
+    },
+    {
+      "path": "queue-metrics-export/micrometer-observation-1.18.0.jar",
+      "sha256": "b79fc1c35c67623ec4c40c5a6b50409c2c8085bc8d3b82267be09b96b9ccec77"
+    },
+    {
+      "path": "queue-metrics-export/HdrHistogram-2.2.2.jar",
+      "sha256": "22d1d4316c4ec13a68b559e98c8256d69071593731da96136640f864fa14fad8"
+    },
+    {
+      "path": "spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33"
+    },
+    {
+      "path": "spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a"
+    },
+    {
+      "path": "spring-beans-7.1.0.jar",
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a"
+    },
+    {
+      "path": "spring-expression-7.1.0.jar",
+      "sha256": "8f17a06baf7087911469dbcccc723ba4744cf4e5a0af0dc55af5dcb713a9d20e"
+    },
+    {
+      "path": "spring-boot-4.2.0.jar",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661"
+    },
+    {
+      "path": "jakarta.validation-api-3.1.1.jar",
+      "sha256": "63ce00156388c365f3ac1be71fcfaf114682fc0c452020b5df6e7ec236e142ab"
+    }
+  ],
+  "results_sha256": "5366969997e6564936f20d5b2126a50885044265ce0764cb44fc8c92fb72ef59",
+  "scope": "Actual original resolver/governor/controller methods; fake catalog/capacity/workload/observations, three SLF4J and one Jackson annotation stand-ins, null replica control; no HTTP/Spring/provider/Bean Validation execution."
+}
