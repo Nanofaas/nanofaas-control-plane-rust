@@ -1,0 +1,14 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "original_sources": [
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/LatencyIntervals.java",
+      "sha256": "06b4a3876352068b6794f02e0daf34ead398dfee47af84f6fc4dd5257c75c247"
+    }
+  ],
+  "standins": 0,
+  "external_jars": 0,
+  "driver_sha256": "e406cf57615a3c41317305ceb9c3dc7bd74e670f9cc9aae7b1b6145519bfaebd",
+  "results_sha256": "c492e2f52cf0ed7175f51eca37e4c46ada761f736f638c47915b425510cff5d7",
+  "scope": "One unchanged production class, sequential explicit sample values; no framework, real timers, concurrency or runtime integration."
+}

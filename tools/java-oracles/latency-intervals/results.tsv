@@ -1,0 +1,13 @@
+first	0.0	0.0
+normal	20.0	10.0
+no_completion	0.0	0.0
+after_empty	10.0	2.0
+zero_total_delta	0.0	0.0
+after_zero_total	10.0	2.0
+clock_rollback	0.0	0.0
+after_rollback	20.0	2.0
+counter_reset	0.0	0.0
+after_reset	10.0	2.0
+second_function_first	0.0	0.0
+after_remove	0.0	0.0
+after_reregister	10.0	2.0
