@@ -1,0 +1,4 @@
+{"backends":2,"globalLimit":8,"perPod":4,"secondAdmitted":true}
+{"backends":2,"globalLimit":2147483646,"perPod":1073741823,"secondAdmitted":true}
+{"backends":2,"globalLimit":1,"perPod":1073741824,"secondAdmitted":false}
+{"backends":2,"globalLimit":1,"perPod":2147483647,"secondAdmitted":false}

@@ -1,0 +1,47 @@
+{
+  "baseline": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "original_sources": [
+    {
+      "path": "platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/ManagedReplicaPool.java",
+      "sha256": "7859a64c857faec96ef11862020225441c80a4529d88fdc71f5993ad2c6a9e93"
+    },
+    {
+      "path": "platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/ManagedReplicaSet.java",
+      "sha256": "c70d5647744e04512bed72eab86bf70f21af54a49f985b4012eb1b7fabed43ba"
+    },
+    {
+      "path": "platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/RuntimeExecutionProbe.java",
+      "sha256": "bd9759f484d69081ba26a7739c503ecd25bc8394827a18b2cd15115d9d30cae6"
+    },
+    {
+      "path": "platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/ExecutionObservation.java",
+      "sha256": "c85d50ee1c0e48dd02f314b7a1d507e1702b3d90583039cdcd3452ef9c715fa9"
+    },
+    {
+      "path": "platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/ReplicaLease.java",
+      "sha256": "d262c4e17317db8c0066b9a7f4a3020aa2d37ba084e494157229b74253059366"
+    },
+    {
+      "path": "platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/ReplicaSlots.java",
+      "sha256": "e92306fdf6386e4fda7d8e10f6fe2d8fc9f641755ccecdec14a71ddbdeff3074"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ManagedInvocationTarget.java",
+      "sha256": "7ed3ea2987e16a3ce2c13210c53dd04115be4b7f3c22b4117d33dacff6dee18f"
+    }
+  ],
+  "standins": [],
+  "external_jars": [],
+  "driver_sha256": "42c5ce242760034daaa95dd4e155ab9f8f47def448e98195a820b533d003bdb5",
+  "results_sha256": "f79721f84166c7ced1dfb49876a12b1d48f13363217d085dc54b7993365434c9",
+  "reference_sources": [
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/deployment/KubernetesManagedDeploymentProvider.java",
+      "sha256": "d509ecb72202d816e1fde5c6e0207afefeb058128bee1a3f4e58027651109fbc"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "sha256": "e86f42499c1bb63ce0517f6402c3758b2d0f94d352ad89209bfd6b63fb5e3c34"
+    }
+  ]
+}

@@ -408,3 +408,5 @@ M4: accettato il [recupero dei watch EndpointSlice vuoti](reviews/2026-12-03-kub
 [Checkpoint release `46c82bc`](testing/m4-core-release-checkpoint.md): core 7,18 MiB e code/controller 7,64 MiB. Core BASIC 5,58 MiB RSS mediana dopo 64 registrazioni inattive/scrape; protocollo controller 45 cicli con massimo osservato 11,29 MiB. Nessun costo Kubernetes, picco continuo o completamento del port implicito.
 
 M4: accettate le [deadline del client di gestione Kubernetes](reviews/2026-12-03-kubernetes-management-timeouts.md):955 test core passati/1 ignorato, timeout degli header distinto dal limite comprendente il replay401, corpi fuori deadline, cancellazione e retry watch preservati. Bootstrap, provider pubblico e D23 restano aperti; SDK invariati.
+
+D27 proposta, in attesa: overflow del limite globale del pool Kubernetes, riprodotto in quattro casi con le classi Java originali; [issue #301](https://github.com/Nanofaas/nanofaas/issues/301), [proposta](reviews/2026-12-03-kubernetes-pool-limit-overflow.md). Nessuna correzione Rust assunta senza decisione.
