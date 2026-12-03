@@ -39,10 +39,12 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 
 SDKs remain unchanged. No VM or remote application test is used. D24 is implemented in the private client foundation; D23 also remains a public-lifecycle integration task. The source and runtime probes distinguish native Kubernetes management retries from function-invocation dispatch retries.
 
-Next bounded implementation: ordinary Pod pool after private EndpointSlice acceptance. Bootstrap/auth-source evidence and complete watch-recovery mapping proceed independently; bootstrap and timeout semantics remain required before exposing the provider. This ordering advances task3 without claiming task2 publicly complete.
+Next bounded implementation: fast empty-watch recovery after private ordinary pool acceptance. Bootstrap/auth-source evidence and complete watch-recovery mapping proceed independently; bootstrap and timeout semantics remain required before exposing the provider. This ordering advances task3 without claiming task2 publicly complete.
 
 Queued after watcher acceptance: [ordinary Pod pool](2026-12-03-ordinary-replica-pool.md). Six original Java in-process ownership scenarios replayed locally from seven unchanged classes; no HTTP/provider integration claim.
 
 Watch private foundation accepted: [root review](../../reviews/2026-12-03-kubernetes-endpointslice-watch.md). Next dispatch: ordinary Pod pool. Root independently resolves bootstrap and full watch-recovery mapping before public task4; neither accepted private foundation implies those gates are closed. Both original Java body-failure cases now have passing Rust HTTP regressions; full timeout mapping remains open.
 
 Ordinary pool private foundation accepted: [root review](../../reviews/2026-12-03-ordinary-replica-pool.md).925 core tests/1 ignored; no dependencies or SDK changes. Next close the proven fast-empty-watch recovery gap while root refines bootstrap/timeouts, then connect the provider lifecycle.
+
+Current dispatch: [fast empty-watch recovery](2026-12-03-kubernetes-fast-empty-watch-recovery.md), preserving the three original Java recovery controls through the native watcher and a bounded observer-scoped signal. No public capability or broad watch-protocol replacement.
