@@ -1,8 +1,10 @@
 # D21–D22 — Configurazioni problematiche dei controller
 
-Data: 2026-12-03. **Proposte, in attesa di decisione dell’utente.** Nessuna
-correzione Rust dipendente da queste scelte è implementata. Gli algoritmi
-privati attualmente assegnati a DeepSeek escludono questi due percorsi.
+Data: 2026-12-03. **D21 e D22 approvate dall’utente il 2026-12-03.**
+D21: modalità omessa/null interpretata come FIXED. D22: minimo limitato al
+tetto della funzione prima di applicare il massimo. Le correzioni runtime
+restano da implementare e verificare; gli algoritmi privati già assegnati a
+DeepSeek mantengono il proprio perimetro e non ne dichiarano l’integrazione.
 
 ## Prove e issue Java
 
@@ -31,7 +33,7 @@ spostandola prima riceve il suo limite 2. Sostituire null con FIXED permette
 entrambi gli aggiornamenti. Per DEPLOYMENT il resolver già normalizza null a
 FIXED.
 
-**Proposta:** interpretare una modalità omessa/null come FIXED nel governor
+**Decisione approvata:** interpretare una modalità omessa/null come FIXED nel governor
 Rust, anche per EXTERNAL/LOCAL. La funzione usa la concorrenza configurata e le
 altre continuano a essere controllate. Conservare il blocco salvato e il JSON
 restituito dall’API: non normalizzare pubblicamente la configurazione come
@@ -49,7 +51,7 @@ non riceve aggiornamenti nel ciclo. SOJOURN fallisce con minimo 10 e massimo
 esplicito incompatibile, ma il suo errore è isolato alla singola funzione.
 La normalizzazione DEPLOYMENT non rimuove il conflitto con concorrenza 4.
 
-**Proposta:** nei calcoli BUDGETED/SOJOURN limitare prima il minimo al tetto della
+**Decisione approvata:** nei calcoli BUDGETED/SOJOURN limitare prima il minimo al tetto della
 funzione, poi applicare l’eventuale massimo. Nell’esempio il campo ammesso dal
 controller diventa [4,4], senza eccezione. La concorrenza configurata resta il
 limite superiore, come negli altri controller e nell’autorità della capacità.
@@ -60,9 +62,9 @@ Non cambia la regola del budget: le quote minime aggregate possono superarlo,
 come già previsto da Java. Non si introduce il limite globale fisico D15.
 Alternativa: riprodurre il fallimento Java e il suo ambito di interruzione.
 
-## Perché serve la decisione
+## Motivo della decisione
 
 Sono correzioni a comportamenti Java osservabili, non semplici refactoring.
 Il [registro delle decisioni](../ROADMAP.md) richiede di riportare all’utente
 un cambio pubblico sostanziale prima di implementarlo. La D20 sulle somme dei
-timer resta distinta; queste proposte non la approvano né la sostituiscono.
+timer è distinta ed è stata anch’essa approvata esplicitamente dall’utente.

@@ -1,7 +1,8 @@
 # D20 — Somme dei timer senza overflow con cambio di segno
 
-Data: 2026-12-03. **Proposta, in attesa di decisione dell’utente.** Nessuna
-implementazione dei timer Rust dipendente da questa scelta è stata accettata.
+Data: 2026-12-03. **Approvata dall’utente il 2026-12-03:** usare la somma a 128 bit.
+L’implementazione dei timer resta da completare e verificare; l’approvazione
+non costituisce accettazione del codice.
 
 ## Problema riprodotto
 
@@ -27,7 +28,7 @@ nuova e i risultati sono byte-identici. [Driver e replay](../../tools/java-oracl
 
 Issue aperta su richiesta dell’utente: [Java #295](https://github.com/Nanofaas/nanofaas/issues/295).
 
-## Proposta Rust
+## Decisione Rust approvata
 
 Usare `sum_nanos: u128` per accumulare i campioni senza il cambio di segno della
 somma Java. Conservare la conversione del singolo campione Java: valori negativi

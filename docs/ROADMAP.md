@@ -337,3 +337,11 @@ Matrice core/async/sync/entrambe: 827/783/761/809 test passati; 25 nuovi casi
 HTTP, 75 precedenti sui contatori, controlli code/TLS/SDK e 262 file SDK invariati.
 [Prove](testing/m3-core-path-counter-verification.json). Timer, ADVANCED,
 profile-info, autoscaler e concurrency-control restano aperti; M3 non è chiusa.
+
+Decisioni approvate esplicitamente il 2026-12-03, implementazione ancora da
+verificare: **D20** somme dei timer in u128 ([decisione](reviews/2026-12-03-timer-sum-overflow.md));
+**D21** modalità del controller omessa/null interpretata come FIXED;
+**D22** minimo BUDGETED/SOJOURN limitato al tetto della funzione
+([decisioni e prove](reviews/2026-12-03-controller-invalid-config.md)).
+Nessun nuovo rifiuto API o riscrittura della configurazione salvata; SDK invariati.
+La nuova conferma D19 ribadisce una correzione già integrata e accettata.
