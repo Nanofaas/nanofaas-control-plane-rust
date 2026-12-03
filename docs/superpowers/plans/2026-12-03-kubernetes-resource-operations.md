@@ -28,10 +28,12 @@ Modify `crates/control-plane/src/kubernetes_resource_manager.rs`; only necessary
 
 ## Test and review gate
 
-- [ ] Add failing HTTP tests with independent scripted responses and request logs; no mock trait instead of actual kube Client.
-- [ ] Provision: missing resources POST; existing PATCH; non-HPA stale HPA delete; Service replacement GET/delete/wait404/POST; timeout prevents POST; build failure no I/O; failed Service/HPA step cleans only newly-created resources; cleanup errors do not skip other cleanups; existing patched resources never deleted by rollback.
-- [ ] Reconcile: invalid/missing/blank/mismatched persisted names yield zero I/O; healthy resources no writes; missing pieces created; non-HPA differing/matching replicas; HPA desired untouched; stale HPA removal; reconcile failure preserves progress for retry.
-- [ ] Scale: exact GET/PUT/GET, no resourceVersion, absent Scale.spec, error propagation. Status: absent/missing/stale/current generation, negative values, ready>desired retained, API failure distinct from zero.
-- [ ] Implement using existing typed client/builders, standard errors and finite waits; keep accepted deletion semantics unchanged. Fixture shutdown bounded and joined, failures visible. Long Service timeout test may take30s; do not introduce production flexibility just to shorten a test.
-- [ ] Run targeted new+deletion tests, full isolated core, fmt/clippy locked/offline, compare normal core dependency tree with `.local/m4-k8s-removal-root-final/core-tree.txt`; SDK hashes unchanged. No release/full matrix unless a new concern requires it.
-- [ ] Root reviews source+recorded requests, runs independent checks, records remaining integration limits, accepts and commits. Continue with task2 after acceptance, no routine user approval.
+- [x] Add failing HTTP tests with independent scripted responses and request logs; no mock trait instead of actual kube Client.
+- [x] Provision: missing resources POST; existing PATCH; non-HPA stale HPA delete; Service replacement GET/delete/wait404/POST; timeout prevents POST; build failure no I/O; failed Service/HPA step cleans only newly-created resources; cleanup errors do not skip other cleanups; existing patched resources never deleted by rollback.
+- [x] Reconcile: invalid/missing/blank/mismatched persisted names yield zero I/O; healthy resources no writes; missing pieces created; non-HPA differing/matching replicas; HPA desired untouched; stale HPA removal; reconcile failure preserves progress for retry.
+- [x] Scale: exact GET/PUT/GET, no resourceVersion, absent Scale.spec, error propagation. Status: absent/missing/stale/current generation, negative values, ready>desired retained, API failure distinct from zero.
+- [x] Implement using existing typed client/builders, standard errors and finite waits; keep accepted deletion semantics unchanged. Fixture shutdown bounded and joined, failures visible. Long Service timeout test may take30s; do not introduce production flexibility just to shorten a test.
+- [x] Run targeted new+deletion tests, full isolated core, fmt/clippy locked/offline, compare normal core dependency tree with `.local/m4-k8s-removal-root-final/core-tree.txt`; SDK hashes unchanged. No release/full matrix unless a new concern requires it.
+- [x] Root reviews source+recorded requests, runs independent checks, records remaining integration limits, accepts and commits. Continue with task2 after acceptance, no routine user approval.
+
+Accepted after independent root verification: 827 passed/1 ignored; review and evidence in docs/reviews/2026-12-03-kubernetes-resource-operations.md and docs/testing/m4-kubernetes-resource-operations.json.

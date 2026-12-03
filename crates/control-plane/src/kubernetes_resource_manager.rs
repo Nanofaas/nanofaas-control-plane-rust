@@ -1,19 +1,30 @@
-//! Test-only typed Kubernetes deletion primitive.
+//! Test-only typed Kubernetes resource manager.
 //!
 //! This module is compiled only under `cfg(test)` until provider lifecycle
 //! integration exists. It exposes no Cargo feature or public capability and
 //! does not implement the approved D23 lifecycle (pending state, 409 mapping,
-//! invocation blocking, owned cancellation or restart recovery). It only owns
-//! the primitive that attempts every resource delete and preserves every
-//! failure.
+//! invocation blocking, owned cancellation or restart recovery). It owns the
+//! primitive resource operations only: provision, reconcile, scale, replica
+//! observation and the all-attempts deletion path.
 
+use crate::java_text::java_is_blank;
+use crate::kubernetes_resources::{
+    BuildError, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
+};
 use k8s_openapi::api::apps::v1::Deployment;
+use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::core::v1::Service;
 use kube::Client;
-use kube::api::{Api, DeleteParams};
+use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
+use nanofaas_protocol::FunctionSpec;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::time::Duration;
+
+const SERVICE_ABSENCE_TIMEOUT: Duration = Duration::from_secs(30);
+const SERVICE_ABSENCE_POLL: Duration = Duration::from_millis(100);
 
 /// The three resources the Kubernetes provider owns for a function, in the
 /// order Java deprovisions them.
@@ -74,6 +85,48 @@ impl PartialDeprovision {
     }
 }
 
+/// Private explicit error for resource operations. It preserves the original
+/// kube cause and, when provision rollback cleanup itself fails, every cleanup
+/// failure alongside that cause.
+#[derive(Debug)]
+pub(crate) enum ResourceOperationError {
+    Build(BuildError),
+    Kubernetes(kube::Error),
+    InvalidPersistedNames(String),
+    InvalidResource(&'static str),
+    ServiceAbsenceTimeout {
+        namespace: String,
+        name: String,
+    },
+    NegativeReplicaCount {
+        desired_replicas: i32,
+        ready_replicas: i32,
+    },
+    ProvisionRollback {
+        cause: Box<ResourceOperationError>,
+        cleanup_failures: Vec<DeprovisionFailure>,
+    },
+}
+
+impl From<BuildError> for ResourceOperationError {
+    fn from(error: BuildError) -> Self {
+        Self::Build(error)
+    }
+}
+
+impl From<kube::Error> for ResourceOperationError {
+    fn from(error: kube::Error) -> Self {
+        Self::Kubernetes(error)
+    }
+}
+
+/// Observed replica counts; negative values are rejected, ready is not clamped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReplicaStatus {
+    pub(crate) desired_replicas: i32,
+    pub(crate) ready_replicas: i32,
+}
+
 /// Concrete client + fixed namespace. Test-only until the provider lifecycle
 /// exists; no generic provider, spawning or cancellation layer is introduced
 /// here.
@@ -88,6 +141,196 @@ impl KubernetesResourceManager {
             client,
             namespace: namespace.into(),
         }
+    }
+
+    /// Creates or patches Deployment, headless Service and, for HPA strategy,
+    /// the HPA. Existing objects are patched in place. A non-headless Service
+    /// is deleted and recreated after it disappears. On failure, only objects
+    /// whose CREATE succeeded in this operation are cleaned up; cleanup errors
+    /// are preserved alongside the original cause.
+    pub(crate) async fn provision(
+        &self,
+        builder: &KubernetesResourceBuilder,
+        spec: &FunctionSpec,
+    ) -> Result<(), ResourceOperationError> {
+        let deployment = builder.deployment(spec)?;
+        let service = builder.service(spec)?;
+        let hpa = builder.hpa(spec)?;
+        let name = resource_name(spec);
+
+        let mut created_deployment = false;
+        let mut created_service = false;
+
+        let result: Result<(), ResourceOperationError> = async {
+            created_deployment = self.create_or_patch_deployment(&name, &deployment).await?;
+            created_service = self.create_or_patch_service(&name, &service).await?;
+            if let Some(hpa) = &hpa {
+                self.create_or_patch_hpa(&name, hpa).await?;
+            } else {
+                self.delete_hpa_if_present(&name).await?;
+            }
+            Ok(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => Ok(()),
+            Err(cause) => {
+                let mut cleanup_failures = Vec::new();
+                self.rollback_created(
+                    &name,
+                    created_service,
+                    created_deployment,
+                    &mut cleanup_failures,
+                )
+                .await;
+                if cleanup_failures.is_empty() {
+                    Err(cause)
+                } else {
+                    Err(ResourceOperationError::ProvisionRollback {
+                        cause: Box::new(cause),
+                        cleanup_failures,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Restores persisted resources without destroying healthy ones. Persisted
+    /// names are validated before any I/O. Existing Deployment/headless Service
+    /// are left alone, missing pieces are created, non-HPA replicas are scaled
+    /// only when mismatched, HPA replicas are never overwritten. Partial
+    /// progress is not rolled back; a later retry completes it.
+    pub(crate) async fn reconcile(
+        &self,
+        builder: &KubernetesResourceBuilder,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+        deployment_objects: &BTreeMap<String, String>,
+    ) -> Result<(), ResourceOperationError> {
+        let (namespace, deployment_name, service_name) =
+            self.persisted_names(spec, deployment_objects)?;
+        debug_assert_eq!(namespace, self.namespace);
+
+        let deployment_api = Api::<Deployment>::namespaced(self.client.clone(), &namespace);
+        let service_api = Api::<Service>::namespaced(self.client.clone(), &namespace);
+        let hpa_api = Api::<HorizontalPodAutoscaler>::namespaced(self.client.clone(), &namespace);
+
+        let existing_deployment = deployment_api.get_opt(&deployment_name).await?;
+        let existing_service = service_api.get_opt(&service_name).await?;
+        let hpa_managed = hpa_owns_scaling(spec.scaling_config.as_ref());
+
+        if existing_deployment.is_none() {
+            let mut deployment = builder.deployment(spec)?;
+            if !hpa_managed && let Some(deployment_spec) = deployment.spec.as_mut() {
+                deployment_spec.replicas = Some(desired_replicas);
+            }
+            deployment_api
+                .create(&PostParams::default(), &deployment)
+                .await?;
+        } else if !hpa_managed {
+            let current = existing_deployment
+                .as_ref()
+                .and_then(|deployment| deployment.spec.as_ref())
+                .ok_or(ResourceOperationError::InvalidResource(
+                    "Deployment.spec missing",
+                ))?
+                .replicas;
+            if current != Some(desired_replicas) {
+                self.scale_deployment(&deployment_name, desired_replicas)
+                    .await?;
+            }
+        }
+
+        if existing_service.is_none() {
+            let service = builder.service(spec)?;
+            service_api.create(&PostParams::default(), &service).await?;
+        } else if let Some(existing) = &existing_service
+            && !is_headless(existing)
+        {
+            service_api
+                .delete_opt(&service_name, &DeleteParams::background())
+                .await?;
+            self.wait_for_service_absence(&service_name).await?;
+            let service = builder.service(spec)?;
+            service_api.create(&PostParams::default(), &service).await?;
+        }
+
+        if hpa_managed {
+            if hpa_api.get_opt(&deployment_name).await?.is_none()
+                && let Some(hpa) = builder.hpa(spec)?
+            {
+                hpa_api.create(&PostParams::default(), &hpa).await?;
+            }
+        } else if hpa_api.get_opt(&deployment_name).await?.is_some() {
+            hpa_api
+                .delete_opt(&deployment_name, &DeleteParams::background())
+                .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Accepted Fabric8 scale wire: GET /scale, clear resourceVersion,
+    /// set/create spec.replicas, PUT /scale, then GET Deployment. Every error
+    /// stops the later requests.
+    pub(crate) async fn set_replicas(
+        &self,
+        function_name: &str,
+        replicas: i32,
+    ) -> Result<(), ResourceOperationError> {
+        let name = format!("fn-{function_name}");
+        self.scale_deployment(&name, replicas).await
+    }
+
+    /// Missing Deployment is (0,0). Absent fields are zero. A stale or absent
+    /// observedGeneration forces ready to zero. Negative values are rejected;
+    /// ready is not clamped to desired. API failures are errors, never zero.
+    pub(crate) async fn replica_status(
+        &self,
+        function_name: &str,
+    ) -> Result<ReplicaStatus, ResourceOperationError> {
+        let name = format!("fn-{function_name}");
+        let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
+        let Some(deployment) = api.get_opt(&name).await? else {
+            return Ok(ReplicaStatus {
+                desired_replicas: 0,
+                ready_replicas: 0,
+            });
+        };
+
+        let desired_replicas = deployment
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.replicas)
+            .unwrap_or(0);
+        let mut ready_replicas = deployment
+            .status
+            .as_ref()
+            .and_then(|status| status.ready_replicas)
+            .unwrap_or(0);
+
+        if let Some(generation) = deployment.metadata.generation {
+            let observed = deployment
+                .status
+                .as_ref()
+                .and_then(|status| status.observed_generation);
+            if observed.is_none_or(|observed| observed < generation) {
+                ready_replicas = 0;
+            }
+        }
+
+        if desired_replicas < 0 || ready_replicas < 0 {
+            return Err(ResourceOperationError::NegativeReplicaCount {
+                desired_replicas,
+                ready_replicas,
+            });
+        }
+
+        Ok(ReplicaStatus {
+            desired_replicas,
+            ready_replicas,
+        })
     }
 
     /// Attempts all three owned deletes sequentially in Java's order (HPA,
@@ -127,6 +370,174 @@ impl KubernetesResourceManager {
         }
     }
 
+    async fn create_or_patch_deployment(
+        &self,
+        name: &str,
+        deployment: &Deployment,
+    ) -> Result<bool, ResourceOperationError> {
+        let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
+        match api.get_opt(name).await? {
+            None => {
+                api.create(&PostParams::default(), deployment).await?;
+                Ok(true)
+            }
+            Some(_) => {
+                api.patch(name, &PatchParams::default(), &Patch::Merge(deployment))
+                    .await?;
+                Ok(false)
+            }
+        }
+    }
+
+    async fn create_or_patch_service(
+        &self,
+        name: &str,
+        service: &Service,
+    ) -> Result<bool, ResourceOperationError> {
+        let api = Api::<Service>::namespaced(self.client.clone(), &self.namespace);
+        let existing = api.get_opt(name).await?;
+        if existing
+            .as_ref()
+            .is_some_and(|existing| !is_headless(existing))
+        {
+            api.delete_opt(name, &DeleteParams::background()).await?;
+            self.wait_for_service_absence(name).await?;
+            api.create(&PostParams::default(), service).await?;
+            Ok(true)
+        } else if existing.is_none() {
+            api.create(&PostParams::default(), service).await?;
+            Ok(true)
+        } else {
+            api.patch(name, &PatchParams::default(), &Patch::Merge(service))
+                .await?;
+            Ok(false)
+        }
+    }
+
+    async fn create_or_patch_hpa(
+        &self,
+        name: &str,
+        hpa: &HorizontalPodAutoscaler,
+    ) -> Result<(), ResourceOperationError> {
+        let api = Api::<HorizontalPodAutoscaler>::namespaced(self.client.clone(), &self.namespace);
+        match api.get_opt(name).await? {
+            None => {
+                api.create(&PostParams::default(), hpa).await?;
+                Ok(())
+            }
+            Some(_) => {
+                api.patch(name, &PatchParams::default(), &Patch::Merge(hpa))
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn delete_hpa_if_present(&self, name: &str) -> Result<(), ResourceOperationError> {
+        let api = Api::<HorizontalPodAutoscaler>::namespaced(self.client.clone(), &self.namespace);
+        api.delete_opt(name, &DeleteParams::background()).await?;
+        Ok(())
+    }
+
+    /// Bounded GET poll: 100 ms cadence, 30 s total, until the Service reports
+    /// 404. An API error or timeout stops before the replacement POST.
+    async fn wait_for_service_absence(&self, name: &str) -> Result<(), ResourceOperationError> {
+        let api = Api::<Service>::namespaced(self.client.clone(), &self.namespace);
+        let poll = async {
+            loop {
+                if api.get_opt(name).await?.is_none() {
+                    return Ok(());
+                }
+                tokio::time::sleep(SERVICE_ABSENCE_POLL).await;
+            }
+        };
+        match tokio::time::timeout(SERVICE_ABSENCE_TIMEOUT, poll).await {
+            Ok(result) => result,
+            Err(_) => Err(ResourceOperationError::ServiceAbsenceTimeout {
+                namespace: self.namespace.clone(),
+                name: name.to_string(),
+            }),
+        }
+    }
+
+    async fn scale_deployment(
+        &self,
+        name: &str,
+        replicas: i32,
+    ) -> Result<(), ResourceOperationError> {
+        let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
+        let mut scale: Scale = api.get_scale(name).await?;
+        scale.metadata.resource_version = None;
+        if scale.spec.is_none() {
+            scale.spec = Some(ScaleSpec::default());
+        }
+        if let Some(scale_spec) = scale.spec.as_mut() {
+            scale_spec.replicas = Some(replicas);
+        }
+        api.replace_scale(name, &PostParams::default(), &scale)
+            .await?;
+        api.get(name).await?;
+        Ok(())
+    }
+
+    async fn rollback_created(
+        &self,
+        name: &str,
+        created_service: bool,
+        created_deployment: bool,
+        failures: &mut Vec<DeprovisionFailure>,
+    ) {
+        if created_service {
+            self.delete(
+                Api::<Service>::namespaced(self.client.clone(), &self.namespace),
+                name,
+                OwnedResourceKind::Service,
+                failures,
+            )
+            .await;
+        }
+        if created_deployment {
+            self.delete(
+                Api::<Deployment>::namespaced(self.client.clone(), &self.namespace),
+                name,
+                OwnedResourceKind::Deployment,
+                failures,
+            )
+            .await;
+        }
+    }
+
+    fn persisted_names(
+        &self,
+        spec: &FunctionSpec,
+        deployment_objects: &BTreeMap<String, String>,
+    ) -> Result<(String, String, String), ResourceOperationError> {
+        let (Some(namespace), Some(deployment), Some(service)) = (
+            deployment_objects.get("namespace"),
+            deployment_objects.get("deployment"),
+            deployment_objects.get("service"),
+        ) else {
+            return Err(ResourceOperationError::InvalidPersistedNames(
+                "Persisted deployment objects are missing required names".to_string(),
+            ));
+        };
+        if java_is_blank(namespace) || java_is_blank(deployment) || java_is_blank(service) {
+            return Err(ResourceOperationError::InvalidPersistedNames(
+                "Persisted deployment objects are missing required names".to_string(),
+            ));
+        }
+
+        let function_name = spec.name.as_deref().unwrap_or_default();
+        let expected = format!("fn-{function_name}");
+        if namespace != &self.namespace || deployment != &expected || service != &expected {
+            return Err(ResourceOperationError::InvalidPersistedNames(format!(
+                "Persisted deployment object names do not match function '{function_name}'"
+            )));
+        }
+
+        Ok((namespace.clone(), deployment.clone(), service.clone()))
+    }
+
     async fn delete<K>(
         &self,
         api: Api<K>,
@@ -148,4 +559,8 @@ impl KubernetesResourceManager {
             }),
         }
     }
+}
+
+fn resource_name(spec: &FunctionSpec) -> String {
+    format!("fn-{}", spec.name.as_deref().unwrap_or_default())
 }

@@ -288,7 +288,7 @@ fn deployment_replicas(spec: &FunctionSpec) -> i32 {
     replicas
 }
 
-fn hpa_owns_scaling(scaling: Option<&ScalingConfig>) -> bool {
+pub(crate) fn hpa_owns_scaling(scaling: Option<&ScalingConfig>) -> bool {
     scaling.is_some_and(|scaling| scaling.strategy == Some(ScalingStrategy::Hpa))
 }
 

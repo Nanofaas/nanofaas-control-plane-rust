@@ -1,0 +1,330 @@
+//! Shared loopback HTTP/1.1 fixture for private Kubernetes manager tests.
+//!
+//! The fixture records method, target, content type and body for every request.
+//! Responses are scripted per method/path (one-shot queue or persistent) with a
+//! path-level fallback and a final `200` `Status` default. Server tasks are
+//! joined on shutdown with a bounded deadline.
+
+#![allow(dead_code)]
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::{JoinHandle, JoinSet};
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecordedRequest {
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) content_type: Option<String>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    pub(crate) fn path(&self) -> &str {
+        self.target.trim_end_matches('?')
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).expect("request body is JSON")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Reply {
+    /// Respond with a Kubernetes `Status` object carrying this HTTP code.
+    Status(u16),
+    /// Respond with this JSON body.
+    Json(u16, Value),
+    /// Close the connection without writing a response (transport failure).
+    Close,
+    /// Read the request and never respond until the client closes or the
+    /// fixture shuts down (bounded by the client's read timeout).
+    Hold,
+}
+
+#[derive(Default)]
+struct Responses {
+    queued: HashMap<(String, String), VecDeque<Reply>>,
+    method: HashMap<(String, String), Reply>,
+    path: HashMap<String, Reply>,
+}
+
+pub(crate) struct Fixture {
+    pub(crate) addr: SocketAddr,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    responses: Arc<Mutex<Responses>>,
+    shutdown: Option<oneshot::Sender<()>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Fixture {
+    pub(crate) async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind Kubernetes fixture");
+        let addr = listener.local_addr().expect("fixture address");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let responses = Arc::new(Mutex::new(Responses::default()));
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
+
+        let task_requests = Arc::clone(&requests);
+        let task_responses = Arc::clone(&responses);
+        let handle = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let requests = Arc::clone(&task_requests);
+                        let responses = Arc::clone(&task_responses);
+                        connections.spawn(async move {
+                            let _ = handle_connection(stream, requests, responses).await;
+                        });
+                    }
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                }
+            }
+            connections.shutdown().await;
+        });
+
+        Self {
+            addr,
+            requests,
+            responses,
+            shutdown: Some(shutdown_tx),
+            handle: Some(handle),
+        }
+    }
+
+    /// Persistent response for every method on this path.
+    pub(crate) fn set_reply(&self, path: &str, reply: Reply) {
+        self.responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .path
+            .insert(path.to_string(), reply);
+    }
+
+    /// One-shot response for a specific method and path, consumed in order.
+    pub(crate) fn push(&self, method: &str, path: &str, reply: Reply) {
+        self.responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .queued
+            .entry((method.to_string(), path.to_string()))
+            .or_default()
+            .push_back(reply);
+    }
+
+    /// Persistent response for a specific method and path (e.g. a GET poll).
+    pub(crate) fn set_method_reply(&self, method: &str, path: &str, reply: Reply) {
+        self.responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .method
+            .insert((method.to_string(), path.to_string()), reply);
+    }
+
+    pub(crate) fn requests(&self) -> Vec<RecordedRequest> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(mut handle) = self.handle.take() {
+            match tokio::time::timeout(Duration::from_secs(5), &mut handle).await {
+                Ok(result) => result.expect("fixture server panicked"),
+                Err(_) => {
+                    handle.abort();
+                    let _ = handle.await;
+                    panic!("fixture server did not stop within its deadline");
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+async fn handle_connection(
+    stream: TcpStream,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    responses: Arc<Mutex<Responses>>,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(stream);
+    loop {
+        let Some(head) = read_request_head(&mut reader).await? else {
+            return Ok(());
+        };
+        let body = read_body(&mut reader, head.content_length).await?;
+        requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(RecordedRequest {
+                method: head.method.clone(),
+                target: head.target.clone(),
+                content_type: head.content_type,
+                body,
+            });
+
+        let reply = next_reply(
+            &mut responses.lock().unwrap(),
+            &head.method,
+            head.target.trim_end_matches('?'),
+        );
+
+        match reply {
+            Reply::Status(code) => {
+                let body = status_body(code);
+                write_json(&mut reader, code, &body).await?;
+            }
+            Reply::Json(code, value) => {
+                write_json(&mut reader, code, &value.to_string()).await?;
+            }
+            Reply::Close => return Ok(()),
+            Reply::Hold => {
+                let mut buf = [0u8; 256];
+                loop {
+                    match reader.read(&mut buf).await {
+                        Ok(0) | Err(_) => return Ok(()),
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn next_reply(responses: &mut Responses, method: &str, path: &str) -> Reply {
+    let key = (method.to_string(), path.to_string());
+    if let Some(queue) = responses.queued.get_mut(&key)
+        && let Some(reply) = queue.pop_front()
+    {
+        return reply;
+    }
+    if let Some(reply) = responses.method.get(&key) {
+        return reply.clone();
+    }
+    if let Some(reply) = responses.path.get(path) {
+        return reply.clone();
+    }
+    Reply::Status(200)
+}
+
+struct RequestHead {
+    method: String,
+    target: String,
+    content_length: usize,
+    content_type: Option<String>,
+}
+
+async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Option<RequestHead>> {
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await? == 0 {
+        return Ok(None);
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_string();
+    let target = parts.next().unwrap_or_default().to_string();
+
+    let mut content_length = 0usize;
+    let mut content_type = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+            break;
+        }
+        if line == "\r\n" {
+            break;
+        }
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            continue;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => content_length = value.trim().parse().unwrap_or(0),
+            "content-type" => content_type = Some(value.trim().to_string()),
+            _ => {}
+        }
+    }
+    Ok(Some(RequestHead {
+        method,
+        target,
+        content_length,
+        content_type,
+    }))
+}
+
+async fn read_body(
+    reader: &mut BufReader<TcpStream>,
+    content_length: usize,
+) -> io::Result<Vec<u8>> {
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut body).await?;
+    }
+    Ok(body)
+}
+
+async fn write_json(reader: &mut BufReader<TcpStream>, code: u16, body: &str) -> io::Result<()> {
+    let response = format!(
+        "HTTP/1.1 {code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        http_reason(code),
+        body.len()
+    );
+    reader.get_mut().write_all(response.as_bytes()).await
+}
+
+fn http_reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+fn status_body(code: u16) -> String {
+    let (status, reason, message) = if code < 400 {
+        ("Success", "", String::new())
+    } else {
+        let reason = match code {
+            404 => "NotFound",
+            500 => "InternalError",
+            503 => "ServiceUnavailable",
+            _ => "Unknown",
+        };
+        (
+            "Failure",
+            reason,
+            format!("synthetic kubernetes failure {code}"),
+        )
+    };
+    format!(
+        r#"{{"kind":"Status","apiVersion":"v1","status":"{status}","message":"{message}","reason":"{reason}","code":{code}}}"#
+    )
+}

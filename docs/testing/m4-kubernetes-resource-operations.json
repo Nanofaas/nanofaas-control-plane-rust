@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-03",
+  "base_commit": "6566013",
+  "production_base": "2805009",
+  "scope": "Private cfg(test) Kubernetes resource operations; no public provider lifecycle",
+  "source_sha256": {
+    "crates/control-plane/src/kubernetes_resource_manager.rs": "2da099ed764a0fdc4f1cd4f31b6c865b7806481ece5138d65fc749ae88faaa51",
+    "crates/control-plane/src/kubernetes_resources.rs": "9b0ba6e7b130fcd0370700e0dac3d924dc240487fb430688364caec1b8064dd7",
+    "crates/control-plane/src/lib.rs": "3593ed9187073b8c4678fa914b6cef824ad0a7ff1dc580ef4c24438b01ebf77d",
+    "crates/control-plane/tests/support/kubernetes_http_fixture.rs": "df5906c023a829038d650a018b912824e9e83516182d86cfd773ba115f42ee5b",
+    "crates/control-plane/tests/support/kubernetes_resource_operations.rs": "a3ff338646e10d51e1362ef6af37415e51241d942a53b9f48ef38e7e22556c21",
+    "crates/control-plane/tests/support/kubernetes_resource_manager.rs": "1eb352b048259c568dddbbb68613f227301a751a7aa96fc7a74811a2df07320f",
+    "Cargo.lock": "44686905057f425f9fdc557dc1f59e0588d76f2217fdc58137e52b055ae78e7f",
+    "crates/control-plane/Cargo.toml": "374409ffa57d9b66630e9d0b54f431c404a5eb41952f4c0360be2a8750188dce"
+  },
+  "checks": {
+    "core": {
+      "command": "cargo test -p nanofaas-control-plane --no-default-features --locked --offline",
+      "passed": 827,
+      "failed": 0,
+      "ignored": 1,
+      "log_sha256": "49415453999565e2aeb5c1224175c451c1c760c118e887dd0f8c71d775774bdd"
+    },
+    "fmt": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "clippy": {
+      "command": "cargo clippy -p nanofaas-control-plane --all-targets --locked --offline -- -D warnings",
+      "exit_code": 0
+    },
+    "operation_tests": 31,
+    "deletion_regressions": 10,
+    "builder_tests": 9,
+    "source_hashes_unchanged": true,
+    "normal_core_dependency_tree_unchanged": true,
+    "core_tree_sha256": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d",
+    "sdk": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "root_review_changes": [
+    "Absent replicas must differ from target0: compare Option to Some(target), reproduced failing before correction",
+    "Missing existing Deployment.spec is an explicit error before writes",
+    "Remove unreachable created_hpa rollback flag and cleanup branch",
+    "Add Service absence API/transport failure and final scale GET failure checks"
+  ],
+  "regression_red": {
+    "passed": 0,
+    "failed": 1,
+    "log_sha256": "52cf74028263d06942e9bad763f855cb9052b47d3918bfdb501dbe084a53e41c"
+  },
+  "dependencies_changed": false,
+  "limitations": [
+    "Loopback HTTP only; no real cluster/VM",
+    "No public Kubernetes feature, D23 pending state/409 or provider/catalog/watch integration",
+    "CREATE timeout ownership remains uncertain",
+    "Service replacement uses bounded GET poll rather than informer",
+    "HPA builder prevalidation happens before I/O within resolved-spec domain; public DEPLOYMENT defaults still pending",
+    "No new release build/footprint measurement"
+  ]
+}

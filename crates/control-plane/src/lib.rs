@@ -52,11 +52,19 @@ mod kubernetes_resources;
 mod kubernetes_resources_tests;
 
 #[cfg(test)]
+#[path = "../tests/support/kubernetes_http_fixture.rs"]
+mod kubernetes_http_fixture;
+
+#[cfg(test)]
 mod kubernetes_resource_manager;
 
 #[cfg(test)]
 #[path = "../tests/support/kubernetes_resource_manager.rs"]
 mod kubernetes_resource_manager_tests;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_resource_operations.rs"]
+mod kubernetes_resource_operations_tests;
 
 #[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]

@@ -21,4 +21,4 @@ Do not confuse a private test foundation with an enabled module. D23 is approved
 
 ## Current dispatch
 
-Task1 is delegated first; detailed contract is in `2026-12-03-kubernetes-resource-operations.md`. Task2 environment-patch evidence can be prepared independently by Codex while task1 runs. Existing accepted work is not repeated unless changed or required for regression coverage.
+Task1 accepted after independent review:827 core tests passed/1 ignored,31 operation scenarios, no dependency or SDK changes. Task2 starts with the bounded environment update plan `2026-12-03-kubernetes-environment-update.md`; original Java wire evidence is published. Shared client/authentication follows separately, with source-selection/static-auth differences still requiring verification. Existing accepted work is not repeated unless changed or required for regression coverage.
