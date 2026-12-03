@@ -1,0 +1,330 @@
+{
+  "date": "2026-12-03",
+  "scope": "Loopback HTTPS client probe; not production provider or cluster acceptance",
+  "java_provider_reference": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "versions": {
+    "kube": "5.2.0",
+    "kube-runtime": "5.2.0",
+    "k8s-openapi": "0.29.0"
+  },
+  "source_sha256": {
+    "Cargo.toml": "a05543b2e28fab369e2e7f17d259ae5db6bc20681b4500a043f7e804bc518452",
+    "Cargo.lock": "4fc5c7eceeeeb407b8219fb2d51f94c74207a728738102c73e26c02d75568f23",
+    "src/main.rs": "cfe7a9efa99f07984aed3b99c03e71914bb015d4fb69961bd423bd90cc1d4f58",
+    "run_probe.py": "2560ca88d14be0e4894137220aa84872eb9ddf08a2fd4aa04156bac77e2d2ef1"
+  },
+  "upstream_sources": [
+    {
+      "name": "kube",
+      "version": "5.2.0",
+      "url": "https://crates.io/api/v1/crates/kube/5.2.0/download",
+      "sha256": "f95e1a9107878bef32cfbe2e5e084584db832c9616df9981adc4673f9fb1c853"
+    },
+    {
+      "name": "kube-client",
+      "version": "5.2.0",
+      "url": "https://crates.io/api/v1/crates/kube-client/5.2.0/download",
+      "sha256": "703ee17477c86501627e83492895c06ab6fc2c55a319bb2fbc582ccae739ba67"
+    },
+    {
+      "name": "kube-runtime",
+      "version": "5.2.0",
+      "url": "https://crates.io/api/v1/crates/kube-runtime/5.2.0/download",
+      "sha256": "ca78d9eeb4674eb75e381e6a956e8a5005942928dec87de4db9ef9701af8a637"
+    },
+    {
+      "name": "kubernetes-client-api",
+      "version": "8.0.0",
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-client-api/8.0.0/kubernetes-client-api-8.0.0-sources.jar",
+      "sha256": "f3d8bd06ebace9d9cb936b2ecc29f9a200ceb4a3362eeeea36127c22fbc5bcf7"
+    },
+    {
+      "name": "kubernetes-client",
+      "version": "8.0.0",
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-client/8.0.0/kubernetes-client-8.0.0-sources.jar",
+      "sha256": "ade64d84940d3282efda9c1c905cbfd2ac0aff4740febd6e691f9957c45e6e7e"
+    }
+  ],
+  "checks": [
+    {
+      "case": "trusted-ca",
+      "ok": true,
+      "rust": {
+        "attempts": 1,
+        "case": "case1-trusted",
+        "detail": "deployment=fn-probe",
+        "result": "ok"
+      },
+      "requests": [
+        "GET /apis/apps/v1/namespaces/probe/deployments/fn-probe"
+      ],
+      "tcp_accepts": 1
+    },
+    {
+      "case": "untrusted-ca",
+      "ok": true,
+      "rust": {
+        "attempts": 1,
+        "case": "case1-untrusted",
+        "detail": "ServiceError: client error (Connect)",
+        "result": "err"
+      },
+      "requests": [],
+      "tcp_accepts": 1
+    },
+    {
+      "case": "bare-401-gap",
+      "ok": true,
+      "rust": {
+        "attempts": 2,
+        "case": "case2-bare",
+        "detail": "ApiError: Unauthorized: Unauthorized (Status { status: Some(Failure), code: 401, message: \"Unauthorized\", metadata: None, reason: \"Unauthorized\", details: None })",
+        "result": "err"
+      },
+      "auths": [
+        "Bearer token1",
+        "Bearer token1"
+      ],
+      "methods": [
+        "GET",
+        "GET"
+      ]
+    },
+    {
+      "case": "adapter-401-rebuild",
+      "ok": true,
+      "rust": {
+        "attempts": 3,
+        "case": "case2-adapter",
+        "detail": "deployment=fn-probe adapter_attempts=2",
+        "result": "ok"
+      },
+      "auths": [
+        "Bearer token1",
+        "Bearer token1",
+        "Bearer token2"
+      ],
+      "methods": [
+        "GET",
+        "GET",
+        "GET"
+      ]
+    },
+    {
+      "case": "adapter-rejected-token",
+      "ok": true,
+      "rust": {
+        "attempts": 3,
+        "case": "case2-adapter",
+        "detail": "ApiError: Unauthorized: Unauthorized (Status { status: Some(Failure), code: 401, message: \"Unauthorized\", metadata: None, reason: \"Unauthorized\", details: None }) adapter_attempts=2",
+        "result": "err"
+      },
+      "auths": [
+        "Bearer token1",
+        "Bearer token1",
+        "Bearer token1"
+      ]
+    },
+    {
+      "case": "adapter-non401",
+      "ok": true,
+      "rust": {
+        "attempts": 1,
+        "case": "case2-non401",
+        "detail": "ApiError: Forced: Forced (Status { status: Some(Failure), code: 403, message: \"Forced\", metadata: None, reason: \"Forced\", details: None })",
+        "result": "err"
+      },
+      "requests": 1
+    },
+    {
+      "case": "adapter-transport",
+      "ok": true,
+      "rust": {
+        "attempts": 1,
+        "case": "case2-transport",
+        "detail": "ServiceError: client error (Connect)",
+        "result": "err"
+      }
+    },
+    {
+      "case": "merge-patch",
+      "ok": true,
+      "rust": {
+        "attempts": 1,
+        "case": "case3-merge",
+        "detail": "deployment=fn-probe",
+        "result": "ok"
+      },
+      "request": {
+        "method": "PATCH",
+        "path": "/apis/apps/v1/namespaces/probe/deployments/fn-probe",
+        "content_type": "application/merge-patch+json",
+        "body": {
+          "metadata": {
+            "labels": {
+              "probe": "merge"
+            }
+          }
+        }
+      }
+    },
+    {
+      "case": "scale-wire",
+      "ok": true,
+      "rust": {
+        "attempts": 3,
+        "case": "case3-scale",
+        "detail": "deployment=fn-probe replicas=3",
+        "result": "ok"
+      },
+      "requests": [
+        "GET /apis/apps/v1/namespaces/probe/deployments/fn-probe/scale",
+        "PUT /apis/apps/v1/namespaces/probe/deployments/fn-probe/scale",
+        "GET /apis/apps/v1/namespaces/probe/deployments/fn-probe"
+      ],
+      "put_body": {
+        "apiVersion": "autoscaling/v1",
+        "kind": "Scale",
+        "metadata": {
+          "name": "fn-probe",
+          "namespace": "probe"
+        },
+        "spec": {
+          "replicas": 3
+        },
+        "status": {
+          "replicas": 1
+        }
+      }
+    },
+    {
+      "case": "scale-no-spec",
+      "ok": true,
+      "rust": {
+        "attempts": 3,
+        "case": "case3-scale-no-spec",
+        "detail": "deployment=fn-probe replicas=3",
+        "result": "ok"
+      },
+      "requests": [
+        "GET /apis/apps/v1/namespaces/probe/deployments/fn-probe/scale",
+        "PUT /apis/apps/v1/namespaces/probe/deployments/fn-probe/scale",
+        "GET /apis/apps/v1/namespaces/probe/deployments/fn-probe"
+      ],
+      "put_body": {
+        "apiVersion": "autoscaling/v1",
+        "kind": "Scale",
+        "metadata": {
+          "name": "fn-probe",
+          "namespace": "probe"
+        },
+        "spec": {
+          "replicas": 3
+        },
+        "status": {
+          "replicas": 1
+        }
+      }
+    },
+    {
+      "case": "watch-410-cancel",
+      "ok": true,
+      "rust": {
+        "attempts": 2,
+        "case": "case4-watch",
+        "detail": "Init,InitApply(slice-a),InitApply(slice-b),InitApply(slice-c),InitDone,Apply(slice-a),Apply(slice-b),Delete(slice-b),Err(error returned by apiserver during watch: Expired: Expired),Init,InitApply(slice-a2),InitDone,Apply(slice-d)",
+        "result": "ok"
+      },
+      "marker": "dropped",
+      "watch_eof_while_alive": true,
+      "alive_at_observe": true,
+      "stable_requests": true,
+      "ack_written": true,
+      "watch_calls": 2,
+      "list_calls": 3,
+      "watch_held": true,
+      "selector_ok": true,
+      "page_ok": true,
+      "rv_ok": true,
+      "list_queries": [
+        {
+          "limit": [
+            "2"
+          ],
+          "continue": null,
+          "labelSelector": [
+            "kubernetes.io/service-name"
+          ],
+          "resourceVersion": null
+        },
+        {
+          "limit": [
+            "2"
+          ],
+          "continue": [
+            "next"
+          ],
+          "labelSelector": [
+            "kubernetes.io/service-name"
+          ],
+          "resourceVersion": null
+        },
+        {
+          "limit": [
+            "2"
+          ],
+          "continue": null,
+          "labelSelector": [
+            "kubernetes.io/service-name"
+          ],
+          "resourceVersion": null
+        }
+      ],
+      "watch_queries": [
+        {
+          "resourceVersion": [
+            "10"
+          ],
+          "labelSelector": [
+            "kubernetes.io/service-name"
+          ],
+          "allowWatchBookmarks": [
+            "true"
+          ]
+        },
+        {
+          "resourceVersion": [
+            "20"
+          ],
+          "labelSelector": [
+            "kubernetes.io/service-name"
+          ],
+          "allowWatchBookmarks": [
+            "true"
+          ]
+        }
+      ],
+      "requests_before_after": [
+        5,
+        5
+      ]
+    },
+    {
+      "case": "watch-leak-negative",
+      "ok": true,
+      "marker": "leaked",
+      "watch_eof_while_alive": false,
+      "alive_at_observe": true,
+      "requests_before_after": [
+        5,
+        5
+      ],
+      "watch_held": true
+    }
+  ],
+  "original_false_positive": {
+    "variant": "replace drop(stream) with std::mem::forget(stream)",
+    "original_fixture_passed": true,
+    "corrected_fixture_detects_retained_watch_before_process_exit": true
+  }
+}
