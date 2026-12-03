@@ -55,3 +55,5 @@ notification remains pending. Continue unrelated work without assuming either.
 The [original request-timeout proof](../../../tools/java-oracles/k8s-request-timeout/README.md)
 distinguishes header deadlines/retries from body completion. Next client task
 must preserve this boundary instead of applying an overall operation timeout.
+
+Queued independently of pending compatibility decisions: [management timeout boundary](2026-12-03-kubernetes-management-timeouts.md), after watcher acceptance. Preserve header-only deadlines, retry classification and streaming ownership before bootstrap/provider wiring.
