@@ -398,3 +398,5 @@ D24 approvata il2026-12-03: il port rispetterà il massimo fra backoff e Retry-A
 ### 2026-12-03 — client Kubernetes condiviso e retry D24
 
 Fondazioni private accettate: rinnovo token condiviso e retry di gestione con attesa Retry-After,878 test core passati/1 ignorato; SDK262 invariati. [Revisione](reviews/2026-12-03-kubernetes-management-retry-implementation.md). Nessuna feature pubblica Kubernetes ancora abilitata: bootstrap, corpi/timeout, watch e lifecycle provider/D23 restano aperti. Prossimo incremento: osservazione compatta degli EndpointSlice.
+
+M4: accettata la [fondazione privata EndpointSlice](reviews/2026-12-03-kubernetes-endpointslice-watch.md):910 test core passati/1 ignorato, stato compatto, cancellazione e riconnessioni limitate; grafo core e262 SDK invariati. La parità completa del recupero Fabric8 (inclusa l’euristica per watch vuoti) resta un gate prima del provider pubblico. Prossimo incremento: pool ordinario dei Pod. Nessuna nuova misura di footprint o completamento D23 implicito.

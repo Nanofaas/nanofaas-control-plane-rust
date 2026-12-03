@@ -983,3 +983,45 @@ fn root_status_retry_matches_java_greater_than_or_equal_500() {
         ));
     }
 }
+
+async fn root_post_body_failure(reply: Reply) -> kube::Error {
+    // Original Java proof: tools/java-oracles/k8s-response-body-boundary/.
+    // A second successful response makes an accidental retry observable as
+    // both a false success and an extra POST, without a timing assertion.
+    let fixture = Fixture::start().await;
+    fixture.push("POST", POST_PATH, reply);
+    fixture.push("POST", POST_PATH, Reply::Json(201, deployment_json()));
+    let client = management(base_config(fixture.addr));
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        client
+            .client()
+            .request::<k8s_openapi::api::apps::v1::Deployment>(post_request(
+                POST_PATH,
+                br#"{"metadata":{"name":"fn-probe"}}"#,
+            )),
+    )
+    .await;
+    let requests = fixture.requests();
+    fixture.shutdown().await;
+    assert_eq!(
+        requests.len(),
+        1,
+        "body reading and decoding happen outside send retries"
+    );
+    result
+        .expect("bounded body read")
+        .expect_err("failed response body")
+}
+
+#[tokio::test]
+async fn root_success_status_with_invalid_resource_body_is_not_retried() {
+    let error = root_post_body_failure(Reply::Json(201, json!([]))).await;
+    assert!(matches!(error, kube::Error::SerdeError(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn root_success_status_with_truncated_body_is_not_retried() {
+    let error = root_post_body_failure(Reply::TruncatedCreatedBody).await;
+    assert!(matches!(error, kube::Error::Service(_)), "{error:?}");
+}

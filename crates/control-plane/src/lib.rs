@@ -74,6 +74,17 @@ mod kubernetes_environment_update_tests;
 mod kubernetes_client;
 
 #[cfg(test)]
+#[path = "../tests/support/kubernetes_watch_pacing.rs"]
+mod kubernetes_watch_pacing_tests;
+
+#[cfg(test)]
+mod kubernetes_endpoints;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_endpointslice_watch.rs"]
+mod kubernetes_endpointslice_watch_tests;
+
+#[cfg(test)]
 mod kubernetes_retry;
 
 #[cfg(test)]

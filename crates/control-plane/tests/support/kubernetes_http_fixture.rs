@@ -54,9 +54,13 @@ pub(crate) enum Reply {
     Reset,
     /// Return an invalid HTTP status line, then close.
     MalformedResponse,
+    /// Valid 201 headers, then a body shorter than Content-Length.
+    TruncatedCreatedBody,
     /// Read the request and never respond until the client closes or the
     /// fixture shuts down (bounded by the client's read timeout).
     Hold,
+    /// Like `Hold`, but increment the counter when the client closes.
+    HoldWithCounter(Arc<AtomicUsize>),
     /// Hold the first `expected` requests at a shared barrier, then respond.
     Gate {
         gate: Arc<Gate>,
@@ -67,6 +71,13 @@ pub(crate) enum Reply {
         accepted: Arc<Mutex<String>>,
         authorized: Box<Reply>,
         unauthorized: Box<Reply>,
+    },
+    /// Write newline-delimited Kubernetes watch events with chunked encoding.
+    /// When `hold` is set, keep the response open until the client closes and
+    /// increment the counter once on EOF (used to prove watch cancellation).
+    Watch {
+        events: Vec<Value>,
+        hold: Option<Arc<AtomicUsize>>,
     },
 }
 
@@ -99,10 +110,18 @@ impl Gate {
     }
 }
 
+struct ContainsRoute {
+    method: String,
+    needle: String,
+    queued: VecDeque<Reply>,
+    persistent: Option<Reply>,
+}
+
 #[derive(Default)]
 struct Responses {
     queued: HashMap<(String, String), VecDeque<Reply>>,
     method: HashMap<(String, String), Reply>,
+    contains: Vec<ContainsRoute>,
     path: HashMap<String, Reply>,
 }
 
@@ -181,6 +200,51 @@ impl Fixture {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .method
             .insert((method.to_string(), path.to_string()), reply);
+    }
+
+    /// One-shot response for the first request whose target contains `needle`
+    /// (including query parameters), consumed in insertion order.
+    pub(crate) fn push_contains(&self, method: &str, needle: &str, reply: Reply) {
+        let mut responses = self
+            .responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(route) = responses
+            .contains
+            .iter_mut()
+            .find(|route| route.method == method && route.needle == needle)
+        {
+            route.queued.push_back(reply);
+        } else {
+            responses.contains.push(ContainsRoute {
+                method: method.to_string(),
+                needle: needle.to_string(),
+                queued: VecDeque::from([reply]),
+                persistent: None,
+            });
+        }
+    }
+
+    /// Persistent response for every request whose target contains `needle`.
+    pub(crate) fn set_contains(&self, method: &str, needle: &str, reply: Reply) {
+        let mut responses = self
+            .responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(route) = responses
+            .contains
+            .iter_mut()
+            .find(|route| route.method == method && route.needle == needle)
+        {
+            route.persistent = Some(reply);
+        } else {
+            responses.contains.push(ContainsRoute {
+                method: method.to_string(),
+                needle: needle.to_string(),
+                queued: VecDeque::new(),
+                persistent: Some(reply),
+            });
+        }
     }
 
     pub(crate) fn requests(&self) -> Vec<RecordedRequest> {
@@ -294,11 +358,29 @@ async fn respond(
                     .await?;
                 return Ok(ConnectionAction::Close);
             }
+            Reply::TruncatedCreatedBody => {
+                reader.get_mut().write_all(
+                    b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{",
+                ).await?;
+                return Ok(ConnectionAction::Close);
+            }
             Reply::Hold => {
                 let mut buf = [0u8; 256];
                 loop {
                     match reader.read(&mut buf).await {
                         Ok(0) | Err(_) => return Ok(ConnectionAction::Close),
+                        Ok(_) => {}
+                    }
+                }
+            }
+            Reply::HoldWithCounter(counter) => {
+                let mut buf = [0u8; 256];
+                loop {
+                    match reader.read(&mut buf).await {
+                        Ok(0) | Err(_) => {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            return Ok(ConnectionAction::Close);
+                        }
                         Ok(_) => {}
                     }
                 }
@@ -322,12 +404,42 @@ async fn respond(
                     *unauthorized
                 };
             }
+            Reply::Watch { events, hold } => {
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await?;
+                for event in events {
+                    let mut line = event.to_string();
+                    line.push('\n');
+                    let chunk = format!("{:x}\r\n{}\r\n", line.len(), line);
+                    reader.get_mut().write_all(chunk.as_bytes()).await?;
+                }
+                if let Some(counter) = hold {
+                    // Keep the response open until the client closes. This is
+                    // how tests prove that shutdown/drop released the watch.
+                    let mut buffer = [0u8; 256];
+                    loop {
+                        match reader.read(&mut buffer).await {
+                            Ok(0) | Err(_) => {
+                                counter.fetch_add(1, Ordering::SeqCst);
+                                return Ok(ConnectionAction::Close);
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                }
+                reader.get_mut().write_all(b"0\r\n\r\n").await?;
+                return Ok(ConnectionAction::Continue);
+            }
         }
     }
 }
 
-fn next_reply(responses: &mut Responses, method: &str, path: &str) -> Reply {
-    let key = (method.to_string(), path.to_string());
+fn next_reply(responses: &mut Responses, method: &str, target: &str) -> Reply {
+    let key = (method.to_string(), target.to_string());
     if let Some(queue) = responses.queued.get_mut(&key)
         && let Some(reply) = queue.pop_front()
     {
@@ -336,7 +448,17 @@ fn next_reply(responses: &mut Responses, method: &str, path: &str) -> Reply {
     if let Some(reply) = responses.method.get(&key) {
         return reply.clone();
     }
-    if let Some(reply) = responses.path.get(path) {
+    for route in &mut responses.contains {
+        if route.method == method && target.contains(&route.needle) {
+            if let Some(reply) = route.queued.pop_front() {
+                return reply;
+            }
+            if let Some(reply) = &route.persistent {
+                return reply.clone();
+            }
+        }
+    }
+    if let Some(reply) = responses.path.get(target) {
         return reply.clone();
     }
     Reply::Status(200)

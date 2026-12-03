@@ -35,3 +35,7 @@ Use native recoverable watch errors and owned bounded backoff, no busy loop. Fab
 - [ ] Targeted tests then full isolated core/fmt/clippy locked/offline; unchanged normal core tree and262 SDK hashes; inspect lock delta/new dev packages. Record commands/counts/limits early in .local/m4-endpointslice-watch-progress.md and on completion.
 
 Root owns acceptance docs, commits/push and independent review. Tests/synthetic fixtures local; no VM or tests on inference server. Preserve resource, token refresh and management retry regressions.
+
+## Acceptance checkpoint
+
+Private foundation accepted after root13553:910 core tests passed/1 ignored, fmt/clippy clean, stable source hashes, normal core graph identical, SDK262 unchanged. See ../../reviews/2026-12-03-kubernetes-endpointslice-watch.md for exact scope and public recovery gates. Native watcher plus pacing does NOT yet replicate Fabric8 fast empty-watch stale-RV recovery or all in-band-error/reset timing. D25 still pending. No public provider capability.

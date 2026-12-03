@@ -1,0 +1,160 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted_private_foundation_with_public_recovery_gates",
+  "baseline": "0c1bb67",
+  "root_session": 13553,
+  "exit_code": 0,
+  "core": {
+    "passed": 910,
+    "failed": 0,
+    "ignored": 1
+  },
+  "observer_tests": 26,
+  "watch_body_tests": 4,
+  "management_retry_tests": 28,
+  "fmt": "pass",
+  "clippy_all_targets": "pass",
+  "source_hashes_stable": true,
+  "normal_core_tree_unchanged": true,
+  "sdk": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "new_dev_packages": [
+    {
+      "name": "ahash",
+      "version": "0.8.15"
+    },
+    {
+      "name": "allocator-api2",
+      "version": "0.2.22"
+    },
+    {
+      "name": "async-broadcast",
+      "version": "0.7.2"
+    },
+    {
+      "name": "async-stream",
+      "version": "0.3.6"
+    },
+    {
+      "name": "async-stream-impl",
+      "version": "0.3.6"
+    },
+    {
+      "name": "backon",
+      "version": "1.7.0"
+    },
+    {
+      "name": "educe",
+      "version": "0.8.2"
+    },
+    {
+      "name": "enum-ordinalize",
+      "version": "4.4.2"
+    },
+    {
+      "name": "enum-ordinalize-derive",
+      "version": "4.4.2"
+    },
+    {
+      "name": "event-listener",
+      "version": "5.4.2"
+    },
+    {
+      "name": "event-listener-strategy",
+      "version": "0.5.4"
+    },
+    {
+      "name": "fastrand",
+      "version": "2.5.0"
+    },
+    {
+      "name": "futures-macro",
+      "version": "0.3.34"
+    },
+    {
+      "name": "gloo-timers",
+      "version": "0.4.1"
+    },
+    {
+      "name": "hashbrown",
+      "version": "0.16.1"
+    },
+    {
+      "name": "hostname",
+      "version": "0.4.2"
+    },
+    {
+      "name": "json-patch",
+      "version": "4.2.0"
+    },
+    {
+      "name": "jsonptr",
+      "version": "0.7.1"
+    },
+    {
+      "name": "kube-runtime",
+      "version": "5.2.0"
+    },
+    {
+      "name": "lock_api",
+      "version": "0.5.0"
+    },
+    {
+      "name": "parking",
+      "version": "2.2.1"
+    },
+    {
+      "name": "parking_lot",
+      "version": "0.13.0"
+    },
+    {
+      "name": "parking_lot_core",
+      "version": "0.10.0"
+    },
+    {
+      "name": "pin-project",
+      "version": "1.2.0"
+    },
+    {
+      "name": "pin-project-internal",
+      "version": "1.2.0"
+    },
+    {
+      "name": "redox_syscall",
+      "version": "0.9.5"
+    },
+    {
+      "name": "version_check",
+      "version": "0.9.5"
+    },
+    {
+      "name": "zerocopy",
+      "version": "0.8.66"
+    },
+    {
+      "name": "zerocopy-derive",
+      "version": "0.8.66"
+    }
+  ],
+  "removed_existing_versions": [],
+  "artifacts_sha256": {
+    "after.json": "1b2bfdcf8767dddf7fbd0dcbda71d677fa6a71fb3304381d6b1217c14ebddbc0",
+    "before.json": "1b2bfdcf8767dddf7fbd0dcbda71d677fa6a71fb3304381d6b1217c14ebddbc0",
+    "check.sh": "c0c2791a6f05a97e15894fe4e8397c33b3ff23083594242f0023815139dc28b6",
+    "clippy.log": "95821e5c3ca7e8b5d3acfdf19c1266f8040a8367261d604749f60bf5176baf52",
+    "core-tree.txt": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d",
+    "core.log": "c0802a1a3327e1c91ff2d7b14955457d09ac266981bc4868a985342ab31ef476",
+    "fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "limitations": [
+    "cfg(test) only; no public provider/catalog/D23",
+    "synthetic local HTTP only; no real apiserver or TLS watch",
+    "Fabric8 fast empty-watch stale-resourceVersion heuristic not implemented; public integration gate",
+    "in-band ERROR/EOF and reset timing not exact Fabric8 parity",
+    "D25 pending; incoming-service-only Apply preserved",
+    "no new release footprint measurement"
+  ]
+}
