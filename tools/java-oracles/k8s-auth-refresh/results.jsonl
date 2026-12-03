@@ -1,0 +1,8 @@
+{"case":"inline-kubeconfig-rotation","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"inline-kubeconfig-endpoint-change","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"service-account-rotation","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"repeated-401","errorCode":401,"exception":"io.fabric8.kubernetes.client.KubernetesClientException","presentedCredentials":["first","first","rotated"]}
+{"case":"forbidden-403","errorCode":403,"exception":"io.fabric8.kubernetes.client.KubernetesClientException","presentedCredentials":["first","first"]}
+{"case":"explicit-static-token","errorCode":401,"exception":"io.fabric8.kubernetes.client.KubernetesClientException","presentedCredentials":["first","first"]}
+{"case":"basic-auth","errorCode":401,"exception":"io.fabric8.kubernetes.client.KubernetesClientException","presentedCredentials":["basic","basic"]}
+{"case":"malformed-kubeconfig","errorCode":null,"exception":"org.snakeyaml.engine.v2.exceptions.ParserException","presentedCredentials":[]}
