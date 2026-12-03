@@ -1,0 +1,83 @@
+SLO	init_first_no_latency	0.0	0.0	4	5	1	1.0	5	-	-
+SLO	init_first_with_latency	100.0	1000.0	0	7	1	1.0	7	100.0	1000.0
+SLO_GRANT	grad_grant20	grad	20
+SLO	gradient_inside_slo	90.0	1000.0	0	24	1	1.0	24	90.0	1000.0
+SLO	gradient_at_slo	100.0	1000.0	0	29	1	1.0	29	90.9	1000.0
+SLO	gradient_low	200.0	1000.0	0	20	1	1.0	20	90.9	1000.0
+SLO	gradient_mid	150.0	1000.0	0	18	1	1.0	18	90.9	1000.0
+SLO_GRANT	knee_grant10	knee	10
+SLO	knee_growth_first	10.0	100.0	0	2	1	1.0	2	10.0	100.0
+SLO_GRANT	knee_grant2_after_shrink	knee	2
+SLO	knee_shrink_no_extreme_update	200.0	1000.0	0	2	1	1.0	2	10.0	100.0
+SLO_GRANT	knee_grant2_before_growth	knee	2
+SLO	knee_growth_decay_first	10.0	50.0	0	2	1	1.0	2	10.0	99.00990099009901
+SLO_GRANT	knee_grant2_before_second_growth	knee	2
+SLO	knee_growth_decay_second	10.0	50.0	0	2	1	1.0	2	10.0	98.0296049406921
+SLO_GRANT	grant_feedback_7	grant	7
+SLO	grant_feedback_7_estimate	0.0	0.0	0	7	1	1.0	7	-	-
+SLO_GRANT	grant_feedback_3	grant	3
+SLO	grant_feedback_3_estimate	0.0	0.0	0	3	1	1.0	3	-	-
+SLO	zero_throughput_keeps_limit	100.0	0.0	0	5	1	1.0	5	100.0	0.0
+SLO_GRANT	notarget_grant4	notarget	4
+SLO	zero_target_keeps_limit	100.0	1000.0	0	4	1	1.0	4	-	-
+SLO	bounds_initial_floor	0.0	0.0	0	3	3	1.0	3	-	-
+SLO_GRANT	bounds_grant20	bounds	20
+SLO	bounds_max_caps	0.0	0.0	0	6	3	1.0	6	-	-
+SLO_GRANT	ceiling_grant10	ceiling	10
+SLO	configured_ceiling_wins	0.0	0.0	0	4	1	1.0	4	-	-
+SLO	configured_floor	0.0	0.0	0	3	3	1.0	3	-	-
+SLO	weight_preserved	0.0	0.0	0	1	1	3.0	1	-	-
+SLO_GRANT	isolation_grant_a	iso-a	10
+SLO_GRANT	isolation_grant_b	iso-b	4
+SLO	isolation_a	0.0	0.0	0	10	1	1.0	10	-	-
+SLO	isolation_b	0.0	0.0	0	4	1	1.0	4	-	-
+SLO_REMOVE	isolation_remove_a	iso-a
+SLO	isolation_a_after_remove	0.0	0.0	2	3	1	1.0	3	-	-
+SLO	isolation_b_after_remove	0.0	0.0	0	4	1	1.0	4	-	-
+SOJOURN	first_empty_sample	16	1	1	0	0	0
+SOJOURN	queue_below_pressure	16	2	2	69	6	1000
+SOJOURN	queue_at_pressure	16	7	7	70	6	2000
+SOJOURN	no_completions_pressure_growth	16	11	11	95	10	3000
+SOJOURN	idle_no_pressure	16	2	2	0	2	4000
+SOJOURN	throughput_first_empty	32	1	1	0	0	0
+SOJOURN	predicted_throughput	32	4	4	0	0	5000
+SOJOURN	horizon_first_empty	64	1	1	100	0	0
+SOJOURN	target_met_horizon_five	64	12	12	100	0	1000
+SOJOURN	outside_target_shorter_horizon	64	14	14	100	0	2000
+SOJOURN	outside_target_horizon_one	64	20	20	100	0	3000
+SOJOURN	bounds_ceiling_6	20	6	6	0	10	0
+SOJOURN	bounds_ceiling_5	5	5	5	0	10	1000
+SOJOURN	isolation_a_first	32	1	1	0	0	0
+SOJOURN	isolation_b_first	32	1	1	0	0	0
+SOJOURN	isolation_a_second	32	2	2	69	6	1000
+SOJOURN	isolation_b_unchanged	32	1	1	0	0	2000
+SOJOURN_REMOVE	isolation_remove_a	iso-a
+SOJOURN	isolation_a_after_remove	32	1	1	0	0	3000
+PROPERTIES	absent	absent	absent	absent	null	null	formula_ok=true	5000	2	-
+PROPERTIES	poll_valid	250	absent	absent	250	null	formula_ok=true	250	2	-
+PROPERTIES	poll_zero	0	absent	absent	0	null	formula_ok=true	5000	2	-
+PROPERTIES	poll_negative	-1	absent	absent	-1	null	formula_ok=true	5000	2	-
+PROPERTIES	poll_blank		absent	absent	null	null	formula_ok=true	5000	2	-
+PROPERTIES	poll_whitespace	   	absent	absent	-	-	-	5000	2	BindException
+PROPERTIES	poll_sign	+250	absent	absent	250	null	formula_ok=true	250	2	-
+PROPERTIES	poll_hex	0x10	absent	absent	16	null	formula_ok=true	16	2	-
+PROPERTIES	poll_range	9223372036854775808	absent	absent	-	-	-	5000	2	BindException
+PROPERTIES	poll_type	abc	absent	absent	-	-	-	5000	2	BindException
+PROPERTIES	target_valid	absent	7	absent	null	7	formula_ok=true	5000	7	-
+PROPERTIES	target_zero	absent	0	absent	null	0	formula_ok=true	5000	2	-
+PROPERTIES	target_negative	absent	-3	absent	null	-3	formula_ok=true	5000	2	-
+PROPERTIES	target_blank	absent		absent	null	null	formula_ok=true	5000	2	-
+PROPERTIES	target_whitespace	absent	   	absent	-	-	-	5000	2	BindException
+PROPERTIES	target_sign	absent	+5	absent	null	5	formula_ok=true	5000	5	-
+PROPERTIES	target_hex	absent	0x10	absent	null	16	formula_ok=true	5000	16	-
+PROPERTIES	target_range	absent	2147483648	absent	-	-	-	5000	2	BindException
+PROPERTIES	target_type	absent	abc	absent	-	-	-	5000	2	BindException
+PROPERTIES	total_valid	absent	absent	64	null	null	64	5000	2	-
+PROPERTIES	total_zero	absent	absent	0	null	null	formula_ok=true	5000	2	-
+PROPERTIES	total_negative	absent	absent	-5	null	null	formula_ok=true	5000	2	-
+PROPERTIES	total_blank	absent	absent		null	null	formula_ok=true	5000	2	-
+PROPERTIES	total_whitespace	absent	absent	   	-	-	-	5000	2	BindException
+PROPERTIES	total_sign	absent	absent	+8	null	null	8	5000	2	-
+PROPERTIES	total_hex	absent	absent	0x20	null	null	32	5000	2	-
+PROPERTIES	total_range	absent	absent	2147483648	-	-	-	5000	2	BindException
+PROPERTIES	total_type	absent	absent	abc	-	-	-	5000	2	BindException
