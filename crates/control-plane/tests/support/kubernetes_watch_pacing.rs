@@ -8,14 +8,21 @@
 #![allow(dead_code)]
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use futures_util::task::noop_waker_ref;
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use kube::client::Body;
+use tokio::sync::Notify;
 
 use crate::kubernetes_client::PacedWatchBody;
+
+fn has_notify_permit(notify: &Arc<Notify>) -> bool {
+    notify.notified().now_or_never().is_some()
+}
 
 fn poll_body<B>(
     body: &mut PacedWatchBody<B>,
@@ -30,7 +37,12 @@ where
 #[tokio::test]
 async fn watch_frames_are_forwarded_and_clean_eof_is_delayed() {
     tokio::time::pause();
-    let mut body = PacedWatchBody::new(Body::from(Bytes::from_static(b"event\n")), true);
+    let mut body = PacedWatchBody::new(
+        Body::from(Bytes::from_static(b"event\n")),
+        true,
+        None,
+        tokio::time::Instant::now(),
+    );
     let waker = noop_waker_ref();
     let mut cx = Context::from_waker(waker);
 
@@ -62,7 +74,12 @@ async fn watch_frames_are_forwarded_and_clean_eof_is_delayed() {
 
 #[tokio::test]
 async fn non_watch_body_is_not_delayed() {
-    let mut body = PacedWatchBody::new(Body::from(Bytes::from_static(b"management")), false);
+    let mut body = PacedWatchBody::new(
+        Body::from(Bytes::from_static(b"management")),
+        false,
+        None,
+        tokio::time::Instant::now(),
+    );
     let waker = noop_waker_ref();
     let mut cx = Context::from_waker(waker);
 
@@ -116,7 +133,12 @@ impl HttpBody for ErrorThenEof {
 #[tokio::test]
 async fn error_frame_disables_the_eof_delay() {
     tokio::time::pause();
-    let mut body = PacedWatchBody::new(ErrorThenEof { errored: false }, true);
+    let mut body = PacedWatchBody::new(
+        ErrorThenEof { errored: false },
+        true,
+        None,
+        tokio::time::Instant::now(),
+    );
     let waker = noop_waker_ref();
     let mut cx = Context::from_waker(waker);
 
@@ -135,7 +157,12 @@ async fn error_frame_disables_the_eof_delay() {
 #[tokio::test]
 async fn dropping_the_body_cancels_the_pending_eof_delay() {
     tokio::time::pause();
-    let mut body = PacedWatchBody::new(Body::from(Bytes::from_static(b"event\n")), true);
+    let mut body = PacedWatchBody::new(
+        Body::from(Bytes::from_static(b"event\n")),
+        true,
+        None,
+        tokio::time::Instant::now(),
+    );
     let waker = noop_waker_ref();
     let mut cx = Context::from_waker(waker);
 
@@ -149,4 +176,124 @@ async fn dropping_the_body_cancels_the_pending_eof_delay() {
     // Advancing beyond the pacing window after the drop must not panic or
     // require the dropped body: the owned Sleep was cancelled with the body.
     tokio::time::advance(Duration::from_millis(1_200)).await;
+}
+
+#[tokio::test]
+async fn fast_empty_watch_notifies_recovery_once() {
+    tokio::time::pause();
+    let notify = Arc::new(Notify::new());
+    let mut body = PacedWatchBody::new(
+        Body::empty(),
+        true,
+        Some(Arc::clone(&notify)),
+        tokio::time::Instant::now(),
+    );
+    let waker = noop_waker_ref();
+    let mut cx = Context::from_waker(waker);
+
+    assert!(
+        matches!(poll_body(&mut body, &mut cx), Poll::Pending),
+        "clean EOF is delayed after signalling"
+    );
+    assert!(has_notify_permit(&notify), "fast empty watch signals");
+    assert!(
+        !has_notify_permit(&notify),
+        "the notification is bounded to one permit"
+    );
+
+    tokio::time::advance(Duration::from_millis(1_100)).await;
+    assert!(matches!(poll_body(&mut body, &mut cx), Poll::Ready(None)));
+}
+
+#[tokio::test]
+async fn fast_empty_threshold_boundary_is_two_seconds() {
+    tokio::time::pause();
+
+    let notify = Arc::new(Notify::new());
+    let started = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_millis(1_999)).await;
+    let mut body = PacedWatchBody::new(Body::empty(), true, Some(Arc::clone(&notify)), started);
+    let waker = noop_waker_ref();
+    let mut cx = Context::from_waker(waker);
+    assert!(matches!(poll_body(&mut body, &mut cx), Poll::Pending));
+    assert!(has_notify_permit(&notify), "1999 ms is below the threshold");
+
+    let notify = Arc::new(Notify::new());
+    let started = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_millis(2_000)).await;
+    let mut body = PacedWatchBody::new(Body::empty(), true, Some(Arc::clone(&notify)), started);
+    let mut cx = Context::from_waker(noop_waker_ref());
+    assert!(matches!(poll_body(&mut body, &mut cx), Poll::Pending));
+    assert!(
+        !has_notify_permit(&notify),
+        "exactly 2000 ms is not below the threshold"
+    );
+}
+
+#[tokio::test]
+async fn slow_empty_watch_does_not_notify_recovery() {
+    tokio::time::pause();
+    let notify = Arc::new(Notify::new());
+    let started = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_millis(2_200)).await;
+    let mut body = PacedWatchBody::new(Body::empty(), true, Some(Arc::clone(&notify)), started);
+    let waker = noop_waker_ref();
+    let mut cx = Context::from_waker(waker);
+
+    assert!(matches!(poll_body(&mut body, &mut cx), Poll::Pending));
+    assert!(!has_notify_permit(&notify), "slow empty close keeps RV");
+    tokio::time::advance(Duration::from_millis(1_100)).await;
+    assert!(matches!(poll_body(&mut body, &mut cx), Poll::Ready(None)));
+}
+
+#[tokio::test]
+async fn message_or_bookmark_delimiter_disables_fast_empty_recovery() {
+    tokio::time::pause();
+    for payload in [
+        b"{\"type\":\"ADDED\"}\n".as_slice(),
+        b"{\"type\":\"BOOKMARK\"}\n".as_slice(),
+    ] {
+        let notify = Arc::new(Notify::new());
+        let mut body = PacedWatchBody::new(
+            Body::from(Bytes::copy_from_slice(payload)),
+            true,
+            Some(Arc::clone(&notify)),
+            tokio::time::Instant::now(),
+        );
+        let waker = noop_waker_ref();
+        let mut cx = Context::from_waker(waker);
+
+        assert!(matches!(
+            poll_body(&mut body, &mut cx),
+            Poll::Ready(Some(Ok(_)))
+        ));
+        assert!(matches!(poll_body(&mut body, &mut cx), Poll::Pending));
+        assert!(
+            !has_notify_permit(&notify),
+            "any message delimiter keeps the current version"
+        );
+        tokio::time::advance(Duration::from_millis(1_100)).await;
+        assert!(matches!(poll_body(&mut body, &mut cx), Poll::Ready(None)));
+    }
+}
+
+#[tokio::test]
+async fn error_frame_does_not_notify_recovery() {
+    tokio::time::pause();
+    let notify = Arc::new(Notify::new());
+    let mut body = PacedWatchBody::new(
+        ErrorThenEof { errored: false },
+        true,
+        Some(Arc::clone(&notify)),
+        tokio::time::Instant::now(),
+    );
+    let waker = noop_waker_ref();
+    let mut cx = Context::from_waker(waker);
+
+    assert!(matches!(
+        poll_body(&mut body, &mut cx),
+        Poll::Ready(Some(Err(_)))
+    ));
+    assert!(matches!(poll_body(&mut body, &mut cx), Poll::Ready(None)));
+    assert!(!has_notify_permit(&notify));
 }

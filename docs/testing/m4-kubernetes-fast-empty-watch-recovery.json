@@ -1,0 +1,38 @@
+{
+  "status": "accepted_private_foundation",
+  "date": "2026-12-03",
+  "source_base": "f070aa6",
+  "root_run": 49832,
+  "core": {
+    "passed": 942,
+    "failed": 0,
+    "ignored": 1
+  },
+  "focused_agent": {
+    "observer": 38,
+    "body_adapter": 9
+  },
+  "fmt": "passed",
+  "clippy": "passed",
+  "stable_source_hashes": true,
+  "normal_core_dependency_tree": "unchanged",
+  "sdk_files_checked": 262,
+  "sdk_changed": 0,
+  "sdk_missing": 0,
+  "new_dependencies": 0,
+  "public_provider_enabled": false,
+  "artifacts": {
+    "before.json": "20ae18438500af832f793d59adc1b6ccf3e7237b80b0df4ea6fb8d6aa4e962fb",
+    "after.json": "20ae18438500af832f793d59adc1b6ccf3e7237b80b0df4ea6fb8d6aa4e962fb",
+    "core.log": "20902489e9028fbb3f0486b54bf1c8887d79c234b5add4833a0d4df7b5d654b8",
+    "fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "clippy.log": "8a10254974bbd1a52574924f2ba6e2e78269a27b8d61c996e00c4498f15edb56",
+    "core-tree.txt": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d"
+  },
+  "limits": [
+    "local loopback fixtures, no real cluster",
+    "not full Fabric8 timing parity",
+    "D25 label move remains pending",
+    "no new release footprint measurement"
+  ]
+}

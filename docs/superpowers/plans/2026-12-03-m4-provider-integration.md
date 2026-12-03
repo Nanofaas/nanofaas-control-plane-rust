@@ -47,7 +47,7 @@ Watch private foundation accepted: [root review](../../reviews/2026-12-03-kubern
 
 Ordinary pool private foundation accepted: [root review](../../reviews/2026-12-03-ordinary-replica-pool.md).925 core tests/1 ignored; no dependencies or SDK changes. Next close the proven fast-empty-watch recovery gap while root refines bootstrap/timeouts, then connect the provider lifecycle.
 
-Current dispatch: [fast empty-watch recovery](2026-12-03-kubernetes-fast-empty-watch-recovery.md), preserving the three original Java recovery controls through the native watcher and a bounded observer-scoped signal. No public capability or broad watch-protocol replacement.
+Previous dispatch, now accepted privately: [fast empty-watch recovery](2026-12-03-kubernetes-fast-empty-watch-recovery.md), preserving the three original Java recovery controls through the native watcher and a bounded observer-scoped signal. No public capability or broad watch-protocol replacement.
 
 Bootstrap evidence now includes [11 Java and 6 native Rust selection cases](../../../tools/java-oracles/k8s-kubeconfig-selection/README.md).
 D26 selected-context validation is proposed, not approved; D25 label-move
@@ -57,3 +57,5 @@ distinguishes header deadlines/retries from body completion. Next client task
 must preserve this boundary instead of applying an overall operation timeout.
 
 Queued independently of pending compatibility decisions: [management timeout boundary](2026-12-03-kubernetes-management-timeouts.md), after watcher acceptance. Preserve header-only deadlines, retry classification and streaming ownership before bootstrap/provider wiring.
+
+Fast-empty-watch increment accepted after root run49832:942 core tests/1 ignored, normal graph/SDK unchanged. Current next dispatch: management timeouts; bootstrap D26 and D25 remain pending user decisions.

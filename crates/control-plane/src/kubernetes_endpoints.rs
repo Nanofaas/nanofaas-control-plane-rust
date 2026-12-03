@@ -12,11 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::kubernetes_client::{
+    SharedTokenClient, WatchObserverRegistration, WatchRegistrationError,
+};
 use futures_util::StreamExt;
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use kube::runtime::watcher;
 use kube::{Api, Client};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
 pub(crate) const SERVICE_NAME_LABEL: &str = "kubernetes.io/service-name";
@@ -211,32 +214,43 @@ pub(crate) struct EndpointSliceObserver {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     cancel: Option<oneshot::Sender<()>>,
+    _registration: WatchObserverRegistration,
 }
 
 impl EndpointSliceObserver {
     pub(crate) async fn start(
-        client: Client,
+        client: &SharedTokenClient,
         namespace: String,
         changed_service: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Result<Self, watcher::Error> {
+        let registration = match client.register_watch_observer(&namespace) {
+            Ok(registration) => registration,
+            Err(WatchRegistrationError::Unsupported) => return Err(unsupported_client_error()),
+            Err(WatchRegistrationError::Duplicate) => return Err(registration_error()),
+        };
+        let recovery = registration.notify();
         let shared = Arc::new(Shared::default());
         let (ready_tx, ready_rx) = oneshot::channel();
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let worker = tokio::spawn(run(
             Arc::clone(&shared),
-            client,
+            client.client(),
             namespace,
             changed_service,
+            recovery,
             cancel_rx,
             ready_tx,
         ));
         // Construct the observer before awaiting readiness so its existing
         // `Drop` owns cancellation if this future is cancelled. On startup
-        // failure the same cancellation-safe shutdown joins the worker.
+        // failure the same cancellation-safe shutdown joins the worker. The
+        // registration guard is dropped with the observer, removing the
+        // namespace-scoped recovery attachment.
         let observer = Self {
             shared,
             worker: Some(worker),
             cancel: Some(cancel_tx),
+            _registration: registration,
         };
 
         match ready_rx.await {
@@ -293,17 +307,30 @@ fn worker_stopped_error() -> watcher::Error {
     ))))
 }
 
+fn registration_error() -> watcher::Error {
+    watcher::Error::InitialListFailed(kube::Error::Service(Box::new(std::io::Error::other(
+        "namespace already has an endpoint slice observer",
+    ))))
+}
+
+fn unsupported_client_error() -> watcher::Error {
+    watcher::Error::InitialListFailed(kube::Error::Service(Box::new(std::io::Error::other(
+        "observer recovery requires the explicit shared facade client",
+    ))))
+}
+
 async fn run(
     shared: Arc<Shared>,
     client: Client,
     namespace: String,
     changed_service: Arc<dyn Fn(&str) + Send + Sync>,
+    recovery: Arc<Notify>,
     mut cancel: oneshot::Receiver<()>,
     ready: oneshot::Sender<Result<(), watcher::Error>>,
 ) {
     let api: Api<EndpointSlice> = Api::namespaced(client, &namespace);
     let config = watcher::Config::default().labels(SERVICE_NAME_LABEL);
-    let mut stream = Box::pin(watcher::watcher(api, config));
+    let mut stream = Box::pin(watcher::watcher(api.clone(), config.clone()));
     let mut pending: Option<SliceMap> = None;
     let mut initialized = false;
     let mut backoff_index = 0u32;
@@ -316,7 +343,25 @@ async fn run(
 
     loop {
         tokio::select! {
+            biased;
             _ = &mut cancel => break,
+            _ = recovery.notified() => {
+                // A fast empty stale-version watch was detected. Apply an owned
+                // cancellable reconnect delay before restarting the native
+                // watcher, so repeated fast-empty closes cannot flood
+                // list/watch. The old complete view stays published until
+                // InitDone; partial pending state is discarded.
+                if initialized {
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancel => break,
+                        _ = tokio::time::sleep(RECONNECT_BASE) => {}
+                    }
+                    pending = None;
+                    backoff_index = 0;
+                    stream = Box::pin(watcher::watcher(api.clone(), config.clone()));
+                }
+            }
             _ = resync.tick() => {
                 if initialized && !shared.is_closed() {
                     for service in shared.services() {
@@ -396,7 +441,18 @@ async fn run(
                         let delay = reconnect_delay(backoff_index);
                         backoff_index = backoff_index.saturating_add(1);
                         tokio::select! {
+                            biased;
                             _ = &mut cancel => break,
+                            _ = recovery.notified() => {
+                                tokio::select! {
+                                    biased;
+                                    _ = &mut cancel => break,
+                                    _ = tokio::time::sleep(RECONNECT_BASE) => {}
+                                }
+                                pending = None;
+                                backoff_index = 0;
+                                stream = Box::pin(watcher::watcher(api.clone(), config.clone()));
+                            }
                             _ = tokio::time::sleep(delay) => {}
                         }
                     }

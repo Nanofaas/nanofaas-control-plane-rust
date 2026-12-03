@@ -79,6 +79,14 @@ pub(crate) enum Reply {
         events: Vec<Value>,
         hold: Option<Arc<AtomicUsize>>,
     },
+    /// Like `Watch`, but wait before exposing the terminal chunk. Used for the
+    /// slow-empty watch control (the client-observed request age exceeds the
+    /// stale threshold).
+    WatchDelayed {
+        events: Vec<Value>,
+        delay: Duration,
+        hold: Option<Arc<AtomicUsize>>,
+    },
 }
 
 /// Barrier for deterministic concurrent stale-token tests.
@@ -97,7 +105,7 @@ impl Gate {
         }
     }
 
-    async fn arrive_and_wait(&self) {
+    pub(crate) async fn arrive_and_wait(&self) {
         self.arrived.fetch_add(1, Ordering::SeqCst);
         self.notify.notify_waiters();
         loop {
@@ -420,6 +428,39 @@ async fn respond(
                 if let Some(counter) = hold {
                     // Keep the response open until the client closes. This is
                     // how tests prove that shutdown/drop released the watch.
+                    let mut buffer = [0u8; 256];
+                    loop {
+                        match reader.read(&mut buffer).await {
+                            Ok(0) | Err(_) => {
+                                counter.fetch_add(1, Ordering::SeqCst);
+                                return Ok(ConnectionAction::Close);
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                }
+                reader.get_mut().write_all(b"0\r\n\r\n").await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::WatchDelayed {
+                events,
+                delay,
+                hold,
+            } => {
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await?;
+                for event in events {
+                    let mut line = event.to_string();
+                    line.push('\n');
+                    let chunk = format!("{:x}\r\n{}\r\n", line.len(), line);
+                    reader.get_mut().write_all(chunk.as_bytes()).await?;
+                }
+                tokio::time::sleep(delay).await;
+                if let Some(counter) = hold {
                     let mut buffer = [0u8; 256];
                     loop {
                         match reader.read(&mut buffer).await {

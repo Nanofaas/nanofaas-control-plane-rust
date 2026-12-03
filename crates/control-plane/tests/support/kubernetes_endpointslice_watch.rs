@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use kube::api::WatchParams;
@@ -20,11 +21,11 @@ use kube::runtime::watcher;
 use kube::{Api, Config};
 use serde_json::{Value, json};
 
-use crate::kubernetes_client::SharedTokenClient;
+use crate::kubernetes_client::{SharedTokenClient, WatchRegistrationError};
 use crate::kubernetes_endpoints::{
     EndpointSliceObserver, SERVICE_NAME_LABEL, SliceEntry, project_slice,
 };
-use crate::kubernetes_http_fixture::{Fixture, Reply};
+use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
 
 const NAMESPACE: &str = "probe";
 const DEPLOYMENT_PATH: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-probe";
@@ -195,6 +196,16 @@ fn slice_json(
     address_type: &str,
     endpoints: Vec<Value>,
 ) -> Value {
+    slice_json_in(NAMESPACE, name, service, address_type, endpoints)
+}
+
+fn slice_json_in(
+    namespace: &str,
+    name: &str,
+    service: Option<&str>,
+    address_type: &str,
+    endpoints: Vec<Value>,
+) -> Value {
     let mut labels = serde_json::Map::new();
     if let Some(service) = service {
         labels.insert(SERVICE_NAME_LABEL.to_string(), json!(service));
@@ -204,7 +215,7 @@ fn slice_json(
         "kind": "EndpointSlice",
         "metadata": {
             "name": name,
-            "namespace": NAMESPACE,
+            "namespace": namespace,
             "labels": labels,
             "resourceVersion": "1",
             "annotations": {"nanofaas-test-annotation": "must-not-be-retained"}
@@ -230,6 +241,25 @@ fn list_json(items: Vec<Value>, resource_version: &str, continue_token: Option<&
 
 fn watch_event(kind: &str, object: Value) -> Value {
     json!({"type": kind, "object": object})
+}
+
+fn bookmark_event(resource_version: &str) -> Value {
+    json!({
+        "type": "BOOKMARK",
+        "object": {
+            "apiVersion": "discovery.k8s.io/v1",
+            "kind": "EndpointSlice",
+            "metadata": {"resourceVersion": resource_version}
+        }
+    })
+}
+
+fn list_needle(namespace: &str) -> String {
+    format!("namespaces/{namespace}/endpointslices?&labelSelector")
+}
+
+fn watch_needle(namespace: &str) -> String {
+    format!("namespaces/{namespace}/endpointslices?&watch=true")
 }
 
 fn error_event(code: u16, reason: &str) -> Value {
@@ -275,17 +305,25 @@ fn typed_slice(value: Value) -> EndpointSlice {
     serde_json::from_value(value).expect("EndpointSlice fixture")
 }
 
-async fn start_observer(
+async fn start_observer_in(
     shared: &SharedTokenClient,
+    namespace: &str,
     callback: ChangedService,
 ) -> EndpointSliceObserver {
     tokio::time::timeout(
         Duration::from_secs(2),
-        EndpointSliceObserver::start(shared.client(), NAMESPACE.to_string(), callback),
+        EndpointSliceObserver::start(shared, namespace.to_string(), callback),
     )
     .await
     .expect("observer start deadline")
     .expect("observer starts after complete initial list")
+}
+
+async fn start_observer(
+    shared: &SharedTokenClient,
+    callback: ChangedService,
+) -> EndpointSliceObserver {
+    start_observer_in(shared, NAMESPACE, callback).await
 }
 
 #[test]
@@ -515,7 +553,7 @@ async fn start_waits_for_the_complete_initial_list_before_readiness() {
     let shared = shared(base_config(fixture.addr));
     let (_changes, callback) = recorder();
     let mut start = Box::pin(EndpointSliceObserver::start(
-        shared.client(),
+        &shared,
         NAMESPACE.to_string(),
         callback,
     ));
@@ -556,7 +594,7 @@ async fn startup_forbidden_fails_without_a_worker_or_readiness() {
 
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        EndpointSliceObserver::start(shared.client(), NAMESPACE.to_string(), callback),
+        EndpointSliceObserver::start(&shared, NAMESPACE.to_string(), callback),
     )
     .await
     .expect("startup failure deadline");
@@ -574,6 +612,7 @@ async fn startup_forbidden_fails_without_a_worker_or_readiness() {
         1,
         "no worker or watch request remains after startup failure"
     );
+    assert_eq!(shared.watch_registration_count(), 0);
     fixture.shutdown().await;
 }
 
@@ -914,7 +953,7 @@ async fn gone_watch_error_relists_and_replaces_omitted_slices() {
 }
 
 #[tokio::test]
-async fn closed_watch_stream_is_recovered() {
+async fn closed_watch_stream_with_a_message_reconnects_without_relist() {
     let fixture = Fixture::start().await;
     fixture.push_contains(
         "GET",
@@ -930,9 +969,7 @@ async fn closed_watch_stream_is_recovered() {
             None,
         ),
     );
-    fixture.push_contains("GET", "watch=true", watch_reply(vec![], None));
-    let close = Arc::new(AtomicUsize::new(0));
-    fixture.set_contains(
+    fixture.push_contains(
         "GET",
         "watch=true",
         watch_reply(
@@ -945,6 +982,23 @@ async fn closed_watch_stream_is_recovered() {
                     vec![endpoint(&["10.0.0.2"], None, None)],
                 ),
             )],
+            None,
+        ),
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        watch_reply(
+            vec![watch_event(
+                "MODIFIED",
+                slice_json(
+                    "slice-a",
+                    Some("svc"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.3"], None, None)],
+                ),
+            )],
             Some(Arc::clone(&close)),
         ),
     );
@@ -954,12 +1008,25 @@ async fn closed_watch_stream_is_recovered() {
     let observer = start_observer(&shared, callback).await;
 
     wait_until(Duration::from_secs(2), || {
-        observer.ready_backends("svc") == vec!["http://10.0.0.2:8080".to_string()]
+        observer.ready_backends("svc") == vec!["http://10.0.0.3:8080".to_string()]
     })
     .await;
+    assert_eq!(
+        list_request_count(&fixture),
+        1,
+        "a watch with a message must not relist"
+    );
+    wait_for_watch_requests(&fixture, 2).await;
+    let watch2 = fixture
+        .requests()
+        .into_iter()
+        .filter(|request| request.target.contains("watch=true"))
+        .nth(1)
+        .expect("second watch");
     assert!(
-        watch_request_count(&fixture) >= 2,
-        "the watcher reopened after the stream closed"
+        watch2.target.contains("resourceVersion=1"),
+        "message close keeps the current version: {}",
+        watch2.target
     );
 
     observer.shutdown().await;
@@ -1015,9 +1082,22 @@ async fn forbidden_watch_error_then_later_update_recovers() {
         observer.ready_backends("svc") == vec!["http://10.0.0.2:8080".to_string()]
     })
     .await;
+    assert_eq!(
+        list_request_count(&fixture),
+        1,
+        "in-band ERROR must not relist"
+    );
+    wait_for_watch_requests(&fixture, 2).await;
+    let watch2 = fixture
+        .requests()
+        .into_iter()
+        .filter(|request| request.target.contains("watch=true"))
+        .nth(1)
+        .expect("second watch");
     assert!(
-        watch_request_count(&fixture) >= 2,
-        "watch reopened after the ERROR 403 event"
+        watch2.target.contains("resourceVersion=1"),
+        "ERROR 403 keeps the current version: {}",
+        watch2.target
     );
 
     observer.shutdown().await;
@@ -1283,7 +1363,7 @@ async fn startup_cancellation_before_initdone_releases_worker_and_stream() {
     let shared = shared(base_config(fixture.addr));
     let (_changes, callback) = recorder();
     let mut start = Box::pin(EndpointSliceObserver::start(
-        shared.client(),
+        &shared,
         NAMESPACE.to_string(),
         callback,
     ));
@@ -1304,6 +1384,7 @@ async fn startup_cancellation_before_initdone_releases_worker_and_stream() {
         2,
         "start cancellation must release the worker and its list stream"
     );
+    assert_eq!(shared.watch_registration_count(), 0);
     fixture.shutdown().await;
 }
 
@@ -1368,7 +1449,7 @@ async fn shutdown_future_cancellation_after_entering_join_aborts_the_worker() {
 }
 
 #[tokio::test]
-async fn clean_eof_is_paced_by_the_shared_watch_facade() {
+async fn successful_watch_eof_with_a_message_is_paced_without_relist() {
     let fixture = Fixture::start().await;
     fixture.push_contains(
         "GET",
@@ -1384,7 +1465,28 @@ async fn clean_eof_is_paced_by_the_shared_watch_facade() {
             None,
         ),
     );
-    fixture.set_contains("GET", "watch=true", watch_reply(vec![], None));
+    fixture.push_contains(
+        "GET",
+        "watch=true",
+        watch_reply(
+            vec![watch_event(
+                "MODIFIED",
+                slice_json(
+                    "slice-a",
+                    Some("svc"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.2"], None, None)],
+                ),
+            )],
+            None,
+        ),
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        watch_reply(vec![], Some(Arc::clone(&close))),
+    );
 
     let shared = shared(base_config(fixture.addr));
     let (_changes, callback) = recorder();
@@ -1408,8 +1510,18 @@ async fn clean_eof_is_paced_by_the_shared_watch_facade() {
         gap >= Duration::from_millis(900),
         "shared facade must pace a clean watch EOF by the 1 s reconnect base: {gap:?}"
     );
+    assert_eq!(
+        list_request_count(&fixture),
+        1,
+        "a message-bearing watch close must not relist"
+    );
+    assert_eq!(
+        observer.ready_backends("svc"),
+        vec!["http://10.0.0.2:8080".to_string()]
+    );
 
     observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
     fixture.shutdown().await;
 }
 
@@ -1536,5 +1648,727 @@ async fn cancellation_during_reconnect_delay_prevents_reopening() {
         "the reconnect watch was never opened"
     );
 
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn fast_empty_watch_relists_with_new_version_and_backend() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-b",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.2"], None, None)],
+            )],
+            "2",
+            None,
+        ),
+    );
+    fixture.push_contains("GET", "resourceVersion=1", watch_reply(vec![], None));
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "resourceVersion=2",
+        watch_reply(vec![], Some(Arc::clone(&close))),
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+    assert_eq!(
+        observer.ready_backends("svc"),
+        vec!["http://10.0.0.1:8080".to_string()]
+    );
+
+    wait_until(Duration::from_secs(5), || {
+        observer.ready_backends("svc") == vec!["http://10.0.0.2:8080".to_string()]
+    })
+    .await;
+    assert_eq!(list_request_count(&fixture), 2, "fast empty watch relists");
+    wait_for_watch_requests(&fixture, 2).await;
+    let watches: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .filter(|request| request.target.contains("watch=true"))
+        .collect();
+    assert!(
+        watches[0].target.contains("resourceVersion=1"),
+        "{}",
+        watches[0].target
+    );
+    assert!(
+        watches[1].target.contains("resourceVersion=2"),
+        "{}",
+        watches[1].target
+    );
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(shared.watch_registration_count(), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn fast_empty_relist_keeps_old_view_until_init_done() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    let gate = Arc::new(Gate::new(2));
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(list_reply(
+                vec![slice_json(
+                    "slice-b",
+                    Some("svc"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.2"], None, None)],
+                )],
+                "2",
+                None,
+            )),
+        },
+    );
+    fixture.push_contains("GET", "resourceVersion=1", watch_reply(vec![], None));
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "resourceVersion=2",
+        watch_reply(vec![], Some(Arc::clone(&close))),
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+    assert_eq!(
+        observer.ready_backends("svc"),
+        vec!["http://10.0.0.1:8080".to_string()]
+    );
+
+    wait_until(Duration::from_secs(5), || list_request_count(&fixture) >= 2).await;
+    assert_eq!(
+        observer.ready_backends("svc"),
+        vec!["http://10.0.0.1:8080".to_string()],
+        "old complete view stays until the relist InitDone"
+    );
+
+    gate.arrive_and_wait().await;
+    wait_until(Duration::from_secs(5), || {
+        observer.ready_backends("svc") == vec!["http://10.0.0.2:8080".to_string()]
+    })
+    .await;
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn slow_empty_watch_reconnects_without_relist() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    fixture.push_contains(
+        "GET",
+        "resourceVersion=1",
+        Reply::WatchDelayed {
+            events: vec![],
+            delay: Duration::from_millis(2_200),
+            hold: None,
+        },
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "resourceVersion=1",
+        watch_reply(vec![], Some(Arc::clone(&close))),
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+
+    wait_until(Duration::from_secs(6), || {
+        watch_request_count(&fixture) >= 2
+    })
+    .await;
+    assert_eq!(
+        list_request_count(&fixture),
+        1,
+        "slow empty close must not relist"
+    );
+    let watch2 = fixture
+        .requests()
+        .into_iter()
+        .filter(|request| request.target.contains("watch=true"))
+        .nth(1)
+        .expect("second watch");
+    assert!(
+        watch2.target.contains("resourceVersion=1"),
+        "slow empty close keeps the current version: {}",
+        watch2.target
+    );
+    assert_eq!(
+        observer.ready_backends("svc"),
+        vec!["http://10.0.0.1:8080".to_string()]
+    );
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn bookmark_message_does_not_trigger_fast_empty_relist() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    fixture.push_contains(
+        "GET",
+        "resourceVersion=1",
+        watch_reply(vec![bookmark_event("1")], None),
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "resourceVersion=1",
+        watch_reply(vec![], Some(Arc::clone(&close))),
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+
+    wait_until(Duration::from_secs(3), || {
+        watch_request_count(&fixture) >= 2
+    })
+    .await;
+    assert_eq!(
+        list_request_count(&fixture),
+        1,
+        "a bookmark delimiter must not trigger relist"
+    );
+    let watch2 = fixture
+        .requests()
+        .into_iter()
+        .filter(|request| request.target.contains("watch=true"))
+        .nth(1)
+        .expect("second watch");
+    assert!(
+        watch2.target.contains("resourceVersion=1"),
+        "bookmark close keeps the current version: {}",
+        watch2.target
+    );
+    assert_eq!(
+        observer.ready_backends("svc"),
+        vec!["http://10.0.0.1:8080".to_string()]
+    );
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn consecutive_fast_empty_cycles_are_bounded() {
+    let fixture = Fixture::start().await;
+    for (version, address) in [("1", "10.0.0.1"), ("2", "10.0.0.2"), ("3", "10.0.0.3")] {
+        fixture.push_contains(
+            "GET",
+            "limit=500",
+            list_reply(
+                vec![slice_json(
+                    "slice-a",
+                    Some("svc"),
+                    "IPv4",
+                    vec![endpoint(&[address], None, None)],
+                )],
+                version,
+                None,
+            ),
+        );
+    }
+    fixture.push_contains("GET", "resourceVersion=1", watch_reply(vec![], None));
+    fixture.push_contains("GET", "resourceVersion=2", watch_reply(vec![], None));
+    let close = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        "resourceVersion=3",
+        watch_reply(vec![], Some(Arc::clone(&close))),
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+
+    wait_until(Duration::from_secs(8), || {
+        list_request_count(&fixture) == 3 && watch_request_count(&fixture) == 3
+    })
+    .await;
+    let requests = fixture.requests();
+    let lists: Vec<_> = requests
+        .iter()
+        .filter(|request| {
+            request.target.contains("endpointslices") && !request.target.contains("watch=true")
+        })
+        .collect();
+    let watches: Vec<_> = requests
+        .iter()
+        .filter(|request| request.target.contains("watch=true"))
+        .collect();
+    assert_eq!(lists.len(), 3);
+    assert_eq!(watches.len(), 3);
+    for pair in lists.windows(2) {
+        assert!(
+            pair[1].received_at - pair[0].received_at >= Duration::from_millis(900),
+            "consecutive relists must be paced by the owned reconnect delay"
+        );
+    }
+    for pair in watches.windows(2) {
+        assert!(
+            pair[1].received_at - pair[0].received_at >= Duration::from_millis(900),
+            "consecutive fast-empty watches must be paced"
+        );
+    }
+
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        list_request_count(&fixture),
+        3,
+        "request count stays bounded"
+    );
+    assert_eq!(
+        watch_request_count(&fixture),
+        3,
+        "watch count stays bounded"
+    );
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_during_fast_empty_recovery_delay_prevents_relist() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-b",
+                Some("svc"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.2"], None, None)],
+            )],
+            "2",
+            None,
+        ),
+    );
+    fixture.push_contains("GET", "resourceVersion=1", watch_reply(vec![], None));
+    fixture.set_contains("GET", "resourceVersion=2", watch_reply(vec![], None));
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+    wait_for_watch_requests(&fixture, 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    observer.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        list_request_count(&fixture),
+        1,
+        "cancellation during recovery delay prevents relist"
+    );
+    assert_eq!(
+        watch_request_count(&fixture),
+        1,
+        "cancellation during recovery delay prevents reopening"
+    );
+    assert_eq!(shared.watch_registration_count(), 0);
+
+    let deployment_api = Api::<Deployment>::namespaced(shared.client(), NAMESPACE);
+    let deployment = tokio::time::timeout(Duration::from_secs(2), deployment_api.get("fn-probe"))
+        .await
+        .expect("client request deadline")
+        .expect("client remains alive after recovery cancellation");
+    assert_eq!(deployment.metadata.name.as_deref(), Some("fn-probe"));
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn namespace_recovery_is_isolated_on_a_shared_client() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        &list_needle("probe-a"),
+        list_reply(
+            vec![slice_json_in(
+                "probe-a",
+                "slice-a",
+                Some("svc-a"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    fixture.push_contains(
+        "GET",
+        &list_needle("probe-a"),
+        list_reply(
+            vec![slice_json_in(
+                "probe-a",
+                "slice-a",
+                Some("svc-a"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.2"], None, None)],
+            )],
+            "2",
+            None,
+        ),
+    );
+    fixture.push_contains("GET", &watch_needle("probe-a"), watch_reply(vec![], None));
+    let close_a = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        &watch_needle("probe-a"),
+        watch_reply(vec![], Some(Arc::clone(&close_a))),
+    );
+    fixture.push_contains(
+        "GET",
+        &list_needle("probe-b"),
+        list_reply(
+            vec![slice_json_in(
+                "probe-b",
+                "slice-b",
+                Some("svc-b"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.9"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    let close_b = Arc::new(AtomicUsize::new(0));
+    fixture.set_contains(
+        "GET",
+        &watch_needle("probe-b"),
+        watch_reply(vec![], Some(Arc::clone(&close_b))),
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (_changes_a, callback_a) = recorder();
+    let (_changes_b, callback_b) = recorder();
+    let observer_a = start_observer_in(&shared, "probe-a", callback_a).await;
+    let observer_b = start_observer_in(&shared, "probe-b", callback_b).await;
+
+    assert_eq!(
+        observer_a.ready_backends("svc-a"),
+        vec!["http://10.0.0.1:8080".to_string()]
+    );
+    assert_eq!(
+        observer_b.ready_backends("svc-b"),
+        vec!["http://10.0.0.9:8080".to_string()]
+    );
+
+    wait_until(Duration::from_secs(5), || {
+        observer_a.ready_backends("svc-a") == vec!["http://10.0.0.2:8080".to_string()]
+    })
+    .await;
+    assert_eq!(
+        observer_b.ready_backends("svc-b"),
+        vec!["http://10.0.0.9:8080".to_string()],
+        "namespace B must not relist or change"
+    );
+    wait_until(Duration::from_secs(2), || {
+        let requests = fixture.requests();
+        let watches_a = requests
+            .iter()
+            .filter(|request| request.target.contains(&watch_needle("probe-a")))
+            .count();
+        let watches_b = requests
+            .iter()
+            .filter(|request| request.target.contains(&watch_needle("probe-b")))
+            .count();
+        watches_a >= 2 && watches_b >= 1
+    })
+    .await;
+    let requests = fixture.requests();
+    let lists_a = requests
+        .iter()
+        .filter(|request| request.target.contains(&list_needle("probe-a")))
+        .count();
+    let lists_b = requests
+        .iter()
+        .filter(|request| request.target.contains(&list_needle("probe-b")))
+        .count();
+    let watches_a = requests
+        .iter()
+        .filter(|request| request.target.contains(&watch_needle("probe-a")))
+        .count();
+    let watches_b = requests
+        .iter()
+        .filter(|request| request.target.contains(&watch_needle("probe-b")))
+        .count();
+    assert_eq!(lists_a, 2, "namespace A relists");
+    assert_eq!(lists_b, 1, "namespace B does not relist");
+    assert_eq!(watches_a, 2, "namespace A reopens its watch");
+    assert_eq!(watches_b, 1, "namespace B keeps one watch");
+
+    observer_a.shutdown().await;
+    observer_b.shutdown().await;
+    wait_until(Duration::from_secs(2), || {
+        close_a.load(Ordering::SeqCst) == 1 && close_b.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert_eq!(shared.watch_registration_count(), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn watch_registration_removal_fences_replacement_observer() {
+    let shared = shared(base_config(
+        "127.0.0.1:1".parse().expect("synthetic address"),
+    ));
+    let first = shared
+        .register_watch_observer(NAMESPACE)
+        .expect("first registration");
+    assert_eq!(shared.watch_registration_count(), 1);
+    assert!(matches!(
+        shared.register_watch_observer(NAMESPACE),
+        Err(WatchRegistrationError::Duplicate)
+    ));
+    let old_notify = first.notify();
+    drop(first);
+    assert_eq!(shared.watch_registration_count(), 0);
+
+    let second = shared
+        .register_watch_observer(NAMESPACE)
+        .expect("replacement registration");
+    let new_notify = second.notify();
+    assert!(
+        !Arc::ptr_eq(&old_notify, &new_notify),
+        "replacement has a distinct notification handle"
+    );
+    old_notify.notify_one();
+    assert!(
+        !new_notify.notified().now_or_never().is_some(),
+        "an old response cannot notify the replacement observer"
+    );
+    drop(second);
+    assert_eq!(shared.watch_registration_count(), 0);
+}
+
+#[tokio::test]
+async fn static_client_reports_unsupported_recovery_registration() {
+    let static_client = SharedTokenClient::from_config(base_config(
+        "127.0.0.1:1".parse().expect("synthetic address"),
+    ))
+    .expect("static shared client");
+    assert!(matches!(
+        static_client.register_watch_observer(NAMESPACE),
+        Err(WatchRegistrationError::Unsupported)
+    ));
+}
+
+#[tokio::test]
+async fn non_watch_and_non_success_responses_do_not_signal_recovery() {
+    let fixture = Fixture::start().await;
+    let shared = shared(base_config(fixture.addr));
+    let registration = shared
+        .register_watch_observer(NAMESPACE)
+        .expect("watch registration");
+    let notify = registration.notify();
+
+    fixture.set_contains(
+        "GET",
+        "limit=500",
+        Reply::Json(200, list_json(vec![], "1", None)),
+    );
+    let list_target = "/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices?labelSelector=kubernetes.io%2Fservice-name&limit=500";
+    shared
+        .client()
+        .request_text(
+            hyper::Request::get(list_target)
+                .body(Vec::new())
+                .expect("list request"),
+        )
+        .await
+        .expect("non-watch list response");
+    assert!(
+        !notify.notified().now_or_never().is_some(),
+        "ordinary list must not signal recovery"
+    );
+
+    fixture.set_contains("GET", "watch=true", Reply::Status(403));
+    let watch_target = "/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices?watch=true&timeoutSeconds=290&labelSelector=kubernetes.io%2Fservice-name&allowWatchBookmarks=true&resourceVersion=1";
+    let result = shared
+        .client()
+        .request_text(
+            hyper::Request::get(watch_target)
+                .body(Vec::new())
+                .expect("watch request"),
+        )
+        .await;
+    assert!(result.is_err(), "non-success watch is an error");
+    assert!(
+        !notify.notified().now_or_never().is_some(),
+        "non-success watch must not signal recovery"
+    );
+
+    drop(registration);
+    assert_eq!(shared.watch_registration_count(), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn endpoint_slice_watch_without_resource_version_does_not_signal_recovery() {
+    let fixture = Fixture::start().await;
+    let shared = shared(base_config(fixture.addr));
+    let registration = shared
+        .register_watch_observer(NAMESPACE)
+        .expect("watch registration");
+    let notify = registration.notify();
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        Reply::Watch {
+            events: vec![],
+            hold: None,
+        },
+    );
+
+    for target in [
+        "/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices?watch=true&timeoutSeconds=290&labelSelector=kubernetes.io%2Fservice-name&allowWatchBookmarks=true",
+        "/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices?watch=true&timeoutSeconds=290&labelSelector=kubernetes.io%2Fservice-name&allowWatchBookmarks=true&resourceVersion=",
+    ] {
+        shared
+            .client()
+            .request_text(
+                hyper::Request::get(target)
+                    .body(Vec::new())
+                    .expect("versionless watch request"),
+            )
+            .await
+            .expect("successful versionless watch response");
+        assert!(
+            !notify.notified().now_or_never().is_some(),
+            "a successful watch without a non-empty resourceVersion must not signal recovery"
+        );
+    }
+
+    drop(registration);
+    assert_eq!(shared.watch_registration_count(), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn non_endpoint_slice_watch_does_not_signal_endpoint_recovery() {
+    let fixture = Fixture::start().await;
+    let shared = shared(base_config(fixture.addr));
+    let registration = shared
+        .register_watch_observer(NAMESPACE)
+        .expect("watch registration");
+    let notify = registration.notify();
+    fixture.set_contains(
+        "GET",
+        "namespaces/probe/pods?watch=true",
+        Reply::Watch {
+            events: vec![],
+            hold: None,
+        },
+    );
+
+    let pods_watch = "/api/v1/namespaces/probe/pods?watch=true&timeoutSeconds=290&allowWatchBookmarks=true&resourceVersion=1";
+    shared
+        .client()
+        .request_text(
+            hyper::Request::get(pods_watch)
+                .body(Vec::new())
+                .expect("pods watch request"),
+        )
+        .await
+        .expect("empty Pods watch response");
+    assert!(
+        !notify.notified().now_or_never().is_some(),
+        "a Pod watch on the shared client must not trigger EndpointSlice recovery"
+    );
+
+    drop(registration);
     fixture.shutdown().await;
 }

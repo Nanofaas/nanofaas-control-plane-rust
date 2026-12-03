@@ -81,3 +81,7 @@ solve those by relisting on every error (the original control proves otherwise).
 
 Root owns acceptance documents and commits. Report exact tests and boundaries
 in `.local/m4-fast-empty-watch-progress.md`; freeze source on completion.
+
+## Acceptance
+
+Accepted privately after root run49832:942 core tests passed/1 ignored, fmt/clippy clean, stable source hashes, normal graph and262 SDK files unchanged. [Review](../../reviews/2026-12-03-kubernetes-fast-empty-watch-recovery.md). Next bounded task: management timeout boundary. D25 and full public provider integration remain open.

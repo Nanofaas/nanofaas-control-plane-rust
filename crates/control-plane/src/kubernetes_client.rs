@@ -25,42 +25,104 @@ use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use k8s_openapi::jiff::Timestamp;
 use kube::client::Body;
 use kube::{Client, Config};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::sync::Notify;
 use tower::service_fn;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Fabric8's default watch reconnect base (`Config.DEFAULT_WATCH_RECONNECT_INTERVAL`).
-/// Used as a floor for native watcher reconnects after clean EOF. Fabric8 also
-/// has a fast empty-watch stale-resourceVersion heuristic; this adapter does
-/// not implement that heuristic or claim identical recovery behavior.
+/// Used as a floor for native watcher reconnects after clean EOF.
 const WATCH_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// Fabric8's `STALE_RV_CLOSE_THRESHOLD_NS`: a clean, message-free watch closing
+/// before this age is treated as a stale resourceVersion and triggers a relist.
+const STALE_WATCH_THRESHOLD: Duration = Duration::from_secs(2);
+
+/// Distinguishes a client without a facade registry from a namespace that
+/// already has an active observer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WatchRegistrationError {
+    /// The client was built with the static-auth native bypass and has no
+    /// facade registry.
+    Unsupported,
+    /// The namespace already has an active observer.
+    Duplicate,
+}
+
+/// Observer-scoped registration for the fast-empty-watch recovery signal.
+/// Dropping it removes the namespace entry only if its `Arc<Notify>` is still
+/// the registered one. A replacement observer gets a distinct `Arc`, so an old
+/// response cannot notify the replacement.
+pub(crate) struct WatchObserverRegistration {
+    state: Arc<State>,
+    namespace: String,
+    notify: Arc<Notify>,
+}
+
+impl WatchObserverRegistration {
+    pub(crate) fn notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.notify)
+    }
+}
+
+impl Drop for WatchObserverRegistration {
+    fn drop(&mut self) {
+        let mut registry = self
+            .state
+            .watch_registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if registry
+            .get(&self.namespace)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.notify))
+        {
+            registry.remove(&self.namespace);
+        }
+    }
+}
 
 /// Response body adapter for successful watch handshakes only. It forwards
 /// frames unchanged and delays a clean EOF by the Java reconnect base. Errors
 /// and non-watch bodies are passed through without added delay; an error frame
 /// also disables the EOF delay so it cannot add a second wait after the
-/// observer's own error backoff. Dropping the body cancels the pending delay.
-/// This keeps kube-runtime's native watch protocol and does not collect the
-/// stream or add another client buffer.
+/// observer's own error backoff. For a successful, versioned watch it detects
+/// whether any message delimiter arrived and, on a clean message-free EOF before
+/// the 2 s stale threshold, sends one bounded observer-scoped notification so
+/// the owned loop can restart the native watcher and obtain a fresh list.
+/// Dropping the body cancels the pending delay. This keeps kube-runtime's native
+/// watch protocol and does not collect the stream, parse frames or add another
+/// client buffer.
 pub(crate) struct PacedWatchBody<B = Body> {
     inner: B,
     delay_eof: bool,
     eof_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
     done: bool,
+    notify: Option<Arc<Notify>>,
+    started_at: tokio::time::Instant,
+    has_message: bool,
 }
 
 impl<B> PacedWatchBody<B> {
-    pub(crate) fn new(inner: B, delay_eof: bool) -> Self {
+    pub(crate) fn new(
+        inner: B,
+        delay_eof: bool,
+        notify: Option<Arc<Notify>>,
+        started_at: tokio::time::Instant,
+    ) -> Self {
         Self {
             inner,
             delay_eof,
             eof_sleep: None,
             done: false,
+            notify,
+            started_at,
+            has_message: false,
         }
     }
 }
@@ -91,12 +153,31 @@ where
             };
         }
         match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if !this.has_message
+                    && let Some(data) = frame.data_ref()
+                {
+                    // Detect a message delimiter only; never parse or retain a
+                    // message. Bookmarks are data frames and count here too.
+                    this.has_message = data.contains(&b'\n');
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
             Poll::Ready(Some(Err(error))) => {
-                // Preserve the error and do not add an EOF delay after it.
+                // Preserve the error and do not add an EOF delay or recovery
+                // signal after it.
                 this.delay_eof = false;
+                this.notify = None;
                 Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(None) if this.delay_eof => {
+                if !this.has_message && this.started_at.elapsed() < STALE_WATCH_THRESHOLD {
+                    if let Some(notify) = this.notify.take() {
+                        notify.notify_one();
+                    }
+                } else {
+                    this.notify = None;
+                }
                 let mut sleep = Box::pin(tokio::time::sleep(WATCH_RECONNECT_DELAY));
                 match sleep.as_mut().poll(cx) {
                     Poll::Ready(()) => {
@@ -110,6 +191,7 @@ where
                 }
             }
             Poll::Ready(None) => {
+                this.notify = None;
                 this.done = true;
                 Poll::Ready(None)
             }
@@ -145,17 +227,54 @@ fn is_watch_request(request: &hyper::Request<Body>) -> bool {
         .is_some_and(|query| query.split('&').any(|pair| pair == "watch=true"))
 }
 
+fn has_watch_resource_version(request: &hyper::Request<Body>) -> bool {
+    request.uri().query().is_some_and(|query| {
+        query.split('&').any(|pair| {
+            pair.strip_prefix("resourceVersion=")
+                .is_some_and(|version| !version.is_empty())
+        })
+    })
+}
+
+/// Restricts the recovery attachment lookup to the actual EndpointSlice
+/// resource route. Other namespaced watches on the same shared client still
+/// receive generic EOF pacing but cannot trigger EndpointSlice recovery.
+fn endpoint_slice_namespace(uri: &hyper::Uri) -> Option<&str> {
+    let rest = uri
+        .path()
+        .strip_prefix("/apis/discovery.k8s.io/v1/namespaces/")?;
+    let (namespace, resource) = rest.split_once('/')?;
+    if namespace.is_empty() || resource != "endpointslices" {
+        return None;
+    }
+    Some(namespace)
+}
+
 async fn execute_with_watch_pacing(
     state: Arc<State>,
     request: hyper::Request<Body>,
 ) -> Result<hyper::Response<PacedWatchBody>, BoxError> {
     let watch_request = is_watch_request(&request);
+    let versioned = has_watch_resource_version(&request);
+    let notify = if watch_request && versioned {
+        endpoint_slice_namespace(request.uri()).and_then(|namespace| state.watch_notify(namespace))
+    } else {
+        None
+    };
+    // Age is measured from the watch request start, before awaiting headers.
+    let started_at = tokio::time::Instant::now();
     let response = state.execute(request).await?;
-    let delay_eof = watch_request && response.status().is_success();
+    let success = response.status().is_success();
+    let delay_eof = watch_request && success;
+    let notify = if watch_request && versioned && success {
+        notify
+    } else {
+        None
+    };
     let (parts, body) = response.into_parts();
     Ok(hyper::Response::from_parts(
         parts,
-        PacedWatchBody::new(body, delay_eof),
+        PacedWatchBody::new(body, delay_eof, notify, started_at),
     ))
 }
 
@@ -171,6 +290,17 @@ struct State {
     observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     management: bool,
     refresh_enabled: bool,
+    watch_registry: Mutex<HashMap<String, Arc<Notify>>>,
+}
+
+impl State {
+    fn watch_notify(&self, namespace: &str) -> Option<Arc<Notify>> {
+        self.watch_registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(namespace)
+            .cloned()
+    }
 }
 
 /// Shared facade over a native kube client. Api clones created from `client()`
@@ -228,6 +358,42 @@ impl SharedTokenClient {
         self.state.as_ref().map_or(1, |state| state.snapshot().0)
     }
 
+    /// Registers one observer-scoped fast-empty-watch signal for a namespace.
+    /// Duplicate observers for the same namespace are rejected. The returned
+    /// guard removes the registration on Drop.
+    pub(crate) fn register_watch_observer(
+        &self,
+        namespace: &str,
+    ) -> Result<WatchObserverRegistration, WatchRegistrationError> {
+        let Some(state) = self.state.as_ref() else {
+            return Err(WatchRegistrationError::Unsupported);
+        };
+        let mut registry = state
+            .watch_registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if registry.contains_key(namespace) {
+            return Err(WatchRegistrationError::Duplicate);
+        }
+        let notify = Arc::new(Notify::new());
+        registry.insert(namespace.to_string(), Arc::clone(&notify));
+        Ok(WatchObserverRegistration {
+            state: Arc::clone(state),
+            namespace: namespace.to_string(),
+            notify,
+        })
+    }
+
+    pub(crate) fn watch_registration_count(&self) -> usize {
+        self.state.as_ref().map_or(0, |state| {
+            state
+                .watch_registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len()
+        })
+    }
+
     fn build(
         config: Config,
         observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
@@ -253,6 +419,7 @@ impl SharedTokenClient {
             observer,
             management,
             refresh_enabled,
+            watch_registry: Mutex::new(HashMap::new()),
         });
 
         let service_state = Arc::clone(&state);
