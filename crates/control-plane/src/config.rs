@@ -107,21 +107,101 @@ impl Default for FunctionDefaults {
 
 /// Java `SchedulerConfiguration.AdmissionProfile`. Capability, profile and
 /// strategy are independent axes; an explicit `SYNC_QUEUE` profile is accepted
-/// even when this async-only build has no sync gateway.
-#[cfg(feature = "async-queue")]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+/// even when this build has no sync gateway.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum AdmissionProfile {
-    /// Java derives the default from the registered strategy ids, preferring
-    /// per-function. This build registers only the per-function strategy.
-    #[default]
     FunctionQueue,
     SyncQueue,
     Direct,
 }
 
-#[cfg(feature = "async-queue")]
+/// Java derives the default profile from the registered strategy ids, preferring
+/// per-function. Both-module builds register both; sync-only registers shared.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+impl Default for AdmissionProfile {
+    fn default() -> Self {
+        #[cfg(feature = "async-queue")]
+        {
+            Self::FunctionQueue
+        }
+        #[cfg(all(not(feature = "async-queue"), feature = "sync-queue"))]
+        {
+            Self::SyncQueue
+        }
+    }
+}
+
+/// The strategy ids this artifact actually registers.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+pub(crate) fn registered_strategy_ids() -> &'static [&'static str] {
+    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+    {
+        &["per-function", "shared-queue"]
+    }
+    #[cfg(all(feature = "async-queue", not(feature = "sync-queue")))]
+    {
+        &["per-function"]
+    }
+    #[cfg(all(feature = "sync-queue", not(feature = "async-queue")))]
+    {
+        &["shared-queue"]
+    }
+}
+
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 pub(crate) fn default_initial_strategy() -> String {
-    "per-function".to_string()
+    registered_strategy_ids()[0].to_string()
+}
+
+/// Java `SyncQueueProperties` defaults from `application.yml`.
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_ENABLED: bool = true;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_ADMISSION_ENABLED: bool = true;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_MAX_DEPTH: i32 = 200;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_MAX_ESTIMATED_WAIT_NANOS: i128 = 2_000_000_000;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_MAX_QUEUE_WAIT_NANOS: i128 = 2_000_000_000;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_RETRY_AFTER_SECONDS: i32 = 2;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_THROUGHPUT_WINDOW_NANOS: i128 = 30_000_000_000;
+#[cfg(feature = "sync-queue")]
+pub const DEFAULT_SYNC_QUEUE_PER_FUNCTION_MIN_SAMPLES: i32 = 50;
+
+/// The eight Java `sync-queue.*` settings. Durations keep the exact signed
+/// nanosecond totals from `boot_duration`; a negative or zero duration is valid
+/// configuration, and only `null` is rejected.
+#[cfg(feature = "sync-queue")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SyncQueueConfig {
+    pub enabled: bool,
+    pub admission_enabled: bool,
+    pub max_depth: i32,
+    pub max_estimated_wait_nanos: i128,
+    pub max_queue_wait_nanos: i128,
+    pub retry_after_seconds: i32,
+    pub throughput_window_nanos: i128,
+    pub per_function_min_samples: i32,
+}
+
+#[cfg(feature = "sync-queue")]
+impl Default for SyncQueueConfig {
+    fn default() -> Self {
+        Self {
+            enabled: DEFAULT_SYNC_QUEUE_ENABLED,
+            admission_enabled: DEFAULT_SYNC_QUEUE_ADMISSION_ENABLED,
+            max_depth: DEFAULT_SYNC_QUEUE_MAX_DEPTH,
+            max_estimated_wait_nanos: DEFAULT_SYNC_QUEUE_MAX_ESTIMATED_WAIT_NANOS,
+            max_queue_wait_nanos: DEFAULT_SYNC_QUEUE_MAX_QUEUE_WAIT_NANOS,
+            retry_after_seconds: DEFAULT_SYNC_QUEUE_RETRY_AFTER_SECONDS,
+            throughput_window_nanos: DEFAULT_SYNC_QUEUE_THROUGHPUT_WINDOW_NANOS,
+            per_function_min_samples: DEFAULT_SYNC_QUEUE_PER_FUNCTION_MIN_SAMPLES,
+        }
+    }
 }
 
 /// Experimental control-plane configuration.
@@ -155,18 +235,21 @@ pub struct Config {
     pub rate_max_per_second: i32,
     /// Java `nanofaas.defaults`: resolver fallbacks for omitted function fields.
     pub function_defaults: FunctionDefaults,
-    /// Java `nanofaas.admission.profile`. Async-only builds derive the default
-    /// FUNCTION_QUEUE from the per-function strategy.
-    #[cfg(feature = "async-queue")]
+    /// Java `nanofaas.admission.profile`. Derived from the registered strategy
+    /// set when omitted.
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub admission_profile: AdmissionProfile,
     /// Java `nanofaas.invocation.async-enabled`. Blank inherits the profile
     /// default (`profile == FUNCTION_QUEUE`).
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub async_enabled: bool,
-    /// Java `nanofaas.scheduler.strategy`, preserved untrimmed. This build
-    /// accepts only the per-function strategy.
-    #[cfg(feature = "async-queue")]
+    /// Java `nanofaas.scheduler.strategy`, preserved untrimmed. Validated
+    /// against the strategies this artifact registers.
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub initial_strategy: String,
+    /// The eight `sync-queue.*` settings from the sync module.
+    #[cfg(feature = "sync-queue")]
+    pub sync_queue: SyncQueueConfig,
 
     /// Largest accepted `:invoke`/`:enqueue` body. Checked before parsing.
     pub ingress_body_bytes: usize,
@@ -251,12 +334,14 @@ impl Default for Config {
             metrics_profile: MetricsProfile::Basic,
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             function_defaults: FunctionDefaults::default(),
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             admission_profile: AdmissionProfile::default(),
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             async_enabled: AdmissionProfile::default() == AdmissionProfile::FunctionQueue,
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             initial_strategy: default_initial_strategy(),
+            #[cfg(feature = "sync-queue")]
+            sync_queue: SyncQueueConfig::default(),
             ingress_body_bytes: DEFAULT_INGRESS_BODY_BYTES,
             ingress_drain_bytes: DEFAULT_INGRESS_DRAIN_BYTES,
             executions_global: DEFAULT_EXECUTIONS_GLOBAL,
@@ -306,8 +391,13 @@ pub enum ConfigError {
     ConnectionLimitOutOfRange,
     DurationOutOfRange(&'static str),
     InvalidRetryOrdering,
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     InvalidInitialStrategy,
+    #[cfg(feature = "sync-queue")]
+    InvalidSyncQueueProperty {
+        property: &'static str,
+        minimum: i32,
+    },
     ClientBuild,
 }
 
@@ -339,10 +429,16 @@ impl fmt::Display for ConfigError {
                 formatter,
                 "invalid retry configuration: retry_max_backoff must be greater than or equal to retry_initial_backoff"
             ),
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             Self::InvalidInitialStrategy => write!(
                 formatter,
-                "invalid initial scheduler strategy: this build implements only the per-function strategy"
+                "invalid initial scheduler strategy: this build registers only {}",
+                registered_strategy_ids().join(", ")
+            ),
+            #[cfg(feature = "sync-queue")]
+            Self::InvalidSyncQueueProperty { property, minimum } => write!(
+                formatter,
+                "invalid {property}: must be greater than or equal to {minimum}"
             ),
             Self::ClientBuild => {
                 write!(formatter, "failed to build the upstream HTTP client")
@@ -483,12 +579,30 @@ impl Config {
                 return Err(ConfigError::InvalidLimit(name));
             }
         }
-        #[cfg(feature = "async-queue")]
-        if self.initial_strategy != "per-function" {
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        if !registered_strategy_ids().contains(&self.initial_strategy.as_str()) {
             // Java's StrategyRegistry validates the explicit, untrimmed id
             // against the registered strategies; an unavailable id fails
-            // startup. This build registers only per-function.
+            // startup.
             return Err(ConfigError::InvalidInitialStrategy);
+        }
+        #[cfg(feature = "sync-queue")]
+        for (property, value, minimum) in [
+            ("sync-queue.max-depth", self.sync_queue.max_depth, 1),
+            (
+                "sync-queue.retry-after-seconds",
+                self.sync_queue.retry_after_seconds,
+                1,
+            ),
+            (
+                "sync-queue.per-function-min-samples",
+                self.sync_queue.per_function_min_samples,
+                1,
+            ),
+        ] {
+            if value < minimum {
+                return Err(ConfigError::InvalidSyncQueueProperty { property, minimum });
+            }
         }
         if self.retry_max_backoff < self.retry_initial_backoff {
             return Err(ConfigError::InvalidRetryOrdering);

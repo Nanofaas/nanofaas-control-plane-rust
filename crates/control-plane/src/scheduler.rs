@@ -1,8 +1,8 @@
 #![cfg_attr(not(test), allow(dead_code))]
-//! Private, test-only scheduling-index foundation.
+//! Private scheduling indexes shared by the queue modules.
 //!
-//! This module is compiled only under `#[cfg(test)]` in the M3-1 increment. It is not a
-//! delivered queue module and is not present in the production binary.
+//! Compiled for either queue feature and for unit tests. Module selection
+//! determines which strategies are registered and selectable at startup.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, VecDeque};

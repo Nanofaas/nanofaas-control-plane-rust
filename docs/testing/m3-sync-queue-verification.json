@@ -1,0 +1,258 @@
+{
+  "status": "independent source/feature/process verification passed; release diagnostic and module acceptance pending",
+  "date": "2026-12-03",
+  "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "verificationOwner": "Codex",
+  "execution": "local only; no VM",
+  "sourceHashesUnchangedDuringChecks": true,
+  "sourceHashManifestSha256": "d90c540e31f2dc4c037f8447b82465539a2cfae00ab1f5c1502ce43f3303f10e",
+  "tests": {
+    "core-tests": {
+      "passed": 803,
+      "failed": 0,
+      "ignored": 3,
+      "groups": 66
+    },
+    "async-queue-tests": {
+      "passed": 761,
+      "failed": 0,
+      "ignored": 1,
+      "groups": 55
+    },
+    "sync-queue-tests": {
+      "passed": 738,
+      "failed": 0,
+      "ignored": 1,
+      "groups": 55
+    },
+    "async-queue,sync-queue-tests": {
+      "passed": 785,
+      "failed": 0,
+      "ignored": 1,
+      "groups": 55
+    },
+    "cli-ignored": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "groups": 1
+    },
+    "async-queue-composition": {
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "groups": 2
+    },
+    "sync-queue-composition": {
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "groups": 2
+    },
+    "async-queue,sync-queue-composition": {
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "groups": 2
+    }
+  },
+  "clippy": "workspace and all targets for core, async, sync, both, and both+metadata passed",
+  "fmt": "passed",
+  "artifacts": {
+    "async-queue": {
+      "profile": "dev",
+      "sha256": "50e99d998345524e114e55fdd105f93640b43c74b287c4fb6d04fb74cfd665e2",
+      "bytes": 16707544
+    },
+    "sync-queue": {
+      "profile": "dev",
+      "sha256": "e5e1d08bd75c090b59995d205ab74a908457f60ec63747cdeea09dbb1e50b17d",
+      "bytes": 16874872
+    },
+    "async-queue,sync-queue": {
+      "profile": "dev",
+      "sha256": "4c79d841b9d2953aa81f305ea8066527bdc65810df6c8e4a23b583650869ba81",
+      "bytes": 16874872
+    }
+  },
+  "syncProcessCases": {
+    "sync-process": [
+      {
+        "case": "async-expiry-replay-202-get-canonical-timeout",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "deadline-overflow-before-admission",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "deadline-overflow-not-policy-refusal",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "depth-and-refused-key-reuse",
+        "upstreamCalls": 3
+      },
+      {
+        "case": "estimated-wait-refusal",
+        "upstreamCalls": 2
+      },
+      {
+        "case": "expiry-live-429-archive-200-get-timeout",
+        "upstreamCalls": 1
+      },
+      {
+        "case": "door-specific-refusal-headers",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "async-depth-gateway-counters-without-sync-headers",
+        "upstreamCalls": 2
+      },
+      {
+        "case": "disabled-direct-queued-retry-readers-64",
+        "upstreamCalls": 2
+      },
+      {
+        "case": "disabled-direct-queued-retry-readers-2",
+        "upstreamCalls": 1
+      }
+    ],
+    "both-sync-process": [
+      {
+        "case": "async-expiry-replay-202-get-canonical-timeout",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "deadline-overflow-before-admission",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "deadline-overflow-not-policy-refusal",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "depth-and-refused-key-reuse",
+        "upstreamCalls": 3
+      },
+      {
+        "case": "estimated-wait-refusal",
+        "upstreamCalls": 2
+      },
+      {
+        "case": "expiry-live-429-archive-200-get-timeout",
+        "upstreamCalls": 1
+      },
+      {
+        "case": "door-specific-refusal-headers",
+        "upstreamCalls": 0
+      },
+      {
+        "case": "async-depth-gateway-counters-without-sync-headers",
+        "upstreamCalls": 2
+      },
+      {
+        "case": "disabled-direct-queued-retry-readers-64",
+        "upstreamCalls": 2
+      },
+      {
+        "case": "disabled-direct-queued-retry-readers-2",
+        "upstreamCalls": 1
+      }
+    ]
+  },
+  "asyncProcessCasesPassed": 11,
+  "asyncMetricsProcessCasesPassed": 7,
+  "syncStartupComparisons": {
+    "sync-config": {
+      "binarySha256": "e5e1d08bd75c090b59995d205ab74a908457f60ec63747cdeea09dbb1e50b17d",
+      "binderRows": 41,
+      "sourceValidationOverrides": 5,
+      "precedenceCases": 4,
+      "scope": "Native startup against real Binder component observations; five final rejections follow source Bean Validation constraints, not an executed Java context."
+    },
+    "both-sync-config": {
+      "binarySha256": "4c79d841b9d2953aa81f305ea8066527bdc65810df6c8e4a23b583650869ba81",
+      "binderRows": 41,
+      "sourceValidationOverrides": 5,
+      "precedenceCases": 4,
+      "scope": "Native startup against real Binder component observations; five final rejections follow source Bean Validation constraints, not an executed Java context."
+    }
+  },
+  "rustSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "pythonSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 200,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 404,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 500,
+      "replayDispatched": false
+    }
+  ],
+  "https": [
+    {
+      "case": "trusted",
+      "status": 200
+    },
+    {
+      "case": "untrusted",
+      "status": 502
+    },
+    {
+      "case": "wrong-host",
+      "status": 502
+    }
+  ],
+  "poolDispatchDeadlineCasesPassed": 2,
+  "sdkFiles": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "inventory": {
+    "contractCases": 40,
+    "m2Scenarios": 15,
+    "configurationKeys": 72
+  },
+  "priorFailedRuns": "Two earlier matrices stopped at catalog process port assumptions; test helper correction prevents within-binary address reissue, not unrelated-process binding. Original failures retained. Final run completed with exit0.",
+  "limitations": [
+    "Debug artifacts, no release footprint yet",
+    "Original Java component/source comparisons, not full Java HTTP server parity",
+    "SDK runtime cases cover Rust/Python only",
+    "M3 aggregate metrics/timers/autoscaling/concurrency control remain open",
+    "Public runtime-config HTTP remains M5"
+  ]
+}

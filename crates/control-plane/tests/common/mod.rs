@@ -10,7 +10,7 @@ use nanofaas_control_plane::{AppState, Config, serve_with_shutdown};
 /// saturation, compact keyless archives or the core 501 must explicitly select
 /// DIRECT instead of weakening their assertions.
 pub fn direct_default() -> Config {
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         Config {
             admission_profile: nanofaas_control_plane::config::AdmissionProfile::Direct,
@@ -20,7 +20,7 @@ pub fn direct_default() -> Config {
             ..Config::default()
         }
     }
-    #[cfg(not(feature = "async-queue"))]
+    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
     {
         Config::default()
     }
@@ -32,7 +32,22 @@ pub fn direct_default() -> Config {
 /// need a real second attempt therefore select FUNCTION_QUEUE under the
 /// feature; the no-feature core keeps its accepted direct retry scheduler.
 pub fn retry_default() -> Config {
-    Config::default()
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    {
+        // Engine-owned retry regressions use the FUNCTION_QUEUE front so the
+        // retry publishes into the engine directly, without the sync gateway's
+        // fresh queue deadline. Java's engine owns the retry scheduler in both
+        // queue profiles; DIRECT refuses retries instead.
+        Config {
+            admission_profile: nanofaas_control_plane::config::AdmissionProfile::FunctionQueue,
+            async_enabled: true,
+            ..Config::default()
+        }
+    }
+    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    {
+        Config::default()
+    }
 }
 
 use std::io;

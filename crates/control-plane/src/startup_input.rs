@@ -13,9 +13,9 @@
 //! limits stay strict and are validated by [`Config::validate`].
 
 use crate::boot_duration::{ParsedDuration, parse as parse_boot_duration};
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::config::AdmissionProfile;
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::config::default_initial_strategy;
 use crate::config::{
     Config, DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS, DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS,
@@ -24,7 +24,7 @@ use crate::config::{
     DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
     DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, MetricsProfile,
 };
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
 use std::collections::BTreeSet;
@@ -185,11 +185,11 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.retry.max-backoff", "NANOFAAS_RETRY_MAXBACKOFF"),
 ];
 
-/// Async-queue module inputs. They are recognized only when the feature is
-/// compiled; otherwise the same properties fail closed through
+/// Queue-module selection inputs. They are recognized when either queue
+/// feature is compiled; otherwise the same properties fail closed through
 /// [`UNSUPPORTED_INPUTS`].
-#[cfg(feature = "async-queue")]
-const ASYNC_INPUTS: &[(&str, &str)] = &[
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+const QUEUE_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.admission.profile", "NANOFAAS_ADMISSION_PROFILE"),
     (
         "nanofaas.invocation.async-enabled",
@@ -198,14 +198,40 @@ const ASYNC_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.scheduler.strategy", "NANOFAAS_SCHEDULER_STRATEGY"),
 ];
 
-#[cfg(not(feature = "async-queue"))]
-const ASYNC_INPUTS: &[(&str, &str)] = &[];
+#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+const QUEUE_INPUTS: &[(&str, &str)] = &[];
+
+/// The eight `sync-queue.*` settings are recognized only with the sync module.
+#[cfg(feature = "sync-queue")]
+const SYNC_INPUTS: &[(&str, &str)] = &[
+    ("sync-queue.enabled", "SYNCQUEUE_ENABLED"),
+    ("sync-queue.admission-enabled", "SYNCQUEUE_ADMISSIONENABLED"),
+    ("sync-queue.max-depth", "SYNCQUEUE_MAXDEPTH"),
+    (
+        "sync-queue.max-estimated-wait",
+        "SYNCQUEUE_MAXESTIMATEDWAIT",
+    ),
+    ("sync-queue.max-queue-wait", "SYNCQUEUE_MAXQUEUEWAIT"),
+    (
+        "sync-queue.retry-after-seconds",
+        "SYNCQUEUE_RETRYAFTERSECONDS",
+    ),
+    ("sync-queue.throughput-window", "SYNCQUEUE_THROUGHPUTWINDOW"),
+    (
+        "sync-queue.per-function-min-samples",
+        "SYNCQUEUE_PERFUNCTIONMINSAMPLES",
+    ),
+];
+
+#[cfg(not(feature = "sync-queue"))]
+const SYNC_INPUTS: &[(&str, &str)] = &[];
 
 fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
     SUPPORTED_INPUTS
         .iter()
         .copied()
-        .chain(ASYNC_INPUTS.iter().copied())
+        .chain(QUEUE_INPUTS.iter().copied())
+        .chain(SYNC_INPUTS.iter().copied())
 }
 
 /// Inventory keys recognized but not implemented in this increment. They fail
@@ -481,11 +507,11 @@ struct ParseState {
     http_eviction_interval_ms: i32,
     http_inactive_scan_interval_ms: i32,
     http_pool_inactivity_ms: i32,
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     admission_profile: Option<AdmissionProfile>,
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     async_enabled: Option<bool>,
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     initial_strategy: Option<String>,
 }
 
@@ -509,11 +535,11 @@ impl ParseState {
             http_eviction_interval_ms: 0,
             http_inactive_scan_interval_ms: 0,
             http_pool_inactivity_ms: 0,
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             admission_profile: None,
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             async_enabled: None,
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             initial_strategy: None,
         }
     }
@@ -813,17 +839,55 @@ fn apply_canonical_value(
             state.config.retry_max_backoff =
                 parse_retry_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
         }
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         "nanofaas.admission.profile" => {
             state.admission_profile = parse_admission_profile(source, value)?;
         }
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         "nanofaas.invocation.async-enabled" => {
             state.async_enabled = parse_async_enabled(value);
         }
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         "nanofaas.scheduler.strategy" => {
             state.initial_strategy = parse_initial_strategy(value);
+        }
+        // The sync settings apply directly to `Config.sync_queue`; its
+        // defaults are already installed and `explicit` enforces CLI-over-env
+        // precedence for these keys like every other canonical property.
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.enabled" => {
+            state.config.sync_queue.enabled = parse_sync_bool(source, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.admission-enabled" => {
+            state.config.sync_queue.admission_enabled = parse_sync_bool(source, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.max-depth" => {
+            state.config.sync_queue.max_depth = parse_sync_int(source, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.retry-after-seconds" => {
+            state.config.sync_queue.retry_after_seconds = parse_sync_int(source, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.per-function-min-samples" => {
+            state.config.sync_queue.per_function_min_samples = parse_sync_int(source, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.max-estimated-wait" => {
+            state.config.sync_queue.max_estimated_wait_nanos =
+                parse_sync_duration(source, property, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.max-queue-wait" => {
+            state.config.sync_queue.max_queue_wait_nanos =
+                parse_sync_duration(source, property, value)?;
+        }
+        #[cfg(feature = "sync-queue")]
+        "sync-queue.throughput-window" => {
+            state.config.sync_queue.throughput_window_nanos =
+                parse_sync_duration(source, property, value)?;
         }
         _ => {
             return Err(format!(
@@ -835,7 +899,43 @@ fn apply_canonical_value(
     Ok(())
 }
 
-#[cfg(feature = "async-queue")]
+/// Spring Boot `StringToBooleanConverter` grammar used by the sync Binder:
+/// `trim()` (Java chars <= U+0020), then a case-insensitive `true/on/yes/1` or
+/// `false/off/no/0`. Empty and unknown text fail binding.
+#[cfg(feature = "sync-queue")]
+fn parse_sync_bool(source: &str, value: &str) -> Result<bool, String> {
+    let trimmed = value.trim_matches(|character: char| character <= '\u{0020}');
+    let lowered = trimmed.to_ascii_lowercase();
+    match lowered.as_str() {
+        "true" | "on" | "yes" | "1" => Ok(true),
+        "false" | "off" | "no" | "0" => Ok(false),
+        _ => Err(format!("{source} is not a valid boolean value")),
+    }
+}
+
+/// Spring `Integer` binding for a primitive `int`: empty/whitespace-only fails,
+/// signed decimal and hexadecimal forms use the shared converter.
+#[cfg(feature = "sync-queue")]
+fn parse_sync_int(source: &str, value: &str) -> Result<i32, String> {
+    match spring_integer(value) {
+        Ok(Some(parsed)) => Ok(parsed),
+        Ok(None) | Err(()) => Err(format!("{source} is not a valid integer value")),
+    }
+}
+
+/// Spring `Duration` binding: empty binds `null` and fails the record's
+/// `@NotNull` constraint; every parsed signed value, including zero and
+/// negative, is valid. No positivity validation is added.
+#[cfg(feature = "sync-queue")]
+fn parse_sync_duration(source: &str, property: &str, value: &str) -> Result<i128, String> {
+    match parse_boot_duration(value) {
+        Ok(ParsedDuration::Nanos(nanos)) => Ok(nanos),
+        Ok(ParsedDuration::Absent) => Err(format!("{source} must not be null ({property})")),
+        Err(()) => Err(format!("{source} is not a valid duration value")),
+    }
+}
+
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn parse_admission_profile(source: &str, value: &str) -> Result<Option<AdmissionProfile>, String> {
     // Java `SchedulerConfiguration.admissionProfile`: a blank value inherits the
     // strategy-derived default; otherwise trim (chars <= U+0020), uppercase with
@@ -855,7 +955,7 @@ fn parse_admission_profile(source: &str, value: &str) -> Result<Option<Admission
     }
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn parse_async_enabled(value: &str) -> Option<bool> {
     // Java `Boolean.parseBoolean(explicit.trim())`: case-insensitive "true" is
     // the only true value; every other nonblank value is false, not an error.
@@ -869,7 +969,7 @@ fn parse_async_enabled(value: &str) -> Option<bool> {
     )
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn parse_initial_strategy(value: &str) -> Option<String> {
     // Java returns the explicit nonblank strategy untrimmed; StrategyRegistry
     // validates availability separately.
@@ -894,7 +994,7 @@ fn apply_environment(state: &mut ParseState, environment: &Environment) -> Resul
     // spelling; the hyphenated `..._ASYNC_ENABLED` is accepted as an alias, with
     // the canonical spelling winning when both are present. A command-line
     // value, including a blank one, keeps its precedence.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     if !state.explicit.contains("nanofaas.invocation.async-enabled")
         && environment
             .get("NANOFAAS_INVOCATION_ASYNCENABLED")
@@ -930,7 +1030,7 @@ fn apply_catalog_path(state: &mut ParseState, environment: &Environment) -> Resu
 }
 
 fn finalize(state: &mut ParseState) -> Result<(), String> {
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         state.config.admission_profile = state.admission_profile.unwrap_or_default();
         state.config.async_enabled = state
@@ -1265,6 +1365,8 @@ fn positive_duration(nanos: i128) -> Duration {
 mod tests {
     use super::*;
     use crate::config::DEFAULT_CATALOG_PATH;
+    #[cfg(feature = "sync-queue")]
+    use crate::config::SyncQueueConfig;
 
     fn parse_ok(args: &[&str], env: &[(&str, &str)]) -> Config {
         let args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
@@ -2022,7 +2124,7 @@ mod tests {
         assert!(restore.contains("M4"), "{restore}");
 
         let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
-        #[cfg(not(feature = "async-queue"))]
+        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
         {
             assert!(
                 scheduler.contains("nanofaas.scheduler.strategy"),
@@ -2030,7 +2132,7 @@ mod tests {
             );
             assert!(scheduler.contains("scheduler modules"), "{scheduler}");
         }
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         {
             assert!(
                 scheduler.contains("initial scheduler strategy"),
@@ -2639,6 +2741,149 @@ mod tests {
         );
     }
 
+    /// The executed Spring Binder evidence for the eight sync settings. Rows
+    /// record binding only: empty durations bind null and therefore fail the
+    /// record's `@NotNull` at application startup, while zero/negative
+    /// durations bind successfully. Integer positivity is a later validation,
+    /// so `0` and `-1` are accepted by the parse step.
+    #[cfg(feature = "sync-queue")]
+    #[test]
+    fn sync_binder_41_rows() {
+        let oracle =
+            include_str!("../../../tools/java-oracles/sync-properties-binding/results.tsv");
+        let mut rows = 0;
+        for line in oracle.lines().filter(|line| !line.trim().is_empty()) {
+            let mut fields = line.split('\t');
+            let property = fields.next().expect("property");
+            let hex = fields.next().expect("hex value");
+            let expected = fields.next().unwrap_or("");
+            let value = decode_hex(hex);
+            let argument = format!("--sync-queue.{property}={value}");
+            let parsed = parse(&[argument], &Environment::from_pairs(&[]));
+            rows += 1;
+
+            if expected == "ERROR:BindException" {
+                assert!(parsed.is_err(), "{property}={value:?} must fail binding");
+                continue;
+            }
+            if expected == "null" {
+                // Binding yields null, but the record's @NotNull rejects it at
+                // startup; the native parse rejects it with the property name.
+                assert!(
+                    parsed.is_err(),
+                    "{property}={value:?} must be rejected by @NotNull"
+                );
+                continue;
+            }
+            let config = parsed
+                .unwrap_or_else(|error| panic!("{property}={value:?} must bind: {error}"))
+                .config;
+            let sync = config.sync_queue;
+            match property {
+                "enabled" | "admission-enabled" => {
+                    let bound = if property == "enabled" {
+                        sync.enabled
+                    } else {
+                        sync.admission_enabled
+                    };
+                    assert_eq!(bound.to_string(), expected, "{property}={value:?}");
+                }
+                "max-estimated-wait" | "max-queue-wait" | "throughput-window" => {
+                    let nanos = match property {
+                        "max-estimated-wait" => sync.max_estimated_wait_nanos,
+                        "max-queue-wait" => sync.max_queue_wait_nanos,
+                        _ => sync.throughput_window_nanos,
+                    };
+                    let expected_nanos = match expected {
+                        "PT-0.000000001S" => -1,
+                        "PT0S" => 0,
+                        other => panic!("unexpected duration binding {other:?}"),
+                    };
+                    assert_eq!(nanos, expected_nanos, "{property}={value:?}");
+                }
+                "max-depth" => {
+                    assert_eq!(sync.max_depth.to_string(), expected, "{property}={value:?}");
+                }
+                other => panic!("unexpected sync property {other}"),
+            }
+        }
+        assert_eq!(rows, 41, "the Binder oracle has 41 rows");
+    }
+
+    #[cfg(feature = "sync-queue")]
+    fn decode_hex(hex: &str) -> String {
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex byte"))
+            .collect();
+        String::from_utf8(bytes).expect("oracle input is UTF-8")
+    }
+
+    #[cfg(feature = "sync-queue")]
+    #[test]
+    fn sync_defaults_follow_the_registered_strategy_set() {
+        let config = parse_ok(&[], &[]);
+        #[cfg(feature = "async-queue")]
+        {
+            assert_eq!(
+                config.admission_profile,
+                AdmissionProfile::FunctionQueue,
+                "both-module builds prefer per-function"
+            );
+            assert_eq!(config.initial_strategy, "per-function");
+            assert!(config.async_enabled);
+        }
+        #[cfg(not(feature = "async-queue"))]
+        {
+            assert_eq!(config.admission_profile, AdmissionProfile::SyncQueue);
+            assert_eq!(config.initial_strategy, "shared-queue");
+            assert!(!config.async_enabled);
+        }
+        assert_eq!(
+            config.sync_queue,
+            SyncQueueConfig::default(),
+            "the eight original defaults"
+        );
+    }
+
+    #[cfg(all(feature = "sync-queue", not(feature = "async-queue")))]
+    #[test]
+    fn sync_only_explicit_function_queue_keeps_the_shared_strategy() {
+        let config = parse_ok(&["--nanofaas.admission.profile=FUNCTION_QUEUE"], &[]);
+        assert_eq!(config.admission_profile, AdmissionProfile::FunctionQueue);
+        assert_eq!(config.initial_strategy, "shared-queue");
+        assert!(config.async_enabled, "profile default enables async");
+    }
+
+    #[cfg(feature = "sync-queue")]
+    #[test]
+    fn sync_settings_accept_signed_and_zero_durations_and_name_invalid_ints() {
+        let config = parse_ok(
+            &[
+                "--sync-queue.max-estimated-wait=-1ns",
+                "--sync-queue.max-queue-wait=0",
+                "--sync-queue.throughput-window=PT0S",
+                "--sync-queue.max-depth=+0x10",
+                "--sync-queue.retry-after-seconds=1",
+                "--sync-queue.per-function-min-samples=1",
+            ],
+            &[],
+        );
+        assert_eq!(config.sync_queue.max_estimated_wait_nanos, -1);
+        assert_eq!(config.sync_queue.max_queue_wait_nanos, 0);
+        assert_eq!(config.sync_queue.throughput_window_nanos, 0);
+        assert_eq!(config.sync_queue.max_depth, 16);
+        for (property, value) in [
+            ("sync-queue.max-depth", "0"),
+            ("sync-queue.max-depth", "-1"),
+            ("sync-queue.retry-after-seconds", "0"),
+            ("sync-queue.per-function-min-samples", "-1"),
+        ] {
+            let error = parse_err(&[&format!("--{property}={value}")], &[]);
+            assert!(error.contains(property), "{property}={value}: {error}");
+        }
+    }
+
     #[cfg(feature = "async-queue")]
     #[test]
     fn initial_strategy_is_untrimmed_and_must_be_available() {
@@ -2646,12 +2891,25 @@ mod tests {
         assert_eq!(config.initial_strategy, "per-function");
         let config = parse_ok(&["--nanofaas.scheduler.strategy=per-function"], &[]);
         assert_eq!(config.initial_strategy, "per-function");
-        for value in [" per-function", "per-function ", "shared-queue"] {
+        for value in [" per-function", "per-function "] {
             let error = parse_err(&[&format!("--nanofaas.scheduler.strategy={value}")], &[]);
             assert!(
                 error.contains("initial scheduler strategy"),
                 "{value:?}: {error}"
             );
+        }
+        #[cfg(not(feature = "sync-queue"))]
+        {
+            let error = parse_err(&["--nanofaas.scheduler.strategy=shared-queue"], &[]);
+            assert!(
+                error.contains("initial scheduler strategy"),
+                "shared-queue is unavailable without the sync module: {error}"
+            );
+        }
+        #[cfg(feature = "sync-queue")]
+        {
+            let config = parse_ok(&["--nanofaas.scheduler.strategy=shared-queue"], &[]);
+            assert_eq!(config.initial_strategy, "shared-queue");
         }
     }
 }

@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use nanofaas_protocol::HealthResponse;
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -77,7 +77,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         "Current pending outbound connection acquisitions across destination pools.",
         pool.pending_acquisitions,
     );
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         let queue = state.queue().snapshot();
         gauge(
@@ -135,10 +135,10 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 type QueueCounterSelector = fn(crate::capacity::QueueCounters) -> [u64; 2];
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn queue_metrics(state: &AppState, output: &mut String) {
     let reserved = state.queue().reserved_counts();
     let capacity = state.invocation().capacity().queue_metric_snapshot();
@@ -283,30 +283,137 @@ fn queue_metrics(state: &AppState, output: &mut String) {
             usize::from(id == active),
         );
     }
+
+    #[cfg(feature = "sync-queue")]
+    sync_queue_metrics(state, output);
 }
 
-#[cfg(feature = "async-queue")]
+/// The sync module's six registry scrapes: global depth and configuration-owned
+/// capacity (empty function tag), then the registered per-function depth,
+/// capacity and four counters. Removed functions disappear immediately.
+#[cfg(feature = "sync-queue")]
+fn sync_queue_metrics(state: &AppState, output: &mut String) {
+    use crate::config::AdmissionProfile;
+    use crate::sync_queue::SyncQueueRejectReason;
+
+    let profile = state.config().admission_profile;
+
+    labeled_header(
+        output,
+        "sync_queue_depth",
+        "Engine reservations for the sync queue; zero outside SYNC_QUEUE.",
+        "gauge",
+    );
+    labeled_sample(
+        output,
+        "sync_queue_depth",
+        &[("function", "")],
+        state.queue().sync_depth(),
+    );
+    labeled_header(
+        output,
+        "sync_queue_capacity",
+        "Configured sync queue max-depth.",
+        "gauge",
+    );
+    labeled_sample(
+        output,
+        "sync_queue_capacity",
+        &[("function", "")],
+        state.config().sync_queue.max_depth,
+    );
+    // Java's BASIC profile keeps only the global (empty-function-tag) sync
+    // gauges. Avoid constructing per-function snapshots when none are exported.
+    if state.config().metrics_profile == MetricsProfile::Basic {
+        return;
+    }
+    let sync = state.invocation().capacity().sync_metric_snapshot();
+    let reserved = state.queue().reserved_counts();
+    for (name, snapshot) in &sync {
+        let depth = if profile == AdmissionProfile::SyncQueue {
+            reserved.get(name).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        labeled_sample(output, "sync_queue_depth", &[("function", name)], depth);
+        labeled_sample(
+            output,
+            "sync_queue_capacity",
+            &[("function", name)],
+            snapshot.capacity,
+        );
+    }
+    if sync.is_empty() {
+        return;
+    }
+    labeled_header(
+        output,
+        "sync_queue_admitted_total",
+        "Sync gateway admissions, including retry publications.",
+        "counter",
+    );
+    labeled_header(
+        output,
+        "sync_queue_rejected_total",
+        "Sync gateway refusals.",
+        "counter",
+    );
+    labeled_header(
+        output,
+        "sync_queue_rejected_by_reason_total",
+        "Sync gateway refusals by source reason.",
+        "counter",
+    );
+    for (name, snapshot) in &sync {
+        labeled_sample(
+            output,
+            "sync_queue_admitted_total",
+            &[("function", name)],
+            snapshot.counters.admitted,
+        );
+        labeled_sample(
+            output,
+            "sync_queue_rejected_total",
+            &[("function", name)],
+            snapshot.counters.rejected,
+        );
+        for reason in [
+            SyncQueueRejectReason::Depth,
+            SyncQueueRejectReason::EstWait,
+            SyncQueueRejectReason::Timeout,
+        ] {
+            labeled_sample(
+                output,
+                "sync_queue_rejected_by_reason_total",
+                &[("function", name), ("reason", reason.label())],
+                snapshot.counters.rejected_by_reason[reason.index()],
+            );
+        }
+    }
+}
+
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn fn_admitted(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.admitted
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn fn_refused(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.refused
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn fn_replayed(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.replayed
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn labeled_header(output: &mut String, name: &str, help: &str, kind: &str) {
     writeln!(output, "# HELP {name} {help}\n# TYPE {name} {kind}")
         .expect("writing to a String cannot fail");
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn labeled_sample(
     output: &mut String,
     name: &str,
@@ -324,7 +431,7 @@ fn labeled_sample(
     writeln!(output, "}} {value}").expect("writing to a String cannot fail");
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn escape_label(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {

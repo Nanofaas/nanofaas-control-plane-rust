@@ -38,36 +38,39 @@ pub(crate) mod http_pool;
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 
-#[cfg(any(test, feature = "async-queue"))]
+#[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
 mod scheduler;
 
 #[cfg(test)]
 #[path = "../tests/support/capacity_generation.rs"]
 mod capacity_generation;
 
-#[cfg(any(test, feature = "async-queue"))]
+#[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
 mod pending_work;
 
 #[cfg(test)]
 #[path = "../tests/support/pending_work.rs"]
 mod pending_work_tests;
 
-#[cfg(any(test, feature = "async-queue"))]
+#[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
 mod scheduler_engine;
 
 #[cfg(test)]
 #[path = "../tests/support/scheduler_engine.rs"]
 mod scheduler_engine_tests;
 
-#[cfg(any(test, feature = "async-queue"))]
+#[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
 mod scheduler_worker;
 
 #[cfg(test)]
 #[path = "../tests/support/scheduler_worker.rs"]
 mod scheduler_worker_tests;
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 pub(crate) mod queue;
+
+#[cfg(feature = "sync-queue")]
+mod sync_queue;
 
 #[cfg(test)]
 #[path = "../tests/support/scheduler_switch.rs"]
@@ -109,10 +112,9 @@ mod pending_work_root_review;
 #[path = "../tests/support/scheduler_engine_root_review.rs"]
 mod scheduler_engine_root_review;
 
-// Private Task 5 wait-estimator foundation. Test-only until the gateway
-// assignment wires it into production; no Cargo feature or module availability
-// is changed here.
-#[cfg(test)]
+// Private Task 5 wait-estimator foundation. Compiled into production only with
+// the sync-queue module; the test build always includes it.
+#[cfg(any(test, feature = "sync-queue"))]
 mod sync_wait_estimator;
 
 #[cfg(test)]

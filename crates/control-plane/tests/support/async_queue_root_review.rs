@@ -17,6 +17,7 @@ async fn stale_retry_publication_preserves_the_newer_attempt_ticket() {
 async fn publication_race(max_retries: i32, expected_attempt: Option<i32>) {
     let shared = InvocationShared::new(Config {
         experimental_in_memory: true,
+        admission_profile: crate::config::AdmissionProfile::FunctionQueue,
         ..Config::default()
     })
     .unwrap();
@@ -35,9 +36,14 @@ async fn publication_race(max_retries: i32, expected_attempt: Option<i32>) {
         StrategyKind::PerFunction,
         Arc::clone(&capacity),
         Box::new(QueueDispatch {
+            #[cfg(feature = "sync-queue")]
+            capacity: Arc::clone(&capacity),
+            #[cfg(not(feature = "sync-queue"))]
             capacity,
             shared: Arc::downgrade(&shared),
             control: Arc::clone(&control),
+            #[cfg(feature = "sync-queue")]
+            sync: None,
         }),
         Arc::new(move || {
             if clock_interleave.swap(false, Ordering::SeqCst) {
@@ -62,6 +68,12 @@ async fn publication_race(max_retries: i32, expected_attempt: Option<i32>) {
         engine,
         worker: tokio::sync::Mutex::new(Some(worker)),
         sequence: AtomicI64::new(0),
+        #[cfg(feature = "sync-queue")]
+        capacity,
+        #[cfg(feature = "sync-queue")]
+        sync: None,
+        #[cfg(feature = "sync-queue")]
+        profile: crate::config::AdmissionProfile::FunctionQueue,
     });
     shared.install_queue_runtime(Arc::downgrade(&runtime));
     let owner = Arc::new(

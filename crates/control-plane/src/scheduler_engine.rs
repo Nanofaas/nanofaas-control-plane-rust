@@ -1,20 +1,15 @@
 #![cfg_attr(not(test), allow(dead_code))]
-//! Private, test-only scheduler engine admission/pass/lifecycle foundation (M3 Task 3a2).
+//! Private scheduling engine shared by the queue modules.
 //!
-//! Compiled only under `#[cfg(test)]`. This is not a delivered queue module and is not
-//! present in the production binary.
+//! Compiled for either queue feature and for unit tests. The engine provides a
+//! synchronous bounded pass and its idle budget; `scheduler_worker` owns the
+//! Tokio task and its start/close lifecycle. The engine owns only wake and
+//! single-worker control, never a `JoinHandle`.
 //!
-//! # Scope
-//!
-//! This increment implements a callable, synchronous bounded pass and its idle budget so
-//! tests can drive real claim/commit/submit transitions. It also owns the shared
-//! wake/running control used by the private test-only worker in `scheduler_worker.rs`;
-//! the engine itself never owns a `JoinHandle`, and worker start/close lives in the worker
-//! module. Private hot switching rebuilds a closed-enum candidate under the gate, commits
-//! `(strategy, index, epoch)` atomically, and fences provisional claims by epoch. There is
-//! no production scheduler thread, no public route, configuration key or runtime-config
-//! HTTP seam. The two existing index policies are a closed constructor choice, not an
-//! extensible strategy registry.
+//! Private hot switching rebuilds a closed-enum candidate under the gate,
+//! commits `(strategy, index, epoch)` atomically, and fences provisional claims.
+//! Public runtime-config HTTP belongs to its separate module. The two index
+//! policies are closed constructor choices, not an extensible strategy registry.
 //!
 //! # Lock ownership
 //!
@@ -135,7 +130,7 @@ pub(crate) enum StrategyKind {
 impl StrategyKind {
     /// Java `SchedulingStrategy.id()` value used as the `scheduler_active`
     /// strategy tag.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::PerFunction => "per-function",
@@ -592,7 +587,7 @@ where
         Ok(budget)
     }
 
-    /// Hot-switches the active index. Private, test-only: no public runtime-config seam.
+    /// Hot-switches the active index through the private engine control API.
     ///
     /// Same-strategy is a no-op that bypasses the cap and rebuild and does not wake the
     /// worker, as in the source. A committed or refused switch clears blocked generations
@@ -954,10 +949,18 @@ where
         self.lock().store.reserved_count_for(function)
     }
 
+    /// Gate-protected admission depth: entries neither claimed nor submitting.
+    /// This is the sync admission estimate, not the reservation cap; the store's
+    /// own `max_pending` remains the authoritative limit.
+    #[cfg(feature = "sync-queue")]
+    pub(crate) fn pending_depth(&self) -> usize {
+        self.lock().store.pending_count()
+    }
+
     /// Clones the engine's maintained per-function reservation counts once.
     /// This includes pending, claimed and submitting tickets and never
     /// enumerates tickets per function.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn reserved_counts(&self) -> HashMap<String, usize> {
         self.lock().store.reserved_counts()
     }

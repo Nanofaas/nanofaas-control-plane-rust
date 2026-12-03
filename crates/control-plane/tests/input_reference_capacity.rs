@@ -7,7 +7,7 @@ mod common;
 
 use common::{FakeUpstream, FakeUpstreamConfig, TestServer, request};
 use nanofaas_control_plane::{Config, InvocationSnapshot};
-#[cfg(not(feature = "async-queue"))]
+#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
 use serde_json::Value;
 use serde_json::json;
 use std::net::SocketAddr;
@@ -88,7 +88,7 @@ async fn invoke(addr: SocketAddr, name: &str, payload: &[u8]) -> common::HttpRes
     .await
 }
 
-#[cfg(not(feature = "async-queue"))]
+#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
 async fn callback(server: &TestServer, id: &str, attempt: i32, body: &[u8]) {
     let mut callback_headers = headers();
     callback_headers.push(("X-Dispatch-Attempt".to_string(), attempt.to_string()));
@@ -211,7 +211,7 @@ async fn per_execution_cap_does_not_consume_another_execution() {
 /// owns retry publication and a DIRECT profile refuses it before that reader
 /// is retained, exactly as Java's `EngineInvocationEnqueuer` does; the reader
 /// refusal therefore remains a no-feature core regression.
-#[cfg(not(feature = "async-queue"))]
+#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_releases_the_held_reader_after_a_retry_reader_refusal() {
     // The gate stays closed: shutdown, not the upstream response, must release

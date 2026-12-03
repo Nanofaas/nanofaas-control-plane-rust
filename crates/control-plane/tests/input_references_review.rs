@@ -94,7 +94,7 @@ async fn base_owner_counts_and_reader_refusal_keeps_java_error_envelope_without_
             "--metrics-profile".into(),
             "soak".into(),
         ]);
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         args.push("--nanofaas.admission.profile=direct".into());
         let mut server = ServerProcess::spawn(&args, &[]);
         wait_until_ready(management).await;
@@ -194,7 +194,7 @@ async fn base_owner_counts_and_reader_refusal_keeps_java_error_envelope_without_
 /// retry publication before that reader attempt, matching Java's
 /// `EngineInvocationEnqueuer`; the feature's DIRECT refusal and physical
 /// retention are covered by `m3_async_queue`.
-#[cfg(not(feature = "async-queue"))]
+#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
 #[tokio::test]
 async fn retry_cannot_open_another_reader_while_the_prior_transport_still_holds_input() {
     value(dump(

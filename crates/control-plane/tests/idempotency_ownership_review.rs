@@ -672,6 +672,14 @@ async fn repeated_keyed_batches_drain_keys_results_and_execution_ownership() {
         experimental_in_memory: true,
         max_keys: 8,
         ttl: Duration::from_millis(100),
+        // This regression is about keyed ownership, not admission pressure.
+        // A sync-only artifact defaults to SYNC_QUEUE; keep its depth cap but
+        // skip the estimated-wait filter so all 32 callers join.
+        #[cfg(feature = "sync-queue")]
+        sync_queue: nanofaas_control_plane::config::SyncQueueConfig {
+            admission_enabled: false,
+            ..nanofaas_control_plane::config::SyncQueueConfig::default()
+        },
         ..Config::default()
     })
     .await;

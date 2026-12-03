@@ -16,7 +16,7 @@ use std::process::Command;
 
 /// Modules that currently have a real Rust implementation. Everything else in
 /// the pinned descriptor set is architecturally selectable but not buildable.
-pub const IMPLEMENTED_MODULES: &[&str] = &["async-queue", "build-metadata"];
+pub const IMPLEMENTED_MODULES: &[&str] = &["async-queue", "build-metadata", "sync-queue"];
 
 /// Crates that must never enter the core server-only build. Providers and CLI
 /// tooling are separate artifacts; YAML parsing is a CLI concern.
@@ -698,11 +698,17 @@ mod tests {
         let modules = resolve_selection(Some("java-default"), None).unwrap();
         let (buildable, missing) = buildability(&modules);
         assert!(!buildable);
-        assert_eq!(missing.len(), 6);
+        assert_eq!(missing.len(), 5);
         assert!(describe_selection(&modules).contains("buildable now: no"));
         let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
         assert_eq!(async_queue, ["async-queue"]);
         assert!(buildability(&async_queue).0);
+        let sync_queue = resolve_selection(None, Some("sync-queue")).unwrap();
+        assert_eq!(sync_queue, ["sync-queue"]);
+        assert!(buildability(&sync_queue).0);
+        let both = resolve_selection(None, Some("async-queue,sync-queue")).unwrap();
+        assert_eq!(both, ["async-queue", "sync-queue"]);
+        assert!(buildability(&both).0);
         assert!(resolve_selection(None, Some("autoscaler")).is_err());
         assert!(resolve_selection(None, Some("forecasting-wasm")).is_err());
         assert!(

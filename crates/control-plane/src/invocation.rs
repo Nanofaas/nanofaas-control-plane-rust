@@ -31,10 +31,10 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use std::sync::{OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use tokio::sync::mpsc;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
@@ -343,6 +343,27 @@ impl TerminalAnswer {
             state: TerminalState::Success,
             output: None,
             error: None,
+            status_code: None,
+            headers: None,
+            encoding: None,
+            cold_start: false,
+            init_duration_ms: None,
+            retry_hint: None,
+        }
+    }
+
+    /// Canonical queue expiry: TIMEOUT with the source `QUEUE_TIMEOUT` error.
+    /// The canonical GET retains both; a live sync waiter maps it to 429 and an
+    /// archived keyed replay nulls the envelope fields.
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    pub(crate) fn timeout(code: &str, message: String) -> Self {
+        Self {
+            state: TerminalState::Timeout,
+            output: None,
+            error: Some(ErrorInfo {
+                code: Some(code.to_string()),
+                message: Some(message),
+            }),
             status_code: None,
             headers: None,
             encoding: None,
@@ -696,6 +717,14 @@ pub enum AdmissionError {
     /// returns 500 INTERNAL_ERROR. This is never a 429 and never a warm
     /// `INPUT_CAPACITY_EXHAUSTED`.
     QueuedInput,
+    /// A sync gateway refusal carrying its source reason and runtime retry hint.
+    #[cfg(feature = "sync-queue")]
+    SyncQueue(crate::sync_queue::SyncQueueRejection),
+    /// A generic sync admission arithmetic/identity failure. Java propagates it
+    /// as an internal error; it is not a sync rejection and has no reason
+    /// counter.
+    #[cfg(feature = "sync-queue")]
+    SyncInternal,
 }
 
 impl AdmissionError {
@@ -705,6 +734,8 @@ impl AdmissionError {
             Self::Input => Some("input"),
             Self::Waiter => Some("waiter"),
             Self::Saturated | Self::Closed | Self::ClaimLost | Self::QueuedInput => None,
+            #[cfg(feature = "sync-queue")]
+            Self::SyncQueue(_) | Self::SyncInternal => None,
         }
     }
 }
@@ -852,16 +883,16 @@ struct LiveExecution {
     /// Weak reverse edge to the physical ownership guard. A queued retry ticket
     /// must keep the canonical input reservation alive until the engine drops
     /// it, without making the record an owner of its own coordinator.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     ownership: Option<Weak<ExecutionOwnership>>,
     /// Grant sender of the execution's one coordinator. A retry prepared by a
     /// callback is published to the engine and must be able to deliver its
     /// physical attempt back to that same coordinator.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     grant_tx: Option<mpsc::Sender<crate::queue::QueuedGrant>>,
     /// Per-function pending cap captured at admission, used when a retry is
     /// published outside the admission call site.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     queue_size: i32,
 }
 
@@ -1022,7 +1053,7 @@ pub(crate) enum AttemptStart {
 
 /// The state prepared under the record monitor that a queued retry needs when
 /// it is published outside it.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 struct PreparedQueuedRetry {
     attempt: i32,
     due: Instant,
@@ -1037,7 +1068,7 @@ struct PreparedQueuedRetry {
 
 /// The outcome of opening a queued attempt's physical reader under the record
 /// monitor, before its queued reader is released.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 pub(crate) enum PreparedQueuedAttempt {
     /// The ticket is stale, terminal or closed; its queued reader was released.
     Stale,
@@ -1071,7 +1102,7 @@ pub struct InvocationShared {
     /// Weak reverse edge to the shared queue runtime. `AppState` owns the
     /// runtime; keeping this weak avoids Shared -> engine -> payload ->
     /// ownership -> Shared cycles.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     queue: OnceLock<Weak<crate::queue::QueueRuntime>>,
 }
 
@@ -1241,13 +1272,13 @@ impl InvocationShared {
             closed: AtomicBool::new(false),
             input_references_gauge: Arc::new(AtomicUsize::new(0)),
             idempotency_wake: Arc::new(Notify::new()),
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             queue: OnceLock::new(),
         }))
     }
 
     /// Installs the weak queue-runtime edge once, during state construction.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn install_queue_runtime(&self, queue: Weak<crate::queue::QueueRuntime>) {
         let _ = self.queue.set(queue);
     }
@@ -1272,7 +1303,7 @@ impl InvocationShared {
 
     /// Records one queue admission/replay observation through the capacity
     /// generation authority. There is no separate metrics lock or owner.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn record_queue_metric(&self, function: &str, metric: crate::capacity::QueueMetric) {
         self.capacity.record_queue_metric(function, metric);
     }
@@ -1572,11 +1603,11 @@ impl InvocationShared {
                 retry_due: None,
                 retry_answer: None,
                 retry_wake,
-                #[cfg(feature = "async-queue")]
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 ownership: None,
-                #[cfg(feature = "async-queue")]
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 grant_tx: None,
-                #[cfg(feature = "async-queue")]
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 queue_size: 0,
             },
             idempotency_key,
@@ -1589,7 +1620,7 @@ impl InvocationShared {
     /// `InvocationEnqueueSupport.admitIfNew` publishes only after the engine
     /// accepted the ticket; the record and its pending claim are still one
     /// atomic insertion for duplicate lookups.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_live_queued(
         &self,
@@ -1939,7 +1970,7 @@ impl InvocationShared {
             }
         };
         let terminal = matches!(conclusion, AttemptConclusion::Terminal { .. });
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         if queued_terminal {
             // A terminal selection reclaims a pending retry ticket now, before
             // the still-held transport drains, so its per-function queue slot
@@ -1947,7 +1978,7 @@ impl InvocationShared {
             // adapter callouts run outside the invocation lock.
             self.remove_queued_execution_tickets(execution_id);
         }
-        #[cfg(not(feature = "async-queue"))]
+        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
         let _ = queued_terminal;
         wake.notify_one();
         if terminal {
@@ -1956,7 +1987,7 @@ impl InvocationShared {
         conclusion
     }
 
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     fn remove_queued_execution_tickets(&self, execution_id: &str) {
         if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
             queue.remove_execution(execution_id);
@@ -1981,7 +2012,7 @@ impl InvocationShared {
                 // `not_before` instant, exactly as Java's `publishRetry` does
                 // after the record monitor is released. A direct retry stays
                 // parked for its own coordinator's timer.
-                #[cfg(feature = "async-queue")]
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 if queued {
                     // A retry publication refusal concludes with the preceding
                     // answer; those waiters must receive that answer, not the
@@ -2056,11 +2087,19 @@ impl InvocationShared {
     /// refuses publication. The core no-feature binary has no engine and keeps
     /// its accepted direct retry scheduling.
     fn retry_refused_by_profile(&self) -> bool {
-        #[cfg(feature = "async-queue")]
+        #[cfg(feature = "sync-queue")]
         {
+            // With the sync module compiled, SYNC_QUEUE retries delegate to its
+            // gateway; only DIRECT has no retry scheduler.
+            self.config.admission_profile == crate::config::AdmissionProfile::Direct
+        }
+        #[cfg(all(not(feature = "sync-queue"), feature = "async-queue"))]
+        {
+            // The async-only artifact has no sync gateway, so SYNC_QUEUE
+            // retries have nowhere to go.
             self.config.admission_profile != crate::config::AdmissionProfile::FunctionQueue
         }
-        #[cfg(not(feature = "async-queue"))]
+        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
         {
             false
         }
@@ -2170,7 +2209,7 @@ impl InvocationShared {
     /// that already settled is moved straight to the terminal tombstone under
     /// the same lock, so no published key is ever observable alongside a
     /// vanished execution.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn publish_queued_claim(
         &self,
         execution_id: &str,
@@ -2204,7 +2243,7 @@ impl InvocationShared {
     /// Takes the retry prepared by `conclude_attempt` exactly once. A concurrent
     /// callback may already have published or replaced it; the caller then gets
     /// `None` and does nothing.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     fn take_prepared_retry(&self, execution_id: &str) -> Option<PreparedQueuedRetry> {
         let mut inner = self.lock_inner();
         let record = inner.live.get_mut(execution_id)?;
@@ -2232,7 +2271,7 @@ impl InvocationShared {
     /// Java's `AttemptCompletion.publishRetry` does after releasing the record
     /// monitor. A refusal releases the queued reader and concludes with the
     /// triggering answer, never an invented capacity error.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     fn publish_prepared_retry(&self, execution_id: &str) -> Option<(Arc<TerminalAnswer>, Waiters)> {
         let prepared = self.take_prepared_retry(execution_id)?;
         let Some(runtime) = self.queue.get().and_then(Weak::upgrade) else {
@@ -2249,14 +2288,48 @@ impl InvocationShared {
         };
         let ticket = crate::queue::QueuedTicket::new(prepared.guard, ownership, prepared.grant_tx);
         let cap = prepared.queue_size.max(1) as usize;
-        match runtime.enqueue(
-            execution_id,
-            prepared.attempt,
-            generation,
-            prepared.due,
-            ticket,
-            cap,
-        ) {
+        // SYNC_QUEUE retries delegate to the sync gateway, which applies the
+        // fresh deadline, depth/estimate gate and delayed-retry TIMEOUT refusal.
+        // The immutable profile is the gate; the mutable enabled flag is not
+        // consulted. FUNCTION_QUEUE keeps the existing engine admission.
+        #[cfg(feature = "sync-queue")]
+        let result: Result<(), ()> =
+            if self.config.admission_profile == crate::config::AdmissionProfile::SyncQueue {
+                runtime
+                    .sync_enqueue_retry(
+                        execution_id,
+                        prepared.attempt,
+                        &prepared.name,
+                        prepared.queue_size,
+                        prepared.generation,
+                        prepared.due,
+                        ticket,
+                    )
+                    .map_err(|_| ())
+            } else {
+                runtime
+                    .enqueue(
+                        execution_id,
+                        prepared.attempt,
+                        generation,
+                        prepared.due,
+                        ticket,
+                        cap,
+                    )
+                    .map_err(drop)
+            };
+        #[cfg(not(feature = "sync-queue"))]
+        let result: Result<(), ()> = runtime
+            .enqueue(
+                execution_id,
+                prepared.attempt,
+                generation,
+                prepared.due,
+                ticket,
+                cap,
+            )
+            .map_err(drop);
+        match result {
             Ok(()) => {
                 // The engine clock callback may have advanced or terminated the
                 // record while this ticket was being admitted. A ticket for a
@@ -2267,14 +2340,11 @@ impl InvocationShared {
                 }
                 None
             }
-            Err(guard) => {
-                drop(guard);
-                self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer)
-            }
+            Err(_) => self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer),
         }
     }
 
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     fn retry_publication_is_current(&self, execution_id: &str, attempt: i32) -> bool {
         let inner = self.lock_inner();
         inner
@@ -2286,7 +2356,7 @@ impl InvocationShared {
     /// Concludes a queued retry whose publication was refused. The preceding
     /// attempt's error/status/headers are preserved without cold metadata,
     /// matching `concludeExhaustedRetry`.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     fn conclude_retry_refusal(
         &self,
         execution_id: &str,
@@ -2339,7 +2409,7 @@ impl InvocationShared {
         // A refused retry publication can leave an earlier retry ticket in the
         // engine. The terminal conclusion reclaims that per-function slot now,
         // before the still-held transport drains.
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         self.remove_queued_execution_tickets(execution_id);
         Some((terminal_answer, waiters))
     }
@@ -2349,7 +2419,7 @@ impl InvocationShared {
     /// returned to the adapter and travels with the grant; a refusal releases
     /// the queued reader and lets the adapter conclude warm
     /// `INPUT_CAPACITY_EXHAUSTED`.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn prepare_queued_attempt(
         &self,
         execution_id: &str,
@@ -2393,7 +2463,7 @@ impl InvocationShared {
     /// Revalidates a granted attempt before any I/O. The physical reader was
     /// already acquired in `prepare_queued_attempt`; this path never takes a
     /// second one.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn begin_queued_attempt(&self, execution_id: &str, attempt: i32) -> bool {
         if self.closed.load(Ordering::SeqCst) {
             return false;
@@ -2410,7 +2480,7 @@ impl InvocationShared {
     /// (queue expiry, removal or rejected submission). These lifecycle
     /// failures settle once and never enter the retry policy, matching
     /// `ExecutionStore.concludeQueued`.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn conclude_queued_terminal(
         &self,
         execution_id: &str,
@@ -2465,7 +2535,7 @@ impl InvocationShared {
     }
 
     /// True once the record selected a terminal outcome or vanished.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn execution_finished(&self, execution_id: &str) -> bool {
         let inner = self.lock_inner();
         inner
@@ -2558,9 +2628,15 @@ impl InvocationShared {
         // delayed deletion notification must not withdraw a replacement
         // generation's queued work; the adapter's `removed` callout runs outside
         // both the invocation lock and the engine gate.
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
             queue.remove_inactive_for(function);
+            // Estimator history belongs to the same retirement. This hook is
+            // invoked inside the catalog's owned post-commit transaction, so a
+            // cancelled caller cannot skip it. Removal is a leaf mutex
+            // operation with no callbacks.
+            #[cfg(feature = "sync-queue")]
+            queue.function_removed(function);
         }
         for wake in wakes {
             wake.notify_one();
@@ -2616,11 +2692,11 @@ impl InvocationShared {
             .collect();
         let mut notifications = Vec::new();
         let mut settled_any = false;
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         let mut engine_removals = Vec::new();
         for id in expired_live {
             if let Some(mut record) = inner.live.remove(&id) {
-                #[cfg(feature = "async-queue")]
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 engine_removals.push(id.clone());
                 // Administrative expiry is a logical settlement too: the
                 // execution admission is released now; the physical input and
@@ -2685,7 +2761,7 @@ impl InvocationShared {
             .collect();
         for id in finished {
             inner.live.remove(&id);
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             engine_removals.push(id);
         }
         compact_outcome_order(&mut inner);
@@ -2694,7 +2770,7 @@ impl InvocationShared {
         // `removed` callout; both happen outside the invocation lock. A record
         // removed here has already settled logically, so the callout only
         // releases a retained queued reference.
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
             for id in engine_removals {
                 queue.remove_execution(&id);
@@ -2897,7 +2973,7 @@ impl InvocationShared {
     /// Java-compatible initial direct acquisition by function name. The lease
     /// may belong to a replacement generation; the logical execution identity is
     /// never rebound to it.
-    fn try_concurrency_direct(
+    pub(crate) fn try_concurrency_direct(
         &self,
         name: &str,
         configured: i32,
@@ -3221,7 +3297,7 @@ impl ExecutionOwnership {
     /// Takes the queue-entry reader of the first attempt before it is published.
     /// Java's `ExecutionRecord.prepareForQueue` performs this retain while the
     /// record monitor is held; the admission path takes it before publication.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn retain_queued_input(&self) -> Result<InputReferenceGuard, InputReferenceError> {
         self.references.retain()
     }
@@ -3399,7 +3475,7 @@ async fn run_execution(
 /// reader already opened under the record monitor. The coordinator dispatches
 /// it on the shared transport path and settles through the same
 /// `conclude_attempt` transition as the direct coordinator.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_queued_execution(
     shared: Arc<InvocationShared>,
@@ -3409,6 +3485,7 @@ pub(crate) async fn run_queued_execution(
     wake: Arc<Notify>,
     grant_tx: mpsc::Sender<crate::queue::QueuedGrant>,
     mut grants: mpsc::Receiver<crate::queue::QueuedGrant>,
+    initial_lease: Option<DispatchLease>,
 ) {
     let execution_id = context.execution_id.clone();
     let mut in_flight: JoinSet<AttemptOutcome> = JoinSet::new();
@@ -3417,6 +3494,21 @@ pub(crate) async fn run_queued_execution(
     // channel would close whenever the last engine ticket drops, and a later
     // retry publication would find no receiver.
     let _grant_tx = grant_tx;
+
+    // A disabled-SYNC_QUEUE fresh sync admission keeps its normal direct first
+    // attempt (two-reader path, direct admission count, no estimator sample)
+    // while its retries publish through the gateway. The record is constructed
+    // with queue-retry capability before this coordinator starts.
+    if let Some(lease) = initial_lease {
+        spawn_attempt(
+            &mut in_flight,
+            &shared,
+            &context,
+            1,
+            lease,
+            Arc::clone(&ownership),
+        );
+    }
 
     loop {
         if shared.is_closed() {
@@ -3471,7 +3563,7 @@ pub(crate) async fn run_queued_execution(
 
 /// Dispatches one engine-granted attempt. The physical reader was acquired
 /// before the grant and is never acquired a second time here.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn spawn_queued_attempt(
     in_flight: &mut JoinSet<AttemptOutcome>,
     shared: &Arc<InvocationShared>,
@@ -4917,11 +5009,11 @@ mod tests {
                     retry_due: None,
                     retry_answer: None,
                     retry_wake: Arc::new(Notify::new()),
-                    #[cfg(feature = "async-queue")]
+                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     ownership: None,
-                    #[cfg(feature = "async-queue")]
+                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     grant_tx: None,
-                    #[cfg(feature = "async-queue")]
+                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     queue_size: 0,
                 },
             );
@@ -5549,7 +5641,7 @@ mod tests {
         second.release();
     }
 
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     #[test]
     fn d18_queued_retry_retain_failure_concludes_with_the_preceding_answer() {
         // The queued D18 state is forced: a queued record at the reader cap

@@ -1,8 +1,8 @@
 //! Private bounded sync wait estimator foundation (Task 5, D19 approved).
 //!
-//! This module is compiled only under `#[cfg(test)]` until the gateway
-//! assignment wires it into production. It does not add a Cargo feature, a
-//! module availability claim, a maintenance task or a public API.
+//! Compiled for the sync-queue feature and for unit tests. The sync module owns
+//! maintenance; the queue dispatch adapter records samples at submit settlement.
+//! This component has no independent task or public API.
 //!
 //! # Source semantics
 //!
@@ -79,6 +79,7 @@ impl EpochTime {
 }
 
 /// Diagnostic counts matching Java's `RetentionSnapshot`, saturated to `i32`.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct RetentionSnapshot {
     pub(crate) function_states: i32,
@@ -88,6 +89,7 @@ pub(crate) struct RetentionSnapshot {
 
 /// Exact in-memory sizes of the fixed structures. HashMap buckets, String names
 /// and allocator overhead are intentionally separate; no RSS claim is made.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LayoutReport {
     pub(crate) slot_bytes: usize,
@@ -252,6 +254,7 @@ fn ceil_div(left: i64, right: i64) -> i64 {
     left.div_euclid(right) + i64::from(left.rem_euclid(right) != 0)
 }
 
+#[cfg(test)]
 fn saturate_i32(value: u64) -> i32 {
     value.min(i32::MAX as u64) as i32
 }
@@ -268,6 +271,7 @@ pub(crate) struct WaitEstimator {
 }
 
 impl WaitEstimator {
+    #[cfg(test)]
     pub(crate) fn new(
         window_nanos: i128,
         per_function_min_samples: i32,
@@ -392,6 +396,7 @@ impl WaitEstimator {
     }
 
     /// Diagnostic counts matching Java `retentionSnapshot`, saturated to i32.
+    #[cfg(test)]
     pub(crate) fn retention_snapshot(&self) -> RetentionSnapshot {
         let state = self.lock_state();
         let function_states = saturate_i32(state.per_function.len() as u64);
@@ -424,6 +429,7 @@ impl WaitEstimator {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn layout_report() -> LayoutReport {
     LayoutReport {
         slot_bytes: std::mem::size_of::<Slot>(),

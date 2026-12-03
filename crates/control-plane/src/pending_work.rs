@@ -1,12 +1,10 @@
 #![cfg_attr(not(test), allow(dead_code))]
-//! Private, test-only pending-work store foundation (M3 Task 3a1).
+//! Private bounded pending-work store shared by the queue modules.
 //!
-//! Compiled only under `#[cfg(test)]`. This module is not a queue module, engine,
-//! worker or production binary content. The future engine owns the gate: this store
-//! has no internal lock, worker, callback, timer, atomic gauge framework or disk
-//! persistence, and mutates only through `&mut self`. Reads are safe while the caller
-//! holds that gate; this increment does not recreate Java's volatile outside-gate
-//! gauge reads.
+//! Compiled for either queue feature and for unit tests. The engine owns its
+//! gate: this store has no internal lock, worker, callback, timer or disk
+//! persistence, and mutates only through `&mut self`. Production reads also
+//! hold the engine gate, including advisory admission-depth snapshots.
 //!
 //! Rejected offers and removed/finished entries return owned entries to the caller so
 //! payload cleanup can happen outside the gate. No payload is cloned or invoked.
@@ -213,7 +211,7 @@ impl<T> PendingWorkStore<T> {
     /// Clones the maintained per-function reservation counts once. This is
     /// bounded by function names, not by pending tickets, and is not a backlog
     /// scan.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn reserved_counts(&self) -> HashMap<String, usize> {
         self.reserved_by_function.clone()
     }

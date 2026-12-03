@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), allow(dead_code))]
-//! Private, test-only owned Tokio scheduler worker (M3 Task 3a3).
+//! Private owned Tokio worker shared by the queue modules.
 //!
 //! The caller owns the JoinHandle; the engine owns only wake/single-worker control.
 //! Close cancels only its owned task and joins it. Cancellation takes effect at an

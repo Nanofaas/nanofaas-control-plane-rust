@@ -29,7 +29,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::generation::FunctionGeneration;
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::invocation::InvocationKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub(crate) struct CapacitySnapshot {
 /// The fixed per-door admission observations. Each array is indexed by
 /// `InvocationKind`: index 0 is sync, index 1 is async. These six counters are
 /// the only queue-admission counters in this increment.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct QueueCounters {
     pub(crate) admitted: [u64; 2],
@@ -82,7 +82,7 @@ pub(crate) struct QueueCounters {
 }
 
 /// One Java-compatible admission/replay observation.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueMetric {
     Admitted(InvocationKind),
@@ -90,7 +90,7 @@ pub(crate) enum QueueMetric {
     Replayed(InvocationKind),
 }
 
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 impl QueueMetric {
     fn path_index(self) -> usize {
         match self {
@@ -108,7 +108,7 @@ impl QueueMetric {
 /// entries are included so a gauge name already present in the engine's
 /// reservation map can be interpreted, but only lifecycle-owned entries emit
 /// counters.
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueFunctionSnapshot {
     pub(crate) lifecycle_owned: bool,
@@ -116,6 +116,37 @@ pub(crate) struct QueueFunctionSnapshot {
     pub(crate) effective: i32,
     pub(crate) can_dispatch: bool,
     pub(crate) counters: QueueCounters,
+}
+
+/// Fixed sync-queue admission counters. They live in the same capacity entry
+/// as the generic queue counters, so removal and re-registration have one
+/// lifecycle authority and no second historical-name map.
+#[cfg(feature = "sync-queue")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SyncQueueCounters {
+    pub(crate) admitted: u64,
+    pub(crate) rejected: u64,
+    /// Indexed by `SyncQueueRejectReason::index`: DEPTH, EST_WAIT, TIMEOUT.
+    pub(crate) rejected_by_reason: [u64; 3],
+}
+
+#[cfg(feature = "sync-queue")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncQueueMetric {
+    Admitted,
+    Rejected(crate::sync_queue::SyncQueueRejectReason),
+}
+
+/// One registered function's sync metric cells. The snapshot only contains
+/// lifecycle-owned, active generations, so a removed function's series
+/// disappear immediately and a late event cannot recreate them.
+#[cfg(feature = "sync-queue")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SyncQueueFunctionSnapshot {
+    /// The registered function's `queueSize`, used for the per-function
+    /// capacity gauge without a second lifecycle authority.
+    pub(crate) capacity: i32,
+    pub(crate) counters: SyncQueueCounters,
 }
 
 /// Mutable capacity state of one generation. All mutation happens under the
@@ -134,12 +165,19 @@ struct CapacityState {
     /// Fixed admission/replay counters for this generation. They are owned by
     /// the same entry mutex as the capacity state and are reset only by a new
     /// generation install.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     queue_counters: QueueCounters,
+    /// The sync module's per-function capacity (the registered `queueSize`).
+    #[cfg(feature = "sync-queue")]
+    sync_capacity: i32,
+    #[cfg(feature = "sync-queue")]
+    sync_counters: SyncQueueCounters,
 }
 
 impl CapacityState {
-    fn new(generation: FunctionGeneration, configured: i32) -> Self {
+    fn new(generation: FunctionGeneration, configured: i32, queue_size: i32) -> Self {
+        #[cfg(not(feature = "sync-queue"))]
+        let _ = queue_size;
         let configured = configured.max(1);
         Self {
             generation,
@@ -149,8 +187,12 @@ impl CapacityState {
             effective: configured,
             dispatch_paused: false,
             replica_paused: false,
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             queue_counters: QueueCounters::default(),
+            #[cfg(feature = "sync-queue")]
+            sync_capacity: queue_size,
+            #[cfg(feature = "sync-queue")]
+            sync_counters: SyncQueueCounters::default(),
         }
     }
 
@@ -364,7 +406,7 @@ impl CapacityRegistry {
 
     /// Listeners that refer back to this registry or their owner must capture a
     /// Weak reference, so the stored listener cannot keep its own owner alive.
-    #[cfg(any(test, feature = "async-queue"))]
+    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn add_capacity_listener<F>(&self, listener: F)
     where
         F: Fn(&str) + Send + Sync + 'static,
@@ -428,7 +470,11 @@ impl CapacityRegistry {
                         entry.draining.insert(old.generation.clone(), old);
                     }
                     let new_generation = mint_generation(function)?;
-                    entry.current = Some(CapacityState::new(new_generation.clone(), configured));
+                    entry.current = Some(CapacityState::new(
+                        new_generation.clone(),
+                        configured,
+                        i32::MAX,
+                    ));
                     opened = false;
                     generation = new_generation;
                 }
@@ -439,7 +485,11 @@ impl CapacityRegistry {
                     lifecycle_owned,
                     ..Entry::default()
                 };
-                entry.current = Some(CapacityState::new(new_generation.clone(), configured));
+                entry.current = Some(CapacityState::new(
+                    new_generation.clone(),
+                    configured,
+                    i32::MAX,
+                ));
                 entries.insert(function.to_string(), entry);
                 opened = false;
                 generation = new_generation;
@@ -463,6 +513,7 @@ impl CapacityRegistry {
         function: &str,
         candidate: FunctionGeneration,
         configured: i32,
+        queue_size: i32,
     ) -> (FunctionGeneration, bool) {
         debug_assert_eq!(candidate.function, function);
         debug_assert!(candidate.id > 0);
@@ -481,6 +532,12 @@ impl CapacityRegistry {
                     let current = entry.current.as_mut().expect("active current state");
                     let was_dispatchable = current.can_dispatch();
                     current.configure(configured);
+                    // An idempotent re-registration updates capacity without
+                    // resetting the sync admission counters.
+                    #[cfg(feature = "sync-queue")]
+                    {
+                        current.sync_capacity = queue_size;
+                    }
                     opened = !was_dispatchable && current.can_dispatch();
                     chosen = current.generation.clone();
                 } else {
@@ -489,7 +546,11 @@ impl CapacityRegistry {
                     {
                         entry.draining.insert(old.generation.clone(), old);
                     }
-                    entry.current = Some(CapacityState::new(candidate.clone(), configured));
+                    entry.current = Some(CapacityState::new(
+                        candidate.clone(),
+                        configured,
+                        queue_size,
+                    ));
                     opened = false;
                     chosen = candidate;
                 }
@@ -499,7 +560,11 @@ impl CapacityRegistry {
                     lifecycle_owned: true,
                     ..Entry::default()
                 };
-                entry.current = Some(CapacityState::new(candidate.clone(), configured));
+                entry.current = Some(CapacityState::new(
+                    candidate.clone(),
+                    configured,
+                    queue_size,
+                ));
                 entries.insert(function.to_string(), entry);
                 opened = false;
                 chosen = candidate;
@@ -522,7 +587,8 @@ impl CapacityRegistry {
             .as_ref()
             .is_some_and(|current| current.generation == *generation)
         {
-            entry.current.as_mut().expect("current state").retire();
+            let current = entry.current.as_mut().expect("current state");
+            current.retire();
         }
         let prune_unowned = !entry.lifecycle_owned && entry.all_retained_zero();
         if entry.fully_drained() || prune_unowned {
@@ -551,7 +617,7 @@ impl CapacityRegistry {
     /// Exact locked read used by the engine gate: is this generation the function's
     /// current active one? Allocation-free; it takes the entry mutex and is not
     /// lock-free.
-    #[cfg(any(test, feature = "async-queue"))]
+    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn is_active(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         entries
@@ -577,7 +643,7 @@ impl CapacityRegistry {
     /// generation or an unowned standalone entry is a no-op. Events are
     /// name-scoped, matching Java's admission call sites; this never creates an
     /// entry and never invokes a callback.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn record_queue_metric(&self, function: &str, metric: QueueMetric) {
         let mut entries = self.inner.entries();
         let Some(entry) = entries.get_mut(function) else {
@@ -609,11 +675,66 @@ impl CapacityRegistry {
         }
     }
 
+    /// Records one sync gateway admission or refusal in the active
+    /// lifecycle-owned generation. A removed function's cells are not
+    /// recreated: retirement stops admitting new work and a late event is a
+    /// no-op.
+    #[cfg(feature = "sync-queue")]
+    pub(crate) fn record_sync_metric(&self, function: &str, metric: SyncQueueMetric) {
+        let mut entries = self.inner.entries();
+        let Some(entry) = entries.get_mut(function) else {
+            return;
+        };
+        if !entry.lifecycle_owned {
+            return;
+        }
+        let Some(current) = entry.current.as_mut() else {
+            return;
+        };
+        if !current.phase.admits_new_work() {
+            return;
+        }
+        match metric {
+            SyncQueueMetric::Admitted => {
+                current.sync_counters.admitted = current.sync_counters.admitted.saturating_add(1);
+            }
+            SyncQueueMetric::Rejected(reason) => {
+                current.sync_counters.rejected = current.sync_counters.rejected.saturating_add(1);
+                let index = reason.index();
+                current.sync_counters.rejected_by_reason[index] =
+                    current.sync_counters.rejected_by_reason[index].saturating_add(1);
+            }
+        }
+    }
+
+    /// The sync module's registered per-function series. Removal is immediate:
+    /// a retired generation is excluded even while its entry drains.
+    #[cfg(feature = "sync-queue")]
+    pub(crate) fn sync_metric_snapshot(&self) -> BTreeMap<String, SyncQueueFunctionSnapshot> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !entry.lifecycle_owned || !current.phase.admits_new_work() {
+                    return None;
+                }
+                Some((
+                    function.clone(),
+                    SyncQueueFunctionSnapshot {
+                        capacity: current.sync_capacity,
+                        counters: current.sync_counters,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Bounded snapshot of current active capacity, including unowned entries
     /// whose fields are needed to interpret a gauge name already present in the
     /// engine's maintained reservation map. Counters are emitted only for
     /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
         let entries = self.inner.entries();
         entries
@@ -640,7 +761,7 @@ impl CapacityRegistry {
     /// Exact locked readiness read used as the engine's in-gate runnable observation.
     /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
     /// still the lifecycle's `try_acquire` outside the gate.
-    #[cfg(any(test, feature = "async-queue"))]
+    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn can_dispatch(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         // Only the current generation can be ACTIVE; retired generations retained for
@@ -673,9 +794,16 @@ impl CapacityRegistry {
         entry.find(generation).map(CapacityState::snapshot)
     }
 
-    #[cfg(test)]
+    /// Active generation by name. Production queue admission resolves this at
+    /// initial ticket publication; it never creates a standalone entry.
+    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn active_generation(&self, function: &str) -> Option<FunctionGeneration> {
-        self.state(function).map(|snapshot| snapshot.generation)
+        let entries = self.inner.entries();
+        let current = entries.get(function)?.current.as_ref()?;
+        current
+            .phase
+            .admits_new_work()
+            .then(|| current.generation.clone())
     }
 
     #[cfg(test)]
@@ -799,7 +927,7 @@ impl CapacityRegistry {
             if !entries.contains_key(function) {
                 let new_generation = mint_generation(function).ok()?;
                 let entry = Entry {
-                    current: Some(CapacityState::new(new_generation, configured)),
+                    current: Some(CapacityState::new(new_generation, configured, i32::MAX)),
                     ..Entry::default()
                 };
                 entries.insert(function.to_string(), entry);
@@ -1029,3 +1157,74 @@ mod root_review;
 #[cfg(all(test, feature = "async-queue"))]
 #[path = "../tests/support/queue_metrics_review.rs"]
 mod queue_metrics_review;
+
+#[cfg(all(test, feature = "sync-queue"))]
+mod sync_metrics_tests {
+    use super::*;
+    use crate::sync_queue::SyncQueueRejectReason;
+
+    fn generation(function: &str, id: u64) -> FunctionGeneration {
+        FunctionGeneration::new(function, id).expect("valid generation")
+    }
+
+    #[test]
+    fn sync_series_register_update_remove_and_rezero_without_recreation() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        let (chosen, _) = registry.install_generation("fn", first.clone(), 1, 4);
+        assert_eq!(chosen, first);
+        let entry = registry.sync_metric_snapshot()["fn"];
+        assert_eq!(entry.capacity, 4);
+        assert_eq!(entry.counters, SyncQueueCounters::default());
+
+        registry.record_sync_metric("fn", SyncQueueMetric::Admitted);
+        registry.record_sync_metric(
+            "fn",
+            SyncQueueMetric::Rejected(SyncQueueRejectReason::Depth),
+        );
+        registry.record_sync_metric(
+            "fn",
+            SyncQueueMetric::Rejected(SyncQueueRejectReason::EstWait),
+        );
+        registry.record_sync_metric(
+            "fn",
+            SyncQueueMetric::Rejected(SyncQueueRejectReason::Timeout),
+        );
+        let counters = registry.sync_metric_snapshot()["fn"].counters;
+        assert_eq!(counters.admitted, 1);
+        assert_eq!(counters.rejected, 3);
+        assert_eq!(counters.rejected_by_reason, [1, 1, 1]);
+
+        // An idempotent re-registration updates capacity without resetting.
+        let (chosen, _) = registry.install_generation("fn", generation("fn", 2), 1, 8);
+        assert_eq!(chosen, first, "the active generation is adopted");
+        let updated = registry.sync_metric_snapshot()["fn"];
+        assert_eq!(updated.capacity, 8);
+        assert_eq!(updated.counters, counters);
+
+        registry.retire_generation(&first);
+        assert!(
+            !registry.sync_metric_snapshot().contains_key("fn"),
+            "removal drops every sync series immediately"
+        );
+        registry.record_sync_metric("fn", SyncQueueMetric::Admitted);
+        assert!(
+            !registry.sync_metric_snapshot().contains_key("fn"),
+            "a late event cannot recreate removed series"
+        );
+
+        let replacement = generation("fn", 3);
+        registry.install_generation("fn", replacement.clone(), 1, 2);
+        let fresh = registry.sync_metric_snapshot()["fn"];
+        assert_eq!(fresh.counters, SyncQueueCounters::default());
+        assert_eq!(fresh.capacity, 2);
+
+        registry.record_sync_metric("fn", SyncQueueMetric::Admitted);
+        registry.retire_generation(&first);
+        assert_eq!(
+            registry.sync_metric_snapshot()["fn"].counters.admitted,
+            1,
+            "a stale retire cannot erase the replacement"
+        );
+    }
+}

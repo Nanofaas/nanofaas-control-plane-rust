@@ -6,8 +6,10 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
@@ -99,21 +101,32 @@ impl Drop for ServerProcess {
     }
 }
 
+fn handed_out_addrs() -> &'static Mutex<HashSet<SocketAddr>> {
+    static ADDRS: OnceLock<Mutex<HashSet<SocketAddr>>> = OnceLock::new();
+    ADDRS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Returns a loopback address never handed out by `free_addr` in this test
+/// binary. The address is claimed while the ephemeral listener is still bound,
+/// so concurrent callers cannot receive the same port. This only prevents
+/// reuse within this process; it does not reserve against unrelated processes.
 pub fn free_addr() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    let addr = listener.local_addr().expect("ephemeral address");
-    drop(listener);
-    addr
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("ephemeral address");
+        let fresh = handed_out_addrs()
+            .lock()
+            .expect("port allocation lock")
+            .insert(addr);
+        drop(listener);
+        if fresh {
+            return addr;
+        }
+    }
 }
 
 pub fn free_addr_pair() -> (SocketAddr, SocketAddr) {
-    loop {
-        let first = free_addr();
-        let second = free_addr();
-        if first != second {
-            return (first, second);
-        }
-    }
+    (free_addr(), free_addr())
 }
 
 /// Volatile test mode: no catalog path is supplied and no disk is touched.

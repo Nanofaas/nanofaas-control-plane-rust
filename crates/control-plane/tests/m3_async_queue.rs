@@ -534,6 +534,7 @@ async fn direct_profile_refuses_retry_after_a_transport_failure() {
     .await;
 }
 
+#[cfg(not(feature = "sync-queue"))]
 #[tokio::test]
 async fn sync_queue_without_gateway_refuses_retry_after_a_transport_failure() {
     assert_profile_refuses_transport_retry(
@@ -639,6 +640,7 @@ async fn direct_profile_refuses_a_callback_prepared_retry_until_physical_drain()
     .await;
 }
 
+#[cfg(not(feature = "sync-queue"))]
 #[tokio::test]
 async fn sync_queue_without_gateway_refuses_a_callback_prepared_retry() {
     assert_profile_refuses_callback_prepared_retry(

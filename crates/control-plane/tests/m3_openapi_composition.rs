@@ -44,6 +44,55 @@ fn pinned_async_fragment_removes_501_and_adds_the_202_enqueue_response() {
 }
 
 #[test]
+fn pinned_sync_fragment_adds_the_door_specific_429_headers() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let sync_fragment = read_json(&manifest_path("src/openapi/sync-queue.json"));
+    let composed = compose(&core, &[("sync-queue".to_string(), sync_fragment)])
+        .expect("the pinned sync overlay composes over the core document");
+    let headers =
+        &composed["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"]["429"]["headers"];
+    assert_eq!(headers["Retry-After"]["schema"]["type"], "integer");
+    assert_eq!(headers["X-Queue-Reject-Reason"]["schema"]["type"], "string");
+    assert!(
+        composed["paths"]["/v1/functions/{name}:invoke"]["post"]["operationId"]
+            == "invokeFunctionSync"
+    );
+    assert!(
+        composed["paths"]
+            .get("/v1/functions/{name}:enqueue")
+            .is_some(),
+        "the core async route is untouched by the sync overlay"
+    );
+}
+
+#[test]
+fn sync_and_async_and_metadata_compose_in_lexicographic_module_order() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let async_fragment = read_json(&manifest_path("src/openapi/async-queue.json"));
+    let sync_fragment = read_json(&manifest_path("src/openapi/sync-queue.json"));
+    let metadata = read_json(&manifest_path("src/openapi/build-metadata.json"));
+    let composed = compose(
+        &core,
+        &[
+            ("sync-queue".to_string(), sync_fragment),
+            ("build-metadata".to_string(), metadata),
+            ("async-queue".to_string(), async_fragment),
+        ],
+    )
+    .expect("all implemented fragments compose");
+    assert_eq!(
+        composed["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"]["429"]["headers"]["X-Queue-Reject-Reason"]
+            ["schema"]["type"],
+        "string"
+    );
+    assert_eq!(
+        composed["paths"]["/v1/functions/{name}:enqueue"]["post"]["responses"]["202"]["description"],
+        "Accepted"
+    );
+    assert!(composed["paths"]["/modules/build-metadata"]["get"].is_object());
+}
+
+#[test]
 fn async_and_build_metadata_compose_together_in_module_order() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let async_fragment = read_json(&manifest_path("src/openapi/async-queue.json"));

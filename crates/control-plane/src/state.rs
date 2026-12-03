@@ -5,7 +5,7 @@ use crate::config::{Config, ConfigError};
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
-#[cfg(feature = "async-queue")]
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
 use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
@@ -26,7 +26,7 @@ pub enum AppStateError {
     Catalog(String),
     Registry(String),
     ClientBuild,
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     Queue(String),
 }
 
@@ -37,7 +37,7 @@ impl fmt::Display for AppStateError {
             Self::Catalog(message) => write!(formatter, "{message}"),
             Self::Registry(message) => write!(formatter, "{message}"),
             Self::ClientBuild => formatter.write_str("failed to build the upstream HTTP client"),
-            #[cfg(feature = "async-queue")]
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             Self::Queue(message) => write!(formatter, "{message}"),
         }
     }
@@ -67,6 +67,10 @@ pub(crate) enum DeliveryViewKey {
     /// callback view (which may keep 0) from the archived view (which maps it
     /// to null).
     Invocation(Option<i32>),
+    /// Archived keyed timeout replay. Java serves a timeout envelope with null
+    /// error/output/headers, a different serialized view from any error or
+    /// success envelope for the same execution id.
+    InvocationTimeout,
     /// `GET /v1/executions/{id}` terminal status envelope. Only terminal
     /// snapshots may use this key; live status is mutable and never cached.
     TerminalExecutionStatus,
@@ -166,7 +170,7 @@ struct AppStateInner {
     catalog: Option<Arc<CatalogCoordinator>>,
     /// The async-queue module's single engine and worker. Admission and
     /// shutdown own its lifetime; the invocation store keeps only a weak edge.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     queue: Arc<QueueRuntime>,
     /// Weak shared envelopes for invocation POST responses. Bounded metadata,
     /// no strong body retention.
@@ -221,8 +225,12 @@ impl AppState {
                 .expect("available restored record has an identity");
             let candidate = FunctionGeneration::new(&function.name, id)
                 .expect("validated restored generation is positive and nonblank");
-            let (chosen, _) =
-                capacity.install_generation(&function.name, candidate, function.concurrency);
+            let (chosen, _) = capacity.install_generation(
+                &function.name,
+                candidate,
+                function.concurrency,
+                function.queue_size,
+            );
             registry.set_generation(&function.name, chosen.id);
         }
         let registry = Arc::new(Mutex::new(registry));
@@ -237,8 +245,8 @@ impl AppState {
                 .pool()
                 .set_reference(&function.name, function.endpoint_url.as_deref());
         }
-        #[cfg(feature = "async-queue")]
-        let queue = QueueRuntime::start(&invocation, Arc::clone(&capacity))
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        let queue = QueueRuntime::start(&invocation, Arc::clone(&capacity), &config)
             .map_err(|error| AppStateError::Queue(error.to_string()))?;
         let catalog = catalog.map(|catalog| {
             CatalogCoordinator::new(
@@ -259,7 +267,7 @@ impl AppState {
                 invocation,
                 background: Mutex::new(None),
                 catalog,
-                #[cfg(feature = "async-queue")]
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 queue,
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
@@ -322,6 +330,7 @@ impl AppState {
                     &response.name,
                     candidate,
                     response.concurrency,
+                    response.queue_size,
                 );
                 registry.set_generation(&response.name, chosen.id);
                 // Keep volatile mutation order coherent with the registry lock.
@@ -373,6 +382,7 @@ impl AppState {
                         name,
                         candidate,
                         result.response.concurrency,
+                        result.response.queue_size,
                     );
                     registry.set_generation(name, chosen.id);
                     opened = did_open;
@@ -401,6 +411,9 @@ impl AppState {
             // The coordinator retires waiting retries inside the owned delete
             // transaction, after the durable and visible commit. Doing it in
             // the caller would be skipped if the caller is cancelled.
+            // `CatalogCoordinator` runs the durable commit, visible swap and
+            // `retire_function` — including the sync estimator cleanup — inside
+            // its owned task, so caller cancellation cannot skip them.
             return catalog.remove(name).await;
         }
         let removed = self
@@ -427,6 +440,7 @@ impl AppState {
             // `ExecutorBackedInvocationEnqueuer.onRemove` retires that
             // function's waiting retries immediately. The capacity gate now
             // observes the retired generation without taking the registry lock.
+            // This also clears the sync estimator history for the function.
             self.inner.invocation.retire_function(name);
         }
         Ok(removed)
@@ -444,13 +458,13 @@ impl AppState {
         &self.inner.invocation
     }
 
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn queue(&self) -> &Arc<QueueRuntime> {
         &self.inner.queue
     }
 
     /// Public queue observation for the async-queue module.
-    #[cfg(feature = "async-queue")]
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub fn queue_snapshot(&self) -> QueueSnapshot {
         self.inner.queue.public_snapshot()
     }
@@ -569,7 +583,7 @@ impl AppState {
         // engine delivers its removal callouts. No queued admission can slip
         // into the disposed engine.
         self.inner.invocation.begin_shutdown();
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         self.inner.queue.dispose();
     }
 
@@ -613,7 +627,7 @@ impl AppState {
         }
         // The engine was disposed by `begin_shutdown`; close awaits the owned
         // worker task. A cancelled close keeps the worker in its mutex.
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         if let Err(error) = self.inner.queue.close().await
             && failure.is_none()
         {

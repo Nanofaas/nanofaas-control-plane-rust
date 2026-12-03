@@ -8,7 +8,7 @@
 mod common;
 
 use common::process::{
-    ServerProcess, assert_port_closed, free_addr_pair, persistent_args, wait_until_ready,
+    ServerProcess, assert_port_closed, free_addr, free_addr_pair, persistent_args, wait_until_ready,
 };
 use common::{FakeUpstream, FakeUpstreamConfig, HttpResponse, request};
 use serde_json::{Value, json};
@@ -112,6 +112,20 @@ async fn stop(mut process: ServerProcess) {
         output.status.success(),
         "SIGTERM must produce a clean exit; stderr={}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Contract of the test helper only: every address handed out by `free_addr`
+/// in this test binary is unique. This is not a system-wide reservation
+/// guarantee against unrelated processes.
+#[test]
+fn free_addr_never_reissues_an_address_within_this_test_binary() {
+    let addresses: Vec<SocketAddr> = (0..1024).map(|_| free_addr()).collect();
+    let distinct: std::collections::HashSet<SocketAddr> = addresses.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        addresses.len(),
+        "free_addr reissued an address already handed out by this test binary"
     );
 }
 

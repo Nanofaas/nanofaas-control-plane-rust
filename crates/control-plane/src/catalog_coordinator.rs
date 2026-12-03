@@ -420,6 +420,7 @@ impl CatalogCoordinator {
                         &response.name,
                         candidate_generation,
                         response.concurrency,
+                        response.queue_size,
                     );
                     candidate.set_generation(&response.name, chosen.id);
                     opened = did_open;
