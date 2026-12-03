@@ -1,0 +1,200 @@
+{
+  "reference": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "scope": "Unchanged original Java KubernetesDeploymentBuilder/KubernetesMetricsTranslator/KubernetesProperties/NanofaasDeploymentConstants and the common model records/enums they need; resource construction only. Raw FunctionSpec cases bypass API validation and are labelled. Two narrow actual KubernetesSerialization FunctionSpec binding observations (raw model; no API validation, Spring binding, or provider lifecycle). No provider lifecycle, API validation, Spring context, cluster, HPA controller, watch, or property binding.",
+  "driver": {
+    "path": "ResourceBuilderOracle.java",
+    "sha256": "07c5ae143caa769da0893ce7d3679771ac24266a427438f56880a6d32a3809f3",
+    "bytes": 29786
+  },
+  "runner": {
+    "path": "run.py",
+    "sha256": "a810d71abb1827019ec37673e01b0306d4489ab60775b0b76fb4403060175dc5",
+    "bytes": 9670
+  },
+  "results": {
+    "rows": 59,
+    "jsonl_sha256": "40825fb051fe7ffcb9f598c38ea0d3c55dada410285bb6d6fe9fd497fd287e19",
+    "jsonl_bytes": 80529,
+    "json_sha256": "39f61c44c9a23b16248eb425d6e149c81565e1e7722148afd5492cd172bd5998",
+    "json_bytes": 188130,
+    "runs_compared": 2,
+    "javac_exit_code": 0,
+    "java_exit_code": 0
+  },
+  "original_sources": [
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlConfig.java",
+      "sha256": "0bbbb79c9ef745ca549dcd27259982a4950ede604c9005cfad03fa26ecff7edd",
+      "bytes": 7688
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlMode.java",
+      "sha256": "7cc8f2a449a03bbfac6e228efb7420e36668a10a050a3c3ec7960aaf363937fc",
+      "bytes": 2379
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ExecutionMode.java",
+      "sha256": "8f6e69af0068b02f75b5e90680f99a2f4e005e2665938987608504c2a6eb86a1",
+      "bytes": 118
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "sha256": "e86f42499c1bb63ce0517f6402c3758b2d0f94d352ad89209bfd6b63fb5e3c34",
+      "bytes": 3253
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/OffloadPolicy.java",
+      "sha256": "143abf45816495fb2b442df3060f406924b017038cc75865b6156f4371065d35",
+      "bytes": 680
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java",
+      "sha256": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f",
+      "bytes": 315
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceSpec.java",
+      "sha256": "683855589b65393afdeb1ab52e276ce94ba0d6c38ca61ea2dfae1d2e41fba18f",
+      "bytes": 822
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/RuntimeMode.java",
+      "sha256": "e1428e05cd3c63dc4bebc0e148eafc497f4062b16e099f79c5e3b5668c9bcceb",
+      "bytes": 638
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingConfig.java",
+      "sha256": "cf7a6ae6d26dbff598d4ed52ce335ef1321b72cb9a8124f82e4c543287b05254",
+      "bytes": 596
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingMetric.java",
+      "sha256": "45d138104097e857882d32f1fefe278028fcd216661210c606c355cbdd973c7a",
+      "bytes": 148
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingStrategy.java",
+      "sha256": "29f1a8916303098b1ebdabb3ffb30c3b0734210f83e9dccce1c16da88a53d582",
+      "bytes": 112
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/config/KubernetesProperties.java",
+      "sha256": "962a3d71282eeaa8460deb377319d0cf9920aa7593f4297aff7f6fee20c7a66b",
+      "bytes": 689
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/KubernetesDeploymentBuilder.java",
+      "sha256": "96331c6b2f64038ab5b5aef17927c0f484d0986280ec1957b9798452b99e7954",
+      "bytes": 12823
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/KubernetesMetricsTranslator.java",
+      "sha256": "99c6e7f5215a6080e369953f8f0e46d13b887a6975d860f75c5899170b6d77fc",
+      "bytes": 4045
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/NanofaasDeploymentConstants.java",
+      "sha256": "c2e905d60260ec21c129818f3006ad1535de99f883fc38f22ffdcd45ba31951f",
+      "bytes": 452
+    }
+  ],
+  "jars": [
+    {
+      "name": "kubernetes-model-core-8.0.0.jar",
+      "coordinate": "io.fabric8:kubernetes-model-core:8.0.0",
+      "sha256": "6e947f15d9b7cd981894a423de9a7b104d79d9dc13c243ba85e2b42377bb3463",
+      "bytes": 3478788,
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-model-core/8.0.0/kubernetes-model-core-8.0.0.jar"
+    },
+    {
+      "name": "kubernetes-model-apps-8.0.0.jar",
+      "coordinate": "io.fabric8:kubernetes-model-apps:8.0.0",
+      "sha256": "d08e948572db8b189a97ae91507f2337b284a2b88efb144cafb3783fd5a1559c",
+      "bytes": 339834,
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-model-apps/8.0.0/kubernetes-model-apps-8.0.0.jar"
+    },
+    {
+      "name": "kubernetes-model-autoscaling-8.0.0.jar",
+      "coordinate": "io.fabric8:kubernetes-model-autoscaling:8.0.0",
+      "sha256": "37b0086dca4dc2153c61ea5abdf5f7612fa74c4e8bfd7cab088a7ab1c31bcf48",
+      "bytes": 790685,
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-model-autoscaling/8.0.0/kubernetes-model-autoscaling-8.0.0.jar"
+    },
+    {
+      "name": "kubernetes-model-common-8.0.0.jar",
+      "coordinate": "io.fabric8:kubernetes-model-common:8.0.0",
+      "sha256": "d8d1ffb993de2aa44805edef8d1706d13679b8fb00b56410b6600c6ca04a8b97",
+      "bytes": 73546,
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-model-common/8.0.0/kubernetes-model-common-8.0.0.jar"
+    },
+    {
+      "name": "kubernetes-client-api-8.0.0.jar",
+      "coordinate": "io.fabric8:kubernetes-client-api:8.0.0",
+      "sha256": "ef2bc17154d67127595678b31d2cec9b5069732f0d210cc2e518349e7c4d43a8",
+      "bytes": 528582,
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-client-api/8.0.0/kubernetes-client-api-8.0.0.jar"
+    },
+    {
+      "name": "jackson-core-3.1.8.jar",
+      "coordinate": "tools.jackson.core:jackson-core:3.1.8",
+      "sha256": "762caa009970e8c35527fcc2cfbde50afed0d6a195ee4a7fac22d80fea72c471",
+      "bytes": 606159,
+      "url": "https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-core/3.1.8/jackson-core-3.1.8.jar"
+    },
+    {
+      "name": "jackson-databind-3.1.8.jar",
+      "coordinate": "tools.jackson.core:jackson-databind:3.1.8",
+      "sha256": "2e7583c96f3eaf11591a727c75278b25a0f1227d29a7c5e8306f252f441bfb58",
+      "bytes": 1958993,
+      "url": "https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-databind/3.1.8/jackson-databind-3.1.8.jar"
+    },
+    {
+      "name": "jackson-annotations-2.21.jar",
+      "coordinate": "com.fasterxml.jackson.core:jackson-annotations:2.21",
+      "sha256": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b",
+      "bytes": 82104,
+      "url": "https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.jar"
+    },
+    {
+      "name": "slf4j-api-2.0.20.jar",
+      "coordinate": "org.slf4j:slf4j-api:2.0.20",
+      "sha256": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439",
+      "bytes": 70255,
+      "url": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.20/slf4j-api-2.0.20.jar"
+    },
+    {
+      "name": "snakeyaml-engine-3.1.1.jar",
+      "coordinate": "org.snakeyaml:snakeyaml-engine:3.1.1",
+      "sha256": "59d73655cf077f154137e2d6f6f92c041a954c0b1c534c63800047a0d70a6947",
+      "bytes": 307329,
+      "url": "https://repo.maven.apache.org/maven2/org/snakeyaml/snakeyaml-engine/3.1.1/snakeyaml-engine-3.1.1.jar"
+    }
+  ],
+  "external_jars": [
+    {
+      "name": "spring-boot-4.2.0.jar",
+      "coordinate": "org.springframework.boot:spring-boot:4.2.0",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661",
+      "bytes": 1395854,
+      "scope": "Compile-only annotation classes ConfigurationProperties and ConstructorBinding used by the unchanged KubernetesProperties.",
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0.jar"
+    },
+    {
+      "name": "spring-core-7.1.0.jar",
+      "coordinate": "org.springframework:spring-core:7.1.0",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a",
+      "bytes": 2076285,
+      "scope": "Compile/runtime support required by Spring Boot 4.2.0 annotations.",
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.1.0/spring-core-7.1.0.jar"
+    },
+    {
+      "name": "jakarta.validation-api-3.1.1.jar",
+      "coordinate": "jakarta.validation:jakarta.validation-api:3.1.1",
+      "sha256": "63ce00156388c365f3ac1be71fcfaf114682fc0c452020b5df6e7ec236e142ab",
+      "bytes": 106136,
+      "scope": "Validation annotations on the unchanged common models.",
+      "url": "https://repo.maven.apache.org/maven2/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
+    }
+  ],
+  "dependency_provenance": "Maven coordinates and SHA-256 are listed inline; classpath is BOM-derived, not a full Gradle resolution."
+}

@@ -372,3 +372,9 @@ bloccate, nuovo DELETE per completarla. La [decisione e riproduzione Java
 #298](reviews/2026-12-03-kubernetes-partial-deprovision.md) sono pubblicate;
 il comportamento Rust deve ancora essere implementato e verificato in M4,
 compreso il recupero al riavvio. SDK invariati.
+
+M4: accettato come riferimento l'[oracolo originale dei builder Kubernetes](reviews/2026-12-03-kubernetes-builders-root-review.md):
+59 osservazioni, 15 classi Java inalterate, due riesecuzioni indipendenti del
+revisore. Corretto il formato della fixture per conservare l'ordine dell'env;
+il percorso Rust CLI/catalogo deve ancora preservarlo. Nessuna dichiarazione
+di implementazione del provider o verifica su cluster.
