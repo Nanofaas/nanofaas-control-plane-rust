@@ -22,3 +22,19 @@ Do not confuse a private test foundation with an enabled module. D23 is approved
 ## Current dispatch
 
 Task1 accepted after independent review:827 core tests passed/1 ignored,31 operation scenarios, no dependency or SDK changes. Task2 environment update accepted:840 core tests passed/1 ignored,13 focused tests, no dependencies/SDK changes. Contract in the bounded environment update plan `2026-12-03-kubernetes-environment-update.md`; original Java wire evidence is published. Shared token-file client ownership follows separately; bootstrap/source selection, inline kubeconfig refresh, HTTPS and native Fabric8 retry policy remain explicit follow-up gates before public integration. Existing accepted work is not repeated unless changed or required for regression coverage.
+
+
+## Supervision checkpoint
+
+| Step | State | Evidence / next gate |
+|---|---|---|
+| Resource operations | Accepted |3a386c7;827 core tests/1 ignored; root corrected absent-replica handling and removed dead rollback state. |
+| Environment PATCH | Accepted |3f59475;840 core tests/1 ignored;13 environment tests, typed response decoding checked against original Java. |
+| Shared token-file client | DeepSeek active, xhigh |`2026-12-03-kubernetes-shared-token-client.md`; review coalescing, replay ownership, cancellation and auth precedence. |
+| Management retry policy | Planned, D24 approved | Preserve Java limits/backoff and fix ignored Retry-After (#299); explicitly map timeouts, cancellation and status/transport classification. |
+| Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
+| EndpointSlice watch / ordinary Pod pool | Planned |Compact per-slice state, union and readiness, relist/cancellation, per-pod plus global leases. |
+| Provider/catalog/API and D23 | Planned |Owned transaction, removal pending409, retry cleanup, restart and generation lifecycle; then expose optional provider. |
+| Autoscaler / feature matrix / footprint | Planned |Provider integration first, then local end-to-end checks and measured optional-module costs. |
+
+SDKs remain unchanged. No VM or remote application test is used. D24 is approved but not implemented at this checkpoint; D23 also remains a public-lifecycle integration task. The source and runtime probes distinguish native Kubernetes management retries from function-invocation dispatch retries.
