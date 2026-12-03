@@ -47,13 +47,13 @@ invocazioni. Sono misure brevi, non un limite di memoria o il footprint finale.
 I [cinque contatori applicativi e gli esiti del cambio scheduler](docs/reviews/2026-12-03-application-counter-root-review.md)
 sono accettati nelle composizioni core/async/sync/combinate: enqueue, rifiuto della
 coda, dispatch, retry e timeout del chiamante. Sono accettati anche i [contatori di esito/cold/warm](docs/reviews/2026-12-03-outcome-counter-root-review.md),
-con distinzione fra conclusione attiva e scadenza passiva. Restano timer e profilo ADVANCED. Nessuna nuova dipendenza o
+con distinzione fra conclusione attiva e scadenza passiva. Timer e profilo ADVANCED sono ora accettati nel successivo incremento. Nessuna nuova dipendenza o
 modifica agli SDK.
 
 I [contatori generici di ammissione e replay nel core](docs/reviews/2026-12-03-core-path-counter-root-review.md)
 sono accettati dopo la matrice indipendente sulle quattro composizioni e 25 nuove
 prove di processo. I gauge di carico restano legati ai moduli di coda, come nel
-wiring Java. Timer, profilo ADVANCED e controllo del carico restano aperti.
+wiring Java. Timer e profilo ADVANCED sono ora accettati; il controllo del carico resta aperto.
 
 ## Avvio della slice attuale
 
@@ -91,7 +91,7 @@ senza moduli continua a rispondere 501 a `:enqueue`. Vedere
 
 La consegna **M2 Task 5b3a** (accettata dopo verifica indipendente) riconosce
 venti input canonici Java per i meccanismi già esistenti: le due porte, il
-percorso del catalogo, i profili metriche `basic`/`soak`, i tre limiti
+percorso del catalogo, i profili metriche `basic`/`advanced`/`soak`, i tre limiti
 dell'execution store, gli undici limiti di invocation-capacity (escluso
 `max-input-references`) e la dimensione/idle timeout del client HTTP. Il
 successivo **M2 Task 5b3b** (accettato dopo verifica indipendente)
@@ -245,3 +245,5 @@ Vedere [composizione e prove degli artefatti](docs/testing/composition-progress.
 Gradle resta negli SDK e negli altri componenti Java originali. Le prove con
 [SDK Rust e Python invariati](docs/testing/sdk-compatibility-progress.md)
 verificano la comunicazione HTTP senza richiedere modifiche agli SDK.
+
+I [timer e profili metrici](docs/reviews/2026-12-03-function-timer-root-review.md) sono accettati: snapshot coerenti, somma D20 a 128 bit e nessuno storico dei campioni. BASIC evita lo stato dettagliato; gli SDK restano invariati. Governor e controller SLO/SOJOURN non sono ancora integrati.

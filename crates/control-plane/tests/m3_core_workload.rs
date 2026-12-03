@@ -585,7 +585,11 @@ async fn core_removal_hides_and_reregistration_rezeros() {
 /// gains workload/effective/scheduler/sync families without the queue modules.
 #[tokio::test]
 async fn core_profiles_emit_only_generic_path_counters() {
-    for profile in [MetricsProfile::Basic, MetricsProfile::Soak] {
+    for profile in [
+        MetricsProfile::Basic,
+        MetricsProfile::Advanced,
+        MetricsProfile::Soak,
+    ] {
         let server = TestServer::start(Config {
             experimental_in_memory: true,
             metrics_profile: profile,
@@ -594,6 +598,7 @@ async fn core_profiles_emit_only_generic_path_counters() {
         .await;
         let name = match profile {
             MetricsProfile::Basic => "basic",
+            MetricsProfile::Advanced => "advanced",
             MetricsProfile::Soak => "soak",
         };
         assert_eq!(register_local(&server, name, 3, 8).await.status, 201);

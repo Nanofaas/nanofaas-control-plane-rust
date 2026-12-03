@@ -347,3 +347,5 @@ Nessun nuovo rifiuto API o riscrittura della configurazione salvata; SDK invaria
 La nuova conferma D19 ribadisce una correzione già integrata e accettata.
 
 I [calcoli privati di concorrenza](reviews/2026-12-03-concurrency-calculation-root-review.md) sono accettati come fondazione compilata solo nei test: statico/adattivo, intervalli, previsione e allocatore. Restano da integrare timer, governor e SLO/SOJOURN; non è ancora un modulo pubblico abilitabile.
+
+I [timer/profili M3](reviews/2026-12-03-function-timer-root-review.md) sono accettati dopo verifica indipendente: BASIC/ADVANCED/SOAK, durata dello switching, D20 e snapshot per il futuro governor. Gli owner metrici vengono liberati alla rimozione senza attendere i trasporti; resta distinta la capacità fisica. D21/D22 saranno applicate nell’integrazione concurrency-control.

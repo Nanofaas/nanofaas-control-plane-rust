@@ -1282,6 +1282,7 @@ async fn admit_queued(
         Arc::downgrade(&ownership),
         grant_tx.clone(),
         queue_size,
+        kind,
     )?;
 
     if !direct_initial {

@@ -99,6 +99,7 @@ async fn publication_race(max_retries: i32, expected_attempt: Option<i32>) {
             Arc::downgrade(&owner),
             sender,
             4,
+            crate::invocation::InvocationKind::Async,
         )
         .unwrap();
     // No await before this call: the current-thread worker has not polled.

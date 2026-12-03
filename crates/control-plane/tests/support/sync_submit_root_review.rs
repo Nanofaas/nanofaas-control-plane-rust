@@ -49,6 +49,7 @@ async fn warm_retry_admission_does_not_observe_unsettled_submit_sample() {
                 Arc::downgrade(&owner),
                 sender.clone(),
                 4,
+                crate::invocation::InvocationKind::Sync,
             )
             .unwrap();
         let task = QueuedTicket::new(input, Arc::clone(&owner), sender);
@@ -131,6 +132,7 @@ async fn function_profile_does_not_accumulate_sync_estimator_samples() {
             Arc::downgrade(&owner),
             sender.clone(),
             4,
+            crate::invocation::InvocationKind::Sync,
         )
         .unwrap();
     let task = QueuedTicket::new(input, Arc::clone(&owner), sender);

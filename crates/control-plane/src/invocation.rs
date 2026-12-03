@@ -15,6 +15,7 @@ use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
 use crate::spring_number::{java_is_whitespace, spring_integer};
 use crate::text_charset::{TextCharset, parse_content_type};
+use crate::timer::{ActiveTiming, AttemptTiming, TerminalTiming, TimerOutcome, TimerPath};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::Engine as _;
@@ -841,6 +842,14 @@ struct LiveExecution {
     max_retries: i32,
     started_at: SystemTime,
     admitted_at: Instant,
+    /// Which public door admitted the execution; decides the completion `path`.
+    kind: InvocationKind,
+    /// Monotonic enqueue instant of the current attempt. Initialized to the
+    /// admission instant; reset when a retry is prepared.
+    attempt_enqueued_at: Instant,
+    /// Monotonic start of the current physical attempt, if it began. Cleared on
+    /// retry preparation; latency and queue wait are sampled only when present.
+    attempt_started_at: Option<Instant>,
     /// The current dispatch attempt. One physical attempt is number 1.
     attempt: i32,
     /// Whether the logical outcome has been selected and archived.
@@ -910,6 +919,18 @@ enum AttemptConclusion {
         waiters: Waiters,
         answer: Arc<TerminalAnswer>,
     },
+}
+
+/// One ephemeral terminal observation carried out of the invocation monitor.
+/// The name is the existing per-terminal copy; completion and timer recording
+/// share it, so no extra string or answer clone is made for metrics.
+struct TerminalObservation {
+    name: String,
+    generation: u64,
+    /// `Some` only for an active conclusion (`completed` in the source).
+    completion: Option<CompletionObservation>,
+    timing: TerminalTiming,
+    active: ActiveTiming,
 }
 
 enum RetryStart {
@@ -1194,7 +1215,10 @@ impl ExecutionStatusSnapshot {
                 output: answer.output.as_ref(),
                 error: answer.error.as_ref(),
                 cold_start: answer.cold_start,
-                init_duration_ms: archived_init_duration_ms(answer.init_duration_ms),
+                init_duration_ms: archived_init_duration_ms(
+                    answer.cold_start,
+                    answer.init_duration_ms,
+                ),
                 status_code: archived_status_code(answer.status_code),
                 headers: answer.headers.as_ref(),
                 encoding: answer.encoding.as_deref(),
@@ -1560,6 +1584,7 @@ impl InvocationShared {
             false,
             None,
             None,
+            InvocationKind::Sync,
         );
         if published.is_err() {
             // This fixture has no ExecutionOwnership to close a rejected base.
@@ -1589,7 +1614,9 @@ impl InvocationShared {
         readable: bool,
         idempotency_key: Option<&str>,
         claim_token: Option<&str>,
+        kind: InvocationKind,
     ) -> Result<(), AdmissionError> {
+        let admitted_at = Instant::now();
         self.insert_record(
             execution_id,
             LiveExecution {
@@ -1598,7 +1625,10 @@ impl InvocationShared {
                 generation,
                 max_retries,
                 started_at,
-                admitted_at: Instant::now(),
+                admitted_at,
+                kind,
+                attempt_enqueued_at: admitted_at,
+                attempt_started_at: None,
                 attempt: 1,
                 completed: false,
                 logical_released,
@@ -1648,7 +1678,9 @@ impl InvocationShared {
         ownership: Weak<ExecutionOwnership>,
         grant_tx: mpsc::Sender<crate::queue::QueuedGrant>,
         queue_size: i32,
+        kind: InvocationKind,
     ) -> Result<(), AdmissionError> {
+        let admitted_at = Instant::now();
         self.insert_record(
             execution_id,
             LiveExecution {
@@ -1657,7 +1689,10 @@ impl InvocationShared {
                 generation,
                 max_retries,
                 started_at,
-                admitted_at: Instant::now(),
+                admitted_at,
+                kind,
+                attempt_enqueued_at: admitted_at,
+                attempt_started_at: None,
                 attempt: 1,
                 completed: false,
                 logical_released,
@@ -1771,6 +1806,7 @@ impl InvocationShared {
         match record.input_references.retain() {
             Ok(guard) => {
                 record.status = "running";
+                record.attempt_started_at = Some(Instant::now());
                 AttemptStart::Started(guard)
             }
             Err(error) => AttemptStart::Refused(error),
@@ -1817,7 +1853,7 @@ impl InvocationShared {
         // decisions themselves stay unchanged.
         // One name copy carries both observations out of the monitor.
         let mut retry_observation = None;
-        let mut completion_observation = None;
+        let mut terminal_observation = None;
         let (conclusion, wake) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
@@ -1901,6 +1937,10 @@ impl InvocationShared {
                                 drop(previous);
                             }
                             record.attempt = record.attempt.saturating_add(1);
+                            // Java `resetForRetry`: the next attempt's wait
+                            // starts now, and no previous start is carried over.
+                            record.attempt_enqueued_at = Instant::now();
+                            record.attempt_started_at = None;
                             record.retry_due = due;
                             record.retry_answer = Some(Arc::clone(answer));
                             record.retry_queued_input = queued_guard;
@@ -1970,6 +2010,10 @@ impl InvocationShared {
                 let logical_released = Arc::clone(&record.logical_released);
                 let input_references = Arc::clone(&record.input_references);
                 let started_at = record.started_at;
+                let admitted_at = record.admitted_at;
+                let kind = record.kind;
+                let attempt_enqueued_at = record.attempt_enqueued_at;
+                let attempt_started_at = record.attempt_started_at;
                 let idempotency_key = record.idempotency_key.clone();
                 let waiters = std::mem::take(&mut record.waiters);
                 let wake = Arc::clone(&record.retry_wake);
@@ -1987,7 +2031,17 @@ impl InvocationShared {
                 };
                 let settled_at = Instant::now();
                 let finished_at = SystemTime::now();
-                publish_terminal(
+                let active = if retry_exhausted {
+                    ActiveTiming::NoAttempt
+                } else {
+                    ActiveTiming::Attempt(AttemptTiming {
+                        enqueued_at: attempt_enqueued_at,
+                        started_at: attempt_started_at,
+                        cold: terminal_answer.cold_start,
+                        init_ms: terminal_answer.init_duration_ms,
+                    })
+                };
+                let timing = publish_terminal(
                     inner,
                     &self.config,
                     execution_id,
@@ -1998,16 +2052,20 @@ impl InvocationShared {
                     &input_references,
                     &terminal_answer,
                     started_at,
+                    admitted_at,
+                    kind,
                     settled_at,
                     finished_at,
                 );
                 // Move the name copy already made for `publish_terminal` out
                 // with the observation; no extra per-terminal allocation.
-                completion_observation = Some((
+                terminal_observation = Some(TerminalObservation {
                     name,
                     generation,
-                    completion_disposition(retry_exhausted, &terminal_answer),
-                ));
+                    completion: Some(completion_disposition(retry_exhausted, &terminal_answer)),
+                    timing,
+                    active,
+                });
                 (
                     AttemptConclusion::Terminal {
                         waiters,
@@ -2039,19 +2097,35 @@ impl InvocationShared {
                 self.capacity.record_application_metric(&name, metric);
             }
         }
-        // Active-completion outcome is generation-fenced atomically. A passive
-        // terminal settlement (queue expiry/removal/rejection, shutdown) never
-        // reaches this branch, matching the source `completed`/`terminal`
-        // distinction.
-        if let Some((name, generation, observation)) = completion_observation {
-            self.capacity
-                .record_completion_if_generation(&name, generation, observation);
+        // Active-completion outcome and terminal timers are generation-fenced
+        // atomically. A passive terminal settlement never carries a completion
+        // observation, matching the source `completed`/`terminal` distinction.
+        if let Some(observation) = terminal_observation {
+            self.record_terminal_observation(observation);
         }
         wake.notify_one();
         if terminal {
             self.idempotency_wake.notify_waiters();
         }
         conclusion
+    }
+
+    /// Records the existing active-completion counters and the new terminal
+    /// timers from one temporary observation, outside the invocation monitor.
+    fn record_terminal_observation(&self, observation: TerminalObservation) {
+        if let Some(completion) = observation.completion {
+            self.capacity.record_completion_if_generation(
+                &observation.name,
+                observation.generation,
+                completion,
+            );
+        }
+        self.capacity.record_terminal_timers_if_generation(
+            &observation.name,
+            observation.generation,
+            observation.timing,
+            observation.active,
+        );
     }
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -2217,7 +2291,7 @@ impl InvocationShared {
         execution_id: &str,
         expected_attempt: i32,
     ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
-        let (answer, waiters, wake, name, generation) = {
+        let (answer, waiters, wake, name, generation, timing) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
             let record = inner.live.get_mut(execution_id)?;
@@ -2239,6 +2313,8 @@ impl InvocationShared {
             let readable = record.readable;
             let name = record.name.clone();
             let generation = record.generation;
+            let admitted_at = record.admitted_at;
+            let kind = record.kind;
             let logical_released = Arc::clone(&record.logical_released);
             let input_references = Arc::clone(&record.input_references);
             let started_at = record.started_at;
@@ -2248,7 +2324,7 @@ impl InvocationShared {
             inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
             let settled_at = Instant::now();
             let finished_at = SystemTime::now();
-            publish_terminal(
+            let timing = publish_terminal(
                 inner,
                 &self.config,
                 execution_id,
@@ -2259,24 +2335,28 @@ impl InvocationShared {
                 &input_references,
                 &answer,
                 started_at,
+                admitted_at,
+                kind,
                 settled_at,
                 finished_at,
             );
             // Keep the completed record until the coordinator drains every
             // transport; shutdown uses its task handle to abort an undrained
             // attempt after a logical settlement.
-            (answer, waiters, wake, name, generation)
+            (answer, waiters, wake, name, generation, timing)
         };
         // A refused retry is `concludeExhaustedRetry`: error only, no attempt
-        // timing/start counter. Generation-fenced outside the monitor.
-        self.capacity.record_completion_if_generation(
-            &name,
+        // timing/start counter; terminal e2e/completion still fire.
+        self.record_terminal_observation(TerminalObservation {
+            name,
             generation,
-            CompletionObservation {
+            completion: Some(CompletionObservation {
                 success: false,
                 start: None,
-            },
-        );
+            }),
+            timing,
+            active: ActiveTiming::NoAttempt,
+        });
         wake.notify_one();
         self.idempotency_wake.notify_waiters();
         Some((answer, waiters))
@@ -2459,7 +2539,7 @@ impl InvocationShared {
         answer: &Arc<TerminalAnswer>,
     ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
         let terminal_answer = without_cold_start(Arc::clone(answer));
-        let (waiters, wake, name, generation) = {
+        let (waiters, wake, name, generation, timing) = {
             let mut inner = self.lock_inner();
             let record = inner.live.get_mut(execution_id)?;
             if record.completed || record.attempt != expected_attempt {
@@ -2475,6 +2555,8 @@ impl InvocationShared {
             let readable = record.readable;
             let name = record.name.clone();
             let generation = record.generation;
+            let admitted_at = record.admitted_at;
+            let kind = record.kind;
             let logical_released = Arc::clone(&record.logical_released);
             let input_references = Arc::clone(&record.input_references);
             let started_at = record.started_at;
@@ -2484,7 +2566,7 @@ impl InvocationShared {
             let _ = retry_was_pending;
             let settled_at = Instant::now();
             let finished_at = SystemTime::now();
-            publish_terminal(
+            let timing = publish_terminal(
                 &mut inner,
                 &self.config,
                 execution_id,
@@ -2495,22 +2577,25 @@ impl InvocationShared {
                 &input_references,
                 &terminal_answer,
                 started_at,
+                admitted_at,
+                kind,
                 settled_at,
                 finished_at,
             );
-            (waiters, wake, name, generation)
+            (waiters, wake, name, generation, timing)
         };
         // Retry publication refusal is the source retry-exhaustion conclusion:
-        // error only, no cold/warm. The generation fence prevents a stale
-        // publication from touching a replacement.
-        self.capacity.record_completion_if_generation(
-            &name,
+        // error only, no cold/warm; terminal e2e/completion still fire.
+        self.record_terminal_observation(TerminalObservation {
+            name,
             generation,
-            CompletionObservation {
+            completion: Some(CompletionObservation {
                 success: false,
                 start: None,
-            },
-        );
+            }),
+            timing,
+            active: ActiveTiming::NoAttempt,
+        });
         wake.notify_one();
         self.idempotency_wake.notify_waiters();
         // A refused retry publication can leave an earlier retry ticket in the
@@ -2555,6 +2640,7 @@ impl InvocationShared {
         match record.input_references.retain() {
             Ok(physical) => {
                 record.status = "running";
+                record.attempt_started_at = Some(Instant::now());
                 // Leaf-safe under the invocation lock; the physical reader is
                 // already counted, so the queued reader can be returned now.
                 drop(queued);
@@ -2594,7 +2680,7 @@ impl InvocationShared {
         expected_attempt: i32,
         answer: &Arc<TerminalAnswer>,
     ) -> Waiters {
-        let (waiters, wake) = {
+        let (waiters, wake, name, generation, timing) = {
             let mut inner = self.lock_inner();
             let Some(record) = inner.live.get_mut(execution_id) else {
                 return Vec::new();
@@ -2611,6 +2697,9 @@ impl InvocationShared {
             }
             let readable = record.readable;
             let name = record.name.clone();
+            let generation = record.generation;
+            let admitted_at = record.admitted_at;
+            let kind = record.kind;
             let logical_released = Arc::clone(&record.logical_released);
             let input_references = Arc::clone(&record.input_references);
             let started_at = record.started_at;
@@ -2620,7 +2709,7 @@ impl InvocationShared {
             let _ = retry_was_pending;
             let settled_at = Instant::now();
             let finished_at = SystemTime::now();
-            publish_terminal(
+            let timing = publish_terminal(
                 &mut inner,
                 &self.config,
                 execution_id,
@@ -2631,11 +2720,22 @@ impl InvocationShared {
                 &input_references,
                 answer,
                 started_at,
+                admitted_at,
+                kind,
                 settled_at,
                 finished_at,
             );
-            (waiters, wake)
+            (waiters, wake, name, generation, timing)
         };
+        // Passive queue expiry/removal/rejection: no active attempt timers,
+        // but the terminal e2e and completion series still fire once.
+        self.record_terminal_observation(TerminalObservation {
+            name,
+            generation,
+            completion: None,
+            timing,
+            active: ActiveTiming::NoAttempt,
+        });
         wake.notify_one();
         self.idempotency_wake.notify_waiters();
         waiters
@@ -2658,6 +2758,7 @@ impl InvocationShared {
     /// not in the waiting set and is left to its transport.
     pub fn retire_function(&self, function: &str) {
         let mut notifications = Vec::new();
+        let mut timer_observations = Vec::new();
         let mut wakes = Vec::new();
         let mut settled_any = false;
         {
@@ -2699,6 +2800,9 @@ impl InvocationShared {
                 }
                 let readable = record.readable;
                 let name = record.name.clone();
+                let generation = record.generation;
+                let admitted_at = record.admitted_at;
+                let kind = record.kind;
                 let logical_released = Arc::clone(&record.logical_released);
                 let input_references = Arc::clone(&record.input_references);
                 let started_at = record.started_at;
@@ -2710,7 +2814,7 @@ impl InvocationShared {
                 }
                 let settled_at = Instant::now();
                 let finished_at = SystemTime::now();
-                publish_terminal(
+                let timing = publish_terminal(
                     inner,
                     &self.config,
                     &id,
@@ -2721,9 +2825,20 @@ impl InvocationShared {
                     &input_references,
                     &answer,
                     started_at,
+                    admitted_at,
+                    kind,
                     settled_at,
                     finished_at,
                 );
+                // A retired retry records no active attempt timers, but its
+                // terminal e2e/completion still fire even with no waiter.
+                timer_observations.push(TerminalObservation {
+                    name,
+                    generation,
+                    completion: None,
+                    timing,
+                    active: ActiveTiming::NoAttempt,
+                });
                 if !waiters.is_empty() {
                     notifications.push((waiters, Arc::clone(&answer)));
                 }
@@ -2750,6 +2865,9 @@ impl InvocationShared {
         }
         if settled_any {
             self.idempotency_wake.notify_waiters();
+        }
+        for observation in timer_observations {
+            self.record_terminal_observation(observation);
         }
         for (waiters, answer) in notifications {
             for waiter in waiters {
@@ -2798,6 +2916,7 @@ impl InvocationShared {
             .map(|(id, _)| id.clone())
             .collect();
         let mut notifications = Vec::new();
+        let mut terminal_observations = Vec::new();
         let mut settled_any = false;
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         let mut engine_removals = Vec::new();
@@ -2835,7 +2954,10 @@ impl InvocationShared {
                     retry_hint: None,
                 });
                 let waiters = std::mem::take(&mut record.waiters);
-                publish_terminal(
+                let generation = record.generation;
+                let admitted_at = record.admitted_at;
+                let kind = record.kind;
+                let timing = publish_terminal(
                     &mut inner,
                     &self.config,
                     &id,
@@ -2846,14 +2968,25 @@ impl InvocationShared {
                     &record.input_references,
                     &answer,
                     record.started_at,
+                    admitted_at,
+                    kind,
                     now,
                     now_system,
                 );
                 // Administrative expiry is an active conclusion: error only,
-                // no cold/warm. Carry the existing name out of the monitor even
-                // when there is no waiter, so the counter is recorded either
-                // way; the existing name moves with the expired record.
-                notifications.push((record.name, record.generation, waiters, answer));
+                // no cold/warm; terminal e2e/completion still fire. Carry the
+                // existing name out of the monitor even when there is no waiter.
+                terminal_observations.push(TerminalObservation {
+                    name: record.name,
+                    generation,
+                    completion: Some(CompletionObservation {
+                        success: false,
+                        start: None,
+                    }),
+                    timing,
+                    active: ActiveTiming::NoAttempt,
+                });
+                notifications.push((waiters, answer));
                 settled_any = true;
             }
         }
@@ -2888,17 +3021,12 @@ impl InvocationShared {
         if idempotency_released > 0 || settled_any {
             self.idempotency_wake.notify_waiters();
         }
-        for (name, generation, waiters, answer) in notifications {
+        for observation in terminal_observations {
             // Recorded even with zero waiters: `handleAdministrativeExpiry`
             // counts the fabricated EXECUTION_EXPIRED error once.
-            self.capacity.record_completion_if_generation(
-                &name,
-                generation,
-                CompletionObservation {
-                    success: false,
-                    start: None,
-                },
-            );
+            self.record_terminal_observation(observation);
+        }
+        for (waiters, answer) in notifications {
             for waiter in waiters {
                 let _ = waiter.send(Arc::clone(&answer));
             }
@@ -3034,6 +3162,7 @@ impl InvocationShared {
             readable,
             idempotency_key.as_deref(),
             claim_token.as_deref(),
+            context.kind,
         ) {
             drop(first_slot);
             return Err(error);
@@ -3825,9 +3954,11 @@ fn publish_terminal(
     input_references: &InputReferences,
     answer: &Arc<TerminalAnswer>,
     started_at: SystemTime,
+    admitted_at: Instant,
+    kind: InvocationKind,
     settled_at: Instant,
     finished_at: SystemTime,
-) {
+) -> TerminalTiming {
     if let Some(key) = idempotency_key {
         inner
             .idempotency
@@ -3864,6 +3995,32 @@ fn publish_terminal(
                 sequence,
             },
         );
+    }
+    TerminalTiming {
+        admitted_at,
+        settled_at,
+        path: match kind {
+            InvocationKind::Sync => TimerPath::Sync,
+            InvocationKind::Async => TimerPath::Async,
+        },
+        outcome: completion_timer_outcome(answer),
+    }
+}
+
+/// Source `Metrics.completion` outcome: success wins; otherwise timeout only
+/// for exactly `TIMEOUT` or a `_TIMEOUT` suffix; every other failure is error.
+fn completion_timer_outcome(answer: &TerminalAnswer) -> TimerOutcome {
+    if answer.state == TerminalState::Success {
+        return TimerOutcome::Success;
+    }
+    let code = answer
+        .error
+        .as_ref()
+        .and_then(|error| error.code.as_deref());
+    match code {
+        Some("TIMEOUT") => TimerOutcome::Timeout,
+        Some(code) if code.ends_with("_TIMEOUT") => TimerOutcome::Timeout,
+        _ => TimerOutcome::Error,
     }
 }
 
@@ -4383,12 +4540,14 @@ fn external_failure(
 }
 
 /// Java `AttemptCompletion.completeUnderLock`: `markColdStart` is called only
-/// when the dispatch reported a cold start, and an absent or unparseable
-/// duration becomes zero. A warm dispatch never carries an init duration into
-/// the outcome, even if the runtime sent one.
+/// when the dispatch reported a cold start. The raw optional duration is kept
+/// internally: absent/invalid means no init timer sample, while the archive
+/// boundary maps a cold absent value to zero to preserve the wire behavior. A
+/// warm dispatch never carries an init duration into the outcome, even if the
+/// runtime sent one.
 fn cold_start_metadata(cold_start: bool, init_duration_ms: Option<i64>) -> (bool, Option<i64>) {
     if cold_start {
-        (true, Some(init_duration_ms.unwrap_or(0)))
+        (true, init_duration_ms)
     } else {
         (false, None)
     }
@@ -4430,8 +4589,16 @@ fn completion_disposition(retry_exhausted: bool, answer: &TerminalAnswer) -> Com
 
 /// Java `Outcome.initDurationMsOrNull`: the `NO_INIT` sentinel (-1) maps to null
 /// on the archived view, while zero and other negative values are retained.
-fn archived_init_duration_ms(init_duration_ms: Option<i64>) -> Option<i64> {
-    init_duration_ms.filter(|value| *value != -1)
+/// A cold answer whose raw duration is absent still archives as zero, which is
+/// the original public behavior; internally it stays absent so no init timer
+/// sample is recorded.
+fn archived_init_duration_ms(cold_start: bool, init_duration_ms: Option<i64>) -> Option<i64> {
+    match init_duration_ms {
+        Some(-1) => None,
+        Some(value) => Some(value),
+        None if cold_start => Some(0),
+        None => None,
+    }
 }
 
 /// Java `String.trim` on the header's bytes: only bytes at or below U+0020 are
@@ -5108,13 +5275,20 @@ mod tests {
         let success_weight = outcome_weight("success-id", &success_answer);
         let timeout_weight = outcome_weight("expired-id", &timeout_answer);
         let cap = success_weight + timeout_weight - 1;
-        let shared = InvocationShared::new(Config {
-            experimental_in_memory: true,
-            outcome_bytes: cap,
-            max_lifetime: Duration::from_millis(50),
-            sync_outcome_ttl: Duration::from_secs(60),
-            ..Config::default()
-        })
+        let capacity = Arc::new(CapacityRegistry::with_profile(
+            crate::config::MetricsProfile::Advanced,
+        ));
+        let shared = InvocationShared::with_capacity(
+            Config {
+                experimental_in_memory: true,
+                outcome_bytes: cap,
+                max_lifetime: Duration::from_millis(50),
+                sync_outcome_ttl: Duration::from_secs(60),
+                ..Config::default()
+            },
+            Arc::new(AllowAllGenerations),
+            capacity,
+        )
         .expect("client");
         shared.capacity().install_generation(
             "fn",
@@ -5148,6 +5322,9 @@ mod tests {
                     max_retries: 0,
                     started_at: now - Duration::from_secs(1),
                     admitted_at: Instant::now() - Duration::from_secs(1),
+                    kind: InvocationKind::Sync,
+                    attempt_enqueued_at: Instant::now() - Duration::from_secs(1),
+                    attempt_started_at: None,
                     attempt: 1,
                     completed: false,
                     logical_released: Arc::new(AtomicBool::new(false)),
@@ -5189,6 +5366,24 @@ mod tests {
         assert_eq!(
             counters.warm_start, 0,
             "administrative expiry never dispatched"
+        );
+        let timers = shared
+            .capacity()
+            .function_timer_snapshot("fn")
+            .expect("current timer owner");
+        assert_eq!(timers.e2e.count, 1, "terminal e2e fires with no waiter");
+        assert_eq!(timers.latency.count, 0, "NO_ATTEMPT skips service latency");
+        let detailed = timers.detailed.as_ref().expect("detailed timers");
+        assert_eq!(detailed.queue_wait.count, 0, "NO_ATTEMPT skips queue wait");
+        assert_eq!(
+            detailed.init.count, 0,
+            "administrative expiry never sampled init"
+        );
+        let completion = &detailed.completion;
+        assert_eq!(
+            completion[TimerPath::Sync.index()][TimerOutcome::Error.index()].count,
+            1,
+            "EXECUTION_EXPIRED classifies as error"
         );
 
         let inner = shared.lock_inner();
@@ -6079,6 +6274,7 @@ mod tests {
                 Arc::downgrade(&ownership),
                 grant_tx,
                 100,
+                InvocationKind::Async,
             )
             .expect("queued record");
         shared.capacity().install_generation(

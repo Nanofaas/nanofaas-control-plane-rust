@@ -1,6 +1,6 @@
 # Function timers, profiles and observation snapshots
 
-Status: planned after the current private concurrency-calculation handoff.
+Status: implementation accepted after independent root verification; release footprint checkpoint pending.
 D20 is explicitly approved: accumulate timer sums in u128. No further approval
 is needed for that decision or restoring the original ADVANCED profile.
 
@@ -103,22 +103,22 @@ for a stale owner. No governor task is part of this timer increment.
 
 ## Tasks and verification
 
-- [ ] Source event map and wire-field audit; exact timer primitive tests against
+- [x] Source event map and wire-field audit; exact timer primitive tests against
       published source oracles (including negative/zero, bounds, staged max expiry,
       nonzero construction phase, rollback and approved D20 overflow behavior).
-- [ ] Lifecycle-owned timer state, minimal observation snapshots and BASIC/ADVANCED/
+- [x] Lifecycle-owned timer state, minimal observation snapshots and BASIC/ADVANCED/
       SOAK export/configuration. Tests must fail on missing functionality first.
-- [ ] Final-attempt and terminal event integration through existing ownership;
+- [x] Final-attempt and terminal event integration through existing ownership;
       raw-init preservation and scheduler switch timer. No silent approximate phase.
-- [ ] Focused component and real local HTTP cases: held callback/drain, duplicate/
+- [x] Focused component and real local HTTP cases: held callback/drain, duplicate/
       stale callback, multiple retries, callback before dispatch, warm reader
       refusal, keyed replay/gone, queue expiry/removal, admin exact boundary with
       no waiters, replacement fencing, archive budget discard, init missing/zero/
       negative/large and all three profiles. Use deterministic clocks for exact
       timing; process tests should assert counts/categories and sensible ranges.
-- [ ] Implementer runs focused tests and feature-specific Clippy/fmt, writes
+- [x] Implementer runs focused tests and feature-specific Clippy/fmt, writes
       concise progress/provenance/limits and hands off without committing/pushing.
-- [ ] Root reviews lock/ownership/snapshot cost and all finalization callers,
+- [x] Root reviews lock/ownership/snapshot cost and all finalization callers,
       adds independent tests, runs a stable-source four-composition all-target
       Clippy/test/process/SDK matrix and verifies unchanged SDK hashes.
 - [ ] Accept only the complete timer/profile increment. Build clean release

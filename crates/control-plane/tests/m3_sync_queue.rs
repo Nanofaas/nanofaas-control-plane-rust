@@ -872,10 +872,10 @@ async fn sync_metric_profiles_keep_globals_and_filter_named_series() {
                 named.is_empty(),
                 "BASIC must hide named sync series: {named:?}"
             ),
-            MetricsProfile::Soak => assert_eq!(
+            MetricsProfile::Advanced | MetricsProfile::Soak => assert_eq!(
                 named.len(),
                 7,
-                "SOAK exports depth/capacity/admitted/rejected/three reasons: {named:?}"
+                "ADVANCED/SOAK export depth/capacity/admitted/rejected/three reasons: {named:?}"
             ),
         }
     }

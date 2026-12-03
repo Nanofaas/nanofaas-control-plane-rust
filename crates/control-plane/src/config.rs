@@ -317,7 +317,15 @@ pub struct Config {
 pub enum MetricsProfile {
     #[default]
     Basic,
+    Advanced,
     Soak,
+}
+
+impl MetricsProfile {
+    /// ADVANCED and SOAK share the original non-BASIC histogram filter.
+    pub(crate) fn is_detailed(self) -> bool {
+        self != Self::Basic
+    }
 }
 
 impl Default for Config {

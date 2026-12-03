@@ -49,11 +49,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::config::MetricsProfile;
 use crate::pending_work::{PendingEntry, PendingWorkStore};
 use crate::scheduler::{
     FunctionGeneration, IndexError, PerFunctionIndex, SchedulingIndex, SchedulingTicket,
     SharedQueueIndex, TicketId,
 };
+use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
 
 /// Safety bound for an idle park with nothing pending.
 pub(crate) const EMPTY_QUEUE_AWAIT_MS: u64 = 500;
@@ -170,6 +172,14 @@ impl Error for SwitchError {}
 /// Best-effort switch observation. Called outside the gate after the outcome is fixed.
 pub(crate) type SwitchObserver = Arc<dyn Fn(StrategyKind, SwitchOutcome, Duration) + Send + Sync>;
 
+/// Authoritative switch accounting: lazy outcome counts plus the original
+/// `scheduler_switch_duration` timer. Kept separate from the observer so a
+/// replaced or panicking observer cannot affect the timer.
+struct SwitchMetrics {
+    counts: [u64; 3],
+    timer: TimerState,
+}
+
 /// Point-in-time queue population. Counts are taken under the gate; this is an exact
 /// native observation, not Java's lock-free advisory fast path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,10 +260,10 @@ pub(crate) struct SchedulerEngine<T> {
     now: Arc<dyn Fn() -> Instant + Send + Sync>,
     worker: Arc<WorkerControl>,
     switch_observer: Mutex<Option<SwitchObserver>>,
-    /// Fixed lazy switch-outcome cells: committed, noop, refused. Incremented
-    /// after the gate is released, at the same boundary as the observer. No
-    /// per-switch allocation or dynamic label map.
-    switch_counts: Mutex<[u64; 3]>,
+    /// Fixed lazy switch-outcome cells and the authoritative switch-duration
+    /// timer. Both are updated after the gate is released, independently of the
+    /// replaceable/panicking observer.
+    switch_metrics: Mutex<SwitchMetrics>,
     #[cfg(test)]
     passes: AtomicU64,
 }
@@ -454,6 +464,24 @@ where
         dispatch: Box<dyn EngineDispatch<T> + Send + Sync>,
         now: Arc<dyn Fn() -> Instant + Send + Sync>,
     ) -> Self {
+        Self::new_with_profile(
+            max_pending,
+            strategy,
+            capacity,
+            dispatch,
+            now,
+            MetricsProfile::Basic,
+        )
+    }
+
+    pub(crate) fn new_with_profile(
+        max_pending: usize,
+        strategy: StrategyKind,
+        capacity: Arc<CapacityRegistry>,
+        dispatch: Box<dyn EngineDispatch<T> + Send + Sync>,
+        now: Arc<dyn Fn() -> Instant + Send + Sync>,
+        profile: MetricsProfile,
+    ) -> Self {
         let index = match strategy {
             StrategyKind::PerFunction => IndexChoice::PerFunction(PerFunctionIndex::new()),
             StrategyKind::SharedQueue => IndexChoice::SharedQueue(SharedQueueIndex::new()),
@@ -481,7 +509,10 @@ where
             now,
             worker: WorkerControl::new(),
             switch_observer: Mutex::new(None),
-            switch_counts: Mutex::new([0; 3]),
+            switch_metrics: Mutex::new(SwitchMetrics {
+                counts: [0; 3],
+                timer: TimerState::new(wall_clock_millis(), profile.is_detailed()),
+            }),
             #[cfg(test)]
             passes: AtomicU64::new(0),
         }
@@ -640,21 +671,26 @@ where
         // The superseded index owns ordering metadata only; dropping it outside the gate
         // keeps payload ownership out of the switch transaction.
         drop(superseded);
+        let duration = (self.now)().saturating_duration_since(started);
         {
             // Same boundary as the observer: outside the gate, after the outcome
             // is fixed. A refused switch leaves active/reservations untouched.
-            let mut counts = self
-                .switch_counts
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // The timer is authoritative independently of the observer.
             let index = match outcome {
                 SwitchOutcome::Committed => 0,
                 SwitchOutcome::Noop => 1,
                 SwitchOutcome::Refused => 2,
             };
-            counts[index] = counts[index].saturating_add(1);
+            let nanos = u64::try_from(duration.as_nanos())
+                .unwrap_or(i64::MAX as u64)
+                .min(i64::MAX as u64);
+            let mut metrics = self
+                .switch_metrics
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            metrics.counts[index] = metrics.counts[index].saturating_add(1);
+            metrics.timer.record(nanos, wall_clock_millis());
         }
-        let duration = (self.now)().saturating_duration_since(started);
         if let Some(observer) = self.switch_observer() {
             let _ = catch_unwind(AssertUnwindSafe(move || {
                 observer(target, outcome, duration)
@@ -681,10 +717,25 @@ where
     /// Lazy switch-outcome counts: committed, noop, refused. A zero cell has no
     /// exported series, matching the original observer's lazy registration.
     pub(crate) fn switch_counts(&self) -> [u64; 3] {
-        *self
-            .switch_counts
+        self.switch_metrics
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .counts
+    }
+
+    /// Snapshot of the authoritative switch-duration timer. Scalar summary is
+    /// copied; the histogram owner is cloned for rendering outside this lock.
+    #[cfg_attr(
+        not(any(feature = "async-queue", feature = "sync-queue")),
+        allow(dead_code)
+    )]
+    pub(crate) fn switch_timer_snapshot(&self) -> TimerSnapshot {
+        let wall_ms = wall_clock_millis();
+        let mut metrics = self
+            .switch_metrics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        metrics.timer.snapshot(wall_ms)
     }
 
     pub(crate) fn active_strategy(&self) -> StrategyKind {

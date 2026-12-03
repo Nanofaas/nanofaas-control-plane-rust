@@ -137,6 +137,7 @@ async fn publishing_a_claim_wakes_callers_already_waiting_for_admission() {
             true,
             Some("key"),
             Some(&token),
+            crate::invocation::InvocationKind::Sync,
         )
         .unwrap();
     assert!(

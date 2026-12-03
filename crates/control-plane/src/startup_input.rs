@@ -1231,14 +1231,15 @@ fn is_supported_env(key: &str) -> bool {
 fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
     match value {
         "basic" => Ok(MetricsProfile::Basic),
+        "advanced" => Ok(MetricsProfile::Advanced),
         "soak" => Ok(MetricsProfile::Soak),
-        _ => Err("--metrics-profile requires basic or soak".to_string()),
+        _ => Err("--metrics-profile requires basic, advanced or soak".to_string()),
     }
 }
 
 /// `MetricsProfileConfiguration`: trim and case-fold the configured value.
-/// `advanced` is a valid Java profile but this build has no advanced metrics,
-/// so it is refused explicitly instead of being downgraded to `basic`.
+/// BASIC, ADVANCED and SOAK are all accepted; ADVANCED shares the SOAK
+/// histogram filter while SOAK-only soak gauges stay SOAK-only.
 fn parse_configured_metrics(source: &str, value: &str) -> Result<MetricsProfile, String> {
     // Java `String.trim` removes only characters at or below U+0020; Unicode
     // spaces such as NBSP and U+2003 survive and fail `MetricsProfile.valueOf`.
@@ -1248,11 +1249,11 @@ fn parse_configured_metrics(source: &str, value: &str) -> Result<MetricsProfile,
     let normalized = trimmed.to_uppercase();
     match normalized.as_str() {
         "BASIC" => Ok(MetricsProfile::Basic),
+        "ADVANCED" => Ok(MetricsProfile::Advanced),
         "SOAK" => Ok(MetricsProfile::Soak),
-        "ADVANCED" => Err(format!(
-            "{source}=advanced is not available in this build: the advanced metrics profile is not implemented"
+        _ => Err(format!(
+            "{source} requires basic, advanced or soak, got {value}"
         )),
-        _ => Err(format!("{source} requires basic or soak, got {value}")),
     }
 }
 
@@ -2008,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_metrics_profile_trims_casefolds_and_refuses_advanced() {
+    fn configured_metrics_profile_trims_casefolds_and_accepts_advanced() {
         let soak = parse_ok(&[], &[("NANOFAAS_METRICS_PROFILE", " SoAk ")]);
         assert_eq!(soak.metrics_profile, MetricsProfile::Soak);
 
@@ -2028,7 +2029,8 @@ mod tests {
         // Unicode spaces are not removed by Java `String.trim`.
         for input in ["\u{00A0}soak", "soak\u{2003}"] {
             assert!(
-                parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", input)]).contains("basic or soak"),
+                parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", input)])
+                    .contains("basic, advanced or soak"),
                 "{input:?}"
             );
         }
@@ -2036,12 +2038,13 @@ mod tests {
         let basic = parse_ok(&["--nanofaas.metrics.profile", "BASIC"], &[]);
         assert_eq!(basic.metrics_profile, MetricsProfile::Basic);
 
-        let advanced = parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", "advanced")]);
-        assert!(advanced.contains("advanced"), "{advanced}");
-        assert!(advanced.contains("not implemented"), "{advanced}");
+        let advanced = parse_ok(&[], &[("NANOFAAS_METRICS_PROFILE", "advanced")]);
+        assert_eq!(advanced.metrics_profile, MetricsProfile::Advanced);
+        let advanced_flag = parse_ok(&["--metrics-profile", "advanced"], &[]);
+        assert_eq!(advanced_flag.metrics_profile, MetricsProfile::Advanced);
 
         let unknown = parse_err(&[], &[("NANOFAAS_METRICS_PROFILE", "verbose")]);
-        assert!(unknown.contains("basic or soak"), "{unknown}");
+        assert!(unknown.contains("basic, advanced or soak"), "{unknown}");
 
         let strict_flag = parse_err(&["--metrics-profile", " SoAk "], &[]);
         assert!(strict_flag.contains("--metrics-profile"), "{strict_flag}");

@@ -217,7 +217,7 @@ impl AppState {
         // Only AVAILABLE restored specs own capacity and address references.
         // Hidden unavailable recovery records stay hidden and get no dispatch
         // capacity. Install happens before any listener is bound.
-        let capacity = Arc::new(CapacityRegistry::new());
+        let capacity = Arc::new(CapacityRegistry::with_profile(config.metrics_profile));
         let restored_available = registry.list();
         for function in &restored_available {
             let id = registry

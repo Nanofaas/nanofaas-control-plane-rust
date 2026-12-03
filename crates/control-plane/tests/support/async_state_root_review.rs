@@ -66,6 +66,7 @@ async fn delayed_delete_notification_preserves_replacement_generation_queue() {
             Arc::downgrade(&owner),
             sender.clone(),
             4,
+            crate::invocation::InvocationKind::Async,
         )
         .unwrap();
     assert!(
@@ -141,6 +142,7 @@ async fn buffered_dispatch_grant_keeps_input_charged_until_its_guard_drops() {
             Arc::downgrade(&owner),
             sender.clone(),
             4,
+            crate::invocation::InvocationKind::Async,
         )
         .unwrap();
     assert!(
@@ -224,6 +226,7 @@ async fn concurrency_patch_wakes_blocked_queue_without_waiting_for_poll_timer() 
             Arc::downgrade(&owner),
             sender.clone(),
             4,
+            crate::invocation::InvocationKind::Async,
         )
         .unwrap();
     assert!(

@@ -409,12 +409,13 @@ impl QueueRuntime {
         #[cfg(not(feature = "sync-queue"))]
         let max_pending = DEFAULT_MAX_PENDING;
         let initial_strategy = strategy_from_id(&config.initial_strategy);
-        let engine = Arc::new(SchedulerEngine::new(
+        let engine = Arc::new(SchedulerEngine::new_with_profile(
             max_pending,
             initial_strategy,
             engine_capacity,
             dispatch,
             Arc::new(Instant::now),
+            config.metrics_profile,
         ));
         let _ = control.set(engine.worker_control());
         // A capacity opening (a release or a PATCH that raises concurrency)
@@ -734,6 +735,10 @@ impl QueueRuntime {
     /// Lazy switch-outcome counts: committed, noop, refused.
     pub(crate) fn switch_counts(&self) -> [u64; 3] {
         self.engine.switch_counts()
+    }
+
+    pub(crate) fn switch_timer_snapshot(&self) -> crate::timer::TimerSnapshot {
+        self.engine.switch_timer_snapshot()
     }
 
     pub(crate) fn active_strategy_id(&self) -> &'static str {

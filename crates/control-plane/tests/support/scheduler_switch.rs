@@ -862,11 +862,22 @@ fn switch_outcome_cells_are_lazy_and_count_committed_noop() {
         Ok(SwitchOutcome::Noop)
     );
     assert_eq!(harness.switch_counts(), [0, 1, 0]);
+    let before_commit = harness.engine.switch_timer_snapshot();
+    assert_eq!(before_commit.count, 1);
     assert_eq!(
         harness.switch(StrategyKind::SharedQueue),
         Ok(SwitchOutcome::Committed)
     );
     assert_eq!(harness.switch_counts(), [1, 1, 0]);
+    assert_eq!(
+        before_commit.count, 1,
+        "the earlier switch snapshot is detached"
+    );
+    let timer = harness.engine.switch_timer_snapshot();
+    assert_eq!(
+        timer.count, 2,
+        "the authoritative switch timer records committed and noop"
+    );
 }
 
 #[test]

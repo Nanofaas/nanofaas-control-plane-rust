@@ -28,8 +28,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::config::MetricsProfile;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationKind;
+use crate::timer::{
+    ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityError {
@@ -102,6 +106,27 @@ pub(crate) enum StartKind {
 pub(crate) struct CompletionObservation {
     pub(crate) success: bool,
     pub(crate) start: Option<StartKind>,
+}
+
+/// Cheap duration totals read by the forthcoming governor. `total_millis` is
+/// the timer's cumulative nanosecond sum converted to milliseconds.
+#[allow(dead_code)] // consumed by the forthcoming governor increment
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DurationTotals {
+    pub(crate) count: u64,
+    pub(crate) total_millis: f64,
+}
+
+/// Generation-scoped scalar observation for the future governor. No histogram
+/// or name map is copied; a stale caller receives `None` rather than a
+/// replacement generation's data.
+#[allow(dead_code)] // consumed by the forthcoming governor increment
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FunctionMetricSnapshot {
+    pub(crate) generation: FunctionGeneration,
+    pub(crate) service: DurationTotals,
+    pub(crate) end_to_end: DurationTotals,
+    pub(crate) dispatched: u64,
 }
 
 /// One name-scoped application counter observation. Retry is deliberately not
@@ -221,10 +246,20 @@ struct CapacityState {
     sync_capacity: i32,
     #[cfg(feature = "sync-queue")]
     sync_counters: SyncQueueCounters,
+    /// Fixed per-generation timer ownership. One Arc/Mutex per generation keeps
+    /// detached snapshots coherent without holding the global capacity lock
+    /// while copying buckets. BASIC keeps only latency/e2e summaries; detailed
+    /// profiles allocate one additional box for the remaining series.
+    timers: Option<Arc<Mutex<FunctionTimers>>>,
 }
 
 impl CapacityState {
-    fn new(generation: FunctionGeneration, configured: i32, queue_size: i32) -> Self {
+    fn new(
+        generation: FunctionGeneration,
+        configured: i32,
+        queue_size: i32,
+        profile: MetricsProfile,
+    ) -> Self {
         #[cfg(not(feature = "sync-queue"))]
         let _ = queue_size;
         let configured = configured.max(1);
@@ -242,6 +277,10 @@ impl CapacityState {
             sync_capacity: queue_size,
             #[cfg(feature = "sync-queue")]
             sync_counters: SyncQueueCounters::default(),
+            timers: Some(Arc::new(Mutex::new(FunctionTimers::new(
+                wall_clock_millis(),
+                profile.is_detailed(),
+            )))),
         }
     }
 
@@ -296,6 +335,9 @@ impl CapacityState {
         if !self.phase.admits_new_work() {
             return false;
         }
+        // Metrics are removed now; only physical capacity follows old transports.
+        // A snapshot already in progress may retain its own short-lived owner.
+        drop(self.timers.take());
         if self.retained == 0 {
             self.phase = GenerationPhase::Closed;
             true
@@ -371,6 +413,9 @@ type Listener = Arc<dyn Fn(&str) + Send + Sync>;
 struct Inner {
     entries: Mutex<HashMap<String, Entry>>,
     listeners: Mutex<Vec<Listener>>,
+    /// Immutable process profile deciding whether detailed timer storage is
+    /// allocated for lifecycle-owned generations.
+    profile: MetricsProfile,
 }
 
 impl Inner {
@@ -445,10 +490,16 @@ impl Default for CapacityRegistry {
 
 impl CapacityRegistry {
     pub(crate) fn new() -> Self {
+        Self::with_profile(MetricsProfile::Basic)
+    }
+
+    /// Production constructor. The profile is fixed for the process lifetime.
+    pub(crate) fn with_profile(profile: MetricsProfile) -> Self {
         Self {
             inner: Arc::new(Inner {
                 entries: Mutex::new(HashMap::new()),
                 listeners: Mutex::new(Vec::new()),
+                profile,
             }),
         }
     }
@@ -523,6 +574,7 @@ impl CapacityRegistry {
                         new_generation.clone(),
                         configured,
                         i32::MAX,
+                        self.inner.profile,
                     ));
                     opened = false;
                     generation = new_generation;
@@ -538,6 +590,7 @@ impl CapacityRegistry {
                     new_generation.clone(),
                     configured,
                     i32::MAX,
+                    self.inner.profile,
                 ));
                 entries.insert(function.to_string(), entry);
                 opened = false;
@@ -599,6 +652,7 @@ impl CapacityRegistry {
                         candidate.clone(),
                         configured,
                         queue_size,
+                        self.inner.profile,
                     ));
                     opened = false;
                     chosen = candidate;
@@ -613,6 +667,7 @@ impl CapacityRegistry {
                     candidate.clone(),
                     configured,
                     queue_size,
+                    self.inner.profile,
                 ));
                 entries.insert(function.to_string(), entry);
                 opened = false;
@@ -767,6 +822,144 @@ impl CapacityRegistry {
             }
             None => {}
         }
+    }
+
+    /// Records one terminal settlement's timers under the same atomic
+    /// generation-check authority as the retry counter. E2e and the completion
+    /// path/outcome series fire for every real terminal settlement; active
+    /// attempt timers fire only when `active` is a real attempt. A stale or
+    /// unowned name is a no-op, so a late settlement cannot touch a
+    /// replacement's timers.
+    pub(crate) fn record_terminal_timers_if_generation(
+        &self,
+        function: &str,
+        id: u64,
+        terminal: TerminalTiming,
+        active: ActiveTiming,
+    ) {
+        let wall_ms = wall_clock_millis();
+        let timers = {
+            let entries = self.inner.entries();
+            let Some(entry) = entries.get(function) else {
+                return;
+            };
+            if !entry.lifecycle_owned {
+                return;
+            }
+            let Some(current) = entry.current.as_ref() else {
+                return;
+            };
+            if current.generation.id != id || !current.phase.admits_new_work() {
+                return;
+            }
+            Arc::clone(
+                current
+                    .timers
+                    .as_ref()
+                    .expect("active generation owns timers"),
+            )
+        };
+        // The generation fence was checked under the capacity authority; the
+        // cloned owner can only be this generation's timers, never a
+        // replacement's. Recording happens under the function timer mutex.
+        timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_terminal(wall_ms, terminal, active);
+    }
+
+    /// Names of current active, lifecycle-owned timer owners. Cheap copy under
+    /// the capacity lock; the caller snapshots each function separately.
+    pub(crate) fn timer_function_names(&self) -> Vec<String> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !entry.lifecycle_owned || !current.phase.admits_new_work() {
+                    return None;
+                }
+                Some(function.clone())
+            })
+            .collect()
+    }
+
+    /// Detached coherent snapshot of one function's timers. The capacity lock
+    /// is released before the bucket arrays are copied under the function's own
+    /// timer mutex. Removed/retired generations return `None`.
+    pub(crate) fn function_timer_snapshot(&self, function: &str) -> Option<FunctionTimerSnapshot> {
+        let timers = {
+            let entries = self.inner.entries();
+            let entry = entries.get(function)?;
+            if !entry.lifecycle_owned {
+                return None;
+            }
+            let current = entry.current.as_ref()?;
+            if !current.phase.admits_new_work() {
+                return None;
+            }
+            Arc::clone(
+                current
+                    .timers
+                    .as_ref()
+                    .expect("active generation owns timers"),
+            )
+        };
+        let wall_ms = wall_clock_millis();
+        Some(
+            timers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .snapshot(wall_ms),
+        )
+    }
+
+    /// Generation-scoped governor scalars from the same timer authority used by
+    /// export. No histogram access and no allocation of a replacement's state.
+    #[allow(dead_code)] // consumed by the forthcoming governor increment
+    pub(crate) fn metric_snapshot(
+        &self,
+        function: &str,
+        id: u64,
+    ) -> Option<FunctionMetricSnapshot> {
+        let (timers, generation, dispatched) = {
+            let entries = self.inner.entries();
+            let entry = entries.get(function)?;
+            if !entry.lifecycle_owned {
+                return None;
+            }
+            let current = entry.current.as_ref()?;
+            if current.generation.id != id || !current.phase.admits_new_work() {
+                return None;
+            }
+            (
+                Arc::clone(
+                    current
+                        .timers
+                        .as_ref()
+                        .expect("active generation owns timers"),
+                ),
+                current.generation.clone(),
+                current.application_counters.dispatch,
+            )
+        };
+        let timers = timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (service_count, service_nanos) = timers.service_totals();
+        let (e2e_count, e2e_nanos) = timers.e2e_totals();
+        Some(FunctionMetricSnapshot {
+            generation,
+            service: DurationTotals {
+                count: service_count,
+                total_millis: service_nanos as f64 / 1_000_000.0,
+            },
+            end_to_end: DurationTotals {
+                count: e2e_count,
+                total_millis: e2e_nanos as f64 / 1_000_000.0,
+            },
+            dispatched,
+        })
     }
 
     /// Records one retry observation only when the immutable logical generation
@@ -1095,7 +1288,12 @@ impl CapacityRegistry {
             if !entries.contains_key(function) {
                 let new_generation = mint_generation(function).ok()?;
                 let entry = Entry {
-                    current: Some(CapacityState::new(new_generation, configured, i32::MAX)),
+                    current: Some(CapacityState::new(
+                        new_generation,
+                        configured,
+                        i32::MAX,
+                        self.inner.profile,
+                    )),
                     ..Entry::default()
                 };
                 entries.insert(function.to_string(), entry);
@@ -1329,6 +1527,8 @@ mod queue_metrics_review;
 #[cfg(test)]
 mod application_metric_tests {
     use super::*;
+    use crate::timer::{AttemptTiming, TimerOutcome, TimerPath};
+    use std::time::Instant;
 
     fn generation(function: &str, id: u64) -> FunctionGeneration {
         FunctionGeneration::new(function, id).expect("valid generation")
@@ -1555,6 +1755,164 @@ mod application_metric_tests {
         );
     }
 
+    fn timing(base: Instant, path: TimerPath, outcome: TimerOutcome) -> TerminalTiming {
+        TerminalTiming {
+            admitted_at: base,
+            settled_at: base + std::time::Duration::from_millis(65),
+            path,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn terminal_timers_record_active_and_passive_paths_and_fence_generations() {
+        let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, 8);
+        registry.record_application_metric("fn", ApplicationMetric::Dispatch);
+
+        let base = Instant::now();
+        let terminal = timing(base, TimerPath::Async, TimerOutcome::Timeout);
+        let active = ActiveTiming::Attempt(AttemptTiming {
+            enqueued_at: base + std::time::Duration::from_millis(5),
+            started_at: Some(base + std::time::Duration::from_millis(15)),
+            cold: true,
+            init_ms: Some(42),
+        });
+        registry.record_terminal_timers_if_generation("fn", 1, terminal, active);
+
+        let timers = registry
+            .function_timer_snapshot("fn")
+            .expect("current timer owner");
+        assert_eq!(timers.latency.count, 1);
+        assert_eq!(timers.latency.sum_nanos, 50_000_000);
+        assert_eq!(timers.e2e.count, 1);
+        assert_eq!(timers.e2e.sum_nanos, 65_000_000);
+        let detailed = timers.detailed.as_ref().expect("detailed timers");
+        assert_eq!(detailed.queue_wait.sum_nanos, 10_000_000);
+        assert_eq!(detailed.init.sum_nanos, 42_000_000);
+        assert_eq!(detailed.completion[1][2].count, 1);
+        assert_eq!(detailed.completion[1][2].sum_nanos, 65_000_000);
+        assert!(timers.latency.buckets.is_some());
+
+        let metric = registry
+            .metric_snapshot("fn", 1)
+            .expect("current generation");
+        assert_eq!(metric.service.count, 1);
+        assert_eq!(metric.service.total_millis, 50.0);
+        assert_eq!(metric.end_to_end.count, 1);
+        assert_eq!(metric.end_to_end.total_millis, 65.0);
+        assert_eq!(metric.dispatched, 1);
+        assert!(registry.metric_snapshot("fn", 99).is_none());
+
+        // Passive settlement (NO_ATTEMPT) records e2e/completion but no
+        // attempt timers.
+        registry.record_terminal_timers_if_generation(
+            "fn",
+            1,
+            timing(base, TimerPath::Sync, TimerOutcome::Error),
+            ActiveTiming::NoAttempt,
+        );
+        let timers = registry
+            .function_timer_snapshot("fn")
+            .expect("current timer owner");
+        assert_eq!(timers.latency.count, 1, "no passive service sample");
+        assert_eq!(timers.e2e.count, 2);
+        assert_eq!(
+            timers
+                .detailed
+                .as_ref()
+                .expect("detailed timers")
+                .completion[0][1]
+                .count,
+            1
+        );
+
+        registry.retire_generation(&first);
+        assert!(registry.function_timer_snapshot("fn").is_none());
+        assert!(registry.timer_function_names().is_empty());
+        assert!(registry.metric_snapshot("fn", 1).is_none());
+    }
+
+    #[test]
+    fn basic_profile_allocates_no_detailed_timers_or_histograms() {
+        let registry = CapacityRegistry::with_profile(MetricsProfile::Basic);
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, 8);
+        let base = Instant::now();
+        registry.record_terminal_timers_if_generation(
+            "fn",
+            1,
+            timing(base, TimerPath::Sync, TimerOutcome::Success),
+            ActiveTiming::Attempt(AttemptTiming {
+                enqueued_at: base,
+                started_at: Some(base + std::time::Duration::from_millis(5)),
+                cold: true,
+                init_ms: Some(7),
+            }),
+        );
+        let timers = registry
+            .function_timer_snapshot("fn")
+            .expect("current timer owner");
+        assert_eq!(timers.latency.count, 1);
+        assert_eq!(timers.e2e.count, 1);
+        assert!(timers.latency.buckets.is_none());
+        assert!(timers.e2e.buckets.is_none());
+        assert!(timers.detailed.is_none());
+    }
+
+    #[test]
+    fn detached_function_snapshot_is_not_mutated_by_a_later_terminal() {
+        let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, 8);
+        let base = Instant::now();
+        registry.record_terminal_timers_if_generation(
+            "fn",
+            1,
+            timing(base, TimerPath::Sync, TimerOutcome::Success),
+            ActiveTiming::Attempt(AttemptTiming {
+                enqueued_at: base,
+                started_at: Some(base + std::time::Duration::from_millis(5)),
+                cold: false,
+                init_ms: None,
+            }),
+        );
+        let old = registry
+            .function_timer_snapshot("fn")
+            .expect("current timer owner");
+        assert_eq!(old.e2e.count, 1);
+        assert_eq!(old.e2e.cumulative_at(crate::timer::FINITE_BUCKETS - 1), 1);
+        assert_eq!(old.e2e.sum_nanos, 65_000_000);
+
+        registry.record_terminal_timers_if_generation(
+            "fn",
+            1,
+            timing(base, TimerPath::Sync, TimerOutcome::Success),
+            ActiveTiming::Attempt(AttemptTiming {
+                enqueued_at: base,
+                started_at: Some(base + std::time::Duration::from_millis(5)),
+                cold: false,
+                init_ms: None,
+            }),
+        );
+        assert_eq!(old.e2e.count, 1, "old snapshot keeps its frozen count");
+        assert_eq!(old.e2e.cumulative_at(crate::timer::FINITE_BUCKETS - 1), 1);
+        assert_eq!(old.e2e.sum_nanos, 65_000_000);
+
+        let fresh = registry
+            .function_timer_snapshot("fn")
+            .expect("current timer owner");
+        assert_eq!(fresh.e2e.count, 2);
+        assert_eq!(fresh.e2e.cumulative_at(crate::timer::FINITE_BUCKETS - 1), 2);
+        assert_eq!(fresh.e2e.sum_nanos, 130_000_000);
+        assert_eq!(
+            fresh.e2e.cumulative_at(crate::timer::FINITE_BUCKETS - 1),
+            2,
+            "finite buckets never exceed the frozen +Inf count"
+        );
+    }
+
     #[test]
     fn standalone_unowned_entries_are_no_ops() {
         let registry = CapacityRegistry::new();
@@ -1648,3 +2006,7 @@ mod sync_metrics_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/timer_ownership_root_review.rs"]
+mod timer_ownership_root_review;

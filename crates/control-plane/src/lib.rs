@@ -23,6 +23,7 @@ pub(crate) mod spring_number;
 pub mod startup_input;
 pub mod state;
 pub(crate) mod text_charset;
+pub(crate) mod timer;
 
 pub use api::router;
 pub use config::{Config, ConfigError};

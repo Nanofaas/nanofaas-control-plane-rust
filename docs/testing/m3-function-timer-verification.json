@@ -1,0 +1,357 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted implementation; release checkpoint separate",
+  "java_baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "final_matrix_exit": 0,
+  "source_manifest_sha256": "7604b915513831c00e3f3380dcb521151d78fb9452f90abcf70b0e28d9a45cf8",
+  "source_unchanged": true,
+  "tests": {
+    "core": {
+      "passed": 860,
+      "ignored": 3,
+      "groups": 69
+    },
+    "async-queue": {
+      "passed": 817,
+      "ignored": 1,
+      "groups": 58
+    },
+    "sync-queue": {
+      "passed": 796,
+      "ignored": 1,
+      "groups": 58
+    },
+    "async-queue,sync-queue": {
+      "passed": 844,
+      "ignored": 1,
+      "groups": 58
+    },
+    "composed": {
+      "passed": 4,
+      "ignored": 0,
+      "groups": 2
+    }
+  },
+  "development_binaries": {
+    "core": {
+      "bytes": 16103032,
+      "sha256": "d481b35038eb40cfe2f0472dddeeffcf2c7085fb447429f035743e5e9aaf503f"
+    },
+    "async-queue": {
+      "bytes": 16835608,
+      "sha256": "9537b024774dc48c2365e42636e63d8cfa6ec3934e08b6b94ede6437148d53a3"
+    },
+    "sync-queue": {
+      "bytes": 16997992,
+      "sha256": "f975471f69d77506ed42dc678a7a1da7b841448a30473c267b776b2d7d2b1b64"
+    },
+    "async-queue,sync-queue": {
+      "bytes": 16998008,
+      "sha256": "0df6f69d4a1778e17ddd48e3e78424aa91c42f16b297b56c1945f967a47880aa"
+    }
+  },
+  "process_cases": {
+    "core": {
+      "timers": [
+        "category_TIMEOUT",
+        "category_QUEUE_TIMEOUT",
+        "category_EXECUTION_EXPIRED",
+        "category_lowercase_timeout",
+        "zero_basic",
+        "zero_advanced",
+        "zero_soak",
+        "init_absent",
+        "init_zero",
+        "init_negative",
+        "init_other_negative",
+        "init_positive",
+        "init_large",
+        "held_callback",
+        "retry_final",
+        "warm_refusal",
+        "replacement",
+        "d20_sum",
+        "discarded_archive",
+        "multiple_functions"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "basic-retains-all-five-scalars"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "replacement"
+      ],
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay",
+        "core_retry"
+      ]
+    },
+    "async": {
+      "timers": [
+        "category_TIMEOUT",
+        "category_QUEUE_TIMEOUT",
+        "category_EXECUTION_EXPIRED",
+        "category_lowercase_timeout",
+        "zero_basic",
+        "zero_advanced",
+        "zero_soak",
+        "init_absent",
+        "init_zero",
+        "init_negative",
+        "init_other_negative",
+        "init_positive",
+        "init_large",
+        "held_callback",
+        "retry_final",
+        "warm_refusal",
+        "queued_callback",
+        "d18",
+        "replacement",
+        "d20_sum",
+        "discarded_archive",
+        "multiple_functions"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "d18-counts-only-prepared-retry",
+        "queue-full-counts-once",
+        "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "basic-retains-all-five-scalars",
+        "direct-profile-refusal-after-input-preparation",
+        "direct-profile-refusal-after-input-preparation"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "before_dispatch",
+        "replacement",
+        "d18"
+      ],
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay"
+      ]
+    },
+    "sync": {
+      "timers": [
+        "category_TIMEOUT",
+        "category_QUEUE_TIMEOUT",
+        "category_EXECUTION_EXPIRED",
+        "category_lowercase_timeout",
+        "zero_basic",
+        "zero_advanced",
+        "zero_soak",
+        "init_absent",
+        "init_zero",
+        "init_negative",
+        "init_other_negative",
+        "init_positive",
+        "init_large",
+        "held_callback",
+        "retry_final",
+        "warm_refusal",
+        "queued_callback",
+        "passive_expiry",
+        "d18",
+        "replacement",
+        "d20_sum",
+        "discarded_archive",
+        "multiple_functions"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "d18-counts-only-prepared-retry",
+        "queue-full-counts-once",
+        "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "basic-retains-all-five-scalars",
+        "generic-retry-overflow-counts-retry-not-refusal",
+        "direct-profile-refusal-after-input-preparation",
+        "direct-profile-refusal-after-input-preparation"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "before_dispatch",
+        "replacement",
+        "d18",
+        "passive_expiry",
+        "retry_overflow"
+      ],
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay"
+      ]
+    },
+    "both": {
+      "timers": [
+        "category_TIMEOUT",
+        "category_QUEUE_TIMEOUT",
+        "category_EXECUTION_EXPIRED",
+        "category_lowercase_timeout",
+        "zero_basic",
+        "zero_advanced",
+        "zero_soak",
+        "init_absent",
+        "init_zero",
+        "init_negative",
+        "init_other_negative",
+        "init_positive",
+        "init_large",
+        "held_callback",
+        "retry_final",
+        "warm_refusal",
+        "queued_callback",
+        "passive_expiry",
+        "d18",
+        "replacement",
+        "d20_sum",
+        "discarded_archive",
+        "multiple_functions"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "d18-counts-only-prepared-retry",
+        "queue-full-counts-once",
+        "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "basic-retains-all-five-scalars",
+        "generic-retry-overflow-counts-retry-not-refusal",
+        "direct-profile-refusal-after-input-preparation",
+        "direct-profile-refusal-after-input-preparation"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "before_dispatch",
+        "replacement",
+        "d18",
+        "passive_expiry",
+        "retry_overflow"
+      ],
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay"
+      ]
+    }
+  },
+  "sdk_source_files_checked": 262,
+  "sdk_source_files_changed": 0,
+  "limitations": [
+    "Development-build matrix; no release size or RSS claim here.",
+    "No governor/provider/runtime-config integration claim."
+  ],
+  "additional_process_rows": {
+    "async-process.jsonl": 13,
+    "async-metrics.jsonl": 7,
+    "sync-queue-process.jsonl": 10,
+    "async-queue,sync-queue-process.jsonl": 10
+  },
+  "rust_sdk_cases": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "python_sdk_cases": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 200,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 404,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 500,
+      "replayDispatched": false
+    }
+  ],
+  "https": {
+    "binary": "/home/michele/projects/nanofaas-rust/.local/m3-function-timer-root-final/async-queue,sync-queue-binary",
+    "checks": [
+      {
+        "case": "trusted",
+        "status": 200
+      },
+      {
+        "case": "untrusted",
+        "status": 502
+      },
+      {
+        "case": "wrong-host",
+        "status": 502
+      }
+    ]
+  },
+  "inventory": "verified 40 contract case(s), 15 M2 scenario(s), 72 configuration key(s) from /home/michele/projects/nanofaas-rust/tests/contracts/manifest.json",
+  "formatting": "passed"
+}

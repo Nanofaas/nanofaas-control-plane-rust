@@ -1,5 +1,8 @@
 use crate::config::MetricsProfile;
 use crate::state::AppState;
+use crate::timer::{
+    BUCKET_LABELS, FINITE_BUCKETS, FunctionTimerSnapshot, TimerOutcome, TimerPath, TimerSnapshot,
+};
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
@@ -82,6 +85,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     // modules. Eager zero series are emitted only for lifecycle-owned active
     // registrations; removal hides them immediately.
     application_metrics(&state, &mut output);
+    timer_metrics(&state, &mut output);
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         let queue = state.queue().snapshot();
@@ -212,6 +216,210 @@ fn application_metrics(state: &AppState, output: &mut String) {
     }
 }
 
+/// Original timer families and the profile gauge. Function timers are emitted
+/// for every lifecycle-owned active registration; BASIC keeps summaries only,
+/// while ADVANCED/SOAK add the fixed histogram form and the denied-only series.
+/// Each family emits HELP/TYPE once, then one series per function/label set.
+/// Per-function snapshots are detached under the function timer mutex and
+/// rendered after every capacity/invocation lock is released.
+fn timer_metrics(state: &AppState, output: &mut String) {
+    let profile = state.config().metrics_profile;
+    let detailed = profile.is_detailed();
+    labeled_header(
+        output,
+        "nanofaas_metrics_profile",
+        "Configured metrics profile.",
+        "gauge",
+    );
+    let profile_label = match profile {
+        MetricsProfile::Basic => "basic",
+        MetricsProfile::Advanced => "advanced",
+        MetricsProfile::Soak => "soak",
+    };
+    labeled_sample(
+        output,
+        "nanofaas_metrics_profile",
+        &[("profile", profile_label)],
+        1,
+    );
+
+    let names = state.invocation().capacity().timer_function_names();
+    if !names.is_empty() {
+        emit_timer_family(
+            output,
+            "function_latency_ms_seconds",
+            "Final attempt service latency in seconds.",
+            detailed,
+        );
+        emit_timer_family(
+            output,
+            "function_e2e_latency_ms_seconds",
+            "Admission to terminal outcome latency in seconds.",
+            detailed,
+        );
+        if detailed {
+            emit_timer_family(
+                output,
+                "function_init_duration_ms_seconds",
+                "Cold-start initialization duration in seconds.",
+                true,
+            );
+            emit_timer_family(
+                output,
+                "function_queue_wait_ms_seconds",
+                "Attempt queue wait in seconds.",
+                true,
+            );
+            emit_timer_family(
+                output,
+                "function_completion_latency_ms_seconds",
+                "Terminal latency by path and outcome in seconds.",
+                true,
+            );
+        }
+        for name in names {
+            let Some(snapshot) = state.invocation().capacity().function_timer_snapshot(&name)
+            else {
+                continue;
+            };
+            function_timer_series(output, &name, &snapshot, detailed);
+        }
+    }
+
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    {
+        let switch = state.queue().switch_timer_snapshot();
+        emit_timer_family(
+            output,
+            "scheduler_switch_duration_seconds",
+            "Scheduler switch duration in seconds.",
+            detailed,
+        );
+        render_timer_series(
+            output,
+            "scheduler_switch_duration_seconds",
+            &[],
+            &switch,
+            detailed,
+        );
+    }
+}
+
+fn emit_timer_family(output: &mut String, name: &str, help: &str, histogram: bool) {
+    writeln!(
+        output,
+        "# HELP {name} {help}\n# TYPE {name} {}",
+        if histogram { "histogram" } else { "summary" }
+    )
+    .expect("writing to a String cannot fail");
+    writeln!(output, "# TYPE {name}_max gauge").expect("writing to a String cannot fail");
+}
+
+fn function_timer_series(
+    output: &mut String,
+    function: &str,
+    snapshot: &FunctionTimerSnapshot,
+    detailed: bool,
+) {
+    let labels = [("function", function)];
+    render_timer_series(
+        output,
+        "function_latency_ms_seconds",
+        &labels,
+        &snapshot.latency,
+        detailed,
+    );
+    render_timer_series(
+        output,
+        "function_e2e_latency_ms_seconds",
+        &labels,
+        &snapshot.e2e,
+        detailed,
+    );
+    if !detailed {
+        return;
+    }
+    let Some(detailed_timers) = &snapshot.detailed else {
+        return;
+    };
+    render_timer_series(
+        output,
+        "function_init_duration_ms_seconds",
+        &labels,
+        &detailed_timers.init,
+        true,
+    );
+    render_timer_series(
+        output,
+        "function_queue_wait_ms_seconds",
+        &labels,
+        &detailed_timers.queue_wait,
+        true,
+    );
+    for path in [TimerPath::Sync, TimerPath::Async] {
+        for outcome in [
+            TimerOutcome::Success,
+            TimerOutcome::Error,
+            TimerOutcome::Timeout,
+        ] {
+            let completion_labels = [
+                ("function", function),
+                ("path", path.label()),
+                ("outcome", outcome.label()),
+            ];
+            render_timer_series(
+                output,
+                "function_completion_latency_ms_seconds",
+                &completion_labels,
+                &detailed_timers.completion[path.index()][outcome.index()],
+                true,
+            );
+        }
+    }
+}
+
+fn render_timer_series(
+    output: &mut String,
+    name: &str,
+    labels: &[(&str, &str)],
+    snapshot: &TimerSnapshot,
+    histogram: bool,
+) {
+    if histogram {
+        if let Some(buckets) = &snapshot.buckets {
+            let mut cumulative = 0u64;
+            for index in 0..FINITE_BUCKETS {
+                cumulative = cumulative.saturating_add(buckets[index]);
+                bucket_sample(output, name, labels, BUCKET_LABELS[index], cumulative);
+            }
+        }
+        bucket_sample(output, name, labels, "+Inf", snapshot.count);
+    }
+    labeled_sample(output, &format!("{name}_count"), labels, snapshot.count);
+    labeled_sample(
+        output,
+        &format!("{name}_sum"),
+        labels,
+        snapshot.sum_seconds(),
+    );
+    labeled_sample(
+        output,
+        &format!("{name}_max"),
+        labels,
+        snapshot.max_seconds(),
+    );
+}
+
+/// Writes one bucket sample without allocating a temporary label vector.
+fn bucket_sample(output: &mut String, name: &str, labels: &[(&str, &str)], le: &str, value: u64) {
+    write!(output, "{name}_bucket{{").expect("writing to a String cannot fail");
+    for (key, label) in labels {
+        write!(output, "{key}=\"{}\",", escape_label(label))
+            .expect("writing to a String cannot fail");
+    }
+    writeln!(output, "le=\"{le}\"}} {value}").expect("writing to a String cannot fail");
+}
+
 type QueueCounterSelector = fn(crate::capacity::QueueCounters) -> [u64; 2];
 
 type CapacitySnapshotMap = BTreeMap<String, crate::capacity::QueueFunctionSnapshot>;
@@ -315,7 +523,7 @@ fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, outp
         );
     }
 
-    if state.config().metrics_profile == MetricsProfile::Soak {
+    if state.config().metrics_profile.is_detailed() {
         labeled_header(
             output,
             "function_effective_concurrency",
@@ -537,6 +745,10 @@ fn labeled_sample(
     labels: &[(&str, &str)],
     value: impl std::fmt::Display,
 ) {
+    if labels.is_empty() {
+        writeln!(output, "{name} {value}").expect("writing to a String cannot fail");
+        return;
+    }
     write!(output, "{name}{{").expect("writing to a String cannot fail");
     for (index, (key, label)) in labels.iter().enumerate() {
         if index > 0 {
