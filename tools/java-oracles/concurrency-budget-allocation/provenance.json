@@ -1,0 +1,18 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "original_sources": [
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyDemand.java",
+      "sha256": "df58bd6ade266017e7bc760b1b68ffda22fc38cf526faca59411f16caeb0da85"
+    },
+    {
+      "path": "platform/modules/concurrency-control/src/main/java/it/unimib/datai/nanofaas/modules/concurrencycontrol/ConcurrencyBudgetAllocator.java",
+      "sha256": "292f5434360ddb639b88e48bd529b276a8500c8c16c16040ef91ee5a461896ea"
+    }
+  ],
+  "standins": 0,
+  "external_jars": 0,
+  "driver_sha256": "8dd42df8d024bacab08abb7565e94455418b59fa58c0322a60b39b762706ec5d",
+  "results_sha256": "67e1fe98be95ec4894e7a9b7d4481b2be4b5674c09a959a0ab729d765fe8d22d",
+  "scope": "Two unchanged production classes, direct sequential allocator calls; no framework, provider, HTTP or runtime integration."
+}

@@ -1,0 +1,15 @@
+empty	100	{}
+ample	32	{a=4, b=6}
+equal	24	{a=8, b=8, c=8}
+small_preserved	20	{large=18, small=2}
+redistribute	30	{a=14, b=14, small=2}
+weighted	40	{bronze=10, gold=30}
+floors	12	{greedy=7, guaranteed=5}
+under_floors	2	{a=4, b=4}
+rounding_abc	11	{a=4, b=4, c=3}
+rounding_cba	11	{a=3, b=4, c=4}
+zero_budget	0	{a=1, b=1}
+negative_budget	-1	{a=1, b=1}
+normalized	7	{a=1, b=6}
+nan_weight	7	{a=4, b=3}
+infinite_weight	7	{a=2, b=2}
