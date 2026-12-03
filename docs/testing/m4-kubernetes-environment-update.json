@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-03",
+  "base_commit": "0ff2b55",
+  "production_base": "2805009",
+  "scope": "Private cfg(test) Kubernetes environment JSON Patch",
+  "source_sha256": {
+    "crates/control-plane/src/kubernetes_resource_manager.rs": "f923657b74bb947d280f76d346416f710144246334838d2cc5699e2941d4214f",
+    "crates/control-plane/src/lib.rs": "10ce7f7886391c0f4e7d5c609e0e0245cbbdae470e9f3427e56ef81a876abb99",
+    "crates/control-plane/tests/support/kubernetes_http_fixture.rs": "3ccf8dda2c4a1404fae417ba96b78294549d5eb1fa306db173995b8dad933dc8",
+    "crates/control-plane/tests/support/kubernetes_environment_update.rs": "3cfc1da18b9cbea590e6f919a48d807904e7a2257471f69a7cc7eb69b3ca2f90",
+    "crates/control-plane/Cargo.toml": "374409ffa57d9b66630e9d0b54f431c404a5eb41952f4c0360be2a8750188dce",
+    "Cargo.lock": "44686905057f425f9fdc557dc1f59e0588d76f2217fdc58137e52b055ae78e7f"
+  },
+  "checks": {
+    "core": {
+      "command": "cargo test -p nanofaas-control-plane --no-default-features --locked --offline",
+      "passed": 840,
+      "failed": 0,
+      "ignored": 1,
+      "log_sha256": "453132a477c61e64c79b3b2167277e253ea6b72e932da2a0391493477b58ee81"
+    },
+    "fmt": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "clippy": {
+      "command": "cargo clippy -p nanofaas-control-plane --all-targets --locked --offline -- -D warnings",
+      "exit_code": 0
+    },
+    "environment_tests": 13,
+    "source_hashes_unchanged": true,
+    "normal_core_dependency_tree_unchanged": true,
+    "core_tree_sha256": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d",
+    "sdk": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "root_review_changes": [
+    "Decode PATCH response as Deployment rather than arbitrary text; HTTP200 [] must fail like original Java"
+  ],
+  "regression_red": {
+    "passed": 0,
+    "failed": 1,
+    "log_sha256": "9e739ec9f19e9e427d492da5f79eecae5ee7e16ae2d4d541fb487515c2f343b5"
+  },
+  "original_java_response_probe": {
+    "sha256": "ea5fe9e72ae37162a913e16e1064152475506ca0a55fddad79eb893ac075746b",
+    "observations": 1,
+    "sources": 19,
+    "constant_only_standins": 1
+  },
+  "dependencies_changed": false,
+  "limitations": [
+    "Loopback HTTP only; no real apiserver resourceVersion validation or rollout",
+    "No shared auth, watcher, provider/catalog or public feature",
+    "Native client retries explicitly disabled in fixtures; public Fabric8 retry policy remains to be mapped",
+    "No new footprint measurement"
+  ]
+}

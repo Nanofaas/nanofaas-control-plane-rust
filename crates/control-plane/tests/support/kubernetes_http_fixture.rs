@@ -302,6 +302,7 @@ fn http_reason(code: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         404 => "Not Found",
+        409 => "Conflict",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Status",
@@ -314,6 +315,7 @@ fn status_body(code: u16) -> String {
     } else {
         let reason = match code {
             404 => "NotFound",
+            409 => "Conflict",
             500 => "InternalError",
             503 => "ServiceUnavailable",
             _ => "Unknown",

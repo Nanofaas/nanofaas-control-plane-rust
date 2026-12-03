@@ -67,6 +67,10 @@ mod kubernetes_resource_manager_tests;
 mod kubernetes_resource_operations_tests;
 
 #[cfg(test)]
+#[path = "../tests/support/kubernetes_environment_update.rs"]
+mod kubernetes_environment_update_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 

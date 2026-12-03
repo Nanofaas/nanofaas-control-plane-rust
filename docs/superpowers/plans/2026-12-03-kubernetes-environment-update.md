@@ -30,3 +30,7 @@ ResourceManager plus a focused `tests/support/kubernetes_environment_update.rs`,
 - Test ordered user env, generated timeout/handler timeout, preserving builder semantics without reimplementing policy.
 - Targeted tests first (show failure against missing/stub implementation), then the new suite plus manager regressions. Root independent full isolated core/fmt/clippy, normal dependency graph and SDK hashes; stable source hash before/after checks. No full optional matrix or release benchmark for cfg(test)-only changes.
 - Record what is proven and remaining provider/auth/watch/rollout limitations. Continue to shared client ownership after acceptance.
+
+## Acceptance
+
+Accepted after independent root review:840 core tests passed/1 ignored,13 environment tests, typed PATCH response regression corrected against original Java. No dependencies or SDK changes. See docs/reviews/2026-12-03-kubernetes-environment-update.md. Next: shared token-file client ownership, then bootstrap/source selection and native retry policy before public integration.

@@ -14,11 +14,12 @@ use crate::kubernetes_resources::{
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
-use k8s_openapi::api::core::v1::Service;
+use k8s_openapi::api::core::v1::{EnvVar, Service};
 use kube::Client;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
 use nanofaas_protocol::FunctionSpec;
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -333,6 +334,61 @@ impl KubernetesResourceManager {
         })
     }
 
+    /// Gives the function's pods the environment its spec derives. The first
+    /// GET is a no-op when the Deployment is missing or the first container's
+    /// env already equals the desired env. Otherwise Java's fresh second read
+    /// is preserved and a field-scoped JSON Patch replaces only the env (or
+    /// sends the resourceVersion-only patch when the env became equal). Errors
+    /// propagate without retry or read-after-write.
+    pub(crate) async fn update_pod_environment(
+        &self,
+        builder: &KubernetesResourceBuilder,
+        spec: &FunctionSpec,
+    ) -> Result<(), ResourceOperationError> {
+        let desired_env = builder.environment(spec);
+        let name = resource_name(spec);
+        let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
+
+        let Some(first) = api.get_opt(&name).await? else {
+            return Ok(());
+        };
+        if first_container_env(&first)? == Some(&desired_env) {
+            return Ok(());
+        }
+
+        let Some(fresh) = api.get_opt(&name).await? else {
+            return Err(ResourceOperationError::InvalidResource(
+                "Deployment disappeared between reads",
+            ));
+        };
+        let fresh_env = first_container_env(&fresh)?;
+
+        let mut patch = Vec::new();
+        if let Some(resource_version) = fresh.metadata.resource_version.as_deref() {
+            patch.push(json!({
+                "op": "add",
+                "path": "/metadata/resourceVersion",
+                "value": resource_version,
+            }));
+        }
+        if fresh_env != Some(&desired_env) {
+            patch.push(json!({
+                "op": "add",
+                "path": "/spec/template/spec/containers/0/env",
+                "value": desired_env,
+            }));
+        }
+
+        let url = format!("{}/{}", api.resource_url(), name);
+        let request = hyper::Request::patch(url)
+            .header(hyper::header::ACCEPT, "application/json")
+            .header(hyper::header::CONTENT_TYPE, "application/json-patch+json")
+            .body(serde_json::to_vec(&patch).expect("JSON patch serializes"))
+            .map_err(|_| ResourceOperationError::InvalidResource("invalid Deployment URL"))?;
+        self.client.request::<Deployment>(request).await?;
+        Ok(())
+    }
+
     /// Attempts all three owned deletes sequentially in Java's order (HPA,
     /// Service, Deployment) and collects every failure. A successful DELETE
     /// acknowledgement and an API 404 both count as cleaned. There is no
@@ -563,4 +619,29 @@ impl KubernetesResourceManager {
 
 fn resource_name(spec: &FunctionSpec) -> String {
     format!("fn-{}", spec.name.as_deref().unwrap_or_default())
+}
+
+fn first_container_env(
+    deployment: &Deployment,
+) -> Result<Option<&Vec<EnvVar>>, ResourceOperationError> {
+    let spec = deployment
+        .spec
+        .as_ref()
+        .ok_or(ResourceOperationError::InvalidResource(
+            "Deployment.spec missing",
+        ))?;
+    let pod_spec = spec
+        .template
+        .spec
+        .as_ref()
+        .ok_or(ResourceOperationError::InvalidResource(
+            "Deployment template Pod spec missing",
+        ))?;
+    let container = pod_spec
+        .containers
+        .first()
+        .ok_or(ResourceOperationError::InvalidResource(
+            "Deployment first container missing",
+        ))?;
+    Ok(container.env.as_ref())
 }
