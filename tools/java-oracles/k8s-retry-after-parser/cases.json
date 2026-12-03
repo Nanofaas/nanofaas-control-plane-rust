@@ -1,0 +1,222 @@
+[
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 01 Jan 2050 00:00:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "1 Jan 2050 00:00:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +0000",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +0100",
+    "kind": "date",
+    "value": 2524604400000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 UT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 UTC",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "sat, 1 jan 2050 00:00:00 gmt",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sun, 1 Jan 2050 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 0:00:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Saturday, 01-Jan-50 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat Jan  1 00:00:00 2050",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:0:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:0 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat,  1 Jan 2050 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 001 Jan 2050 00:00:00 GMT",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 January 2050 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +00:00",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +00",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 -0000",
+    "kind": "date",
+    "value": 2524608000000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 24:00:00 GMT",
+    "kind": "date",
+    "value": 2524694400000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:60 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "29 Feb 2051 00:00:00 GMT",
+    "kind": "date",
+    "value": 2561155200000
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 GMT ",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": " Sat, 1 Jan 2050 00:00:00 GMT",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +1801",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 2050 00:00:00 +1900",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "Sat, 1 Jan 050 00:00:00 GMT",
+    "kind": "date",
+    "value": -60589296000000
+  },
+  {
+    "header": "5",
+    "kind": "delay",
+    "value": 5000
+  },
+  {
+    "header": "+5",
+    "kind": "delay",
+    "value": 5000
+  },
+  {
+    "header": "-5",
+    "kind": "delay",
+    "value": -5000
+  },
+  {
+    "header": "0005",
+    "kind": "delay",
+    "value": 5000
+  },
+  {
+    "header": "0",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "2147483647",
+    "kind": "delay",
+    "value": 2147483647000
+  },
+  {
+    "header": "-2147483648",
+    "kind": "delay",
+    "value": -2147483648000
+  },
+  {
+    "header": "2147483648",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "-2147483649",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": " 5",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "5 ",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "5.0",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "bad",
+    "kind": "delay",
+    "value": 0
+  },
+  {
+    "header": "٥",
+    "kind": "delay",
+    "value": 5000
+  }
+]

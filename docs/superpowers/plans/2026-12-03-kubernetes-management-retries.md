@@ -28,3 +28,9 @@ Modify `crates/control-plane/src/kubernetes_client.rs`; add `crates/control-plan
 - [ ] Run focused tests, existing Kubernetes regressions, full isolated core tests, fmt and clippy using locked/offline local toolchain. Record actual commands/results and unresolved gates in `.local/m4-management-retry-progress.md` early and on completion.
 
 Root owns documentation acceptance/commits/push and independent review. No production parity or footprint claims for this cfg(test) increment. All runtime tests local, no VM or tests on the inference server.
+
+## Additional root parser evidence during implementation
+
+Root expanded the original Fabric8 parser probe to29 cases in `.local/m4-k8s-retry-after-parser-oracle/expanded-comparison.json`. The13-case strtime match is NOT sufficient. Java SMART resolution accepts padded numeric day001, short offset+00, 24:00:00 and clamps29Feb2051 toFebruary28; rejects repeated spaces, seconds60 and offsets beyond18:00. The exploratory strtime helper disagrees. Year050 cannot be inferred from positive-delay boolean because it is in the past: do not call that an acceptance difference without a better probe. These are parser-helper observations, not fullHTTPwire proof. Reuse Jiff calendar validation/conversion with small lexical normalization if straightforward; do not silently narrow accepted forms or build an entire Java date library. Report remaining concrete differences for root review.
+
+The independent parser evidence is now reproducible in `tools/java-oracles/k8s-retry-after-parser/`:44 cases with exact delay or resolved epoch assertions, including past dates (fixing the exploratory positive-only ambiguity). Root replay passed locally. Use these as additional parser regression inputs; they do not prove HTTP header transport decoding or exhaust all Java formats.
