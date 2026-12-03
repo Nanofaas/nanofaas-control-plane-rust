@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use nanofaas_protocol::HealthResponse;
+use std::collections::BTreeMap;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -108,8 +109,18 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
             "Engine tickets waiting for their retry not-before instant.",
             queue.delayed,
         );
-        queue_metrics(&state, &mut output);
+        // Preserve the accepted export order and single capacity snapshot:
+        // workload gauges then path counters, before scheduler_active/switch
+        // and sync-module families.
+        let capacity = state.invocation().capacity().queue_metric_snapshot();
+        workload_gauge_metrics(&state, &capacity, &mut output);
+        path_counter_metrics_from(&capacity, &mut output);
+        engine_metrics(&state, &mut output);
     }
+    // Generic path counters exist in every composition. Core has no workload
+    // binder, engine or sync module, so no gauge/engine/sync family is emitted.
+    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    path_counter_metrics(&state, &mut output);
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(
             &mut output,
@@ -201,138 +212,156 @@ fn application_metrics(state: &AppState, output: &mut String) {
     }
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 type QueueCounterSelector = fn(crate::capacity::QueueCounters) -> [u64; 2];
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-fn queue_metrics(state: &AppState, output: &mut String) {
-    let reserved = state.queue().reserved_counts();
+type CapacitySnapshotMap = BTreeMap<String, crate::capacity::QueueFunctionSnapshot>;
+
+/// The generic path counters exist in every build. Core emits zero async cells
+/// even though its async route is unavailable; no workload gauge is implied.
+#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+fn path_counter_metrics(state: &AppState, output: &mut String) {
     let capacity = state.invocation().capacity().queue_metric_snapshot();
+    path_counter_metrics_from(&capacity, output);
+}
+
+fn path_counter_metrics_from(capacity: &CapacitySnapshotMap, output: &mut String) {
+    if !capacity.values().any(|snapshot| snapshot.lifecycle_owned) {
+        return;
+    }
+    let counter_metrics: [(&str, &str, QueueCounterSelector); 3] = [
+        (
+            "function_admitted_total",
+            "Fresh admissions, counted once per execution.",
+            fn_admitted,
+        ),
+        (
+            "function_refused_total",
+            "Queue admission refusals, counted per refused request.",
+            fn_refused,
+        ),
+        (
+            "function_replayed_total",
+            "Keyed replay observations, counted once per request.",
+            fn_replayed,
+        ),
+    ];
+    for (metric, help, pick) in counter_metrics {
+        labeled_header(output, metric, help, "counter");
+        for (name, snapshot) in capacity
+            .iter()
+            .filter(|(_, snapshot)| snapshot.lifecycle_owned)
+        {
+            let counters = snapshot.counters;
+            for (path, index) in [("async", 1usize), ("sync", 0usize)] {
+                labeled_sample(
+                    output,
+                    metric,
+                    &[("function", name), ("path", path)],
+                    pick(counters)[index],
+                );
+            }
+        }
+    }
+}
+
+/// Workload gauges come from the production `WorkloadMetricsBinder`, which the
+/// original only constructs inside the strategy-conditional scheduler
+/// configuration. They stay queue-feature-scoped; core has no binder.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, output: &mut String) {
+    let reserved = state.queue().reserved_counts();
     let mut gauge_names = BTreeSet::new();
-    let mut counter_names = Vec::new();
-    for (name, snapshot) in &capacity {
+    for (name, snapshot) in capacity {
         if snapshot.lifecycle_owned {
             gauge_names.insert(name.clone());
-            counter_names.push(name.clone());
         }
     }
     // A deleted function keeps its gauge only while the engine still owns a
     // pending/claimed/submitting reservation. Physical HTTP ownership alone does
     // not preserve it.
     gauge_names.extend(reserved.keys().cloned());
+    if gauge_names.is_empty() {
+        return;
+    }
 
-    if !gauge_names.is_empty() {
-        labeled_header(
+    labeled_header(
+        output,
+        "function_queue_depth",
+        "Engine reservations for this function (pending, claimed and submitting).",
+        "gauge",
+    );
+    for name in &gauge_names {
+        labeled_sample(
             output,
             "function_queue_depth",
-            "Engine reservations for this function (pending, claimed and submitting).",
-            "gauge",
+            &[("function", name)],
+            reserved.get(name).copied().unwrap_or(0),
         );
-        for name in &gauge_names {
-            labeled_sample(
-                output,
-                "function_queue_depth",
-                &[("function", name)],
-                reserved.get(name).copied().unwrap_or(0),
-            );
-        }
+    }
 
-        labeled_header(
+    labeled_header(
+        output,
+        "function_inFlight",
+        "Current in-flight slots of the active generation.",
+        "gauge",
+    );
+    for name in &gauge_names {
+        let in_flight = capacity.get(name).map_or(0, |snapshot| snapshot.in_flight);
+        labeled_sample(
             output,
             "function_inFlight",
-            "Current in-flight slots of the active generation.",
-            "gauge",
+            &[("function", name)],
+            in_flight,
         );
-        for name in &gauge_names {
-            let in_flight = capacity.get(name).map_or(0, |snapshot| snapshot.in_flight);
-            labeled_sample(
-                output,
-                "function_inFlight",
-                &[("function", name)],
-                in_flight,
-            );
-        }
+    }
 
-        if state.config().metrics_profile == MetricsProfile::Soak {
-            labeled_header(
-                output,
-                "function_effective_concurrency",
-                "Current effective concurrency of the active generation.",
-                "gauge",
-            );
-            for name in &gauge_names {
-                let effective = capacity
-                    .get(name)
-                    .map_or(0, |snapshot| snapshot.effective.max(0) as usize);
-                labeled_sample(
-                    output,
-                    "function_effective_concurrency",
-                    &[("function", name)],
-                    effective,
-                );
-            }
-        }
-
+    if state.config().metrics_profile == MetricsProfile::Soak {
         labeled_header(
             output,
-            "function_dispatchable_backlog",
-            "Reservations when the active generation can dispatch, otherwise zero.",
+            "function_effective_concurrency",
+            "Current effective concurrency of the active generation.",
             "gauge",
         );
         for name in &gauge_names {
-            let backlog = capacity.get(name).map_or(0, |snapshot| {
-                if snapshot.can_dispatch {
-                    reserved.get(name).copied().unwrap_or(0)
-                } else {
-                    0
-                }
-            });
+            let effective = capacity
+                .get(name)
+                .map_or(0, |snapshot| snapshot.effective.max(0) as usize);
             labeled_sample(
                 output,
-                "function_dispatchable_backlog",
+                "function_effective_concurrency",
                 &[("function", name)],
-                backlog,
+                effective,
             );
         }
     }
 
-    if !counter_names.is_empty() {
-        let counter_metrics: [(&str, &str, QueueCounterSelector); 3] = [
-            (
-                "function_admitted_total",
-                "Fresh queue admissions, counted once per execution.",
-                fn_admitted,
-            ),
-            (
-                "function_refused_total",
-                "Queue admission refusals, counted per refused request.",
-                fn_refused,
-            ),
-            (
-                "function_replayed_total",
-                "Keyed replay observations, counted once per request.",
-                fn_replayed,
-            ),
-        ];
-        for (metric, help, pick) in counter_metrics {
-            labeled_header(output, metric, help, "counter");
-            for name in &counter_names {
-                let counters = capacity
-                    .get(name)
-                    .expect("counter name comes from the same snapshot")
-                    .counters;
-                for (path, index) in [("async", 1usize), ("sync", 0usize)] {
-                    labeled_sample(
-                        output,
-                        metric,
-                        &[("function", name), ("path", path)],
-                        pick(counters)[index],
-                    );
-                }
+    labeled_header(
+        output,
+        "function_dispatchable_backlog",
+        "Reservations when the active generation can dispatch, otherwise zero.",
+        "gauge",
+    );
+    for name in &gauge_names {
+        let backlog = capacity.get(name).map_or(0, |snapshot| {
+            if snapshot.can_dispatch {
+                reserved.get(name).copied().unwrap_or(0)
+            } else {
+                0
             }
-        }
+        });
+        labeled_sample(
+            output,
+            "function_dispatchable_backlog",
+            &[("function", name)],
+            backlog,
+        );
     }
+}
 
+/// Engine-owned families. These stay behind the real queue module features;
+/// the core has no scheduler runtime to report.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+fn engine_metrics(state: &AppState, output: &mut String) {
     labeled_header(
         output,
         "scheduler_active",
@@ -485,17 +514,14 @@ fn sync_queue_metrics(state: &AppState, output: &mut String) {
     }
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn fn_admitted(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.admitted
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn fn_refused(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.refused
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn fn_replayed(counters: crate::capacity::QueueCounters) -> [u64; 2] {
     counters.replayed
 }

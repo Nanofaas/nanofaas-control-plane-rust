@@ -430,7 +430,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         // coordinator reserves a waiter. The native lookup can loop when a
         // subscription loses a race, so this request-local flag counts only the
         // first replay observation.
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         let mut replay_counted = false;
         loop {
             let lookup = resolve_keyed_lookup(&state, &name, &key, dispatch.timeout_ms).await;
@@ -448,7 +447,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     execution_id,
                     answer,
                 } => {
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     record_replay_once(
                         state.invocation(),
                         &mut replay_counted,
@@ -471,7 +469,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     return response;
                 }
                 KeyedLookup::Gone { execution_id } => {
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     record_replay_once(
                         state.invocation(),
                         &mut replay_counted,
@@ -491,7 +488,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     return response;
                 }
                 KeyedLookup::Live { execution_id } => {
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     record_replay_once(
                         state.invocation(),
                         &mut replay_counted,
@@ -618,7 +614,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     // execution/input quota and waiter reservation, before its
                     // initial capacity lease. A later capacity refusal still
                     // counts admitted, never refused.
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     state.invocation().record_queue_metric(
                         &name,
                         crate::capacity::QueueMetric::Admitted(
@@ -768,7 +763,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     };
     // Direct sync admission: counted after execution/input quota and waiter
     // reservation, before the initial capacity lease.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     state.invocation().record_queue_metric(
         &name,
         crate::capacity::QueueMetric::Admitted(crate::invocation::InvocationKind::Sync),
@@ -813,7 +807,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
 /// Counts the first Live/Settled/Gone replay observation for one request. The
 /// sync lookup loop can re-read after a lost subscription race; the request-local
 /// flag keeps the replay counter at one, matching Java's `replayOf`.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 fn record_replay_once(
     shared: &crate::invocation::InvocationShared,
     counted: &mut bool,

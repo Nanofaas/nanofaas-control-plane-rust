@@ -29,7 +29,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::generation::FunctionGeneration;
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::invocation::InvocationKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,8 +116,8 @@ pub(crate) enum ApplicationMetric {
 
 /// The fixed per-door admission observations. Each array is indexed by
 /// `InvocationKind`: index 0 is sync, index 1 is async. These six counters are
-/// the only queue-admission counters in this increment.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+/// present in every build; the core emits async path zeros even though its
+/// async route is unavailable.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct QueueCounters {
     pub(crate) admitted: [u64; 2],
@@ -127,15 +126,19 @@ pub(crate) struct QueueCounters {
 }
 
 /// One Java-compatible admission/replay observation.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueMetric {
     Admitted(InvocationKind),
+    /// Only queue publication/sync-gateway paths construct this; the core has
+    /// no queue and must not infer a refusal from a direct capacity/quota 429.
+    #[cfg_attr(
+        not(any(feature = "async-queue", feature = "sync-queue")),
+        allow(dead_code)
+    )]
     Refused(InvocationKind),
     Replayed(InvocationKind),
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 impl QueueMetric {
     fn path_index(self) -> usize {
         match self {
@@ -153,7 +156,6 @@ impl QueueMetric {
 /// entries are included so a gauge name already present in the engine's
 /// reservation map can be interpreted, but only lifecycle-owned entries emit
 /// counters.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueFunctionSnapshot {
     pub(crate) lifecycle_owned: bool,
@@ -213,7 +215,6 @@ struct CapacityState {
     /// Fixed admission/replay counters for this generation. They are owned by
     /// the same entry mutex as the capacity state and are reset only by a new
     /// generation install.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     queue_counters: QueueCounters,
     /// The sync module's per-function capacity (the registered `queueSize`).
     #[cfg(feature = "sync-queue")]
@@ -236,7 +237,6 @@ impl CapacityState {
             dispatch_paused: false,
             replica_paused: false,
             application_counters: ApplicationCounters::default(),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             queue_counters: QueueCounters::default(),
             #[cfg(feature = "sync-queue")]
             sync_capacity: queue_size,
@@ -813,7 +813,6 @@ impl CapacityRegistry {
     /// generation or an unowned standalone entry is a no-op. Events are
     /// name-scoped, matching Java's admission call sites; this never creates an
     /// entry and never invokes a callback.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn record_queue_metric(&self, function: &str, metric: QueueMetric) {
         let mut entries = self.inner.entries();
         let Some(entry) = entries.get_mut(function) else {
@@ -904,7 +903,6 @@ impl CapacityRegistry {
     /// whose fields are needed to interpret a gauge name already present in the
     /// engine's maintained reservation map. Counters are emitted only for
     /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
         let entries = self.inner.entries();
         entries
@@ -1516,6 +1514,45 @@ mod application_metric_tests {
         assert_eq!(replacement_counted.warm_start, 1);
         assert_eq!(replacement_counted.success, 0);
         assert_eq!(replacement_counted.cold_start, 0);
+    }
+
+    #[test]
+    fn generic_path_cells_are_lifecycle_owned_in_every_build() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, 8);
+        assert_eq!(
+            registry.queue_metric_snapshot()["fn"].counters,
+            QueueCounters::default(),
+            "registered functions expose eager zero path cells"
+        );
+
+        registry.record_queue_metric("fn", QueueMetric::Admitted(InvocationKind::Sync));
+        registry.record_queue_metric("fn", QueueMetric::Replayed(InvocationKind::Async));
+        let counted = registry.queue_metric_snapshot()["fn"].counters;
+        assert_eq!(counted.admitted, [1, 0]);
+        assert_eq!(counted.refused, [0, 0]);
+        assert_eq!(counted.replayed, [0, 1]);
+
+        // An idempotent update adopts the live generation and preserves cells.
+        registry.install_generation("fn", generation("fn", 2), 2, 8);
+        assert_eq!(registry.queue_metric_snapshot()["fn"].counters, counted);
+
+        registry.retire_generation(&first);
+        assert!(
+            !registry.queue_metric_snapshot().contains_key("fn"),
+            "removal hides every generic path series immediately"
+        );
+        registry.record_queue_metric("fn", QueueMetric::Admitted(InvocationKind::Sync));
+        assert!(!registry.queue_metric_snapshot().contains_key("fn"));
+
+        let replacement = generation("fn", 3);
+        registry.install_generation("fn", replacement, 1, 8);
+        assert_eq!(
+            registry.queue_metric_snapshot()["fn"].counters,
+            QueueCounters::default(),
+            "re-registration starts from a fresh generation's zero cells"
+        );
     }
 
     #[test]

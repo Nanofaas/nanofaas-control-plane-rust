@@ -328,3 +328,12 @@ somme dei timer Rust a 128 bit per non riprodurre l’overflow con cambio di seg
 di Java ([issue #295](https://github.com/Nanofaas/nanofaas/issues/295)). Nessuna
 implementazione dipendente viene accettata prima della risposta. Prosegue intanto
 il [residuo indipendente di metriche core](superpowers/plans/2026-12-03-core-workload-observability.md).
+
+M3: il [residuo dei contatori generici nel core](reviews/2026-12-03-core-path-counter-root-review.md)
+è accettato: sei celle fisse e hook diretti/replay, senza nuovi moduli o dipendenze.
+La revisione ha corretto il piano iniziale: i gauge workload esistono soltanto
+con il binder dello scheduler, quindi restano esclusi dal core senza code.
+Matrice core/async/sync/entrambe: 827/783/761/809 test passati; 25 nuovi casi
+HTTP, 75 precedenti sui contatori, controlli code/TLS/SDK e 262 file SDK invariati.
+[Prove](testing/m3-core-path-counter-verification.json). Timer, ADVANCED,
+profile-info, autoscaler e concurrency-control restano aperti; M3 non è chiusa.

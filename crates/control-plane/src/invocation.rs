@@ -1301,9 +1301,8 @@ impl InvocationShared {
         &self.capacity
     }
 
-    /// Records one queue admission/replay observation through the capacity
-    /// generation authority. There is no separate metrics lock or owner.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    /// Records one admission/replay observation through the capacity generation
+    /// authority. There is no separate metrics lock or owner.
     pub(crate) fn record_queue_metric(&self, function: &str, metric: crate::capacity::QueueMetric) {
         self.capacity.record_queue_metric(function, metric);
     }

@@ -50,6 +50,11 @@ coda, dispatch, retry e timeout del chiamante. Sono accettati anche i [contatori
 con distinzione fra conclusione attiva e scadenza passiva. Restano timer e profilo ADVANCED. Nessuna nuova dipendenza o
 modifica agli SDK.
 
+I [contatori generici di ammissione e replay nel core](docs/reviews/2026-12-03-core-path-counter-root-review.md)
+sono accettati dopo la matrice indipendente sulle quattro composizioni e 25 nuove
+prove di processo. I gauge di carico restano legati ai moduli di coda, come nel
+wiring Java. Timer, profilo ADVANCED e controllo del carico restano aperti.
+
 ## Avvio della slice attuale
 
 Richiede la toolchain indicata in `rust-toolchain.toml` e un linker C disponibile.

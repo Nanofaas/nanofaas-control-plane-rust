@@ -1,0 +1,212 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted",
+  "java_baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "final_matrix_exit": 0,
+  "source_manifest_sha256": "352cdd9411b8e9d5908ff5d1a92925151c8147ad316587c2a4cc263a7e595460",
+  "source_unchanged": true,
+  "tests": {
+    "core": {
+      "passed": 827,
+      "ignored": 3,
+      "groups": 68
+    },
+    "async-queue": {
+      "passed": 783,
+      "ignored": 1,
+      "groups": 57
+    },
+    "sync-queue": {
+      "passed": 761,
+      "ignored": 1,
+      "groups": 57
+    },
+    "async-queue,sync-queue": {
+      "passed": 809,
+      "ignored": 1,
+      "groups": 57
+    },
+    "composed": {
+      "passed": 4,
+      "ignored": 0,
+      "groups": 2
+    }
+  },
+  "development_binaries": {
+    "core": {
+      "bytes": 16052168,
+      "sha256": "3fcce47801342ed5f314aaca40a50d54ce994a62e0f9e60813cf37d4c2ac568e"
+    },
+    "async-queue": {
+      "bytes": 16782264,
+      "sha256": "b2b0e150e2247b0a1ef2a1b68755f9a5b22cedd1df4dc9ca26118587f638d0c4"
+    },
+    "sync-queue": {
+      "bytes": 16945608,
+      "sha256": "6e8b68d9b3b639a4ef72f89d26ecaf5b307efdba4736963a3c0d7b919ce810f1"
+    },
+    "async-queue,sync-queue": {
+      "bytes": 16949960,
+      "sha256": "9e518d2fda8d778246e340fdf70984dcee6bd327be5831e87345ffd767f9dcf9"
+    }
+  },
+  "process_cases": {
+    "core": {
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay",
+        "core_retry"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "basic-retains-all-five-scalars"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "replacement"
+      ]
+    },
+    "async": {
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "d18-counts-only-prepared-retry",
+        "queue-full-counts-once",
+        "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "basic-retains-all-five-scalars",
+        "direct-profile-refusal-after-input-preparation",
+        "direct-profile-refusal-after-input-preparation"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "before_dispatch",
+        "replacement",
+        "d18"
+      ]
+    },
+    "sync": {
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "d18-counts-only-prepared-retry",
+        "queue-full-counts-once",
+        "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "basic-retains-all-five-scalars",
+        "generic-retry-overflow-counts-retry-not-refusal",
+        "direct-profile-refusal-after-input-preparation",
+        "direct-profile-refusal-after-input-preparation"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "before_dispatch",
+        "replacement",
+        "d18",
+        "passive_expiry",
+        "retry_overflow"
+      ]
+    },
+    "both": {
+      "core-workload": [
+        "zero_basic",
+        "zero_soak",
+        "held_lifecycle",
+        "quota_exclusion",
+        "waiter_replay",
+        "gone_replay"
+      ],
+      "counters": [
+        "timeout-replay-update-remove-reregister",
+        "actual-retry-publication-and-dispatch",
+        "warm-reader-refusal-is-not-dispatch",
+        "d18-counts-only-prepared-retry",
+        "queue-full-counts-once",
+        "retired-retry-fenced-but-publication-refusal-name-scoped",
+        "basic-retains-all-five-scalars",
+        "generic-retry-overflow-counts-retry-not-refusal",
+        "direct-profile-refusal-after-input-preparation",
+        "direct-profile-refusal-after-input-preparation"
+      ],
+      "outcome-counters": [
+        "basic",
+        "warm_success",
+        "cold_success",
+        "warm_final_error",
+        "cold_final_error",
+        "warm_refusal",
+        "early_callback",
+        "before_dispatch",
+        "replacement",
+        "d18",
+        "passive_expiry",
+        "retry_overflow"
+      ]
+    }
+  },
+  "checks": {
+    "clippy": "workspace all targets; async; sync; both; both with build-metadata",
+    "fmt": "passed",
+    "new_path_process_cases": 25,
+    "prior_application_process_cases": 33,
+    "prior_outcome_process_cases": 42,
+    "async_process": 11,
+    "async_metrics": 7,
+    "sync_process": 10,
+    "combined_process": 10,
+    "https": 3,
+    "rust_sdk": 3,
+    "python_sdk_callback_retry_idempotency": 3,
+    "sdk_files_checked": 262,
+    "sdk_files_changed": 0,
+    "contract_cases": 40,
+    "m2_scenarios": 15,
+    "config_keys": 72
+  },
+  "scope_correction": "Core exports generic path counters only. Workload gauges remain queue-feature-scoped, matching strategy-conditional original binder wiring.",
+  "limits": [
+    "Development binaries only; no release size or RSS claim",
+    "Timers, ADVANCED, profile-info and remaining modules not completed",
+    "Original Java checkout and SDKs unchanged"
+  ]
+}
