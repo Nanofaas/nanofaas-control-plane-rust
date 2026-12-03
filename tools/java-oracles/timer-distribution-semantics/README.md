@@ -58,3 +58,7 @@ not executed by this driver: no full external HTTP dispatch claim.
 ## Independent construction-phase boundary probe
 
 `ConstructionPhaseProbe.java` adds 36 observations across BASIC, ADVANCED and SOAK, using the same actual dependencies and unchanged profile configuration. Wall time starts at 7 seconds, independent of the monotonic clock. The initial maximum expires at wall 187 seconds; the 2 ms sample recorded at wall 107 seconds expires at 247 seconds. After a jump to 600 seconds and a rollback to 599 seconds, a new 3 ms maximum survives through 726999 ms and expires at 727000 ms: the construction phase remains aligned. Counts and sums do not expire. This finite primitive probe does not test application event placement or runtime scheduling.
+
+## Histogram snapshot isolation and converter boundary
+
+`HistogramSnapshotProbe.java` adds five observations using the actual Micrometer/Prometheus dependencies. A captured histogram snapshot remains unchanged after a later 1 ms record; a fresh snapshot sees the sample. A separate reflection fixture passes a deliberately skewed count/bucket pair (total 0, finite bucket 1) to the actual private collector conversion: its negative residual is clamped to zero, leaving cumulative `+Inf` at 1. This verifies detached snapshots and the converter boundary, not the occurrence of a concurrent Java HTTP race or a Java bug. The deprecated `CountAtBucket` constructor warning is expected for this fixture.

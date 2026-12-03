@@ -1,0 +1,5 @@
+before-record	0	0.0
+old-after-record	0	0.0
+fresh-after-record	1	1.0
+skewed-conversion	0.001	1	1
+skewed-conversion	Infinity	0	1
