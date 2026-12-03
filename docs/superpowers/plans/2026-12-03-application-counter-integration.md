@@ -117,3 +117,16 @@ reviews final hooks/locks/ownership and runs the feature/Clippy/process matrix
 appropriate to these changes, checks SDK hashes, then commits/pushes accepted
 work and continues outcome counters/timers. Avoid repeated whole-workspace runs
 without new changes or unresolved failures.
+
+## Independent retry notification evidence
+
+The [retry observer probe](../../../tools/java-oracles/retry-observer-boundaries/README.md)
+now reproduces 14 rows over six scenarios using 35 unchanged source files and
+five declared stand-ins. It confirms notification after successful input
+preparation and before publication, generation filtering after replacement,
+NO_ATTEMPT on refused/thrown publication, and callback-before-dispatch warm
+completion with NOT_MEASURABLE markers. Failed preparation produces no retry
+notification (the known Java D18 stuck-record issue remains intentionally fixed
+in Rust). Observer exceptions do not prevent publication. The fixture store does
+not wire terminal observations; concrete Metrics/wrapped-publication calls are
+not executed. Keep that evidence boundary explicit.

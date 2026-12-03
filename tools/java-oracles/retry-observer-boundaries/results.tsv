@@ -1,0 +1,14 @@
+accepted	after-failure	events=[retried:2, publish:2],exception=none,state=QUEUED,attempt=2,done=false
+accepted	callback-before-dispatch	events=[retried:2, publish:2, completed:2:true:NOT_MEASURABLE:NOT_MEASURABLE:cold=false],state=SUCCESS,answer=callback
+accepted	drained	logical=0,input=0
+refused	after-failure	events=[retried:2, publish:2, completed:2:false:NO_ATTEMPT:NO_ATTEMPT:cold=false],exception=none,state=ERROR,attempt=2,done=true
+refused	drained	logical=0,input=0
+throws	after-failure	events=[retried:2, publish:2, completed:2:false:NO_ATTEMPT:NO_ATTEMPT:cold=false],exception=none,state=ERROR,attempt=2,done=true
+throws	drained	logical=0,input=0
+replacement	after-failure	events=[publish:2],exception=none,state=ERROR,attempt=2,done=true
+replacement	drained	logical=0,input=0
+retain-failure	after-failure	events=[],exception=IllegalStateException,state=QUEUED,attempt=2,done=false
+retain-failure	drained	logical=0,input=0
+throwing-observer	after-failure	events=[retried:2, publish:2],exception=none,state=QUEUED,attempt=2,done=false
+throwing-observer	callback-before-dispatch	events=[retried:2, publish:2, completed:2:true:NOT_MEASURABLE:NOT_MEASURABLE:cold=false],state=SUCCESS,answer=callback
+throwing-observer	drained	logical=0,input=0

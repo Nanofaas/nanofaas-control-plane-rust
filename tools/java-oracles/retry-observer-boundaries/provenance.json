@@ -1,0 +1,213 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sources": [
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionRecord.java",
+      "sha256": "c391a8cad30141c79efac462bbec97085c6e97f6d49cc6d8189cf977f6b90edc",
+      "bytes": 18744
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionInputResources.java",
+      "sha256": "1bee49477a52cf8716efa89ceffc2a2665da22814b7de594afc06c0d7bf2fac8",
+      "bytes": 1681
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/PhysicalInput.java",
+      "sha256": "87032edaa50ac066feff1bac3a59dbb54fa4e3e317d5783405931e36f18d2dc9",
+      "bytes": 1397
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/AttemptOwnership.java",
+      "sha256": "c932bd38307f2d280761bd826275bf18eeedcecbfbfdff5ad050b283db73866c",
+      "bytes": 2637
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/TimeSource.java",
+      "sha256": "cc8a4fb1fe6d35f05f99ba88a67237465f900f9fd32b192dea4e0630bafc0baf",
+      "bytes": 1546
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/ExecutionState.java",
+      "sha256": "bf099ade6a9f2369856c226d261300ba926f3064ab9b2f4432dfdc08fdae1a5b",
+      "bytes": 150
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/TerminalAnswer.java",
+      "sha256": "c700f3479beb3847c0dd4cbeaeb0b942cf5d9fb36f4b8a4c6d60bc92792fd89f",
+      "bytes": 1677
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/execution/Outcome.java",
+      "sha256": "3ed0d01bda51bc14ce9d35780e34332b04af219f66f757484a8f23abb24a7366",
+      "bytes": 2168
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/RetainedInputLease.java",
+      "sha256": "baa904540fad9513e9e9ddfd48e8634fc60909ccef234baa0127005559feb74a",
+      "bytes": 2262
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/QueuedInputLease.java",
+      "sha256": "247a50d20c332c7f2c2b2a83518bb2ee91ef10f2c7ed7ee3e69a9f806261c64e",
+      "bytes": 989
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationCapacity.java",
+      "sha256": "b6e8495c5c04e1f730396ae73fde91fd5a5252119b57c93d9ab06e11ecb681a5",
+      "bytes": 5714
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/ReservationBatch.java",
+      "sha256": "3753efef5747a786698f4959bb6594ff99e27eea3ec20d8f73e28d320ac9480d",
+      "bytes": 1977
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/ResourceQuota.java",
+      "sha256": "718a4af93181f68a99dcf621f4683392665df42224f6ca921b3e5b446c8cad4b",
+      "bytes": 6679
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityRegistry.java",
+      "sha256": "866c1e0e4d95dc4cb7f0ee7ac2316ef8eec32075ea833f916882259e3090132e",
+      "bytes": 19220
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityState.java",
+      "sha256": "1cf211e03e1503c42fb1af5b8cb6430d55704d968e13b87b39845da62a31e557",
+      "bytes": 4269
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationLifecycle.java",
+      "sha256": "d9e9e01e77ae9ffba8ba9976af16f57fd925921e750429040200943d54633631",
+      "bytes": 4051
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationPhase.java",
+      "sha256": "556e97d72775cd742dc9e669100f9f33dbf4605cf28457c0938aaa2e2a36ed94",
+      "bytes": 1661
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchLease.java",
+      "sha256": "5464ff417242ab6088d35dcbe6eb7375e31e7d6fd2bf68ff049d27adb52fd929",
+      "bytes": 1647
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/CapacityView.java",
+      "sha256": "3ddb1e192d4181cc855762d6d4baf4ec63f5e8567b25997a3fd232fc678d4583",
+      "bytes": 320
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchCapacity.java",
+      "sha256": "fe64fe6254aceee8bea47b9a62c3f508d82401deacef70d36623f0924dda8bb2",
+      "bytes": 893
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchOwnership.java",
+      "sha256": "739c93ba835d42a3ce5281a1eb7567a300f0a887a58bea40c8b9e0a7a6a010c3",
+      "bytes": 585
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7",
+      "bytes": 2376
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/InvocationQuotaExceededException.java",
+      "sha256": "55a3c39d8b72ffea810820a2ac0244971a5408780d63d6542b8ec4a2fbfc297c",
+      "bytes": 578
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/queue/QueueFullException.java",
+      "sha256": "1613d9dcc86fa58e32d6623fda995dd2c8551e23214fd8f428f3e1c160f5a3d0",
+      "bytes": 434
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptCompletion.java",
+      "sha256": "c9e3e3c363557e3f4aee76306e2cf0ae2082c575da575589ae8f9845cb38d874",
+      "bytes": 18186
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptNotifications.java",
+      "sha256": "be096d52b2aaec0a02936bf60a342fdd5a73a8a9a6802d84a88afecd6cd2bd9d",
+      "bytes": 2612
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/AttemptObserver.java",
+      "sha256": "3d633bd7d103120e0679691799172411933059d96792e1f05c3ee2c5d33213f2",
+      "bytes": 3280
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/RetryBackoff.java",
+      "sha256": "ef0563c17dde05928c6f7c82c131417b146fcb13fdcb65109b8cde8f77408511",
+      "bytes": 2463
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/service/RetryScheduler.java",
+      "sha256": "ab22a707986cbd76a9837e79a808dac0a0ff4a8eb4fa574d54c6ae420cf1a597",
+      "bytes": 586
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/DispatchResult.java",
+      "sha256": "9d56cf97040fba2cd5f377eeb9a8f52c5edeb0c5fc9be417c952628ab720fe5f",
+      "bytes": 814
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/InvocationKind.java",
+      "sha256": "bde63146d07f87bd42c65383f9a93a32ecd20ed3dd2e67b0cd74024bccbf17d5",
+      "bytes": 1191
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/InvocationTask.java",
+      "sha256": "e7a39bb5b3fa7785cd3e81556813aa0d9651ba6111381c285c04600dfd983076",
+      "bytes": 2259
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/offload/PlannedInvocationRoute.java",
+      "sha256": "0761008bd41312073e675d1725490fd2ccc0d865795ce0385ead8a9972271c51",
+      "bytes": 1575
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ErrorInfo.java",
+      "sha256": "eeb0e7a75a7497d34b30d4755cf2c25e719b815653168afd324bfca7c7d831ac",
+      "bytes": 123
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/InvocationResult.java",
+      "sha256": "d49050f77d1eb21ba604381c7fec5d545e4b83b00b425505b7462105f5ef53c3",
+      "bytes": 1655
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "fixtures/org/slf4j/Logger.java",
+      "sha256": "37b3474d8bce6a2bee3cd75a883aa2dcf4e9ac699fac8e0337ccb67c89f3344b",
+      "purpose": "no-op SLF4J logging interface; no behavior under study"
+    },
+    {
+      "path": "fixtures/org/slf4j/LoggerFactory.java",
+      "sha256": "e6ad781eee0774fad2cab0d5c7aaf59b39f3dabe4cec79c62cec9da051c42c6d",
+      "purpose": "no-op SLF4J factory; no behavior under study"
+    },
+    {
+      "path": "fixtures/it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "sha256": "4f6973bfb62606a23a89b19f73a486feefc3441dfb7b37079a241f257f46942d",
+      "purpose": "minimal FunctionSpec carrying maxRetries only; configuration is not under study"
+    },
+    {
+      "path": "fixtures/it/unimib/datai/nanofaas/common/model/InvocationRequest.java",
+      "sha256": "bf2a50cf178f34f92e0db26a45045ca4c45bf75e8d90aa7da893cecfadd3f3e9",
+      "purpose": "minimal InvocationRequest payload carrier; configuration is not under study"
+    },
+    {
+      "path": "fixtures/it/unimib/datai/nanofaas/controlplane/execution/ExecutionStore.java",
+      "sha256": "d9a550c3ea7e2a95c0e1af809bec4157e906192111471bd47cffb79d539e0482",
+      "purpose": "completion-facing ExecutionStore only: getOrNull/remainingLifetime/settle/put/remove; settle calls ExecutionRecord.beginSettlement and publishTerminal, matching ExecutionLifecycle.settle's publish-before-archive order; Caffeine retention, expiry and idempotency tombstones are not under study"
+    }
+  ],
+  "driver": "RetryObserverProbe.java",
+  "driverSha256": "7ab0d079a6e50363e85a2dafd22bf4b8348ed8b967dd96c11bba08b937225ccb",
+  "results": "results.tsv",
+  "resultsSha256": "a58467678e4e1cea722b27f1ad45d328af51a46d6039d5e83e536964d3527bc5",
+  "scope": "35 unchanged sources, five declared stand-ins. Original AttemptCompletion and AttemptNotifications execute against a recording observer and controlled RetryScheduler fixture. Store fixture calls record settlement but does not wire terminal observation; no Metrics/MeteredRetryScheduler/engine/HTTP/context/concurrency execution. Fixture cleanup happens after observations.",
+  "observations": 14
+}
