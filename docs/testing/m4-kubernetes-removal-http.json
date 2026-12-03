@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-03",
+  "base_commit": "615f66f",
+  "production_base": "2805009",
+  "scope": "Private cfg(test) HTTP deletion primitive required by D23; no public provider lifecycle",
+  "source_sha256": {
+    "crates/control-plane/src/kubernetes_resource_manager.rs": "2a740b3cf3a8b2fa12010bf0e10a14de31545e293cf9bf26147269f5160ae64d",
+    "crates/control-plane/tests/support/kubernetes_resource_manager.rs": "f3709d73409aa889c186bc8a609c267095ec142e4d2e48b35c5f5b5e445f59db",
+    "crates/control-plane/src/lib.rs": "109b3badfd847e07881ae06b3752a54e4ef407488b9cf618a063cbdad27fd416",
+    "crates/control-plane/Cargo.toml": "374409ffa57d9b66630e9d0b54f431c404a5eb41952f4c0360be2a8750188dce",
+    "Cargo.lock": "44686905057f425f9fdc557dc1f59e0588d76f2217fdc58137e52b055ae78e7f"
+  },
+  "checks": {
+    "core": {
+      "command": "cargo test -p nanofaas-control-plane --no-default-features --locked --offline",
+      "passed": 796,
+      "failed": 0,
+      "ignored": 1,
+      "log_sha256": "ff0759fcedec679282592587b456171b89aeb61fd35780925eaf9c6aa6e52851"
+    },
+    "http_scenarios": [
+      "retry_after_partial_success_repeats_all_deletes_and_404_is_clean",
+      "failure_on_middle_resource_still_attempts_the_others",
+      "failure_on_first_resource_still_attempts_the_others",
+      "multiple_api_failures_are_all_collected",
+      "all_api_failures_are_collected_without_short_circuit",
+      "deprovision_issues_only_the_three_owned_deletes_in_java_order",
+      "transport_failure_is_preserved_and_other_deletes_still_run",
+      "not_found_counts_as_already_cleaned",
+      "failure_on_last_resource_is_reported_after_all_attempts",
+      "read_timeout_is_bounded_and_other_deletes_still_run"
+    ],
+    "fmt": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "clippy": {
+      "command": "cargo clippy -p nanofaas-control-plane --all-targets --locked --offline -- -D warnings",
+      "exit_code": 0
+    },
+    "source_hashes_unchanged": true,
+    "normal_core_dependency_tree_unchanged": true,
+    "core_tree_sha256": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d",
+    "sdk": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    }
+  },
+  "root_review_changes": [
+    "Result<(), PartialDeprovision> replaces successful empty partial outcome and redundant is_complete/Default",
+    "Fixture shutdown has finite deadline and surfaces task panic; timeout aborts and joins"
+  ],
+  "dependencies": {
+    "kube": "5.2.0",
+    "features": [
+      "client",
+      "rustls-tls",
+      "aws-lc-rs"
+    ],
+    "dev_only": true,
+    "kube_runtime_added": false,
+    "new_locked_package_versions": 46,
+    "removed_locked_package_versions": 0
+  },
+  "wire": {
+    "namespace": "edge-ns",
+    "function": "echo",
+    "methods": [
+      "DELETE",
+      "DELETE",
+      "DELETE"
+    ],
+    "paths": [
+      "/apis/autoscaling/v2/namespaces/edge-ns/horizontalpodautoscalers/fn-echo",
+      "/api/v1/namespaces/edge-ns/services/fn-echo",
+      "/apis/apps/v1/namespaces/edge-ns/deployments/fn-echo"
+    ],
+    "content_type": "application/json",
+    "body": {
+      "propagationPolicy": "Background"
+    }
+  },
+  "limitations": [
+    "Loopback HTTP fixture, no real Kubernetes cluster or VM",
+    "No public provider/capability or HTTP409 mapping",
+    "No registry availability/invocation/PATCH blocking or catalog effects",
+    "No owned cancellation or full restart reconciliation",
+    "DELETE acknowledgement does not prove garbage collection",
+    "Auth refresh outside this primitive; explicit fixture config disables implicit discovery and retry",
+    "No new release build or footprint measurement"
+  ]
+}
