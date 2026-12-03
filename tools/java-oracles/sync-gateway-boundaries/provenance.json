@@ -1,0 +1,243 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sources": [
+    {
+      "path": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/EngineSyncQueueGateway.java",
+      "sha256": "283727c3c00f0eaffa4967611e47e604dca154c9dd580026165d02fd9a5f23e8"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/CapacityView.java",
+      "sha256": "3ddb1e192d4181cc855762d6d4baf4ec63f5e8567b25997a3fd232fc678d4583"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchCapacity.java",
+      "sha256": "fe64fe6254aceee8bea47b9a62c3f508d82401deacef70d36623f0924dda8bb2"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchOwnership.java",
+      "sha256": "739c93ba835d42a3ce5281a1eb7567a300f0a887a58bea40c8b9e0a7a6a010c3"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SyncQueueRuntimeDefaults.java",
+      "sha256": "4081c70570781ddc407b590ea180f45a7868ff5add59e535e819fc1b111be18d"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulerControl.java",
+      "sha256": "392cc3bdc736993ed3b8fd107c642579cfdfdcc01984cfe9d0ea3549c90c0068"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulerSelection.java",
+      "sha256": "f2ffea98605323ef79f6b307d9961c3dcc4aa973f896a2f0f309ae26886b264f"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingIndex.java",
+      "sha256": "88b6876348109c8aa9b0669f7c647a5fac1f2ffc31897a7806101b05d1c9cb40"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingStrategy.java",
+      "sha256": "31692c1a2a92ac0f4f9c148ac99baeee2cd1652d552f9f0ccded504635ef1207"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/SchedulingTicket.java",
+      "sha256": "b8d801d9846c41f506220fe648191d52d663bb9f60a6246f04ed3bdc1f7c8c72"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/TicketId.java",
+      "sha256": "dd1eb58fbdc147ff9d34b4cfe928f61da7c8bc587617616670b7d63f11062321"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/NoOpSyncQueueGateway.java",
+      "sha256": "0bf575c789c63ab68333b6ac3b80d61a77ca3f30043518261ca74a496ac6dc85"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueConfigSource.java",
+      "sha256": "276987e540388d903c689ffb91e04070ca296d6a99b87cd0afc76d6823e74db8"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueGateway.java",
+      "sha256": "1fae0b73c6a09538125a2a8bf00048e7d060209d7609636ff7d9059afd912df8"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueRejectReason.java",
+      "sha256": "c4dfab0b59289cace474486761f7fb31e9f365ff42182089ea9fa5b7d062ccd7"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueRejectedException.java",
+      "sha256": "58c4c2f5724a2ca71626258158d67ee2d2d00c203e98fdaba1f9182bcda5ccc0"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchLease.java",
+      "sha256": "5464ff417242ab6088d35dcbe6eb7375e31e7d6fd2bf68ff049d27adb52fd929"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityRegistry.java",
+      "sha256": "866c1e0e4d95dc4cb7f0ee7ac2316ef8eec32075ea833f916882259e3090132e"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityState.java",
+      "sha256": "1cf211e03e1503c42fb1af5b8cb6430d55704d968e13b87b39845da62a31e557"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationLifecycle.java",
+      "sha256": "d9e9e01e77ae9ffba8ba9976af16f57fd925921e750429040200943d54633631"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationPhase.java",
+      "sha256": "556e97d72775cd742dc9e669100f9f33dbf4605cf28457c0938aaa2e2a36ed94"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/EngineDispatch.java",
+      "sha256": "38a0b7c1cfec019c1d852d63f9ce90236ee1fcec82634563203d328f77671b35"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/EngineQueueSnapshot.java",
+      "sha256": "cd6f0cda64523e0831b22e022ca29d3e9cfebd2e02d2d4c9ba488f5850d1085c"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/EngineReadiness.java",
+      "sha256": "286a65b797e9e55da00ab21ecb7eee79cebe0e0b7432ec920f6aa7525d0ba011"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/PendingEntry.java",
+      "sha256": "fb39ac622cdf49ff7ff2fbb18e753873e244f3e84d2dbf44f397817a76147c40"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/PendingWorkStore.java",
+      "sha256": "6e0ff8280dcb36b79acede4a9e613441ce313eda3d223d9e38ef28b2358ac1e1"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/SchedulerEngine.java",
+      "sha256": "d61d85f3bf8d0f6284055da60ecf6256be720e02aad6d8a125a0b3894987daa9"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/SchedulerSwitchException.java",
+      "sha256": "56f32e69667875d8e6664124c80c4922b941006c4d333cab952ae2050417c54a"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/StrategyRegistry.java",
+      "sha256": "218d41f093b796e7d648a0fcc8cb98f781fe6a6b2b61a14f9b50131fe5e264f4"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/SyncQueueAdmissionController.java",
+      "sha256": "b790ceda6ba313b4e77faa5af1bb1886a2c12c9148833e483cd7937c62f97e28"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/SyncQueueAdmissionResult.java",
+      "sha256": "17413331306cb21518666d3b9961f183773700364adfeb45775430703f7fee14"
+    },
+    {
+      "path": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java",
+      "sha256": "c7f21edb136dcd4fc36a821fc66799e732e63f74111cd26ef70e5a61a18cd05c"
+    },
+    {
+      "path": "platform/modules/async-queue/src/main/java/it/unimib/datai/nanofaas/modules/asyncqueue/PerFunctionSchedulingStrategy.java",
+      "sha256": "fea180b487b6f5a64a7877e74c6b51dd99de6822b2b81229b28bad4c2206de88"
+    },
+    {
+      "path": "platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/SharedQueueSchedulingStrategy.java",
+      "sha256": "82480aeb6600957e47674b0357726982ca8c2779094040148539f86b6ab564b5"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "fixtures/EngineInvocationEnqueuer.java",
+      "sha256": "b7626f1fb3bfb44ff836ace99bc1a195c1c1d8b04e9360ac448f485e9eee0109"
+    },
+    {
+      "path": "fixtures/InvocationTask.java",
+      "sha256": "e04958ed9b8de78633c4d4f6960378220321a14b9897e451be3916f2165e5ed0"
+    },
+    {
+      "path": "fixtures/Logger.java",
+      "sha256": "fed136589fd4d4da494f42ad83755b95768fd5f2a171a37a429957382cd069d4"
+    },
+    {
+      "path": "fixtures/LoggerFactory.java",
+      "sha256": "dbde5c39b6724000695469e4f6fac02e96e67433dc9b4168023812f98c5acbfe"
+    },
+    {
+      "path": "fixtures/QueueObservation.java",
+      "sha256": "277abd3a4e55dfd591b1c3b700636a96f40f20bd042470a30e66a46164374780"
+    }
+  ],
+  "dependencies": [
+    {
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a",
+      "filename": "spring-beans-7.1.0.jar"
+    },
+    {
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a",
+      "filename": "spring-core-7.1.0.jar"
+    }
+  ],
+  "compile": [
+    "/home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2/bin/javac",
+    "-J-Xmx128m",
+    "-J-XX:ActiveProcessorCount=2",
+    "-sourcepath",
+    "",
+    "-cp",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/spring-beans-7.1.0.jar:/home/michele/projects/nanofaas-rust/.local/java-probes/spring-core-7.1.0.jar",
+    "-d",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/classes",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/CapacityView.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/DispatchCapacity.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/DispatchLease.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/DispatchOwnership.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/EngineDispatch.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/EngineQueueSnapshot.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/EngineReadiness.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/EngineSyncQueueGateway.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/FunctionCapacityRegistry.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/FunctionCapacityState.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/FunctionGeneration.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/GenerationLifecycle.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/GenerationPhase.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/NoOpSyncQueueGateway.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/PendingEntry.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/PendingWorkStore.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/PerFunctionSchedulingStrategy.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulerControl.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulerEngine.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulerSelection.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulerSwitchException.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulingIndex.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulingStrategy.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SchedulingTicket.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SharedQueueSchedulingStrategy.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/StrategyRegistry.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueAdmissionController.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueAdmissionResult.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueConfigSource.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueGateway.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueRejectReason.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueRejectedException.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/SyncQueueRuntimeDefaults.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/TicketId.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/sources/WaitEstimator.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/fixtures/EngineInvocationEnqueuer.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/fixtures/InvocationTask.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/fixtures/Logger.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/fixtures/LoggerFactory.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/fixtures/QueueObservation.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/SyncGatewayBoundaryProbe.java"
+  ],
+  "run": [
+    "/home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2/bin/java",
+    "-Xmx32m",
+    "-XX:ActiveProcessorCount=2",
+    "-cp",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-gateway-boundaries/classes:/home/michele/projects/nanofaas-rust/.local/java-probes/spring-beans-7.1.0.jar:/home/michele/projects/nanofaas-rust/.local/java-probes/spring-core-7.1.0.jar",
+    "it.unimib.datai.nanofaas.controlplane.service.SyncGatewayBoundaryProbe"
+  ],
+  "driverSha256": "32e20f7c0cfa7ec1ac8ee8a5045979229972279412a69895a26104dc1643049c",
+  "resultsSha256": "e91bbee754880526f855c1bedb17c1658c4af1cf3056373429299ad843011454",
+  "exitCode": 0,
+  "scope": "Original gateway/engine/admission/estimator/capacity; five explicit stand-ins (payload, enum-only enqueuer, no-op queue observation and two no-op logging classes). No HTTP, execution-record/input retention, actual enqueuer, Spring context or transport.",
+  "driver": "SyncGatewayBoundaryProbe.java",
+  "results": "results.tsv"
+}

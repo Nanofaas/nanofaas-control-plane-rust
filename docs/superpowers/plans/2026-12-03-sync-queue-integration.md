@@ -27,6 +27,8 @@ Use the original-source oracles under `tools/java-oracles/`:
 | `sync-properties-binding` | 41 real Binder observations, two original records; no Bean Validation handler |
 | `sync-metrics-export` | Six real registry scrapes, two original classes; depth reader fixtures, no gateway |
 | `sync-window-wrap` | Four diagnostic Java observations of issue #294; incorrect outputs are not desired Rust expectations under approved D19 |
+| `sync-epoch-clock` | Ten original estimator observations for epoch phase and second-based clamping |
+| `sync-gateway-boundaries` | 22 observations over 35 unchanged gateway/engine/admission/capacity sources; five explicit stand-ins, two Spring JARs; no HTTP/context/record lifecycle |
 
 These are component proofs, not Java whole-server parity. The implementation
 must also follow the gateway/coordinator/configuration call sites and add real
@@ -207,9 +209,13 @@ corrections before implementation:
   described this as undefined/stuck; source inspection disproves that claim.
   This is source evidence, not an executed gateway oracle. Preserve checked
   Java Instant range and this settlement; no new compatibility decision.
-- The gateway's fresh by-name generation lookup needs focused source/evidence
-  review before adopting any new identity behavior. D19 does not authorize a
-  generation-semantic change.
+- Fresh queued admission resolves the active capacity generation by name at
+  publication, while the logical record keeps its captured generation. The
+  original gateway boundary probe now verifies current ticket/lease generation
+  after replacement; it has no execution record and does not prove retry identity.
+  The existing native initial publication used the old captured generation. Root
+  reproduced its `Err(Saturated)` with a deterministic regression; correct this
+  toward Java while retaining immutable logical-generation retry fences.
 
 ## Stage 2 acceptance
 
