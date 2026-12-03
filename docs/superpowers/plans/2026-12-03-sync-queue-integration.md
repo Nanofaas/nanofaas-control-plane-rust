@@ -210,3 +210,12 @@ corrections before implementation:
 - The gateway's fresh by-name generation lookup needs focused source/evidence
   review before adopting any new identity behavior. D19 does not authorize a
   generation-semantic change.
+
+## Stage 2 acceptance
+
+The bounded estimator is accepted as a test-only component on 2026-12-03. Root
+verification: 440 core-library and 458 async-library tests passed, one existing
+ignored test in each; Clippy, formatting and SDK hashes passed. Root added ten
+original Java epoch observations and a native concurrent dispatch/maintenance
+regression. See [review](../../reviews/2026-12-03-sync-estimator-root-review.md).
+All production integration stages remain open; no sync module is available yet.

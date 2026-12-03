@@ -1,0 +1,71 @@
+{
+  "date": "2026-12-03",
+  "baseCommit": "f1ee7cd",
+  "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "scope": "Test-only bounded estimator component; no production sync-queue integration or module availability.",
+  "verification": {
+    "coreLibrary": {
+      "passed": 440,
+      "failed": 0,
+      "ignored": 1
+    },
+    "asyncLibrary": {
+      "passed": 458,
+      "failed": 0,
+      "ignored": 1
+    },
+    "clippyWorkspaceAllTargets": "passed",
+    "clippyAsyncAllTargets": "passed",
+    "format": "passed",
+    "sdkHashes": "262 unchanged",
+    "sourceBeforeAfter": "identical"
+  },
+  "oracles": {
+    "ordinaryJavaObservations": 22,
+    "signedWindowJavaObservations": 12,
+    "independentEpochJavaObservations": 10,
+    "d19Diagnostic": "Native last two results Infinity and 1.0 intentionally correct Java issue #294"
+  },
+  "independentConcurrency": {
+    "producerThreads": 4,
+    "dispatches": 20000,
+    "maintenancePasses": 1000,
+    "stateCap": 2,
+    "finalStates": 2,
+    "globalSamples": 20000,
+    "perFunctionSamples": 10000,
+    "scope": "Same supplied timestamp; native concurrency test, not Java concurrency equivalence or a throughput benchmark"
+  },
+  "layoutBytes": {
+    "slot": 16,
+    "ring": 496,
+    "state": 552,
+    "excludes": [
+      "HashMap storage",
+      "String allocations",
+      "allocator overhead",
+      "RSS"
+    ]
+  },
+  "sourceManifestSha256": "009645c1efea4148eea59bf12a20d2aca0f16f1d0b5130b1e349a90239708279",
+  "componentSourceHashes": {
+    "crates/control-plane/src/lib.rs": "a0ac954021fcb35a9a17c747b186a6d96e2e2de1cc1307fa4c5ec97f00e2f0af",
+    "crates/control-plane/src/sync_wait_estimator.rs": "cd64b6b4813e5b724de12faf3454fa522d0cdfb22a8dca0e0aaa7a12eb81440c",
+    "crates/control-plane/tests/support/sync_epoch_root_review.rs": "5dfb4cdd7b53389be6bec7a50181d8ddf1565dd184b2ee5068fb1fb858d330a0",
+    "crates/control-plane/tests/support/sync_wait_estimator.rs": "3f8fafe027e489636616ff2fcc628c34dc01478da1f79df0ae4011c33140162e"
+  },
+  "verificationLogHashes": {
+    "fmt.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "async-clippy.txt": "694ad201eb14d3bd6b865fd2d8779fbc884c9f4c4a0d356feec672b83a46adb3",
+    "sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8",
+    "core-library.txt": "c07cd5e7c937a62eaf4a1176b80317a2e8dbea92bc7117134e052c2920893925",
+    "async-library.txt": "218c0d9cd9c5efccd49dfcb76fd59349721bbd9fa9765a40005e0bd4763da729",
+    "core-clippy.txt": "3670b68ff8f0b1cee10c560299398f9103129bd9d0b4ecc1fcbcae85c1bd833c"
+  },
+  "notRun": [
+    "Full workspace runtime suites",
+    "HTTP/SDK runtime integration",
+    "Release size/RSS/throughput measurements",
+    "Whole Java HTTP/Spring context"
+  ]
+}

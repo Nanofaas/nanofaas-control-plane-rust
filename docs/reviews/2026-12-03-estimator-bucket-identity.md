@@ -1,7 +1,9 @@
 # D19: preserve full estimator bucket identity
 
 Status: approved by the user on 2026-12-03 (reply: “ok” to the pending
-D19 decision). Implementation and independent verification remain pending.
+D19 decision). The test-only estimator component is implemented and independently
+verified ([review](2026-12-03-sync-estimator-root-review.md)); production gateway
+integration remains pending.
 
 ## Observed Java defect
 

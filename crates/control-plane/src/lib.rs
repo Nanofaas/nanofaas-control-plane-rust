@@ -109,6 +109,16 @@ mod pending_work_root_review;
 #[path = "../tests/support/scheduler_engine_root_review.rs"]
 mod scheduler_engine_root_review;
 
+// Private Task 5 wait-estimator foundation. Test-only until the gateway
+// assignment wires it into production; no Cargo feature or module availability
+// is changed here.
+#[cfg(test)]
+mod sync_wait_estimator;
+
+#[cfg(test)]
+#[path = "../tests/support/sync_wait_estimator.rs"]
+mod sync_wait_estimator_tests;
+
 #[cfg(test)]
 #[path = "../tests/support/scheduler_worker_root_review.rs"]
 mod scheduler_worker_root_review;
@@ -124,3 +134,7 @@ mod notblank_root_review;
 #[cfg(test)]
 #[path = "../tests/support/generation_ids_root_review.rs"]
 mod generation_ids_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/sync_epoch_root_review.rs"]
+mod sync_epoch_root_review;
