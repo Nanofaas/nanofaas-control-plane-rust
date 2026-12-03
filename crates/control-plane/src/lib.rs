@@ -35,6 +35,9 @@ pub use state::{AppState, AppStateError};
 pub(crate) mod http_pool;
 
 #[cfg(test)]
+mod concurrency_control;
+
+#[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 

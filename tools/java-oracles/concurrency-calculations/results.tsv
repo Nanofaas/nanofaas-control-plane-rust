@@ -1,0 +1,42 @@
+static	no_scaling	12	no_scaling	4	12
+static	null_control	12	null_control	4	12
+static	mode_mismatch	12	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=30000,down=60000,high=0.5,low=0.15	4	12
+static	missing_target	12	mode=STATIC_PER_POD,target=null,min=null,max=null,up=null,down=null,high=null,low=null	4	4
+static	target_two_ready_four	12	mode=STATIC_PER_POD,target=2,min=null,max=null,up=null,down=null,high=null,low=null	4	8
+static	ceiling	10	mode=STATIC_PER_POD,target=3,min=null,max=null,up=null,down=null,high=null,low=null	5	10
+static	zero_ready	12	mode=STATIC_PER_POD,target=2,min=null,max=null,up=null,down=null,high=null,low=null	0	2
+static	negative_ready	12	mode=STATIC_PER_POD,target=2,min=null,max=null,up=null,down=null,high=null,low=null	-3	2
+static	zero_target	12	mode=STATIC_PER_POD,target=0,min=null,max=null,up=null,down=null,high=null,low=null	4	4
+static	negative_target	12	mode=STATIC_PER_POD,target=-3,min=null,max=null,up=null,down=null,high=null,low=null	4	4
+static	zero_configured	0	mode=STATIC_PER_POD,target=2,min=null,max=null,up=null,down=null,high=null,low=null	4	1
+static	negative_configured	-5	mode=STATIC_PER_POD,target=2,min=null,max=null,up=null,down=null,high=null,low=null	4	1
+adaptive	edge_first	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=30000,down=60000,high=0.5,low=0.15	1	10	100.0	0	2	2
+adaptive	edge_up_29999	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=30000,down=60000,high=0.5,low=0.15	1	20	200.0	29999	2	2
+adaptive	edge_up_30000	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=30000,down=60000,high=0.5,low=0.15	1	30	300.0	30000	3	3
+adaptive	edge_down_59999	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=30000,down=60000,high=0.5,low=0.15	1	40	600.0	59999	3	3
+adaptive	edge_down_60000	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=30000,down=60000,high=0.5,low=0.15	1	50	900.0	60000	2	2
+adaptive	drift_first	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	1	10	100.0	0	2	2
+adaptive	drift_no_shrink	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	1	20	300.2	1	2	2
+adaptive	drift_shrink	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	1	30	502.2	2	1	1
+adaptive	invalid_first	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.4,low=0.15	1	10	100.0	0	2	2
+adaptive	invalid_same_count	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.4,low=0.15	1	10	200.0	1	2	2
+adaptive	invalid_after_rebaseline	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.4,low=0.15	1	20	300.0	2	2	2
+adaptive	bounds_min_initial	20	mode=ADAPTIVE_PER_POD,target=2,min=3,max=5,up=1000000,down=0,high=0.5,low=0.15	2	10	100.0	0	6	3
+adaptive	bounds_grow_to_four	20	mode=ADAPTIVE_PER_POD,target=2,min=3,max=5,up=0,down=0,high=0.5,low=0.15	2	20	200.0	1	8	4
+adaptive	bounds_grow_to_five	20	mode=ADAPTIVE_PER_POD,target=2,min=3,max=5,up=0,down=0,high=0.5,low=0.15	2	30	300.0	2	10	5
+adaptive	bounds_max_cap	20	mode=ADAPTIVE_PER_POD,target=2,min=3,max=5,up=0,down=0,high=0.5,low=0.15	2	40	400.0	3	10	5
+adaptive	adaptive_ceiling	5	mode=ADAPTIVE_PER_POD,target=3,min=1,max=8,up=0,down=0,high=0.5,low=0.15	2	10	100.0	0	5	4
+adaptive	adaptive_no_scaling	12	no_scaling	4	10	100.0	0	12	-2147483648
+adaptive	adaptive_null_control	12	null_control	4	10	100.0	0	12	-2147483648
+adaptive	adaptive_mode_mismatch	12	mode=STATIC_PER_POD,target=2,min=null,max=null,up=null,down=null,high=null,low=null	4	10	100.0	0	12	-2147483648
+adaptive	adaptive_zero_ready	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	0	10	100.0	0	2	2
+adaptive	adaptive_negative_ready	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	-3	20	200.0	1	2	2
+adaptive	adaptive_zero_configured	0	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	4	10	100.0	0	1	2
+adaptive	independence_x_first	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=0,down=0,high=0.5,low=0.15	2	10	100.0	0	6	3
+adaptive	independence_y_first	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=0,down=0,high=0.5,low=0.15	2	10	100.0	0	6	3
+adaptive	independence_x_second	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=0,down=0,high=0.5,low=0.15	2	20	200.0	1	8	4
+adaptive	independence_y_unchanged	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	2	10	100.0	2	6	3
+adaptive_state	y_after_remove	-2147483648
+adaptive	independence_y_fresh	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=1000000,down=0,high=0.5,low=0.15	2	10	100.0	3	4	2
+adaptive	empty_first	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=0,down=0,high=0.5,low=0.15	1	0	0.0	0	2	2
+adaptive	empty_then_valid	20	mode=ADAPTIVE_PER_POD,target=2,min=1,max=8,up=0,down=0,high=0.5,low=0.15	1	10	100.0	1	3	3

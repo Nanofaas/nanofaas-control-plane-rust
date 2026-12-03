@@ -345,3 +345,5 @@ verificare: **D20** somme dei timer in u128 ([decisione](reviews/2026-12-03-time
 ([decisioni e prove](reviews/2026-12-03-controller-invalid-config.md)).
 Nessun nuovo rifiuto API o riscrittura della configurazione salvata; SDK invariati.
 La nuova conferma D19 ribadisce una correzione già integrata e accettata.
+
+I [calcoli privati di concorrenza](reviews/2026-12-03-concurrency-calculation-root-review.md) sono accettati come fondazione compilata solo nei test: statico/adattivo, intervalli, previsione e allocatore. Restano da integrare timer, governor e SLO/SOJOURN; non è ancora un modulo pubblico abilitabile.
