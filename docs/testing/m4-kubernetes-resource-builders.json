@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-03",
+  "scope": "Private cfg(test) Kubernetes resource builders; no public provider",
+  "base_commit": "4e67123",
+  "java_reference": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "source_sha256": {
+    "crates/control-plane/src/kubernetes_resources.rs": "46dc5e4e202f98a583280bce9bc21bae008f2133f46710080a62e3c09f08c71c",
+    "crates/control-plane/tests/support/kubernetes_resources.rs": "bbd575cf64e7cc5438a5fc1457bf96f2bb293b4921632cf967b32568a2d1741d",
+    "crates/control-plane/src/lib.rs": "10fb7c7d889a887e3040e34f3be21e40831a360e029350e2089603f0f25e00c9",
+    "crates/control-plane/Cargo.toml": "6b579d9a95c3404932c243db57d88062b8c0cb4d00d45e3a7cd4e411b1a48d50",
+    "Cargo.lock": "af88788a423567f6d069d581b27e4fd3bf53b65ce3dee847ea828b703e0da98a"
+  },
+  "java_fixture": {
+    "path": "tools/java-oracles/k8s-resource-builders/results.jsonl",
+    "sha256": "40825fb051fe7ffcb9f598c38ea0d3c55dada410285bb6d6fe9fd497fd287e19",
+    "rows": 59,
+    "typed_precision_errors": 2,
+    "binding_gap_rows": 1,
+    "binding_gap": "Null imagePullSecrets element explicitly filtered for comparison; public binding parity unresolved"
+  },
+  "checks": {
+    "core": {
+      "command": "cargo test -p nanofaas-control-plane --locked --offline",
+      "passed": 783,
+      "failed": 0,
+      "ignored": 1,
+      "builder_tests": 9,
+      "log_sha256": "9eb5a85e4ee5155092c5ed80ec1af88d622f195cd5cebc9bace913ac35d2fa77"
+    },
+    "fmt": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "clippy": {
+      "command": "cargo clippy -p nanofaas-control-plane --all-targets --locked --offline -- -D warnings",
+      "exit_code": 0
+    },
+    "normal_dependency_tree": {
+      "unchanged_from_base": true,
+      "sha256": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d",
+      "kubernetes_in_normal_graph": false
+    },
+    "source_hashes_unchanged_during_checks": true,
+    "sdk": {
+      "checked": 262,
+      "changed": 0,
+      "missing": 0
+    },
+    "jdk_probe": {
+      "path": "tools/java-oracles/k8s-metric-target-digits",
+      "fresh_replay_matches": true,
+      "result_sha256": "46d3e36a576930ac5225bf1683d8b43ed6e1629a32dc47706bb944a7ebd81cc2"
+    }
+  },
+  "limitations": [
+    "No provider HTTP, EndpointSlice watch, lifecycle or D23 implementation",
+    "Null imagePullSecrets public binding unresolved",
+    "DEPLOYMENT scaling normalization required before provider integration; raw missing HPA max returns typed error",
+    "No real cluster test, VM, release binary or footprint measurement for this increment"
+  ]
+}

@@ -45,6 +45,13 @@ mod concurrency_control;
 compile_error!("concurrency-control requires async-queue or sync-queue");
 
 #[cfg(test)]
+mod kubernetes_resources;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_resources.rs"]
+mod kubernetes_resources_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 

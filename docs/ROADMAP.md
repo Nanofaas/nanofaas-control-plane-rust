@@ -384,3 +384,5 @@ attraverso API, CLI e catalogo/riavvio. Tipo condiviso `IndexMap` e feature
 standard nella sola CLI; il parser precedente è conservato. Workspace,
 core isolato, code/controller e SDK verificati indipendentemente. È una
 preparazione del provider, senza nuova capacità DEPLOYMENT o misura di footprint.
+
+M4: accettata la [fondazione privata dei builder Kubernetes](reviews/2026-12-03-kubernetes-resource-builders-rust.md), compilata solo nei test: 59 osservazioni Java con un gap di binding esplicito, 783 test core passati / 1 ignorato, nessuna dipendenza Kubernetes nel grafo normale. Provider HTTP/watch/lifecycle e D23 restano da implementare; nessuna capacità pubblica nuova.
