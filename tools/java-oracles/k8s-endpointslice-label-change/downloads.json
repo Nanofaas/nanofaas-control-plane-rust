@@ -1,0 +1,26 @@
+{
+  "previous_harness": [
+    {
+      "name": "jackson-dataformat-yaml-3.1.8.jar",
+      "url": "https://repo.maven.apache.org/maven2/tools/jackson/dataformat/jackson-dataformat-yaml/3.1.8/jackson-dataformat-yaml-3.1.8.jar",
+      "sha256": "d9af45708a554b36a79eff6ca3f6740bffb5a1e9e64294dd91aff329996917a4"
+    },
+    {
+      "name": "jackson-dataformat-yaml-3.1.8.pom",
+      "url": "https://repo.maven.apache.org/maven2/tools/jackson/dataformat/jackson-dataformat-yaml/3.1.8/jackson-dataformat-yaml-3.1.8.pom",
+      "sha256": "39dd557970e3233843c222e4e46bfb7484f0f5fc250a20ae75317c22deb1cdfe"
+    }
+  ],
+  "discovery_model": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-model-discovery/8.0.0/kubernetes-model-discovery-8.0.0.jar",
+      "sha1": "0d791c971e5745daabd4f691ba781f0ffb25c123",
+      "sha256": "7dc4501ad9f782bbd347240b446745c05b4b17a529165f87fa81fa4a277c82d7"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/fabric8/kubernetes-model-discovery/8.0.0/kubernetes-model-discovery-8.0.0.pom",
+      "sha1": "d50c32112e55ad7d1805d15c46a7f1d0429293a1",
+      "sha256": "bcafe4c07ff4f18e0fe80adc738e2be6e76d30b0fa696cac26ad863670a2f334"
+    }
+  ]
+}
