@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay original Java kubeconfig selection with synthetic local files; no HTTP requests."""
+"""Replay original Java request timeout boundaries against a local HTTP fixture."""
 import argparse
 import hashlib
 import json
