@@ -1,0 +1,12 @@
+negative-one-nanosecond	0	1.0
+negative-one-nanosecond	1	Infinity
+negative-one-nanosecond	1000000000	Infinity
+negative-long-nanos-min	0	1.0
+negative-long-nanos-min	1	Infinity
+negative-long-nanos-min	1000000000	Infinity
+negative-to-nanos-overflow	0	1.0
+negative-to-nanos-overflow	1	1.0
+negative-to-nanos-overflow	1000000000	1.0
+positive-to-nanos-overflow	0	9.223372036854776E18
+positive-to-nanos-overflow	1	9.223372036854776E18
+positive-to-nanos-overflow	1000000000	9.223372036854776E18

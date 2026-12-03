@@ -1,0 +1,17 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "originalSource": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java",
+  "unchangedProductionSources": 1,
+  "standIns": 0,
+  "jdk": "Temurin 25.0.5.1+2",
+  "compileHeapMiB": 128,
+  "runHeapMiB": 32,
+  "activeProcessors": 2,
+  "observations": 12,
+  "scope": "Sequential component only; no Spring validation, gateway, HTTP or native implementation",
+  "sha256": {
+    "WaitEstimator.java": "c7f21edb136dcd4fc36a821fc66799e732e63f74111cd26ef70e5a61a18cd05c",
+    "SyncWindowEdgesProbe.java": "8e491c4de5bcfaa85bdafc884ebd0dcff2a94838489ac64024b5c472879bc334",
+    "results.tsv": "c5a076e8c1ec2b63b23c47aa674f0e57b3d5f599887744526f91124419eda54a"
+  }
+}
