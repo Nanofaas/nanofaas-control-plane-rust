@@ -1,0 +1,190 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "unchangedProductionSources": [
+    {
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/Metrics.java",
+      "sha256": "836f5ea3181d361494310b9506eea88b1736f07c86e0d5efb745b1a1d6503c53"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/service/InvocationObservations.java",
+      "sha256": "87ed9d8076235d650fcc44f7b1129f4377edfd24ca7a7062079610363169af5b"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/offload/OffloadMeters.java",
+      "sha256": "fa9bc3ceb0e6937483688898127f0cf665b7f9e3218f50e60dbe60a50c431648"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/offload/OffloadTrigger.java",
+      "sha256": "e98c640a123e0b305ed4047cb9cf08c2dc872f118b8cfb5bcf94dc922428ec3b"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/scheduler/InvocationKind.java",
+      "sha256": "bde63146d07f87bd42c65383f9a93a32ecd20ed3dd2e67b0cd74024bccbf17d5"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionGeneration.java",
+      "sha256": "874709797bb81951e9d0e213943a4cebe2c0ebf5af03656fb2780b3990855ed7"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchCapacity.java",
+      "sha256": "fe64fe6254aceee8bea47b9a62c3f508d82401deacef70d36623f0924dda8bb2"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchOwnership.java",
+      "sha256": "739c93ba835d42a3ce5281a1eb7567a300f0a887a58bea40c8b9e0a7a6a010c3"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/CapacityView.java",
+      "sha256": "3ddb1e192d4181cc855762d6d4baf4ec63f5e8567b25997a3fd232fc678d4583"
+    },
+    {
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityState.java",
+      "sha256": "1cf211e03e1503c42fb1af5b8cb6430d55704d968e13b87b39845da62a31e557"
+    },
+    {
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationPhase.java",
+      "sha256": "556e97d72775cd742dc9e669100f9f33dbf4605cf28457c0938aaa2e2a36ed94"
+    },
+    {
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/GenerationLifecycle.java",
+      "sha256": "d9e9e01e77ae9ffba8ba9976af16f57fd925921e750429040200943d54633631"
+    },
+    {
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/FunctionCapacityRegistry.java",
+      "sha256": "866c1e0e4d95dc4cb7f0ee7ac2316ef8eec32075ea833f916882259e3090132e"
+    },
+    {
+      "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/capacity/DispatchLease.java",
+      "sha256": "5464ff417242ab6088d35dcbe6eb7375e31e7d6fd2bf68ff049d27adb52fd929"
+    },
+    {
+      "source": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/InvocationResult.java",
+      "sha256": "d49050f77d1eb21ba604381c7fec5d545e4b83b00b425505b7462105f5ef53c3"
+    },
+    {
+      "source": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ErrorInfo.java",
+      "sha256": "eeb0e7a75a7497d34b30d4755cf2c25e719b815653168afd324bfca7c7d831ac"
+    },
+    {
+      "source": "platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/MetricsProfileConfiguration.java",
+      "sha256": "a71461ac2d5b6cdb47a15f29b9b41f4de1001fa5f76688b11bd9b7c6e343564c"
+    },
+    {
+      "source": "platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/sync/SyncQueueMetrics.java",
+      "sha256": "e798621b4b0886e1b670e5c830311fcdd748e0f1e163dc8e5af656cac15b89c5"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/sync/SyncQueueRejectReason.java",
+      "sha256": "c4dfab0b59289cace474486761f7fb31e9f365ff42182089ea9fa5b7d062ccd7"
+    }
+  ],
+  "standIns": [
+    {
+      "source": "standins/org/slf4j/Logger.java",
+      "sha256": "37b3474d8bce6a2bee3cd75a883aa2dcf4e9ac699fac8e0337ccb67c89f3344b",
+      "reason": "No cached slf4j binary JAR; no-op interface for the Logger.warn call in FunctionCapacityRegistry. Stand-in only, not a production replacement."
+    },
+    {
+      "source": "standins/org/slf4j/LoggerFactory.java",
+      "sha256": "e6ad781eee0774fad2cab0d5c7aaf59b39f3dabe4cec79c62cec9da051c42c6d",
+      "reason": "No cached slf4j binary JAR; returns the no-op Logger above."
+    }
+  ],
+  "driverSha256": "d7cbe11ac03a88095665f4d8079e4e36a6abb2fdf6e7ec3e5bb68191090438df",
+  "javaRuntime": "Temurin 25.0.5.1+2",
+  "jdk": "/home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2",
+  "dependencies": [
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-registry-prometheus/1.18.0/micrometer-registry-prometheus-1.18.0.jar",
+      "file": "micrometer-registry-prometheus-1.18.0.jar",
+      "sha256": "9cf9c1da8d20b4be3d9daa4997685a0b186e5c71f0ba71456cbde1c335b8a5a0"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-core/1.18.0/micrometer-core-1.18.0.jar",
+      "file": "micrometer-core-1.18.0.jar",
+      "sha256": "5683cfb4ac9627165805b8dd9f327688a22fd0529f1af5db222954de2c953c86"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-commons/1.18.0/micrometer-commons-1.18.0.jar",
+      "file": "micrometer-commons-1.18.0.jar",
+      "sha256": "5cdeac0b935d3d669f5f10c7e5eca4150dc20c4f31681efb9052d2a384b2f8b0"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-observation/1.18.0/micrometer-observation-1.18.0.jar",
+      "file": "micrometer-observation-1.18.0.jar",
+      "sha256": "b79fc1c35c67623ec4c40c5a6b50409c2c8085bc8d3b82267be09b96b9ccec77"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
+      "file": "jspecify-1.0.1.jar",
+      "sha256": "070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-core/1.10.0/prometheus-metrics-core-1.10.0.jar",
+      "file": "prometheus-metrics-core-1.10.0.jar",
+      "sha256": "a83cb5935bf71c3c0595929d82a321f0c6fbd7dcfb963d9d6d2ef37407ecc470"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-common/1.10.0/prometheus-metrics-tracer-common-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-common-1.10.0.jar",
+      "sha256": "e017948cdb791ec042cb65dcd02634532304ef2facdfe661c7c8afa2ce1a5c6c"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-exposition-formats/1.10.0/prometheus-metrics-exposition-formats-1.10.0.jar",
+      "file": "prometheus-metrics-exposition-formats-1.10.0.jar",
+      "sha256": "ed1bd1a06eeb48edce026118740f8bfc9929c390b51b8317c07e22d0ff326504"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.jar",
+      "file": "HdrHistogram-2.2.2.jar",
+      "sha256": "22d1d4316c4ec13a68b559e98c8256d69071593731da96136640f864fa14fad8"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-model/1.10.0/prometheus-metrics-model-1.10.0.jar",
+      "file": "prometheus-metrics-model-1.10.0.jar",
+      "sha256": "7f3aefbe01052f993e4b7fdee2e4c11770c347a48385d7cfd13c36b7c475d34f"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-config/1.10.0/prometheus-metrics-config-1.10.0.jar",
+      "file": "prometheus-metrics-config-1.10.0.jar",
+      "sha256": "c934d7b26cbd21a03f0a60c94b813272de261673c5a0b6ca053d6bf54f35ee96"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-initializer/1.10.0/prometheus-metrics-tracer-initializer-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-initializer-1.10.0.jar",
+      "sha256": "58ba0a1926ec19148c34a20e5c1bb1c387dad0541f460b498e8c804a88a144ce"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-exposition-textformats/1.10.0/prometheus-metrics-exposition-textformats-1.10.0.jar",
+      "file": "prometheus-metrics-exposition-textformats-1.10.0.jar",
+      "sha256": "3feb08530c19c961d358d0379bb40beb4b1a7bc42d32164188524306ce5ffb70"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-otel/1.10.0/prometheus-metrics-tracer-otel-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-otel-1.10.0.jar",
+      "sha256": "c2d86486a4b5d7fa5499ad41a077ed495c74fd8d5b82e4a28aa65b0ea6d243d4"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/io/prometheus/prometheus-metrics-tracer-otel-agent/1.10.0/prometheus-metrics-tracer-otel-agent-1.10.0.jar",
+      "file": "prometheus-metrics-tracer-otel-agent-1.10.0.jar",
+      "sha256": "160eb34b3414fe9e364034cfbe3695cc9d96563a6b61b0026fdeacd0a06ee4ef"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.1.0/spring-core-7.1.0.jar",
+      "file": "spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-beans/7.1.0/spring-beans-7.1.0.jar",
+      "file": "spring-beans-7.1.0.jar",
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a"
+    },
+    {
+      "url": "https://repo.maven.apache.org/maven2/org/springframework/spring-context/7.1.0/spring-context-7.1.0.jar",
+      "file": "spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33"
+    }
+  ],
+  "scope": "Unchanged baseline Metrics, MetricsProfileConfiguration, SyncQueueMetrics, SyncQueueRejectReason and real FunctionCapacityRegistry compiled with cached Micrometer 1.18.0 / Prometheus 1.10.0 / Spring 7.1.0 JARs and local no-op org.slf4j stand-ins. Driver calls the original metric methods directly with constant sync depth-reader SPI fixtures. This proves exporter names/types/tags, counter/timer lifecycle and profile filtering only; it does not execute AttemptCompletion event ordering, enqueue/dispatch/retry callbacks, Spring, HTTP, a server or native code.",
+  "resultsSha256": "fdefd5d593ab005f55ac480de7278056ce659f3c4563c887f432e5ad2aaa6348"
+}
