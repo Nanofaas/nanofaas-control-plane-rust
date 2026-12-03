@@ -21,7 +21,7 @@ Do not confuse a private test foundation with an enabled module. D23 is approved
 
 ## Current dispatch
 
-Task1 accepted after independent review:827 core tests passed/1 ignored,31 operation scenarios, no dependency or SDK changes. Task2 environment update accepted:840 core tests passed/1 ignored,13 focused tests, no dependencies/SDK changes. Contract in the bounded environment update plan `2026-12-03-kubernetes-environment-update.md`; original Java wire evidence is published. Shared token-file client ownership follows separately; bootstrap/source selection, inline kubeconfig refresh, HTTPS and native Fabric8 retry policy remain explicit follow-up gates before public integration. Existing accepted work is not repeated unless changed or required for regression coverage.
+Task1 accepted after independent review:827 core tests passed/1 ignored,31 operation scenarios, no dependency or SDK changes. Task2 environment update accepted:840 core tests passed/1 ignored,13 focused tests, no dependencies/SDK changes. Contract in the bounded environment update plan `2026-12-03-kubernetes-environment-update.md`; original Java wire evidence is published. Shared token-file client and management send/header retries are accepted foundations (878 core tests/1 ignored). Bootstrap/source selection, inline kubeconfig refresh, complete body/timeout semantics and watch integration remain gates before public integration. Existing accepted work is not repeated unless changed or required for regression coverage.
 
 
 ## Supervision checkpoint
@@ -33,7 +33,7 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 | Shared token-file client | Accepted private foundation |852 core tests/1 ignored;12 HTTP tests; coalescing, replay ownership, auth precedence and concurrent progress verified. Bootstrap/TLS remain open. |
 | Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Body-consumption and full timeout parity remain open. |
 | Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
-| EndpointSlice watch / ordinary Pod pool | Planned |Compact per-slice state, union and readiness, relist/cancellation, per-pod plus global leases. |
+| EndpointSlice watch / ordinary Pod pool | Watch implementation next; pool follows |Compact per-slice state, union and readiness, relist/cancellation, per-pod plus global leases. |
 | Provider/catalog/API and D23 | Planned |Owned transaction, removal pending409, retry cleanup, restart and generation lifecycle; then expose optional provider. |
 | Autoscaler / feature matrix / footprint | Planned |Provider integration first, then local end-to-end checks and measured optional-module costs. |
 
