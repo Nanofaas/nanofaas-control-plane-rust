@@ -72,8 +72,9 @@ pub(crate) struct CapacitySnapshot {
 
 /// Fixed application scalar counters owned by the capacity generation. They
 /// exist independently of queue modules: the core build registers, retires and
-/// exports them too. `retry` is generation-fenced; the other four are
-/// name-scoped, matching the original `Metrics` call sites.
+/// exports them too. `retry` and the four outcome counters are
+/// generation-fenced; the other four are name-scoped, matching the original
+/// `Metrics` call sites.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ApplicationCounters {
     pub(crate) enqueue: u64,
@@ -81,6 +82,27 @@ pub(crate) struct ApplicationCounters {
     pub(crate) dispatch: u64,
     pub(crate) retry: u64,
     pub(crate) timeout: u64,
+    pub(crate) success: u64,
+    pub(crate) error: u64,
+    pub(crate) cold_start: u64,
+    pub(crate) warm_start: u64,
+}
+
+/// Cold/warm classification of one active completion. `None` is Java's
+/// `NO_ATTEMPT` conclusion: success/error is still recorded, but no start
+/// counter is incremented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartKind {
+    Cold,
+    Warm,
+}
+
+/// One ephemeral active-completion observation. Carried out of the invocation
+/// monitor and recorded atomically against the admitted generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompletionObservation {
+    pub(crate) success: bool,
+    pub(crate) start: Option<StartKind>,
 }
 
 /// One name-scoped application counter observation. Retry is deliberately not
@@ -706,6 +728,47 @@ impl CapacityRegistry {
         }
     }
 
+    /// Records one active success/error and optional cold/warm observation only
+    /// when the immutable logical generation is still the current active,
+    /// lifecycle-owned incarnation. The check and increments are atomic under
+    /// the entry mutex, the same authority used by `retry`. An absent/unowned/
+    /// stale name is a no-op; a late completion cannot touch a replacement.
+    pub(crate) fn record_completion_if_generation(
+        &self,
+        function: &str,
+        id: u64,
+        observation: CompletionObservation,
+    ) {
+        let mut entries = self.inner.entries();
+        let Some(entry) = entries.get_mut(function) else {
+            return;
+        };
+        if !entry.lifecycle_owned {
+            return;
+        }
+        let Some(current) = entry.current.as_mut() else {
+            return;
+        };
+        if current.generation.id != id || !current.phase.admits_new_work() {
+            return;
+        }
+        let counters = &mut current.application_counters;
+        if observation.success {
+            counters.success = counters.success.saturating_add(1);
+        } else {
+            counters.error = counters.error.saturating_add(1);
+        }
+        match observation.start {
+            Some(StartKind::Cold) => {
+                counters.cold_start = counters.cold_start.saturating_add(1);
+            }
+            Some(StartKind::Warm) => {
+                counters.warm_start = counters.warm_start.saturating_add(1);
+            }
+            None => {}
+        }
+    }
+
     /// Records one retry observation only when the immutable logical generation
     /// is still the current active, lifecycle-owned incarnation. The check and
     /// increment are atomic under the entry mutex. An absent/unowned/stale name
@@ -727,7 +790,7 @@ impl CapacityRegistry {
         current.application_counters.retry = current.application_counters.retry.saturating_add(1);
     }
 
-    /// The five application counters for every active, lifecycle-owned
+    /// The nine application counters for every active, lifecycle-owned
     /// registration. Eager zero series are therefore emitted in the core build
     /// too; removal excludes the entry immediately and re-registration starts
     /// from a fresh generation's zero cells.
@@ -1299,6 +1362,10 @@ mod application_metric_tests {
                 dispatch: 1,
                 retry: 1,
                 timeout: 1,
+                success: 0,
+                error: 0,
+                cold_start: 0,
+                warm_start: 0,
             }
         );
 
@@ -1351,6 +1418,107 @@ mod application_metric_tests {
     }
 
     #[test]
+    fn completion_cells_count_and_fence_the_admitted_generation() {
+        let registry = CapacityRegistry::new();
+        let first = generation("fn", 1);
+        registry.install_generation("fn", first.clone(), 1, i32::MAX);
+        assert_eq!(
+            registry.application_metric_snapshot()["fn"],
+            ApplicationCounters::default(),
+            "registered functions expose eager zero outcome cells"
+        );
+
+        registry.record_completion_if_generation(
+            "fn",
+            1,
+            CompletionObservation {
+                success: true,
+                start: Some(StartKind::Cold),
+            },
+        );
+        registry.record_completion_if_generation(
+            "fn",
+            1,
+            CompletionObservation {
+                success: false,
+                start: Some(StartKind::Warm),
+            },
+        );
+        registry.record_completion_if_generation(
+            "fn",
+            1,
+            CompletionObservation {
+                success: false,
+                start: None,
+            },
+        );
+        let counted = registry.application_metric_snapshot()["fn"];
+        assert_eq!(counted.success, 1);
+        assert_eq!(counted.error, 2);
+        assert_eq!(counted.cold_start, 1);
+        assert_eq!(counted.warm_start, 1);
+
+        // A stale identity cannot touch the current generation.
+        registry.record_completion_if_generation(
+            "fn",
+            99,
+            CompletionObservation {
+                success: true,
+                start: Some(StartKind::Cold),
+            },
+        );
+        assert_eq!(registry.application_metric_snapshot()["fn"], counted);
+
+        registry.retire_generation(&first);
+        registry.record_completion_if_generation(
+            "fn",
+            1,
+            CompletionObservation {
+                success: true,
+                start: Some(StartKind::Cold),
+            },
+        );
+        assert!(
+            !registry.application_metric_snapshot().contains_key("fn"),
+            "late completion cannot recreate a removed series"
+        );
+
+        let replacement = generation("fn", 3);
+        registry.install_generation("fn", replacement.clone(), 1, i32::MAX);
+        assert_eq!(
+            registry.application_metric_snapshot()["fn"],
+            ApplicationCounters::default(),
+            "re-registration starts from a fresh generation's zero cells"
+        );
+        registry.record_completion_if_generation(
+            "fn",
+            1,
+            CompletionObservation {
+                success: true,
+                start: Some(StartKind::Cold),
+            },
+        );
+        assert_eq!(
+            registry.application_metric_snapshot()["fn"],
+            ApplicationCounters::default(),
+            "a completion admitted under the old generation is fenced from the replacement"
+        );
+        registry.record_completion_if_generation(
+            "fn",
+            3,
+            CompletionObservation {
+                success: false,
+                start: Some(StartKind::Warm),
+            },
+        );
+        let replacement_counted = registry.application_metric_snapshot()["fn"];
+        assert_eq!(replacement_counted.error, 1);
+        assert_eq!(replacement_counted.warm_start, 1);
+        assert_eq!(replacement_counted.success, 0);
+        assert_eq!(replacement_counted.cold_start, 0);
+    }
+
+    #[test]
     fn standalone_unowned_entries_are_no_ops() {
         let registry = CapacityRegistry::new();
         registry
@@ -1358,6 +1526,14 @@ mod application_metric_tests {
             .expect("standalone registration");
         registry.record_application_metric("standalone", ApplicationMetric::Enqueue);
         registry.record_retry_if_generation("standalone", 1);
+        registry.record_completion_if_generation(
+            "standalone",
+            1,
+            CompletionObservation {
+                success: true,
+                start: Some(StartKind::Cold),
+            },
+        );
         assert!(
             registry.application_metric_snapshot().is_empty(),
             "standalone/unowned capacity never installs lifecycle series"

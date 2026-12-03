@@ -2,6 +2,8 @@
 
 > **For agentic workers:** Use superpowers:executing-plans task-by-task. DeepSeek is the user-authorized implementer; Codex owns review and final acceptance. Do not commit or push as implementer.
 
+**Status:** Accepted; [root review](../../reviews/2026-12-03-outcome-counter-root-review.md).
+
 **Goal:** Add the four scalar success/error/cold/warm counters with original active-conclusion semantics.
 
 **Architecture:** Extend the existing capacity-generation cells and exporter. Carry a temporary completion observation outside the invocation lock; reuse existing completion ownership for exactly-once behavior.

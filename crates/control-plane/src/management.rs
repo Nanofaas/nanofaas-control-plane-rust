@@ -139,14 +139,14 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
-/// The five application scalar counters, present in the core build too.
+/// The nine application scalar counters, present in the core build too.
 fn application_metrics(state: &AppState, output: &mut String) {
     let counters = state.invocation().capacity().application_metric_snapshot();
     if counters.is_empty() {
         return;
     }
     type CounterSelector = fn(crate::capacity::ApplicationCounters) -> u64;
-    let families: [(&str, &str, CounterSelector); 5] = [
+    let families: [(&str, &str, CounterSelector); 9] = [
         (
             "function_enqueue_total",
             "Successful queue publications, fresh and retry.",
@@ -171,6 +171,26 @@ fn application_metrics(state: &AppState, output: &mut String) {
             "function_timeout_total",
             "Caller waiters whose own budget elapsed.",
             |counters| counters.timeout,
+        ),
+        (
+            "function_success_total",
+            "Active conclusions whose selected answer succeeded.",
+            |counters| counters.success,
+        ),
+        (
+            "function_error_total",
+            "Active conclusions whose selected answer failed.",
+            |counters| counters.error,
+        ),
+        (
+            "function_cold_start_total",
+            "Active attempt conclusions that reported a cold start.",
+            |counters| counters.cold_start,
+        ),
+        (
+            "function_warm_start_total",
+            "Active attempt conclusions that reported a warm start.",
+            |counters| counters.warm_start,
         ),
     ];
     for (metric, help, pick) in families {

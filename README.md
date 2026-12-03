@@ -46,8 +46,8 @@ invocazioni. Sono misure brevi, non un limite di memoria o il footprint finale.
 
 I [cinque contatori applicativi e gli esiti del cambio scheduler](docs/reviews/2026-12-03-application-counter-root-review.md)
 sono accettati nelle composizioni core/async/sync/combinate: enqueue, rifiuto della
-coda, dispatch, retry e timeout del chiamante. Restano da completare i contatori
-di esito/cold/warm, i timer e il profilo ADVANCED. Nessuna nuova dipendenza o
+coda, dispatch, retry e timeout del chiamante. Sono accettati anche i [contatori di esito/cold/warm](docs/reviews/2026-12-03-outcome-counter-root-review.md),
+con distinzione fra conclusione attiva e scadenza passiva. Restano timer e profilo ADVANCED. Nessuna nuova dipendenza o
 modifica agli SDK.
 
 ## Avvio della slice attuale

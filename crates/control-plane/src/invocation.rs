@@ -6,7 +6,7 @@
 //! admission permits and retained input bytes stay owned by that dispatch until
 //! it finishes.
 
-use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
 use crate::config::Config;
 use crate::generation::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
@@ -1818,6 +1818,7 @@ impl InvocationShared {
         // decisions themselves stay unchanged.
         // One name copy carries both observations out of the monitor.
         let mut retry_observation = None;
+        let mut completion_observation = None;
         let (conclusion, wake) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
@@ -1966,6 +1967,7 @@ impl InvocationShared {
                 }
                 let readable = record.readable;
                 let name = record.name.clone();
+                let generation = record.generation;
                 let logical_released = Arc::clone(&record.logical_released);
                 let input_references = Arc::clone(&record.input_references);
                 let started_at = record.started_at;
@@ -2000,6 +2002,13 @@ impl InvocationShared {
                     settled_at,
                     finished_at,
                 );
+                // Move the name copy already made for `publish_terminal` out
+                // with the observation; no extra per-terminal allocation.
+                completion_observation = Some((
+                    name,
+                    generation,
+                    completion_disposition(retry_exhausted, &terminal_answer),
+                ));
                 (
                     AttemptConclusion::Terminal {
                         waiters,
@@ -2030,6 +2039,14 @@ impl InvocationShared {
             if let Some(metric) = publication {
                 self.capacity.record_application_metric(&name, metric);
             }
+        }
+        // Active-completion outcome is generation-fenced atomically. A passive
+        // terminal settlement (queue expiry/removal/rejection, shutdown) never
+        // reaches this branch, matching the source `completed`/`terminal`
+        // distinction.
+        if let Some((name, generation, observation)) = completion_observation {
+            self.capacity
+                .record_completion_if_generation(&name, generation, observation);
         }
         wake.notify_one();
         if terminal {
@@ -2201,7 +2218,7 @@ impl InvocationShared {
         execution_id: &str,
         expected_attempt: i32,
     ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
-        let (answer, waiters, wake) = {
+        let (answer, waiters, wake, name, generation) = {
             let mut guard = self.lock_inner();
             let inner = &mut *guard;
             let record = inner.live.get_mut(execution_id)?;
@@ -2222,6 +2239,7 @@ impl InvocationShared {
             }
             let readable = record.readable;
             let name = record.name.clone();
+            let generation = record.generation;
             let logical_released = Arc::clone(&record.logical_released);
             let input_references = Arc::clone(&record.input_references);
             let started_at = record.started_at;
@@ -2248,8 +2266,18 @@ impl InvocationShared {
             // Keep the completed record until the coordinator drains every
             // transport; shutdown uses its task handle to abort an undrained
             // attempt after a logical settlement.
-            (answer, waiters, wake)
+            (answer, waiters, wake, name, generation)
         };
+        // A refused retry is `concludeExhaustedRetry`: error only, no attempt
+        // timing/start counter. Generation-fenced outside the monitor.
+        self.capacity.record_completion_if_generation(
+            &name,
+            generation,
+            CompletionObservation {
+                success: false,
+                start: None,
+            },
+        );
         wake.notify_one();
         self.idempotency_wake.notify_waiters();
         Some((answer, waiters))
@@ -2432,7 +2460,7 @@ impl InvocationShared {
         answer: &Arc<TerminalAnswer>,
     ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
         let terminal_answer = without_cold_start(Arc::clone(answer));
-        let (waiters, wake) = {
+        let (waiters, wake, name, generation) = {
             let mut inner = self.lock_inner();
             let record = inner.live.get_mut(execution_id)?;
             if record.completed || record.attempt != expected_attempt {
@@ -2447,6 +2475,7 @@ impl InvocationShared {
             }
             let readable = record.readable;
             let name = record.name.clone();
+            let generation = record.generation;
             let logical_released = Arc::clone(&record.logical_released);
             let input_references = Arc::clone(&record.input_references);
             let started_at = record.started_at;
@@ -2470,8 +2499,19 @@ impl InvocationShared {
                 settled_at,
                 finished_at,
             );
-            (waiters, wake)
+            (waiters, wake, name, generation)
         };
+        // Retry publication refusal is the source retry-exhaustion conclusion:
+        // error only, no cold/warm. The generation fence prevents a stale
+        // publication from touching a replacement.
+        self.capacity.record_completion_if_generation(
+            &name,
+            generation,
+            CompletionObservation {
+                success: false,
+                start: None,
+            },
+        );
         wake.notify_one();
         self.idempotency_wake.notify_waiters();
         // A refused retry publication can leave an earlier retry ticket in the
@@ -2810,9 +2850,11 @@ impl InvocationShared {
                     now,
                     now_system,
                 );
-                if !waiters.is_empty() {
-                    notifications.push((waiters, answer));
-                }
+                // Administrative expiry is an active conclusion: error only,
+                // no cold/warm. Carry the existing name out of the monitor even
+                // when there is no waiter, so the counter is recorded either
+                // way; the existing name moves with the expired record.
+                notifications.push((record.name, record.generation, waiters, answer));
                 settled_any = true;
             }
         }
@@ -2847,7 +2889,17 @@ impl InvocationShared {
         if idempotency_released > 0 || settled_any {
             self.idempotency_wake.notify_waiters();
         }
-        for (waiters, answer) in notifications {
+        for (name, generation, waiters, answer) in notifications {
+            // Recorded even with zero waiters: `handleAdministrativeExpiry`
+            // counts the fabricated EXECUTION_EXPIRED error once.
+            self.capacity.record_completion_if_generation(
+                &name,
+                generation,
+                CompletionObservation {
+                    success: false,
+                    start: None,
+                },
+            );
             for waiter in waiters {
                 let _ = waiter.send(Arc::clone(&answer));
             }
@@ -4359,6 +4411,24 @@ fn without_cold_start(mut answer: Arc<TerminalAnswer>) -> Arc<TerminalAnswer> {
     answer
 }
 
+/// Java `ExecutionCompletionHandler.completed`: success/error always follows the
+/// selected answer; cold/warm follows a real attempt. `retryExhausted` is the
+/// `NO_ATTEMPT` conclusion (`retryExhaustedUnderLock`), which records the
+/// preceding failure without a start counter even though the archived answer
+/// was made warm. A normal final completion keeps the attempt's cold metadata.
+fn completion_disposition(retry_exhausted: bool, answer: &TerminalAnswer) -> CompletionObservation {
+    CompletionObservation {
+        success: !retry_exhausted && answer.state == TerminalState::Success,
+        start: if retry_exhausted {
+            None
+        } else if answer.cold_start {
+            Some(StartKind::Cold)
+        } else {
+            Some(StartKind::Warm)
+        },
+    }
+}
+
 /// Java `Outcome.initDurationMsOrNull`: the `NO_INIT` sentinel (-1) maps to null
 /// on the archived view, while zero and other negative values are retained.
 fn archived_init_duration_ms(init_duration_ms: Option<i64>) -> Option<i64> {
@@ -5047,6 +5117,12 @@ mod tests {
             ..Config::default()
         })
         .expect("client");
+        shared.capacity().install_generation(
+            "fn",
+            FunctionGeneration::new("fn", 1).expect("valid generation"),
+            1,
+            i32::MAX,
+        );
 
         let now = SystemTime::now();
         {
@@ -5100,6 +5176,21 @@ mod tests {
         }
 
         shared.sweep();
+
+        let counters = shared.capacity().application_metric_snapshot()["fn"];
+        assert_eq!(
+            counters.error, 1,
+            "administrative expiry counts one EXECUTION_EXPIRED error"
+        );
+        assert_eq!(counters.success, 0);
+        assert_eq!(
+            counters.cold_start, 0,
+            "administrative expiry never dispatched"
+        );
+        assert_eq!(
+            counters.warm_start, 0,
+            "administrative expiry never dispatched"
+        );
 
         let inner = shared.lock_inner();
         assert!(inner.live.is_empty());
@@ -5825,6 +5916,13 @@ mod tests {
             "the saturated publication is a false return"
         );
         assert_eq!(counters.retry, 2, "both preparations notified retried");
+        assert_eq!(
+            counters.error, 1,
+            "only the saturated publication concludes with the preceding error"
+        );
+        assert_eq!(counters.success, 0);
+        assert_eq!(counters.cold_start, 0);
+        assert_eq!(counters.warm_start, 0);
         drop(ownership);
     }
 
@@ -5870,6 +5968,19 @@ mod tests {
         assert_eq!(counters.retry, 1, "prepared before the publication refusal");
         assert_eq!(counters.queue_rejected, 1, "the publication returned false");
         assert_eq!(counters.enqueue, 0);
+        assert_eq!(
+            counters.error, 1,
+            "a refused retry records the preceding failure once"
+        );
+        assert_eq!(counters.success, 0);
+        assert_eq!(
+            counters.cold_start, 0,
+            "the refused publication never dispatched"
+        );
+        assert_eq!(
+            counters.warm_start, 0,
+            "the refused publication never dispatched"
+        );
         drop(ownership);
     }
 
@@ -5921,6 +6032,13 @@ mod tests {
             "the false publication is name-scoped to the replacement"
         );
         assert_eq!(counters.enqueue, 0);
+        assert_eq!(
+            counters.error, 0,
+            "the active outcome is generation-fenced from the replacement"
+        );
+        assert_eq!(counters.success, 0);
+        assert_eq!(counters.cold_start, 0);
+        assert_eq!(counters.warm_start, 0);
         drop(ownership);
     }
 
@@ -5964,6 +6082,12 @@ mod tests {
                 100,
             )
             .expect("queued record");
+        shared.capacity().install_generation(
+            "fn",
+            FunctionGeneration::new("fn", 1).expect("valid generation"),
+            1,
+            i32::MAX,
+        );
 
         let answer = Arc::new(TerminalAnswer::error(
             "PRECEDING",
@@ -5974,6 +6098,20 @@ mod tests {
         assert!(
             matches!(conclusion, AttemptConclusion::Terminal { .. }),
             "a retry retain refusal must conclude, not prepare a ticket"
+        );
+        let counters = shared.capacity().application_metric_snapshot()["fn"];
+        assert_eq!(
+            counters.error, 1,
+            "approved D18 concludes with the preceding failure once"
+        );
+        assert_eq!(counters.success, 0);
+        assert_eq!(
+            counters.cold_start, 0,
+            "D18 never dispatched the next attempt"
+        );
+        assert_eq!(
+            counters.warm_start, 0,
+            "D18 never dispatched the next attempt"
         );
 
         let snapshot = shared.status_snapshot("d18").expect("terminal status");
@@ -6008,3 +6146,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../tests/support/invocation_review.rs"]
 mod independent_review;
+
+#[cfg(test)]
+#[path = "../tests/support/outcome_counter_admin_root_review.rs"]
+mod outcome_counter_admin_root_review;

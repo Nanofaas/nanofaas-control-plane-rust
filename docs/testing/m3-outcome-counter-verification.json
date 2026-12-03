@@ -1,0 +1,512 @@
+{
+  "date": "2026-12-03",
+  "status": "accepted",
+  "java_baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "final_matrix_exit": 0,
+  "source_manifest_sha256": "9b6c93549b73cfd88b1e49bd6abe6de070d9a635941764873edeb5fdc8f2aeea",
+  "source_unchanged": true,
+  "tests": {
+    "core": {
+      "passed": 819,
+      "ignored": 3,
+      "groups": 67
+    },
+    "async-queue": {
+      "passed": 782,
+      "ignored": 1,
+      "groups": 56
+    },
+    "sync-queue": {
+      "passed": 760,
+      "ignored": 1,
+      "groups": 56
+    },
+    "async-queue,sync-queue": {
+      "passed": 808,
+      "ignored": 1,
+      "groups": 56
+    },
+    "composed": {
+      "passed": 4,
+      "ignored": 0,
+      "groups": 2
+    }
+  },
+  "development_binaries": {
+    "core": {
+      "bytes": 15996904,
+      "sha256": "5d60399fba4b8d76349989d5f356bc33423b13d05266b7f34adefc9b3a63939c"
+    },
+    "async-queue": {
+      "bytes": 16780104,
+      "sha256": "dff66d2ade320127d97eea7f2bcb8bec3b7ab44f87b5ca73c193dd84c7b0422a"
+    },
+    "sync-queue": {
+      "bytes": 16943992,
+      "sha256": "57e39e8e3a0c406e6c03f56de9abbc7782aee1411b27469f2790e1172cd1704f"
+    },
+    "async-queue,sync-queue": {
+      "bytes": 16948488,
+      "sha256": "f47a494022927b47e9245f4b0e160dd17404a31ae3590dc174ac66c3610a2737"
+    }
+  },
+  "outcome_process_results": {
+    "core": [
+      {
+        "case": "basic",
+        "composition": "core",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_success",
+        "composition": "core",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_success",
+        "composition": "core",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_final_error",
+        "composition": "core",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_final_error",
+        "composition": "core",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_refusal",
+        "composition": "core",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "early_callback",
+        "composition": "core",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "replacement",
+        "composition": "core",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      }
+    ],
+    "async": [
+      {
+        "case": "basic",
+        "composition": "async",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_success",
+        "composition": "async",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_success",
+        "composition": "async",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_final_error",
+        "composition": "async",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_final_error",
+        "composition": "async",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_refusal",
+        "composition": "async",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "early_callback",
+        "composition": "async",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "before_dispatch",
+        "composition": "async",
+        "counters": {
+          "success": 2.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 2.0
+        }
+      },
+      {
+        "case": "replacement",
+        "composition": "async",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "d18",
+        "composition": "async",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      }
+    ],
+    "sync": [
+      {
+        "case": "basic",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_success",
+        "composition": "sync",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_success",
+        "composition": "sync",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_final_error",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_final_error",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_refusal",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "early_callback",
+        "composition": "sync",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "before_dispatch",
+        "composition": "sync",
+        "counters": {
+          "success": 2.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 2.0
+        }
+      },
+      {
+        "case": "replacement",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "d18",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "passive_expiry",
+        "composition": "sync",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "retry_overflow",
+        "composition": "sync",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      }
+    ],
+    "both": [
+      {
+        "case": "basic",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_success",
+        "composition": "both",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_success",
+        "composition": "both",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_final_error",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "cold_final_error",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 1.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "warm_refusal",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "early_callback",
+        "composition": "both",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "before_dispatch",
+        "composition": "both",
+        "counters": {
+          "success": 2.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 2.0
+        }
+      },
+      {
+        "case": "replacement",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "d18",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      },
+      {
+        "case": "passive_expiry",
+        "composition": "both",
+        "counters": {
+          "success": 1.0,
+          "error": 0.0,
+          "cold_start": 0.0,
+          "warm_start": 1.0
+        }
+      },
+      {
+        "case": "retry_overflow",
+        "composition": "both",
+        "counters": {
+          "success": 0.0,
+          "error": 1.0,
+          "cold_start": 0.0,
+          "warm_start": 0.0
+        }
+      }
+    ]
+  },
+  "preceding_application_process_cases": {
+    "core": 4,
+    "async": 9,
+    "sync": 10,
+    "both": 10
+  },
+  "checks": {
+    "clippy": "workspace all targets; async; sync; both; both with build-metadata",
+    "fmt": "passed",
+    "root_admin_boundary_tests": 2,
+    "async_process": 11,
+    "async_metrics": 7,
+    "sync_process": 10,
+    "combined_process": 10,
+    "https": 3,
+    "rust_sdk": 3,
+    "python_sdk_callback_retry_idempotency": 3,
+    "sdk_files_checked": 262,
+    "sdk_files_changed": 0,
+    "contract_cases": 40,
+    "m2_scenarios": 15,
+    "config_keys": 72
+  },
+  "limits": [
+    "Development binaries; no release size or RSS claim",
+    "Original Java checkout remains baseline with its two pre-existing performance-doc changes",
+    "Timers/ADVANCED/core path-workload observability and offload remain open"
+  ],
+  "red_evidence": "Independent old accepted core BASIC scrape failed on four missing series; agent did not capture its own preimplementation RED. Initial E0499 compile error is not behavioral RED."
+}

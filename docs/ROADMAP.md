@@ -316,3 +316,9 @@ L’incremento [contatori applicativi](reviews/2026-12-03-application-counter-ro
 celle fisse nel lifecycle esistente. Matrice core/async/sync/combinate, 33 prove
 HTTP su processi separati e SDK invariati. Esiti success/error/cold/warm, timer,
 ADVANCED e residui di osservabilità core restano aperti; M3 non è chiusa.
+
+Sono accettati anche i [quattro contatori di esito](reviews/2026-12-03-outcome-counter-root-review.md):
+success/error/cold/warm, generazione protetta, callback e scadenze senza doppio
+conteggio. Verifica indipendente: 42 scenari outcome e 33 precedenti contatori
+su processi separati, matrice completa e SDK invariati. Timer, ADVANCED e residui
+di osservabilità core restano la consegna successiva; M3 resta aperta.

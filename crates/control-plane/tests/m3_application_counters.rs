@@ -141,6 +141,10 @@ fn assert_application_zero(metrics: &BTreeMap<String, f64>, function: &str) {
         "function_dispatch_total",
         "function_retry_total",
         "function_timeout_total",
+        "function_success_total",
+        "function_error_total",
+        "function_cold_start_total",
+        "function_warm_start_total",
     ] {
         assert_eq!(
             value(metrics, name, function),
@@ -157,6 +161,10 @@ fn assert_application_absent(metrics: &BTreeMap<String, f64>, function: &str) {
         "function_dispatch_total",
         "function_retry_total",
         "function_timeout_total",
+        "function_success_total",
+        "function_error_total",
+        "function_cold_start_total",
+        "function_warm_start_total",
     ] {
         assert!(
             !metrics.contains_key(&sample_key(name, &[("function", function)])),
@@ -214,6 +222,14 @@ async fn application_zero_timeout_remove_and_reregister() {
         0.0,
         "a later success does not add dispatch/enqueue"
     );
+    assert_eq!(
+        value(&settled, "function_success_total", "app"),
+        1.0,
+        "the real outcome still completes after the caller timed out"
+    );
+    assert_eq!(value(&settled, "function_warm_start_total", "app"), 1.0);
+    assert_eq!(value(&settled, "function_error_total", "app"), 0.0);
+    assert_eq!(value(&settled, "function_cold_start_total", "app"), 0.0);
 
     let removed = request(server.api_addr, "DELETE", "/v1/functions/app", &[], &[]).await;
     assert!(
@@ -278,6 +294,10 @@ async fn application_counters_are_profile_neutral_and_escape_labels() {
         "function_dispatch_total",
         "function_retry_total",
         "function_timeout_total",
+        "function_success_total",
+        "function_error_total",
+        "function_cold_start_total",
+        "function_warm_start_total",
     ] {
         assert!(
             text.contains(&format!("{name}{{{label}}} 0")),
@@ -316,6 +336,708 @@ fn percent_encode_name(name: &str) -> String {
             other => format!("%{other:02X}"),
         })
         .collect()
+}
+
+fn retry_capable_config() -> Config {
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    {
+        retry_default()
+    }
+    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    {
+        direct_default()
+    }
+}
+
+async fn register_local(
+    server: &TestServer,
+    name: &str,
+    concurrency: i32,
+    queue_size: i32,
+    max_retries: i32,
+) -> HttpResponse {
+    request(
+        server.api_addr,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        &serde_json::to_vec(&json!({
+            "name": name,
+            "image": "img:latest",
+            "executionMode": "LOCAL",
+            "concurrency": concurrency,
+            "queueSize": queue_size,
+            "maxRetries": max_retries
+        }))
+        .unwrap(),
+    )
+    .await
+}
+
+fn cold_headers() -> Vec<(String, String)> {
+    vec![
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("X-Cold-Start".to_string(), "true".to_string()),
+        ("X-Init-Duration-Ms".to_string(), "42".to_string()),
+    ]
+}
+
+/// Normal active outcomes: a LOCAL success is warm, an EXTERNAL success with
+/// cold headers is cold, and an EXTERNAL error is warm. One active conclusion
+/// per invocation, never a passive terminal settlement.
+#[tokio::test]
+async fn active_success_and_error_record_cold_warm_once() {
+    let cold_upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: cold_headers(),
+        body: b"1".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let error_upstream = FakeUpstream::start(FakeUpstreamConfig {
+        status: 500,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: b"failure".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..direct_default()
+    })
+    .await;
+
+    assert_eq!(
+        register_local(&server, "warm-local", 2, 8, 0).await.status,
+        201
+    );
+    let response = invoke(&server, "warm-local", None).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(
+        value(&counters, "function_success_total", "warm-local"),
+        1.0
+    );
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "warm-local"),
+        1.0
+    );
+    assert_eq!(value(&counters, "function_error_total", "warm-local"), 0.0);
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "warm-local"),
+        0.0
+    );
+
+    assert_eq!(
+        register_external(&server, "cold-ok", &cold_upstream, 2, 8, 0)
+            .await
+            .status,
+        201
+    );
+    let response = invoke(&server, "cold-ok", None).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(value(&counters, "function_success_total", "cold-ok"), 1.0);
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "cold-ok"),
+        1.0
+    );
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "cold-ok"),
+        0.0
+    );
+    assert_eq!(value(&counters, "function_error_total", "cold-ok"), 0.0);
+
+    assert_eq!(
+        register_external(&server, "warm-err", &error_upstream, 2, 8, 0)
+            .await
+            .status,
+        201
+    );
+    let response = invoke(&server, "warm-err", None).await;
+    assert_ne!(response.status, 200, "the fake upstream always fails");
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(value(&counters, "function_error_total", "warm-err"), 1.0);
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "warm-err"),
+        1.0
+    );
+    assert_eq!(value(&counters, "function_success_total", "warm-err"), 0.0);
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "warm-err"),
+        0.0
+    );
+
+    server.shutdown().await;
+    cold_upstream.shutdown().await;
+    error_upstream.shutdown().await;
+}
+
+/// Max-retries exhaustion is a normal final completion: the last attempt's cold
+/// result is preserved and the error is counted once, not once per attempt.
+#[tokio::test]
+async fn retry_exhaustion_preserves_final_cold_error_once() {
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        status: 503,
+        headers: cold_headers(),
+        body: b"{}".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        retry_initial_backoff: Duration::from_millis(10),
+        retry_max_backoff: Duration::from_millis(10),
+        ..retry_capable_config()
+    })
+    .await;
+    assert_eq!(
+        register_external(&server, "retry-cold", &upstream, 2, 8, 1)
+            .await
+            .status,
+        201
+    );
+
+    let response = invoke(&server, "retry-cold", Some(2_000)).await;
+    assert_ne!(response.status, 200, "the fake upstream always fails");
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(value(&counters, "function_error_total", "retry-cold"), 1.0);
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "retry-cold"),
+        1.0,
+        "the final attempt's cold metadata is preserved"
+    );
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "retry-cold"),
+        0.0
+    );
+    assert_eq!(
+        value(&counters, "function_success_total", "retry-cold"),
+        0.0
+    );
+    assert_eq!(value(&counters, "function_retry_total", "retry-cold"), 1.0);
+    assert_eq!(
+        value(&counters, "function_dispatch_total", "retry-cold"),
+        2.0
+    );
+
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
+/// A sync-gateway retry publication refusal is the source retry-exhaustion
+/// conclusion: the preceding error is counted, but the never-dispatched attempt
+/// contributes no cold/warm counter.
+#[cfg(feature = "sync-queue")]
+#[tokio::test]
+async fn retry_publication_refusal_is_error_without_start() {
+    use nanofaas_control_plane::config::{AdmissionProfile, SyncQueueConfig};
+
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        status: 500,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: b"failure".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        admission_profile: AdmissionProfile::SyncQueue,
+        async_enabled: false,
+        sync_queue: SyncQueueConfig {
+            admission_enabled: false,
+            max_queue_wait_nanos: 100_000_000,
+            ..SyncQueueConfig::default()
+        },
+        retry_initial_backoff: Duration::from_millis(500),
+        retry_max_backoff: Duration::from_millis(500),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(
+        register_external(&server, "retry-refused", &upstream, 2, 8, 1)
+            .await
+            .status,
+        201
+    );
+
+    let response = invoke(&server, "retry-refused", Some(2_000)).await;
+    assert_ne!(response.status, 200, "the preceding attempt failed");
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(
+        value(&counters, "function_error_total", "retry-refused"),
+        1.0
+    );
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "retry-refused"),
+        0.0,
+        "the refused publication never dispatched"
+    );
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "retry-refused"),
+        0.0,
+        "the refused publication never dispatched"
+    );
+    assert_eq!(
+        value(&counters, "function_success_total", "retry-refused"),
+        0.0
+    );
+    assert_eq!(
+        value(&counters, "function_retry_total", "retry-refused"),
+        1.0
+    );
+    assert_eq!(
+        value(&counters, "function_queue_rejected_total", "retry-refused"),
+        1.0
+    );
+
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
+/// Queue expiry is a store-owned passive termination: it archives the timeout
+/// but does not acquire an active success/error/cold/warm observation.
+#[cfg(feature = "sync-queue")]
+#[tokio::test]
+async fn queue_expiry_is_passive_and_records_no_outcome() {
+    use nanofaas_control_plane::config::{AdmissionProfile, SyncQueueConfig};
+
+    let (release, gate) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: b"1".to_vec(),
+        release: Some(gate),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        admission_profile: AdmissionProfile::SyncQueue,
+        async_enabled: false,
+        sync_queue: SyncQueueConfig {
+            admission_enabled: false,
+            max_depth: 16,
+            max_queue_wait_nanos: 100_000_000,
+            ..SyncQueueConfig::default()
+        },
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(
+        register_external(&server, "expire-passive", &upstream, 1, 8, 0)
+            .await
+            .status,
+        201
+    );
+
+    let address = server.api_addr;
+    let held = tokio::spawn(async move {
+        let mut headers = json_headers();
+        headers.push(("X-Timeout-Ms".to_string(), "5000".to_string()));
+        request(
+            address,
+            "POST",
+            "/v1/functions/expire-passive:invoke",
+            &headers,
+            br#"{"input":"held"}"#,
+        )
+        .await
+    });
+    assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+
+    // The second caller waits behind the held concurrency slot and its queue
+    // ticket expires; the passive terminal must not add an outcome counter.
+    let expired = invoke(&server, "expire-passive", Some(5_000)).await;
+    assert_ne!(expired.status, 200, "{}", expired.text());
+    let before_release = metrics(&server).await;
+    assert_eq!(
+        value(&before_release, "function_success_total", "expire-passive"),
+        0.0
+    );
+    assert_eq!(
+        value(&before_release, "function_error_total", "expire-passive"),
+        0.0
+    );
+    assert_eq!(
+        value(
+            &before_release,
+            "function_cold_start_total",
+            "expire-passive"
+        ),
+        0.0
+    );
+    assert_eq!(
+        value(
+            &before_release,
+            "function_warm_start_total",
+            "expire-passive"
+        ),
+        0.0
+    );
+
+    let _ = release.send(true);
+    let _ = held.await;
+    wait_drained(&server).await;
+    let after = metrics(&server).await;
+    assert_eq!(
+        value(&after, "function_success_total", "expire-passive"),
+        1.0,
+        "only the dispatched attempt concluded actively"
+    );
+    assert_eq!(
+        value(&after, "function_warm_start_total", "expire-passive"),
+        1.0
+    );
+    assert_eq!(value(&after, "function_error_total", "expire-passive"), 0.0);
+
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
+/// A callback that wins while the attempt is still queued is an active warm
+/// conclusion; the suppressed dispatch never increments dispatch or cold/warm.
+/// Duplicate and stale callbacks add nothing.
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[tokio::test]
+async fn callback_before_dispatch_is_warm_and_late_answers_are_ignored() {
+    let (release, gate) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: b"1".to_vec(),
+        release: Some(gate),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..retry_default()
+    })
+    .await;
+    assert_eq!(
+        register_external(&server, "callback-queued", &upstream, 1, 8, 0)
+            .await
+            .status,
+        201
+    );
+
+    let first = enqueue(&server, "callback-queued").await;
+    assert_eq!(first.status, 202, "{}", first.text());
+    assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+    let second = enqueue(&server, "callback-queued").await;
+    assert_eq!(second.status, 202, "{}", second.text());
+    let second_id = second.json()["executionId"]
+        .as_str()
+        .expect("executionId")
+        .to_string();
+
+    let mut callback_headers = json_headers();
+    callback_headers.push(("X-Dispatch-Attempt".to_string(), "1".to_string()));
+    let callback = request(
+        server.api_addr,
+        "POST",
+        &format!("/v1/internal/executions/{second_id}:complete"),
+        &callback_headers,
+        br#"{"success":true,"output":"callback"}"#,
+    )
+    .await;
+    assert_eq!(callback.status, 204, "{}", callback.text());
+
+    let queued = metrics(&server).await;
+    assert_eq!(
+        value(&queued, "function_success_total", "callback-queued"),
+        1.0
+    );
+    assert_eq!(
+        value(&queued, "function_warm_start_total", "callback-queued"),
+        1.0
+    );
+    assert_eq!(
+        value(&queued, "function_error_total", "callback-queued"),
+        0.0
+    );
+    assert_eq!(
+        value(&queued, "function_cold_start_total", "callback-queued"),
+        0.0
+    );
+    assert_eq!(
+        value(&queued, "function_dispatch_total", "callback-queued"),
+        1.0,
+        "the callback-suppressed queued attempt never dispatched"
+    );
+
+    // Duplicate and stale callbacks are ignored by the completed/attempt guard.
+    let duplicate = request(
+        server.api_addr,
+        "POST",
+        &format!("/v1/internal/executions/{second_id}:complete"),
+        &callback_headers,
+        br#"{"success":true,"output":"callback"}"#,
+    )
+    .await;
+    assert_eq!(duplicate.status, 204);
+    let stale_headers = {
+        let mut headers = json_headers();
+        headers.push(("X-Dispatch-Attempt".to_string(), "2".to_string()));
+        headers
+    };
+    let stale = request(
+        server.api_addr,
+        "POST",
+        &format!("/v1/internal/executions/{second_id}:complete"),
+        &stale_headers,
+        br#"{"success":false,"error":{"code":"STALE"}}"#,
+    )
+    .await;
+    assert_eq!(stale.status, 204);
+    let still_once = metrics(&server).await;
+    assert_eq!(
+        value(&still_once, "function_success_total", "callback-queued"),
+        1.0
+    );
+
+    let _ = release.send(true);
+    wait_drained(&server).await;
+    let settled = metrics(&server).await;
+    assert_eq!(
+        value(&settled, "function_success_total", "callback-queued"),
+        2.0,
+        "the held transport concluded after its release"
+    );
+    assert_eq!(
+        value(&settled, "function_warm_start_total", "callback-queued"),
+        2.0
+    );
+    assert_eq!(
+        value(&settled, "function_dispatch_total", "callback-queued"),
+        1.0
+    );
+
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
+/// A callback that wins before the physical transport drains counts once; the
+/// later transport answer must not add a second outcome.
+#[tokio::test]
+async fn callback_before_physical_drain_counts_once() {
+    let (release, gate) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        status: 500,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: b"late-failure".to_vec(),
+        release: Some(gate),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..direct_default()
+    })
+    .await;
+    assert_eq!(
+        register_external(&server, "callback-drain", &upstream, 2, 8, 0)
+            .await
+            .status,
+        201
+    );
+
+    let address = server.api_addr;
+    let caller = tokio::spawn(async move {
+        let mut headers = json_headers();
+        headers.push(("X-Timeout-Ms".to_string(), "5000".to_string()));
+        request(
+            address,
+            "POST",
+            "/v1/functions/callback-drain:invoke",
+            &headers,
+            br#"{"input":"held"}"#,
+        )
+        .await
+    });
+    assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+    let id = upstream.requests()[0]
+        .header("x-execution-id")
+        .expect("execution id")
+        .to_string();
+
+    let mut callback_headers = json_headers();
+    callback_headers.push(("X-Dispatch-Attempt".to_string(), "1".to_string()));
+    let callback = request(
+        server.api_addr,
+        "POST",
+        &format!("/v1/internal/executions/{id}:complete"),
+        &callback_headers,
+        br#"{"success":true,"output":"callback"}"#,
+    )
+    .await;
+    assert_eq!(callback.status, 204, "{}", callback.text());
+    let answer = caller.await.expect("caller task");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+
+    // The transport is still held; the callback already selected the outcome.
+    let _ = release.send(true);
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(
+        value(&counters, "function_success_total", "callback-drain"),
+        1.0
+    );
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "callback-drain"),
+        1.0
+    );
+    assert_eq!(
+        value(&counters, "function_error_total", "callback-drain"),
+        0.0,
+        "the late transport failure is ignored"
+    );
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "callback-drain"),
+        0.0
+    );
+
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
+/// A physical-input refusal before transport submission is the source
+/// `failInputPreparation` warm completion: error + warm, no dispatch counter.
+#[cfg(feature = "async-queue")]
+#[tokio::test]
+async fn warm_physical_input_refusal_counts_error_and_warm() {
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        max_input_references: 2,
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(
+        register_local(&server, "cap-warm", 2, 8, 1).await.status,
+        201
+    );
+    let accepted = enqueue(&server, "cap-warm").await;
+    assert_eq!(accepted.status, 202, "{}", accepted.text());
+    let id = accepted.json()["executionId"]
+        .as_str()
+        .expect("executionId")
+        .to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = request(
+            server.api_addr,
+            "GET",
+            &format!("/v1/executions/{id}"),
+            &[],
+            &[],
+        )
+        .await;
+        if status.status == 200 {
+            let body = status.json();
+            if body["status"] == "error" {
+                assert_eq!(body["error"]["code"], "INPUT_CAPACITY_EXHAUSTED");
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "execution did not settle");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    assert_eq!(value(&counters, "function_error_total", "cap-warm"), 1.0);
+    assert_eq!(
+        value(&counters, "function_warm_start_total", "cap-warm"),
+        1.0,
+        "physical-input refusal is warm even without dispatch"
+    );
+    assert_eq!(
+        value(&counters, "function_cold_start_total", "cap-warm"),
+        0.0
+    );
+    assert_eq!(value(&counters, "function_success_total", "cap-warm"), 0.0);
+    assert_eq!(
+        value(&counters, "function_dispatch_total", "cap-warm"),
+        0.0,
+        "no physical attempt was submitted"
+    );
+
+    server.shutdown().await;
+}
+
+/// A late completion admitted under the old generation must not increment the
+/// replacement's outcome series after DELETE and re-registration.
+#[tokio::test]
+async fn re_registration_fences_a_late_completion() {
+    let (release, gate) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: b"1".to_vec(),
+        release: Some(gate),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..direct_default()
+    })
+    .await;
+    assert_eq!(
+        register_external(&server, "fence", &upstream, 2, 8, 0)
+            .await
+            .status,
+        201
+    );
+
+    let address = server.api_addr;
+    let caller = tokio::spawn(async move {
+        let mut headers = json_headers();
+        headers.push(("X-Timeout-Ms".to_string(), "5000".to_string()));
+        request(
+            address,
+            "POST",
+            "/v1/functions/fence:invoke",
+            &headers,
+            br#"{"input":"held"}"#,
+        )
+        .await
+    });
+    assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+
+    let removed = request(server.api_addr, "DELETE", "/v1/functions/fence", &[], &[]).await;
+    assert!(
+        removed.status == 204 || removed.status == 200,
+        "{}",
+        removed.text()
+    );
+    assert_eq!(
+        register_external(&server, "fence", &upstream, 2, 8, 0)
+            .await
+            .status,
+        201
+    );
+
+    let _ = release.send(true);
+    let _ = caller.await;
+    wait_drained(&server).await;
+    let counters = metrics(&server).await;
+    for name in [
+        "function_success_total",
+        "function_error_total",
+        "function_cold_start_total",
+        "function_warm_start_total",
+    ] {
+        assert_eq!(
+            value(&counters, name, "fence"),
+            0.0,
+            "{name} must not attribute the old generation's late completion"
+        );
+    }
+
+    server.shutdown().await;
+    upstream.shutdown().await;
 }
 
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
