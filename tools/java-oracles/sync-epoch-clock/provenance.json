@@ -1,0 +1,27 @@
+{
+  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "source": "platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java",
+  "sourceSha256": "c7f21edb136dcd4fc36a821fc66799e732e63f74111cd26ef70e5a61a18cd05c",
+  "compile": [
+    "/home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2/bin/javac",
+    "-J-Xmx128m",
+    "-J-XX:ActiveProcessorCount=2",
+    "-sourcepath",
+    "",
+    "-d",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-epoch-clock/classes",
+    "/home/michele/projects/nanofaas/platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-epoch-clock/SyncEpochClockProbe.java"
+  ],
+  "run": [
+    "/home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2/bin/java",
+    "-Xmx32m",
+    "-XX:ActiveProcessorCount=2",
+    "-cp",
+    "/home/michele/projects/nanofaas-rust/.local/java-probes/sync-epoch-clock/classes",
+    "SyncEpochClockProbe"
+  ],
+  "scope": "One unchanged WaitEstimator, no stand-ins/dependencies; sequential explicit timestamps; not HTTP or Spring.",
+  "driverSha256": "3287b80b0970b3abfa0dfbb04da9da2befcc4f2fccccbbcd6d8152a7b0031b18",
+  "resultsSha256": "29dbfe661985c7fa8874f27d888047c2c6ebb01b1633bf3c3aa102b4f81a5009"
+}

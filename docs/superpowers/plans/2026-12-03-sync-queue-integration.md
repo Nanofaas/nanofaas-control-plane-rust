@@ -201,6 +201,12 @@ corrections before implementation:
 - Admission reads pending depth before estimator evaluation, then publishes under
   the engine gate. Release each lock before acquiring the next. The pending
   snapshot is advisory; the engine's reservation cap remains authoritative.
-- Java Instant overflow during retry publication and the gateway's by-name
-  generation lookup need focused source/evidence review before adopting any
-  new settlement or identity behavior. D19 does not authorize either change.
+- Java Instant overflow during retry publication follows the existing previous-
+  answer settlement: `AttemptCompletion.publishRetry` catches RuntimeException
+  and Error, releases queued input and calls `concludeExhaustedRetry`. DeepSeek
+  described this as undefined/stuck; source inspection disproves that claim.
+  This is source evidence, not an executed gateway oracle. Preserve checked
+  Java Instant range and this settlement; no new compatibility decision.
+- The gateway's fresh by-name generation lookup needs focused source/evidence
+  review before adopting any new identity behavior. D19 does not authorize a
+  generation-semantic change.

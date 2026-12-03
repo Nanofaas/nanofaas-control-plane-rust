@@ -1,0 +1,10 @@
+epoch-phase-kept	30.0
+epoch-phase-expired	Infinity
+negative-phase-kept	30.0
+negative-phase-expired	Infinity
+positive-clamp-fraction	1.0
+positive-before-clamp	Infinity
+negative-clamp-fraction	1.0
+negative-after-clamp	Infinity
+negative-to-clamp-boundary	1.0
+positive-through-clamp-boundary	1.0
