@@ -1,0 +1,48 @@
+{
+  "baseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "unchangedProductionSources": [
+    {
+      "source": "platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/config/SyncQueueProperties.java",
+      "sha256": "064f96e0649baf2d3d9264a9715500f9beaf4ee409563a2c6260eef7997047be"
+    },
+    {
+      "source": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SyncQueueRuntimeDefaults.java",
+      "sha256": "4081c70570781ddc407b590ea180f45a7868ff5add59e535e819fc1b111be18d"
+    }
+  ],
+  "standIns": [],
+  "dependencies": [
+    {
+      "file": "spring-boot-4.2.0.jar",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661"
+    },
+    {
+      "file": "spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a"
+    },
+    {
+      "file": "spring-beans-7.1.0.jar",
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a"
+    },
+    {
+      "file": "spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33"
+    },
+    {
+      "file": "spring-expression-7.1.0.jar",
+      "sha256": "8f17a06baf7087911469dbcccc723ba4744cf4e5a0af0dc55af5dcb713a9d20e"
+    },
+    {
+      "file": "commons-logging-1.3.5.jar",
+      "sha256": "6d7a744e4027649fbb50895df9497d109f98c766a637062fe8d2eabbb3140ba4"
+    },
+    {
+      "file": "jakarta.validation-api-3.1.1.jar",
+      "sha256": "63ce00156388c365f3ac1be71fcfaf114682fc0c452020b5df6e7ec236e142ab"
+    }
+  ],
+  "driverSha256": "f97e5ae9bd95c8bb273d339acd7b50e2f23686a53c82f50f1637a77352c0deb0",
+  "resultsSha256": "7066700ecaea90fb772e12ef396156e50fc5a29198257dfcc6751f9bf9b16112",
+  "observations": 41,
+  "scope": "Original two property records + actual Boot Binder, explicit base values from application.yml, no Bean Validation handler or whole Spring startup/context, no gateway/HTTP"
+}

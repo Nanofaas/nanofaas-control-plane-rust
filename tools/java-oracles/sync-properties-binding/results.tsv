@@ -1,0 +1,41 @@
+enabled		ERROR:BindException
+enabled	20	ERROR:BindException
+enabled	74727565	true
+enabled	46414c5345	false
+enabled	31	true
+enabled	30	false
+enabled	6f6e	true
+enabled	6f6666	false
+enabled	796573	true
+enabled	6e6f	false
+enabled	666f6f	ERROR:BindException
+enabled	e2808374727565e28083	ERROR:BindException
+admission-enabled		ERROR:BindException
+admission-enabled	20	ERROR:BindException
+admission-enabled	74727565	true
+admission-enabled	46414c5345	false
+admission-enabled	31	true
+admission-enabled	30	false
+admission-enabled	6f6e	true
+admission-enabled	6f6666	false
+admission-enabled	796573	true
+admission-enabled	6e6f	false
+admission-enabled	666f6f	ERROR:BindException
+admission-enabled	e2808374727565e28083	ERROR:BindException
+max-estimated-wait		null
+max-estimated-wait	20	ERROR:BindException
+max-estimated-wait	2d316e73	PT-0.000000001S
+max-estimated-wait	30	PT0S
+max-queue-wait		null
+max-queue-wait	20	ERROR:BindException
+max-queue-wait	2d316e73	PT-0.000000001S
+max-queue-wait	30	PT0S
+throughput-window		null
+throughput-window	20	ERROR:BindException
+throughput-window	2d316e73	PT-0.000000001S
+throughput-window	30	PT0S
+max-depth		ERROR:BindException
+max-depth	20	ERROR:BindException
+max-depth	30	0
+max-depth	2d31	-1
+max-depth	2b30783130	16
