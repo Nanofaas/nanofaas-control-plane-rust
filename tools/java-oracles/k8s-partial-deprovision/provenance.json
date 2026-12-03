@@ -1,0 +1,173 @@
+{
+  "baseline": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "original_sources": [
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/FunctionSpec.java",
+      "sha256": "e86f42499c1bb63ce0517f6402c3758b2d0f94d352ad89209bfd6b63fb5e3c34"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingConfig.java",
+      "sha256": "cf7a6ae6d26dbff598d4ed52ce335ef1321b72cb9a8124f82e4c543287b05254"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlConfig.java",
+      "sha256": "0bbbb79c9ef745ca549dcd27259982a4950ede604c9005cfad03fa26ecff7edd"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ConcurrencyControlMode.java",
+      "sha256": "7cc8f2a449a03bbfac6e228efb7420e36668a10a050a3c3ec7960aaf363937fc"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingMetric.java",
+      "sha256": "45d138104097e857882d32f1fefe278028fcd216661210c606c355cbdd973c7a"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ScalingStrategy.java",
+      "sha256": "29f1a8916303098b1ebdabb3ffb30c3b0734210f83e9dccce1c16da88a53d582"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ExecutionMode.java",
+      "sha256": "8f6e69af0068b02f75b5e90680f99a2f4e005e2665938987608504c2a6eb86a1"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/RuntimeMode.java",
+      "sha256": "e1428e05cd3c63dc4bebc0e148eafc497f4062b16e099f79c5e3b5668c9bcceb"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceSpec.java",
+      "sha256": "683855589b65393afdeb1ab52e276ce94ba0d6c38ca61ea2dfae1d2e41fba18f"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/ResourceQuantity.java",
+      "sha256": "762bc7a5515888f5d62eb330f3c665171432c72d5eb375cb95523b2635115a3f"
+    },
+    {
+      "path": "platform/libs/common/src/main/java/it/unimib/datai/nanofaas/common/model/OffloadPolicy.java",
+      "sha256": "143abf45816495fb2b442df3060f406924b017038cc75865b6156f4371065d35"
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/KubernetesResourceManager.java",
+      "sha256": "1fe68d153a26ea93683d90b18ce95d92f472afbac4c902cef75e4c25836b9a1f"
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/KubernetesDeploymentBuilder.java",
+      "sha256": "96331c6b2f64038ab5b5aef17927c0f484d0986280ec1957b9798452b99e7954"
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/KubernetesMetricsTranslator.java",
+      "sha256": "99c6e7f5215a6080e369953f8f0e46d13b887a6975d860f75c5899170b6d77fc"
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/dispatch/NanofaasDeploymentConstants.java",
+      "sha256": "c2e905d60260ec21c129818f3006ad1535de99f883fc38f22ffdcd45ba31951f"
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/config/KubernetesProperties.java",
+      "sha256": "962a3d71282eeaa8460deb377319d0cf9920aa7593f4297aff7f6fee20c7a66b"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ProvisionResult.java",
+      "sha256": "dfa2307af2aecf1f5fa97dd45571e94c0ae349e53393ab90b42c55979dadc5ec"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ReplicaStatus.java",
+      "sha256": "e468b45b83e013dbc1896b22a6d63cfc17b1252d3877c850caba8fe78c603934"
+    },
+    {
+      "path": "platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/PartialDeprovisionException.java",
+      "sha256": "3e2b9b682cd6ca2e9d7aeb1f38654e37b7bfb6e4309ecdc1ecc4c42fdb1de196"
+    }
+  ],
+  "driver_sha256": "3657954235bec5d9a99437fc1e1f31cb85a351168b325aef68b16bb58655152b",
+  "results_sha256": "adc70944d0033a6a854aece93d25dafb19466931e69988c59c5e9cbeb064a3a7",
+  "standins": [
+    {
+      "path": "standins/KubernetesManagedDeploymentProvider.java",
+      "sha256": "a1b72e5038c231d2b63df4ff7e720c3f12964c67ee75e0bceb942b59ba3c544a",
+      "reason": "Constant BACKEND_ID=k8s only, referenced by ResourceManager.reconcile; no provider lifecycle behavior is implemented or exercised."
+    }
+  ],
+  "external_jars": [
+    {
+      "name": "jackson-annotations-2.21.jar",
+      "sha256": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b"
+    },
+    {
+      "name": "jackson-databind-3.1.8.jar",
+      "sha256": "2e7583c96f3eaf11591a727c75278b25a0f1227d29a7c5e8306f252f441bfb58"
+    },
+    {
+      "name": "snakeyaml-engine-3.1.1.jar",
+      "sha256": "59d73655cf077f154137e2d6f6f92c041a954c0b1c534c63800047a0d70a6947"
+    },
+    {
+      "name": "kubernetes-model-core-8.0.0.jar",
+      "sha256": "6e947f15d9b7cd981894a423de9a7b104d79d9dc13c243ba85e2b42377bb3463"
+    },
+    {
+      "name": "kubernetes-model-autoscaling-8.0.0.jar",
+      "sha256": "37b0086dca4dc2153c61ea5abdf5f7612fa74c4e8bfd7cab088a7ab1c31bcf48"
+    },
+    {
+      "name": "kubernetes-client-api-8.0.0.jar",
+      "sha256": "ef2bc17154d67127595678b31d2cec9b5069732f0d210cc2e518349e7c4d43a8"
+    },
+    {
+      "name": "slf4j-api-2.0.20.jar",
+      "sha256": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439"
+    },
+    {
+      "name": "kubernetes-model-apps-8.0.0.jar",
+      "sha256": "d08e948572db8b189a97ae91507f2337b284a2b88efb144cafb3783fd5a1559c"
+    },
+    {
+      "name": "kubernetes-model-common-8.0.0.jar",
+      "sha256": "d8d1ffb993de2aa44805edef8d1706d13679b8fb00b56410b6600c6ca04a8b97"
+    },
+    {
+      "name": "jackson-core-3.1.8.jar",
+      "sha256": "762caa009970e8c35527fcc2cfbde50afed0d6a195ee4a7fac22d80fea72c471"
+    },
+    {
+      "name": "kubernetes-client-8.0.0.jar",
+      "sha256": "2a1f771da0052b2fbaad3fbbf8d625a08088b4e656f4f4664e34fb768dd1da75"
+    },
+    {
+      "name": "kubernetes-model-certificates-8.0.0.jar",
+      "sha256": "39d82112ade8cbec9afa51dbb1e017e9708ae48a2a85ddb7c312ad1d6300077f"
+    },
+    {
+      "name": "kubernetes-httpclient-jdk-8.0.0.jar",
+      "sha256": "84c29efd0bbbead9ef9ae40de41dc9abdc34a2bf85b1314a3df11c3c9d375c20"
+    },
+    {
+      "name": "kubernetes-model-extensions-8.0.0.jar",
+      "sha256": "dba1a0a92481355471e60e5ab80fb3ce43648283347a7dbd881698eb986ea879"
+    },
+    {
+      "name": "kubernetes-model-batch-8.0.0.jar",
+      "sha256": "4b9a1f93bef9cdc4fffc771e0487f8ed8f38ac2271d479de6425e770420d04ae"
+    },
+    {
+      "name": "spring-boot-4.2.0.jar",
+      "sha256": "8c74737b2d6cc9fd3f7c8d0f7677fdef8e7b18ba484de571f867720e09f30661"
+    },
+    {
+      "name": "spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a"
+    },
+    {
+      "name": "spring-beans-7.1.0.jar",
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a"
+    },
+    {
+      "name": "spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33"
+    },
+    {
+      "name": "jakarta.validation-api-3.1.1.jar",
+      "sha256": "63ce00156388c365f3ac1be71fcfaf114682fc0c452020b5df6e7ec236e142ab"
+    }
+  ],
+  "scope": "19 unchanged Java classes at pinned commit; original ResourceManager.deprovision and actual Fabric88/JdkHttpClient against loopbackHTTP fault fixture. Provider constant-only compile stand-in; no FunctionService execution, Spring context, actual Kubernetes objects or cluster. Caller rollback consequence separately traced in original FunctionService source."
+}

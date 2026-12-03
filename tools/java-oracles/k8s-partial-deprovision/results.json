@@ -1,0 +1,1 @@
+{"requests":["DELETE /apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-probe","DELETE /api/v1/namespaces/probe/services/fn-probe"],"resourcesRemaining":{"deployment":true,"hpa":false,"service":true},"exception":"io.fabric8.kubernetes.client.KubernetesClientException","partialException":false}
