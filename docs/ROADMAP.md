@@ -1,6 +1,6 @@
 # Milestone del porting Rust
 
-Stato aggiornato al 2026-12-02. Questa roadmap descrive il lavoro futuro; non certifica funzionalità già implementate. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
+Stato aggiornato al 2026-12-03. La roadmap distingue incrementi accettati e lavoro ancora aperto; ogni accettazione rimanda alle proprie prove. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
 
 ## Stato e responsabilità
 
@@ -11,7 +11,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M0 — Contratti e design | completata | Design revisionato, baseline, 40 fixture e ambiente locale | 33 test del validatore passati; hash dei file e blob Git verificati; toolchain compilazione/link/esecuzione verificata |
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
-| M3 — Queue e controllo carico | avviata: capacità integrata nel core; indici, deposito pending, motore, worker e cambio a caldo accettati come basi solo test; integrazione API/code/controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
+| M3 — Queue e controllo carico | in corso: async-queue HTTP/ownership e metriche per funzione accettati; estimatore sincrono verificato come componente; integrazione sync-queue, metriche restanti e controllo carico aperti | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
 | M4 — Provider deployment | pianificata | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
@@ -22,8 +22,9 @@ M1 dipende da M0. M2 completa la base prima delle integrazioni M3–M5; i provid
 
 Il [sottopiano code/scheduler](superpowers/plans/2026-12-02-queue-scheduler.md) avanza sulle
 fondazioni indipendenti mentre M2 resta aperta. Gli [indici M3-1](testing/m3-index-progress.md)
-sono accettati dopo 191 test della libreria e confronto con 26 casi Java reali: compilati
-solo nei test, non rendono ancora disponibili i moduli. Autoscaler e concurrency-control
+sono stati accettati inizialmente dopo 191 test della libreria e confronto con 26 casi Java reali.
+Le successive fondazioni sono ora usate dall’incremento async-queue accettato,
+con i limiti e le prove riportati sotto. Autoscaler e concurrency-control
 restano consegne successive di M3. Il pool HTTP è ora accettato; residui di
 configurazione, valutazione dei limiti edge e misura completa del core restano in M2.
 
@@ -279,3 +280,15 @@ undici regressioni della coda e integrazioni SDK. Nessuna nuova dipendenza o quo
 [Prove e limiti](testing/m3-queue-admission-metrics-verification.json).
 Contatori aggregati, tempi/istogrammi e profilo ADVANCED restano espliciti residui;
 prosegue Task 5, sync-queue con selezione e cambio dello scheduler già richiesti.
+
+
+Il **componente estimatore sincrono** è accettato sul commit `e09b132` dopo
+verifica indipendente: 440 test della libreria core e 458 della libreria async,
+Clippy e formattazione, dieci osservazioni Java su epoch/clamping e una prova
+concorrente con 20.000 campioni. D19 autorizza le identità complete dei bucket
+per correggere il difetto Java #294. Queste prove riguardano il componente,
+non l’ammissione HTTP o il consumo RSS del modulo. Vedere la
+[revisione](reviews/2026-12-03-sync-estimator-root-review.md) e le
+[evidenze](testing/m3-sync-estimator-verification.json).
+L’[integrazione sync-queue](superpowers/plans/2026-12-03-sync-queue-integration.md)
+è in implementazione e revisione: non è ancora accettata.
