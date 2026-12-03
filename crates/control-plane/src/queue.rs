@@ -18,6 +18,7 @@
 //! the engine gate and outside the invocation lock. They release the queued
 //! reader first, then settle a still-current attempt once.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
@@ -410,6 +411,23 @@ impl QueueRuntime {
 
     pub(crate) fn snapshot(&self) -> EngineQueueSnapshot {
         self.engine.snapshot_queues()
+    }
+
+    /// Maintained per-function reservation counts (pending + claimed +
+    /// submitting), cloned once under the engine gate. No ticket enumeration.
+    pub(crate) fn reserved_counts(&self) -> HashMap<String, usize> {
+        self.engine.reserved_counts()
+    }
+
+    /// Strategies registered by this artifact. The async-only artifact registers
+    /// only the per-function strategy.
+    pub(crate) fn registered_strategy_ids(&self) -> &'static [StrategyKind] {
+        const REGISTERED: [StrategyKind; 1] = [StrategyKind::PerFunction];
+        &REGISTERED
+    }
+
+    pub(crate) fn active_strategy_id(&self) -> &'static str {
+        self.engine.active_strategy().id()
     }
 
     pub(crate) fn public_snapshot(&self) -> QueueSnapshot {

@@ -6,6 +6,8 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use nanofaas_protocol::HealthResponse;
+#[cfg(feature = "async-queue")]
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 pub fn management_router(state: AppState) -> Router {
@@ -102,6 +104,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
             "Engine tickets waiting for their retry not-before instant.",
             queue.delayed,
         );
+        queue_metrics(&state, &mut output);
     }
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(
@@ -130,6 +133,209 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         )],
         output,
     )
+}
+
+#[cfg(feature = "async-queue")]
+type QueueCounterSelector = fn(crate::capacity::QueueCounters) -> [u64; 2];
+
+#[cfg(feature = "async-queue")]
+fn queue_metrics(state: &AppState, output: &mut String) {
+    let reserved = state.queue().reserved_counts();
+    let capacity = state.invocation().capacity().queue_metric_snapshot();
+    let mut gauge_names = BTreeSet::new();
+    let mut counter_names = Vec::new();
+    for (name, snapshot) in &capacity {
+        if snapshot.lifecycle_owned {
+            gauge_names.insert(name.clone());
+            counter_names.push(name.clone());
+        }
+    }
+    // A deleted function keeps its gauge only while the engine still owns a
+    // pending/claimed/submitting reservation. Physical HTTP ownership alone does
+    // not preserve it.
+    gauge_names.extend(reserved.keys().cloned());
+
+    if !gauge_names.is_empty() {
+        labeled_header(
+            output,
+            "function_queue_depth",
+            "Engine reservations for this function (pending, claimed and submitting).",
+            "gauge",
+        );
+        for name in &gauge_names {
+            labeled_sample(
+                output,
+                "function_queue_depth",
+                &[("function", name)],
+                reserved.get(name).copied().unwrap_or(0),
+            );
+        }
+
+        labeled_header(
+            output,
+            "function_inFlight",
+            "Current in-flight slots of the active generation.",
+            "gauge",
+        );
+        for name in &gauge_names {
+            let in_flight = capacity.get(name).map_or(0, |snapshot| snapshot.in_flight);
+            labeled_sample(
+                output,
+                "function_inFlight",
+                &[("function", name)],
+                in_flight,
+            );
+        }
+
+        if state.config().metrics_profile == MetricsProfile::Soak {
+            labeled_header(
+                output,
+                "function_effective_concurrency",
+                "Current effective concurrency of the active generation.",
+                "gauge",
+            );
+            for name in &gauge_names {
+                let effective = capacity
+                    .get(name)
+                    .map_or(0, |snapshot| snapshot.effective.max(0) as usize);
+                labeled_sample(
+                    output,
+                    "function_effective_concurrency",
+                    &[("function", name)],
+                    effective,
+                );
+            }
+        }
+
+        labeled_header(
+            output,
+            "function_dispatchable_backlog",
+            "Reservations when the active generation can dispatch, otherwise zero.",
+            "gauge",
+        );
+        for name in &gauge_names {
+            let backlog = capacity.get(name).map_or(0, |snapshot| {
+                if snapshot.can_dispatch {
+                    reserved.get(name).copied().unwrap_or(0)
+                } else {
+                    0
+                }
+            });
+            labeled_sample(
+                output,
+                "function_dispatchable_backlog",
+                &[("function", name)],
+                backlog,
+            );
+        }
+    }
+
+    if !counter_names.is_empty() {
+        let counter_metrics: [(&str, &str, QueueCounterSelector); 3] = [
+            (
+                "function_admitted_total",
+                "Fresh queue admissions, counted once per execution.",
+                fn_admitted,
+            ),
+            (
+                "function_refused_total",
+                "Queue admission refusals, counted per refused request.",
+                fn_refused,
+            ),
+            (
+                "function_replayed_total",
+                "Keyed replay observations, counted once per request.",
+                fn_replayed,
+            ),
+        ];
+        for (metric, help, pick) in counter_metrics {
+            labeled_header(output, metric, help, "counter");
+            for name in &counter_names {
+                let counters = capacity
+                    .get(name)
+                    .expect("counter name comes from the same snapshot")
+                    .counters;
+                for (path, index) in [("async", 1usize), ("sync", 0usize)] {
+                    labeled_sample(
+                        output,
+                        metric,
+                        &[("function", name), ("path", path)],
+                        pick(counters)[index],
+                    );
+                }
+            }
+        }
+    }
+
+    labeled_header(
+        output,
+        "scheduler_active",
+        "Registered scheduling strategy; one for the active strategy.",
+        "gauge",
+    );
+    let active = state.queue().active_strategy_id();
+    for strategy in state.queue().registered_strategy_ids() {
+        let id = strategy.id();
+        labeled_sample(
+            output,
+            "scheduler_active",
+            &[("strategy", id)],
+            usize::from(id == active),
+        );
+    }
+}
+
+#[cfg(feature = "async-queue")]
+fn fn_admitted(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+    counters.admitted
+}
+
+#[cfg(feature = "async-queue")]
+fn fn_refused(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+    counters.refused
+}
+
+#[cfg(feature = "async-queue")]
+fn fn_replayed(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+    counters.replayed
+}
+
+#[cfg(feature = "async-queue")]
+fn labeled_header(output: &mut String, name: &str, help: &str, kind: &str) {
+    writeln!(output, "# HELP {name} {help}\n# TYPE {name} {kind}")
+        .expect("writing to a String cannot fail");
+}
+
+#[cfg(feature = "async-queue")]
+fn labeled_sample(
+    output: &mut String,
+    name: &str,
+    labels: &[(&str, &str)],
+    value: impl std::fmt::Display,
+) {
+    write!(output, "{name}{{").expect("writing to a String cannot fail");
+    for (index, (key, label)) in labels.iter().enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        write!(output, "{key}=\"{}\"", escape_label(label))
+            .expect("writing to a String cannot fail");
+    }
+    writeln!(output, "}} {value}").expect("writing to a String cannot fail");
+}
+
+#[cfg(feature = "async-queue")]
+fn escape_label(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 fn gauge(output: &mut String, name: &str, help: &str, value: usize) {

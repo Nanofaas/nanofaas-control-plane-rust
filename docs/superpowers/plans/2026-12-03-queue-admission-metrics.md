@@ -69,3 +69,15 @@ Java's `InvocationExecutionFactory.replayOf` counts Live/Settled/Gone **before**
 - [ ] Codex reviews the final diff and event placement, runs independent real-process gauge/path cases and appropriate suites, and verifies SDK immutability. Root's `.local/check_queue_metrics_root.py` already fails against release `ce33c35` for missing per-function depth and missing path counters; its aggregate-queue-counter branch remains explicitly future work.
 - [ ] Check steady and draining memory ownership: no historical-name map, no per-execution metric series, no new background task, no ticket scan per function. Do not claim a lock-free implementation or a global snapshot.
 - [ ] Publish exact evidence and residual scope, then Codex commits/pushes the reviewed operational increment. Continue with the sync gateway and remaining tracked observability; do not mark M3 or full Task 4 complete.
+
+
+## Acceptance record — 2026-12-03
+
+The operational increment is accepted after [independent review](../../reviews/2026-12-03-queue-admission-metrics-root-review.md).
+The review and [verification receipt](../../testing/m3-queue-admission-metrics-verification.json)
+record actual coverage and limits rather than retrospectively claiming every
+planned test technique: only the two missing-series independent RED cases were
+observed before implementation, and the Live-to-Settled once-only check exercises
+the helper rather than forcing an HTTP subscription interleaving. Seven independent
+process cases, all three full test configurations and SDK integration passed.
+Full Task 4/M3 and the explicitly deferred metric families remain open.

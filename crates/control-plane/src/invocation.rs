@@ -1270,6 +1270,13 @@ impl InvocationShared {
         &self.capacity
     }
 
+    /// Records one queue admission/replay observation through the capacity
+    /// generation authority. There is no separate metrics lock or owner.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn record_queue_metric(&self, function: &str, metric: crate::capacity::QueueMetric) {
+        self.capacity.record_queue_metric(function, metric);
+    }
+
     /// A UUIDv4-shaped id. Uniqueness, not unpredictability, is the contract.
     pub fn next_execution_id(&self) -> String {
         let counter = self.next_execution_id.fetch_add(1, Ordering::Relaxed);

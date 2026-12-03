@@ -1,0 +1,137 @@
+{
+  "status": "accepted queue admission metrics increment; full Task 4 and M3 remain open",
+  "date": "2026-12-03",
+  "javaBaseline": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "verificationOwner": "Codex independent review",
+  "execution": "local only; no VM",
+  "sourceHashesUnchangedDuringChecks": true,
+  "sourceHashManifestSha256": "ef1fbe27048ce45099de81d965eec72d3842a1119ebcd952ad4a7d40b6ea4537",
+  "tests": {
+    "core-tests": {
+      "passed": 779,
+      "failed": 0,
+      "ignored": 3,
+      "groups": 65
+    },
+    "async-tests": {
+      "passed": 736,
+      "failed": 0,
+      "ignored": 1,
+      "groups": 54
+    },
+    "composition-tests": {
+      "passed": 744,
+      "failed": 0,
+      "ignored": 1,
+      "groups": 54
+    }
+  },
+  "clippy": [
+    "core workspace all targets",
+    "async all targets",
+    "async+build-metadata all targets"
+  ],
+  "fmt": "passed",
+  "metricsProcessCases": [
+    {
+      "case": "gauges-physical-ownership-patch-and-generation",
+      "profile": "basic"
+    },
+    {
+      "case": "gauges-physical-ownership-patch-and-generation",
+      "profile": "soak"
+    },
+    {
+      "case": "async-admission-refusal-live-and-settled-replay"
+    },
+    {
+      "case": "sync-replay-counted-before-waiter-refusal-and-terminal-replay",
+      "replays": 3,
+      "upstreamCalls": 1
+    },
+    {
+      "case": "direct-capacity-refusal-still-counts-admission",
+      "syncAdmissions": 2
+    },
+    {
+      "case": "queued-reader-limit-admission-accounting",
+      "readerLimit": 1,
+      "admissions": 0,
+      "upstreamCalls": 0
+    },
+    {
+      "case": "queued-reader-limit-admission-accounting",
+      "readerLimit": 2,
+      "admissions": 1,
+      "upstreamCalls": 0
+    }
+  ],
+  "asyncProcessCasesPassed": 11,
+  "rustSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success"
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success"
+    }
+  ],
+  "pythonSdk": [
+    {
+      "functionStatus": 200,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 200,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 404,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 404,
+      "replayDispatched": false
+    },
+    {
+      "functionStatus": 500,
+      "terminalStatus": "success",
+      "physicalDispatches": 2,
+      "callbackStatus": 204,
+      "dispatchAttempt": "2",
+      "keyedReplayStatus": 500,
+      "replayDispatched": false
+    }
+  ],
+  "sdkHashes": {
+    "checked": 262,
+    "changed": 0,
+    "missing": 0
+  },
+  "inventory": {
+    "contracts": 40,
+    "m2Scenarios": 15,
+    "configurationKeys": 72
+  },
+  "artifact": {
+    "profile": "dev, debug symbols disabled; not release or an edge footprint measurement",
+    "features": [
+      "async-queue"
+    ],
+    "bytes": 16687112,
+    "sha256": "4d27c151223fe04dbecb0965e444d161ba856a1a7bddb6b13eaa2df427d334e2"
+  },
+  "limitations": [
+    "One implementer composed-suite readiness timeout had no child-output diagnostics; isolated and full reruns passed, cause remains unconfirmed. Root added diagnostics and all final suites passed.",
+    "Replay loop helper tested for once-only accounting; no deterministic HTTP Live-to-Settled subscription race was forced.",
+    "Initial independent RED observations were missing depth gauge and missing zero path counter on the preceding release; the remaining process branches were first exercised after implementation.",
+    "Aggregate enqueue/rejection/dispatch/outcome counters, timers/histograms, ADVANCED profile and remaining modules are not delivered by this increment."
+  ]
+}

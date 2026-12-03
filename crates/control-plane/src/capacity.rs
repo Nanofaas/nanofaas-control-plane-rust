@@ -29,6 +29,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::generation::FunctionGeneration;
+#[cfg(feature = "async-queue")]
+use crate::invocation::InvocationKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityError {
@@ -68,6 +70,54 @@ pub(crate) struct CapacitySnapshot {
     pub(crate) can_dispatch: bool,
 }
 
+/// The fixed per-door admission observations. Each array is indexed by
+/// `InvocationKind`: index 0 is sync, index 1 is async. These six counters are
+/// the only queue-admission counters in this increment.
+#[cfg(feature = "async-queue")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct QueueCounters {
+    pub(crate) admitted: [u64; 2],
+    pub(crate) refused: [u64; 2],
+    pub(crate) replayed: [u64; 2],
+}
+
+/// One Java-compatible admission/replay observation.
+#[cfg(feature = "async-queue")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueMetric {
+    Admitted(InvocationKind),
+    Refused(InvocationKind),
+    Replayed(InvocationKind),
+}
+
+#[cfg(feature = "async-queue")]
+impl QueueMetric {
+    fn path_index(self) -> usize {
+        match self {
+            Self::Admitted(InvocationKind::Sync)
+            | Self::Refused(InvocationKind::Sync)
+            | Self::Replayed(InvocationKind::Sync) => 0,
+            Self::Admitted(InvocationKind::Async)
+            | Self::Refused(InvocationKind::Async)
+            | Self::Replayed(InvocationKind::Async) => 1,
+        }
+    }
+}
+
+/// Bounded observation of one current active capacity generation. Unowned
+/// entries are included so a gauge name already present in the engine's
+/// reservation map can be interpreted, but only lifecycle-owned entries emit
+/// counters.
+#[cfg(feature = "async-queue")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QueueFunctionSnapshot {
+    pub(crate) lifecycle_owned: bool,
+    pub(crate) in_flight: usize,
+    pub(crate) effective: i32,
+    pub(crate) can_dispatch: bool,
+    pub(crate) counters: QueueCounters,
+}
+
 /// Mutable capacity state of one generation. All mutation happens under the
 /// registry entry mutex; there is no second per-state lock.
 #[derive(Debug)]
@@ -81,6 +131,11 @@ struct CapacityState {
     dispatch_paused: bool,
     /// Replica lifecycle pause, independent of the temporary idle pause.
     replica_paused: bool,
+    /// Fixed admission/replay counters for this generation. They are owned by
+    /// the same entry mutex as the capacity state and are reset only by a new
+    /// generation install.
+    #[cfg(feature = "async-queue")]
+    queue_counters: QueueCounters,
 }
 
 impl CapacityState {
@@ -94,6 +149,8 @@ impl CapacityState {
             effective: configured,
             dispatch_paused: false,
             replica_paused: false,
+            #[cfg(feature = "async-queue")]
+            queue_counters: QueueCounters::default(),
         }
     }
 
@@ -515,6 +572,71 @@ impl CapacityRegistry {
             .is_some_and(|current| current.generation.id == id && current.phase.admits_new_work())
     }
 
+    /// Records one admission/replay observation in the current active,
+    /// lifecycle-owned generation. An absent name, a retired current
+    /// generation or an unowned standalone entry is a no-op. Events are
+    /// name-scoped, matching Java's admission call sites; this never creates an
+    /// entry and never invokes a callback.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn record_queue_metric(&self, function: &str, metric: QueueMetric) {
+        let mut entries = self.inner.entries();
+        let Some(entry) = entries.get_mut(function) else {
+            return;
+        };
+        if !entry.lifecycle_owned {
+            return;
+        }
+        let Some(current) = entry.current.as_mut() else {
+            return;
+        };
+        if !current.phase.admits_new_work() {
+            return;
+        }
+        let path = metric.path_index();
+        match metric {
+            QueueMetric::Admitted(_) => {
+                current.queue_counters.admitted[path] =
+                    current.queue_counters.admitted[path].saturating_add(1);
+            }
+            QueueMetric::Refused(_) => {
+                current.queue_counters.refused[path] =
+                    current.queue_counters.refused[path].saturating_add(1);
+            }
+            QueueMetric::Replayed(_) => {
+                current.queue_counters.replayed[path] =
+                    current.queue_counters.replayed[path].saturating_add(1);
+            }
+        }
+    }
+
+    /// Bounded snapshot of current active capacity, including unowned entries
+    /// whose fields are needed to interpret a gauge name already present in the
+    /// engine's maintained reservation map. Counters are emitted only for
+    /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !current.phase.admits_new_work() {
+                    return None;
+                }
+                Some((
+                    function.clone(),
+                    QueueFunctionSnapshot {
+                        lifecycle_owned: entry.lifecycle_owned,
+                        in_flight: current.retained,
+                        effective: current.effective,
+                        can_dispatch: current.can_dispatch(),
+                        counters: current.queue_counters,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Exact locked readiness read used as the engine's in-gate runnable observation.
     /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
     /// still the lifecycle's `try_acquire` outside the gate.
@@ -903,3 +1025,7 @@ fn mint_generation(function: &str) -> Result<FunctionGeneration, CapacityError> 
 #[cfg(test)]
 #[path = "../tests/support/capacity_root_review.rs"]
 mod root_review;
+
+#[cfg(all(test, feature = "async-queue"))]
+#[path = "../tests/support/queue_metrics_review.rs"]
+mod queue_metrics_review;

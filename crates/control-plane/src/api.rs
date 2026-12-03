@@ -426,6 +426,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
 
     if let Some(key) = idempotency_key {
         let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
+        // Java's replayOf counts a Live/Settled/Gone lookup before the
+        // coordinator reserves a waiter. The native lookup can loop when a
+        // subscription loses a race, so this request-local flag counts only the
+        // first replay observation.
+        #[cfg(feature = "async-queue")]
+        let mut replay_counted = false;
         loop {
             let lookup = resolve_keyed_lookup(&state, &name, &key, dispatch.timeout_ms).await;
             match lookup {
@@ -442,6 +448,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     execution_id,
                     answer,
                 } => {
+                    #[cfg(feature = "async-queue")]
+                    record_replay_once(
+                        state.invocation(),
+                        &mut replay_counted,
+                        &name,
+                        crate::invocation::InvocationKind::Sync,
+                    );
                     let waiter_guard = match state.invocation().reserve_waiter(&name) {
                         Ok(guard) => guard,
                         Err(error) => return admission_response(error),
@@ -458,6 +471,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     return response;
                 }
                 KeyedLookup::Gone { execution_id } => {
+                    #[cfg(feature = "async-queue")]
+                    record_replay_once(
+                        state.invocation(),
+                        &mut replay_counted,
+                        &name,
+                        crate::invocation::InvocationKind::Sync,
+                    );
                     let waiter_guard = match state.invocation().reserve_waiter(&name) {
                         Ok(guard) => guard,
                         Err(error) => return admission_response(error),
@@ -471,6 +491,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     return response;
                 }
                 KeyedLookup::Live { execution_id } => {
+                    #[cfg(feature = "async-queue")]
+                    record_replay_once(
+                        state.invocation(),
+                        &mut replay_counted,
+                        &name,
+                        crate::invocation::InvocationKind::Sync,
+                    );
                     let waiter_guard = match state.invocation().reserve_waiter(&name) {
                         Ok(guard) => guard,
                         Err(error) => return admission_response(error),
@@ -589,6 +616,17 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             return admission_response(error);
                         }
                     };
+                    // Java's direct sync admission is counted after the
+                    // execution/input quota and waiter reservation, before its
+                    // initial capacity lease. A later capacity refusal still
+                    // counts admitted, never refused.
+                    #[cfg(feature = "async-queue")]
+                    state.invocation().record_queue_metric(
+                        &name,
+                        crate::capacity::QueueMetric::Admitted(
+                            crate::invocation::InvocationKind::Sync,
+                        ),
+                    );
 
                     let (sender, mut receiver) = oneshot::channel();
                     let context = crate::invocation::ExecutionContext {
@@ -639,6 +677,10 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
         && state.queue().is_queue_full(&name)
     {
+        state.invocation().record_queue_metric(
+            &name,
+            crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Sync),
+        );
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let input_bytes = match validate_input(input, config) {
@@ -723,6 +765,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             return admission_response(error);
         }
     };
+    // Direct sync admission: counted after execution/input quota and waiter
+    // reservation, before the initial capacity lease.
+    #[cfg(feature = "async-queue")]
+    state.invocation().record_queue_metric(
+        &name,
+        crate::capacity::QueueMetric::Admitted(crate::invocation::InvocationKind::Sync),
+    );
 
     let (sender, mut receiver) = oneshot::channel();
     let context = crate::invocation::ExecutionContext {
@@ -760,6 +809,23 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
 /// before each recheck so a transition cannot be lost. The wait is bounded by
 /// the function's own timeout, not the caller's later result budget. No reactor
 /// thread is blocked: the future yields on `Notify` or the remaining deadline.
+/// Counts the first Live/Settled/Gone replay observation for one request. The
+/// sync lookup loop can re-read after a lost subscription race; the request-local
+/// flag keeps the replay counter at one, matching Java's `replayOf`.
+#[cfg(feature = "async-queue")]
+fn record_replay_once(
+    shared: &crate::invocation::InvocationShared,
+    counted: &mut bool,
+    function: &str,
+    kind: crate::invocation::InvocationKind,
+) {
+    if *counted {
+        return;
+    }
+    shared.record_queue_metric(function, crate::capacity::QueueMetric::Replayed(kind));
+    *counted = true;
+}
+
 async fn resolve_keyed_lookup(
     state: &AppState,
     name: &str,
@@ -910,6 +976,10 @@ async fn enqueue_async(
         && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
         && state.queue().is_queue_full(&name)
     {
+        state.invocation().record_queue_metric(
+            &name,
+            crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Async),
+        );
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
 
@@ -925,6 +995,12 @@ async fn enqueue_async(
                 execution_id,
                 answer,
             } => {
+                state.invocation().record_queue_metric(
+                    &name,
+                    crate::capacity::QueueMetric::Replayed(
+                        crate::invocation::InvocationKind::Async,
+                    ),
+                );
                 // An async replay is always 202, carrying the archived
                 // terminal envelope without this hop's execution header.
                 drop(ingress);
@@ -932,11 +1008,23 @@ async fn enqueue_async(
                 return enqueue_response(&execution_id, Some(&answer));
             }
             KeyedLookup::Gone { execution_id } => {
+                state.invocation().record_queue_metric(
+                    &name,
+                    crate::capacity::QueueMetric::Replayed(
+                        crate::invocation::InvocationKind::Async,
+                    ),
+                );
                 drop(ingress);
                 drop(headers);
                 return outcome_gone(&execution_id);
             }
             KeyedLookup::Live { execution_id } => {
+                state.invocation().record_queue_metric(
+                    &name,
+                    crate::capacity::QueueMetric::Replayed(
+                        crate::invocation::InvocationKind::Async,
+                    ),
+                );
                 // The record has not selected an outcome; a queued async
                 // caller does not wait, it receives the accepted envelope.
                 drop(ingress);
@@ -1096,6 +1184,9 @@ async fn admit_queued(
         // Java still runs `prepareForQueue` before the profile-dependent
         // enqueue refusal, so a cap refusal above wins; with a reader
         // available, the refusal is the empty 429 `QueueFullException`.
+        state
+            .invocation()
+            .record_queue_metric(name, crate::capacity::QueueMetric::Refused(kind));
         drop(queued);
         drop(ownership);
         return Err(AdmissionError::Saturated);
@@ -1150,6 +1241,9 @@ async fn admit_queued(
     ) {
         // No coordinator exists yet: the ticket payload and this local owner
         // are the only ownership holders and both are dropped here.
+        state
+            .invocation()
+            .record_queue_metric(name, crate::capacity::QueueMetric::Refused(kind));
         drop(guard);
         state.invocation().cleanup_spawned_admission(
             &execution_id,
@@ -1158,6 +1252,13 @@ async fn admit_queued(
         );
         return Err(AdmissionError::Saturated);
     }
+
+    // Java's successful queue publication is counted here, before the
+    // coordinator is attached or started and before the key claim is
+    // published. A later Closed/attach/claim failure does not roll it back.
+    state
+        .invocation()
+        .record_queue_metric(name, crate::capacity::QueueMetric::Admitted(kind));
 
     let shared = Arc::clone(state.invocation());
     let runtime = Arc::clone(state.queue());
@@ -2169,6 +2270,38 @@ mod tests {
             .expect_err("transport failure wins over the collected oversize");
         assert_eq!(error, BodyReadError::Malformed);
         assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(feature = "async-queue")]
+    #[test]
+    fn replay_accounting_helper_counts_repeated_observations_once() {
+        let shared = crate::invocation::InvocationShared::new(crate::Config {
+            experimental_in_memory: true,
+            ..crate::Config::default()
+        })
+        .unwrap();
+        shared.capacity().register("fn", 1).unwrap();
+        let mut counted = false;
+        record_replay_once(
+            &shared,
+            &mut counted,
+            "fn",
+            crate::invocation::InvocationKind::Sync,
+        );
+        // Repeated helper observations must count once. This unit test does
+        // not force an actual lookup/subscription interleaving.
+        record_replay_once(
+            &shared,
+            &mut counted,
+            "fn",
+            crate::invocation::InvocationKind::Sync,
+        );
+        assert_eq!(
+            shared.capacity().queue_metric_snapshot()["fn"]
+                .counters
+                .replayed,
+            [1, 0]
+        );
     }
 
     #[tokio::test]

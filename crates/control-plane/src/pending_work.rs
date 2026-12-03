@@ -210,6 +210,14 @@ impl<T> PendingWorkStore<T> {
             .unwrap_or(0)
     }
 
+    /// Clones the maintained per-function reservation counts once. This is
+    /// bounded by function names, not by pending tickets, and is not a backlog
+    /// scan.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn reserved_counts(&self) -> HashMap<String, usize> {
+        self.reserved_by_function.clone()
+    }
+
     /// Entries that are neither claimed nor submitting. Not the reservation count.
     pub(crate) fn pending_count(&self) -> usize {
         self.ordered.len() - self.claimed - self.submitting

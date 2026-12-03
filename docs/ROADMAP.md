@@ -251,7 +251,8 @@ D18 approvata dall’utente: se il retain dell’input impedisce la preparazione
 concludere con l’errore precedente invece di lasciare un’esecuzione accodata senza lavoro.
 Difetto Java riprodotto sui componenti e segnalato come [#293](https://github.com/Nanofaas/nanofaas/issues/293);
 [proposta e limiti della prova](reviews/2026-12-02-retry-input-preparation.md).
-Nessun nuovo limite, nessun cambiamento SDK; implementazione autorizzata, ancora da verificare.
+Nessun nuovo limite, nessun cambiamento SDK; D18 è stata poi verificata nelle prove HTTP
+dell’incremento async-queue `ce33c35`, comprese le callback prima del drain fisico.
 
 
 Il [composer OpenAPI di build](testing/m3-openapi-composition-progress.md) è accettato:
@@ -266,6 +267,15 @@ dopo revisione indipendente: 779 test core, 718 async, 14 di composizione, 11 pr
 su processo, 99 controlli di configurazione e integrazioni SDK/TLS/catalogo/CLI.
 SDK invariati; nessuna dipendenza aggiunta. Il core mantiene la coda disabilitata.
 Vedere [avanzamento e residui](testing/m3-async-queue-progress.md) e
-[prove](testing/m3-async-queue-verification.json). Task 4 resta aperto per le metriche
-per funzione/percorso; sync-queue, autoscaler e concurrency-control restano consegne
+[prove](testing/m3-async-queue-verification.json). Le metriche per funzione/percorso sono accettate nell’incremento seguente;
+Task 4 resta aperto per la parità osservabile restante; sync-queue, autoscaler e concurrency-control restano consegne
 successive. M2/M3 non sono dichiarate concluse.
+
+
+M3: le **metriche della coda per funzione e percorso** sono accettate dopo
+[revisione indipendente](reviews/2026-12-03-queue-admission-metrics-root-review.md):
+779 test core, 736 async, 744 async+metadati, sette prove di processo sulle metriche,
+undici regressioni della coda e integrazioni SDK. Nessuna nuova dipendenza o quota.
+[Prove e limiti](testing/m3-queue-admission-metrics-verification.json).
+Contatori aggregati, tempi/istogrammi e profilo ADVANCED restano espliciti residui;
+prosegue Task 5, sync-queue con selezione e cambio dello scheduler già richiesti.

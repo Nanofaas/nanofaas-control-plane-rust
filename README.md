@@ -25,6 +25,11 @@ restano aperti. La [prova release breve con async-queue](docs/testing/m3-async-q
 misura **7,42 MiB di eseguibile** e **5,63–6,25 MiB RSS nei tre checkpoint** di
 una coda di 16 invocazioni: non è una misura del picco o del port completo.
 
+Le [metriche per funzione e percorso sync/async](docs/reviews/2026-12-03-queue-admission-metrics-root-review.md)
+sono ora accettate: profondità, chiamate in corso, capacità, backlog dispatchabile,
+ammissioni, rifiuti e replay. Riutilizzano lo stato esistente senza nuove dipendenze.
+Contatori aggregati e distribuzioni dei tempi restano da completare.
+
 ## Avvio della slice attuale
 
 Richiede la toolchain indicata in `rust-toolchain.toml` e un linker C disponibile.

@@ -102,7 +102,7 @@ fn flag_args(api: SocketAddr, management: SocketAddr) -> Vec<String> {
     ]
 }
 
-async fn wait_until_ready(addr: SocketAddr) {
+async fn wait_until_ready(process: &mut ServerProcess, addr: SocketAddr) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(response) = try_request(addr, "GET", "/actuator/health", &[], &[]).await
@@ -110,10 +110,25 @@ async fn wait_until_ready(addr: SocketAddr) {
         {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "management endpoint {addr} did not become ready"
-        );
+        let child = process.child.as_mut().expect("child is running");
+        let exited = child.try_wait().expect("poll child during readiness");
+        if exited.is_some() || Instant::now() >= deadline {
+            if exited.is_none() {
+                let _ = child.kill();
+            }
+            let output = process
+                .child
+                .take()
+                .expect("child is running")
+                .wait_with_output()
+                .expect("collect failed startup output");
+            panic!(
+                "management endpoint {addr} did not become ready; status={}, stdout={}, stderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         sleep(Duration::from_millis(50)).await;
     }
 }
@@ -150,7 +165,7 @@ async fn persistent_mode_starts_without_the_experimental_flag() {
         catalog_path.to_string_lossy().into_owned(),
     ];
     let mut process = ServerProcess::spawn(&args, &[]);
-    wait_until_ready(management).await;
+    wait_until_ready(&mut process, management).await;
     process.sigterm();
     let output = process.wait(Duration::from_secs(5)).await;
     assert!(
@@ -223,7 +238,7 @@ async fn help_exits_zero_without_binding() {
 async fn custom_ports_health_and_graceful_sigterm() {
     let (api, management) = free_addr_pair();
     let mut process = ServerProcess::spawn(&flag_args(api, management), &[]);
-    wait_until_ready(management).await;
+    wait_until_ready(&mut process, management).await;
 
     for path in [
         "/actuator/health",
@@ -284,7 +299,7 @@ async fn volatile_catalog_restart() {
     .expect("registration JSON");
 
     let mut first = ServerProcess::spawn(&flag_args(api, management), &[]);
-    wait_until_ready(management).await;
+    wait_until_ready(&mut first, management).await;
     let response = request(
         api,
         "POST",
@@ -307,7 +322,7 @@ async fn volatile_catalog_restart() {
     );
 
     let mut second = ServerProcess::spawn(&flag_args(api, management), &[]);
-    wait_until_ready(management).await;
+    wait_until_ready(&mut second, management).await;
     let list = request(api, "GET", "/v1/functions", &[], &[]).await;
     assert_eq!(list.status, 200);
     assert_eq!(

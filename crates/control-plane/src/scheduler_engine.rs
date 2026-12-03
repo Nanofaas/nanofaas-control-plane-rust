@@ -132,6 +132,18 @@ pub(crate) enum StrategyKind {
     SharedQueue,
 }
 
+impl StrategyKind {
+    /// Java `SchedulingStrategy.id()` value used as the `scheduler_active`
+    /// strategy tag.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::PerFunction => "per-function",
+            Self::SharedQueue => "shared-queue",
+        }
+    }
+}
+
 /// Outcome reported to the switch observer. Refused switches also return an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SwitchOutcome {
@@ -940,6 +952,14 @@ where
 
     pub(crate) fn reserved_count_for(&self, function: &str) -> usize {
         self.lock().store.reserved_count_for(function)
+    }
+
+    /// Clones the engine's maintained per-function reservation counts once.
+    /// This includes pending, claimed and submitting tickets and never
+    /// enumerates tickets per function.
+    #[cfg(feature = "async-queue")]
+    pub(crate) fn reserved_counts(&self) -> HashMap<String, usize> {
+        self.lock().store.reserved_counts()
     }
 
     pub(crate) fn reserved_count_total(&self) -> usize {
