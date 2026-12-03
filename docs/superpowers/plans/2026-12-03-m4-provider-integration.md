@@ -31,12 +31,14 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 | Resource operations | Accepted |3a386c7;827 core tests/1 ignored; root corrected absent-replica handling and removed dead rollback state. |
 | Environment PATCH | Accepted |3f59475;840 core tests/1 ignored;13 environment tests, typed response decoding checked against original Java. |
 | Shared token-file client | Accepted private foundation |852 core tests/1 ignored;12 HTTP tests; coalescing, replay ownership, auth precedence and concurrent progress verified. Bootstrap/TLS remain open. |
-| Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Body-consumption and full timeout parity remain open. |
+| Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Original Java body-failure boundary established in778f244: truncated201 and invalid Deployment JSON fail without retry; Rust runtime regression and full timeout mapping remain open. |
 | Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
-| EndpointSlice watch / ordinary Pod pool | Watch implementation next; pool follows |Compact per-slice state, union and readiness, relist/cancellation, per-pod plus global leases. |
+| EndpointSlice watch / ordinary Pod pool | Watch implementation and root review active; pool follows |Compact per-slice state, union and readiness, relist/cancellation, per-pod plus global leases. |
 | Provider/catalog/API and D23 | Planned |Owned transaction, removal pending409, retry cleanup, restart and generation lifecycle; then expose optional provider. |
 | Autoscaler / feature matrix / footprint | Planned |Provider integration first, then local end-to-end checks and measured optional-module costs. |
 
 SDKs remain unchanged. No VM or remote application test is used. D24 is implemented in the private client foundation; D23 also remains a public-lifecycle integration task. The source and runtime probes distinguish native Kubernetes management retries from function-invocation dispatch retries.
 
 Next bounded implementation: compact EndpointSlice observation using the explicit shared client. Bootstrap/auth-source evidence can proceed independently; bootstrap, body/timeout semantics and watch lifecycle all remain required before exposing the provider. This ordering advances task3 without claiming task2 publicly complete.
+
+Queued after watcher acceptance: [ordinary Pod pool](2026-12-03-ordinary-replica-pool.md). Six original Java in-process ownership scenarios replayed locally from seven unchanged classes; no HTTP/provider integration claim.

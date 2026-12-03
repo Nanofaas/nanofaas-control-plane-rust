@@ -1,0 +1,6 @@
+{"case":"round_robin_global_cap_lowered_limit_idempotent_close","passed":true}
+{"case":"per_pod_limit_and_no_runtime_probe","passed":true}
+{"case":"removed_backend_retains_global_lease","passed":true}
+{"case":"remove_readd_preserves_occupied_slot","passed":true}
+{"case":"readiness_drain_and_close_fence_dispatch","passed":true}
+{"case":"concurrent_admission_respects_both_limits","passed":true}
