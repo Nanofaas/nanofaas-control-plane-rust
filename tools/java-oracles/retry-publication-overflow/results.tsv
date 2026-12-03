@@ -1,0 +1,8 @@
+positive-overflow	publication	attempts=1,exceptions=[ArithmeticException]
+positive-overflow	settled	state=ERROR,attempt=2,done=true,code=ORIGINAL_ERROR,status=503,header=function,cold=false,init=null
+positive-overflow	held	logical=0,input=1,settled=[positive-overflow]
+positive-overflow	drained	logical=0,input=0
+negative-overflow	publication	attempts=1,exceptions=[DateTimeException]
+negative-overflow	settled	state=ERROR,attempt=2,done=true,code=ORIGINAL_ERROR,status=503,header=function,cold=false,init=null
+negative-overflow	held	logical=0,input=1,settled=[negative-overflow]
+negative-overflow	drained	logical=0,input=0

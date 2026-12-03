@@ -29,6 +29,7 @@ Use the original-source oracles under `tools/java-oracles/`:
 | `sync-window-wrap` | Four diagnostic Java observations of issue #294; incorrect outputs are not desired Rust expectations under approved D19 |
 | `sync-epoch-clock` | Ten original estimator observations for epoch phase and second-based clamping |
 | `sync-gateway-boundaries` | 22 observations over 35 unchanged gateway/engine/admission/capacity sources; five explicit stand-ins, two Spring JARs; no HTTP/context/record lifecycle |
+| `retry-publication-overflow` | Eight observations over 35 unchanged completion/record/ownership sources; five explicit stand-ins, throwing scheduler fixture; no gateway/HTTP/full store |
 
 These are component proofs, not Java whole-server parity. The implementation
 must also follow the gateway/coordinator/configuration call sites and add real
@@ -207,8 +208,10 @@ corrections before implementation:
   answer settlement: `AttemptCompletion.publishRetry` catches RuntimeException
   and Error, releases queued input and calls `concludeExhaustedRetry`. DeepSeek
   described this as undefined/stuck; source inspection disproves that claim.
-  This is source evidence, not an executed gateway oracle. Preserve checked
-  Java Instant range and this settlement; no new compatibility decision.
+  Two component probes now verify the gateway exceptions and completion
+  settlement separately (`sync-gateway-boundaries` and
+  `retry-publication-overflow`); they are not an end-to-end or HTTP execution.
+  Preserve checked Java Instant range and this settlement; no new decision.
 - Fresh queued admission resolves the active capacity generation by name at
   publication, while the logical record keeps its captured generation. The
   original gateway boundary probe now verifies current ticket/lease generation
