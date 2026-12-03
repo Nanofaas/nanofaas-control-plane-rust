@@ -74,8 +74,8 @@ budget allocator deliberately grants floors even above its configured budget.
 - [ ] Read the five original calculation implementations and their tests; record
       concise source/default/arithmetic mapping before editing Rust.
 - [ ] Reuse the published original allocator (15 rows) and latency-interval
-      (13 rows) oracles. Add a finite original-source oracle for static/adaptive
-      and forecast boundaries, using unchanged production classes and exact,
+      (13 rows) and forecast (17 rows) oracles. Add a finite original-source
+      oracle for static/adaptive boundaries, using unchanged production classes and exact,
       declared dependencies/fixtures. Root must be able to replay it freshly.
 - [ ] Write meaningful failing native tests against original outputs, then
       implement the private calculations. Do not present a compile error as
@@ -97,4 +97,5 @@ budget allocator deliberately grants floors even above its configured budget.
 Existing references:
 [allocator oracle](../../../tools/java-oracles/concurrency-budget-allocation/README.md),
 [interval oracle](../../../tools/java-oracles/latency-intervals/README.md),
+[forecast oracle](../../../tools/java-oracles/load-forecast/README.md),
 [port design](../specs/2026-12-01-rust-port-design.md).
