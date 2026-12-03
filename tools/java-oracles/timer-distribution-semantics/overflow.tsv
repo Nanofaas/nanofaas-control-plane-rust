@@ -1,0 +1,4 @@
+large	count=1	sumSeconds=9.223372036854776E9
+large	scrape=ok
+plus-one-ms	count=2	sumSeconds=-9.223372036853775E9
+plus-one-ms	scrape=ok

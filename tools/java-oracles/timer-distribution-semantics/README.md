@@ -42,3 +42,15 @@ python3 -I tools/java-oracles/timer-distribution-semantics/run.py \
 The runner verifies source, driver, dependency and expected-result hashes,
 extracts the original source again, compiles with an empty sourcepath, and
 requires byte-identical results from fresh classes. It does not download files.
+
+## Sum overflow probe
+
+`overflow.tsv` adds four lines from a SOAK init timer with the same original
+profile filter. Recording Long.MAX_VALUE milliseconds then 1 millisecond yields
+count2 and negative sumSeconds -9.223372036853775E9; scrape still succeeds. The
+first value is saturated by TimeUnit conversion to Long.MAX_VALUE nanoseconds;
+Micrometer PrometheusTimer then accumulates nanoseconds in a signed LongAdder
+that wraps on the second sample. The original ExternalDispatcher parses the
+header as Long and ExecutionCompletionHandler forwards non-null init values to
+Timer.record(..., MILLISECONDS). Those application callsites were reviewed,
+not executed by this driver: no full external HTTP dispatch claim.

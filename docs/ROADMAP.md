@@ -322,3 +322,9 @@ success/error/cold/warm, generazione protetta, callback e scadenze senza doppio
 conteggio. Verifica indipendente: 42 scenari outcome e 33 precedenti contatori
 su processi separati, matrice completa e SDK invariati. Timer, ADVANCED e residui
 di osservabilità core restano la consegna successiva; M3 resta aperta.
+
+D20 è [proposta in attesa di decisione](reviews/2026-12-03-timer-sum-overflow.md):
+somme dei timer Rust a 128 bit per non riprodurre l’overflow con cambio di segno
+di Java ([issue #295](https://github.com/Nanofaas/nanofaas/issues/295)). Nessuna
+implementazione dipendente viene accettata prima della risposta. Prosegue intanto
+il [residuo indipendente di metriche core](superpowers/plans/2026-12-03-core-workload-observability.md).

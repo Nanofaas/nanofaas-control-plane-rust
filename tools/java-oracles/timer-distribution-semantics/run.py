@@ -47,7 +47,7 @@ def main():
         sources.append(str(target))
     subprocess.run([str(args.jdk / 'bin/javac'), '-J-Xmx128m', '-sourcepath', '',
                     '-cp', ':'.join(jars), '-d', str(classes), *sources], check=True)
-    for driver, result in [('TimerSemanticsProbe', 'results.tsv'), ('MaxWindowProbe', 'max-window.tsv')]:
+    for driver, result in [('TimerSemanticsProbe', 'results.tsv'), ('MaxWindowProbe', 'max-window.tsv'), ('OverflowProbe', 'overflow.tsv')]:
         expected = (here / result).read_bytes()
         assert digest(expected) == manifest['results'][result], result
         with (output / result).open('wb') as stream:
