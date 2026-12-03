@@ -1,7 +1,7 @@
-# D19 proposal: preserve full estimator bucket identity
+# D19: preserve full estimator bucket identity
 
-Status: proposed, awaiting user decision. No Rust estimator implementation or
-compatibility approval is claimed.
+Status: approved by the user on 2026-12-03 (reply: “ok” to the pending
+D19 decision). Implementation and independent verification remain pending.
 
 ## Observed Java defect
 
@@ -17,7 +17,7 @@ The same source blob is on the checked default branch. The final Java estimates
 are `1.0` and `Infinity`; the intended sliding-window results are `Infinity` and
 `1.0`. No default-window, whole-server or real HTTP failure is claimed.
 
-## Proposed Rust behavior
+## Approved Rust behavior
 
 Use full bucket identities in the fixed 31-slot rings, with the existing bounded
 state count and count saturation. Keep the existing per-function/global fallback,
@@ -35,5 +35,5 @@ The observable difference is confined to incorrect estimates caused by truncated
 bucket identities. A subsequent admission decision may therefore differ from
 Java in those cases. SDKs, defaults, scheduler policies and public configuration
 keys stay unchanged. Because this corrects observable compatibility behavior,
-AGENTS.md reserves the decision for the user; the rest of Task 5 preparation
-continues independently.
+AGENTS.md reserved the decision for the user. The approval authorizes this
+correction; other observable deviations still require separate review.
