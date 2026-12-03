@@ -75,3 +75,7 @@ one-second rate bound is not evidence of exact Java HTTP timing or recovery.
 D25 is pending: Apply preserves Java's incoming-service-only notification on
 label moves. No old-service correction has been silently accepted. Delete
 reports its object's label; completed relists report the union of services.
+
+### Original Java recovery gate: runtime evidence
+
+The [published HTTP informer oracle](../../tools/java-oracles/k8s-empty-watch-recovery/README.md) now confirms the recovery distinction using two unchanged NanoFaaS classes and the real Fabric8 informer/store. Immediate empty close: two lists, watch version2 and changed backend. Slow empty close and in-band ERROR403: one list, watch version1 and unchanged backend. Fresh replay22970 passed all three; SHA640941d415772b0cd4e349028c3235d26b00106b7aeea9e7b4cc4f1b511e9e2d. The fixture deliberately invokes HTTP fallback rather than implementing WebSockets; no GKE/real-cluster or exact timing claim. This establishes the reference contract, not its Rust implementation.

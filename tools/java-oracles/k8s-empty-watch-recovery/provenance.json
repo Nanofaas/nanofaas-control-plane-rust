@@ -1,0 +1,98 @@
+{
+  "baseline": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "original_sources": [
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/deployment/EndpointSliceWatcher.java",
+      "sha256": "f9b2ceea319d60248e9fdbd4fb614969f0a03c42ef127406830ff7849aef9c86"
+    },
+    {
+      "path": "platform/modules/k8s-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/k8s/config/KubernetesClientConfig.java",
+      "sha256": "6bcd9678759e011d645d7e82631b2208fe0eec25d351e332968e2e10c9eb4617"
+    }
+  ],
+  "external_jars": [
+    {
+      "name": "jackson-annotations-2.21.jar",
+      "sha256": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b"
+    },
+    {
+      "name": "jackson-databind-3.1.8.jar",
+      "sha256": "2e7583c96f3eaf11591a727c75278b25a0f1227d29a7c5e8306f252f441bfb58"
+    },
+    {
+      "name": "snakeyaml-engine-3.1.1.jar",
+      "sha256": "59d73655cf077f154137e2d6f6f92c041a954c0b1c534c63800047a0d70a6947"
+    },
+    {
+      "name": "kubernetes-model-core-8.0.0.jar",
+      "sha256": "6e947f15d9b7cd981894a423de9a7b104d79d9dc13c243ba85e2b42377bb3463"
+    },
+    {
+      "name": "kubernetes-model-autoscaling-8.0.0.jar",
+      "sha256": "37b0086dca4dc2153c61ea5abdf5f7612fa74c4e8bfd7cab088a7ab1c31bcf48"
+    },
+    {
+      "name": "kubernetes-client-api-8.0.0.jar",
+      "sha256": "ef2bc17154d67127595678b31d2cec9b5069732f0d210cc2e518349e7c4d43a8"
+    },
+    {
+      "name": "slf4j-api-2.0.20.jar",
+      "sha256": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439"
+    },
+    {
+      "name": "kubernetes-model-apps-8.0.0.jar",
+      "sha256": "d08e948572db8b189a97ae91507f2337b284a2b88efb144cafb3783fd5a1559c"
+    },
+    {
+      "name": "kubernetes-model-common-8.0.0.jar",
+      "sha256": "d8d1ffb993de2aa44805edef8d1706d13679b8fb00b56410b6600c6ca04a8b97"
+    },
+    {
+      "name": "jackson-core-3.1.8.jar",
+      "sha256": "762caa009970e8c35527fcc2cfbde50afed0d6a195ee4a7fac22d80fea72c471"
+    },
+    {
+      "name": "kubernetes-client-8.0.0.jar",
+      "sha256": "2a1f771da0052b2fbaad3fbbf8d625a08088b4e656f4f4664e34fb768dd1da75"
+    },
+    {
+      "name": "kubernetes-model-certificates-8.0.0.jar",
+      "sha256": "39d82112ade8cbec9afa51dbb1e017e9708ae48a2a85ddb7c312ad1d6300077f"
+    },
+    {
+      "name": "kubernetes-httpclient-jdk-8.0.0.jar",
+      "sha256": "84c29efd0bbbead9ef9ae40de41dc9abdc34a2bf85b1314a3df11c3c9d375c20"
+    },
+    {
+      "name": "kubernetes-model-extensions-8.0.0.jar",
+      "sha256": "dba1a0a92481355471e60e5ab80fb3ce43648283347a7dbd881698eb986ea879"
+    },
+    {
+      "name": "kubernetes-model-batch-8.0.0.jar",
+      "sha256": "4b9a1f93bef9cdc4fffc771e0487f8ed8f38ac2271d479de6425e770420d04ae"
+    },
+    {
+      "name": "spring-core-7.1.0.jar",
+      "sha256": "f4781a7ef0eba4aa520a35d877bef72db7aa64cc7c9fe692d3bb4d1898aa778a"
+    },
+    {
+      "name": "spring-beans-7.1.0.jar",
+      "sha256": "1bca5ec9840bd3d1d3b528170161c2eb263cb2614fdf07be433a023d826d4e8a"
+    },
+    {
+      "name": "spring-context-7.1.0.jar",
+      "sha256": "f55ed294901b43de40a74742dd3c900241540bbcd729c561c3679f76735ddc33"
+    },
+    {
+      "name": "jackson-dataformat-yaml-3.1.8.jar",
+      "sha256": "d9af45708a554b36a79eff6ca3f6740bffb5a1e9e64294dd91aff329996917a4"
+    },
+    {
+      "name": "kubernetes-model-discovery-8.0.0.jar",
+      "sha256": "7dc4501ad9f782bbd347240b446745c05b4b17a529165f87fa81fa4a277c82d7"
+    }
+  ],
+  "standins": [],
+  "driver_sha256": "24c283722d5936ec6d3e66a1c1a456fcbc1236007d963d779cefceb04313ca9c",
+  "results_sha256": "640941d415772b0cd4e349028c3235d26b00106b7aeea9e7b4cc4f1b511e9e2d"
+}

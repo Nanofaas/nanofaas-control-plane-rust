@@ -1,0 +1,3 @@
+{"backend":"http://10.0.0.2:8080","case":"fast-empty-watch-recovery","httpWatches":2,"lists":2,"nextResourceVersion":"2","websocketFallbacks":2}
+{"backend":"http://10.0.0.1:8080","case":"slow-empty-watch-control","httpWatches":2,"lists":1,"nextResourceVersion":"1","websocketFallbacks":1}
+{"backend":"http://10.0.0.1:8080","case":"inband-error-watch-control","httpWatches":2,"lists":1,"nextResourceVersion":"1","websocketFallbacks":1}
