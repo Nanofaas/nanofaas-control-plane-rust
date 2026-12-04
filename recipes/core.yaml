@@ -1,0 +1,6 @@
+kind: nanofaas-rust
+schemaVersion: 1
+name: core-edge
+controlPlane:
+  modules: []
+  profile: release

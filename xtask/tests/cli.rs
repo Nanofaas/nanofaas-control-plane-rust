@@ -68,6 +68,77 @@ fn docker_preview_is_selectable_for_a_unix_build() {
 }
 
 #[test]
+fn rust_recipe_previews_the_same_feature_selection_as_a_build() {
+    let output = xtask(&[
+        "recipe",
+        "validate",
+        "--recipe",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/core.yaml"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "recipe: core-edge\nprofile: release\narchitecturally valid: (none)\nbuildable now: yes\n"
+    );
+}
+
+#[test]
+fn invalid_recipe_never_creates_artifact_output() {
+    let dir = temp_output("invalid-recipes");
+    std::fs::create_dir(&dir).unwrap();
+    let recipe = dir.join("recipe.yaml");
+    let artifact = dir.join("artifact");
+    let base = include_str!("../../recipes/core.yaml");
+    for (contents, expected) in [
+        (
+            base.replace("kind: nanofaas-rust\n", ""),
+            "missing field `kind`",
+        ),
+        (
+            base.replace("schemaVersion: 1", "schemaVersion: 2"),
+            "schemaversion 2",
+        ),
+        (base.replace("core-edge", "../outside"), "name must contain"),
+        (
+            base.replace("modules: []", "modules: [async-queue, async-queue]"),
+            "duplicate",
+        ),
+        (
+            base.replace("modules: []", "modules: [offline-queue]"),
+            "unknown",
+        ),
+        (
+            base.replace("modules: []", "modules: [p2p-discovery]"),
+            "not implemented",
+        ),
+        (
+            format!("{base}functions: []\n"),
+            "unknown field `functions`",
+        ),
+        (format!("{base}name: duplicate\n"), "duplicate field `name`"),
+        (format!("{base}---\n{base}"), "more than one document"),
+    ] {
+        std::fs::write(&recipe, contents).unwrap();
+        let output = xtask(&[
+            "recipe",
+            "assemble",
+            "--recipe",
+            recipe.to_str().unwrap(),
+            "--output",
+            artifact.to_str().unwrap(),
+        ]);
+        assert!(!output.status.success(), "{}", stdout(&output));
+        assert!(
+            stderr(&output).to_lowercase().contains(expected),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!artifact.exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn selector_errors_exit_nonzero() {
     let cases: &[&[&str]] = &[
         &["modules", "validate"],

@@ -238,12 +238,23 @@ cargo run -p xtask --locked -- modules validate --preset core
 cargo run -p xtask --locked -- build --preset core --profile release --output artifacts/core
 ```
 
-Il core non include moduli opzionali. Per includere i moduli disponibili,
-sostituire `--preset core` con `--modules async-queue`, `--modules sync-queue`,
-`--modules build-metadata` o una combinazione separata da virgole, e scegliere
-un’altra directory di output. Gli altri dieci moduli sono ancora da implementare:
-la validità della loro selezione non implica che siano costruibili.
+Il core non include moduli opzionali. Per selezionare un profilo, usare
+`--modules` con l'elenco esatto separato da virgole. `modules validate`
+distingue una selezione valida da una già costruibile.
 Vedere [composizione e prove degli artefatti](docs/testing/composition-progress.md).
+
+La [ricetta Rust del core](recipes/core.yaml) registra profilo e moduli in YAML.
+`recipe validate` mostra la selezione. `recipe assemble` produce il binario
+del control plane e il manifest nella directory indicata.
+
+```bash
+cargo run -p xtask --locked -- recipe validate --recipe recipes/core.yaml
+cargo run -p xtask --locked -- recipe assemble --recipe recipes/core.yaml --output artifacts/core-edge
+```
+
+La ricetta Rust v1 copre il control plane. Funzioni, servizi, immagini e
+pubblicazione appartengono ancora al lavoro di distribuzione. Le ricette Java
+originali continuano a usare `io.github.nanofaas.build`.
 
 Gradle resta negli SDK e negli altri componenti Java originali. Le prove con
 [SDK Rust e Python invariati](docs/testing/sdk-compatibility-progress.md)
