@@ -20,6 +20,18 @@ pub(crate) fn matches_saved_prefix(function: &str, namespace: Option<&str>, save
     saved == container_prefix(function, namespace) || saved == legacy_prefix(function, namespace)
 }
 
+/// Validates the exact name before adoption. The saved prefix must first be
+/// checked against the function and namespace by `matches_saved_prefix`.
+pub(crate) fn replica_index(saved_prefix: &str, name: &str) -> Option<i32> {
+    let index = name.strip_prefix(saved_prefix)?.strip_prefix("-r")?;
+    if !matches!(index.as_bytes().first(), Some(b'1'..=b'9'))
+        || !index.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    index.parse().ok()
+}
+
 fn legacy_prefix(function: &str, namespace: Option<&str>) -> String {
     namespaced_slug(&normalized_slug(function), namespace)
 }
@@ -88,5 +100,26 @@ mod tests {
         assert!(matches_saved_prefix("echo", Some("lab"), &legacy));
         assert!(!matches_saved_prefix("echo", Some("lab"), "nanofaas-echo"));
         assert!(!matches_saved_prefix("Echo", Some("lab"), &current));
+    }
+    #[test]
+    fn recovered_replica_names_require_the_exact_prefix_and_canonical_index() {
+        let saved = "lab-nanofaas-echo";
+        assert_eq!(replica_index(saved, "lab-nanofaas-echo-r1"), Some(1));
+        assert_eq!(
+            replica_index(saved, "lab-nanofaas-echo-r2147483647"),
+            Some(i32::MAX)
+        );
+        for candidate in [
+            "nanofaas-echo-r1",
+            "lab-nanofaas-echo-other-r1",
+            "lab-nanofaas-echo-r0",
+            "lab-nanofaas-echo-r-1",
+            "lab-nanofaas-echo-r01",
+            "lab-nanofaas-echo-r+1",
+            "lab-nanofaas-echo-r2147483648",
+            "lab-nanofaas-echo-r1-r2",
+        ] {
+            assert_eq!(replica_index(saved, candidate), None, "{candidate}");
+        }
     }
 }

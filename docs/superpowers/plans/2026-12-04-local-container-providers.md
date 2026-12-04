@@ -82,3 +82,13 @@ and the SHA-256 implementation is already locked through Rustls.
 cargo test --locked --offline --no-default-features \
   -p nanofaas-control-plane --lib container_names
 ```
+
+Recovery also checks the entire replica name after the prefix has been
+validated. The suffix must be a positive, canonical Java signed integer.
+The local tests cover foreign prefixes, leading zeros and signs, embedded
+suffixes and numeric overflow. The lifecycle will still verify ownership
+labels and uniqueness of discovered indices before adopting any replica.
+
+The full legal control-plane composition with Kubernetes, both queues,
+concurrency control and build metadata passed Clippy with warnings denied.
+This records the pre-Docker integration baseline for the shared control plane.
