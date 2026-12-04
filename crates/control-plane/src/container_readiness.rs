@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use crate::body_buffer::append_within_limit;
 use crate::java_text::java_is_blank;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Client, StatusCode, Url, redirect::Policy};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::time::{sleep, timeout};
 
-const MAX_RUNTIME_STATUS_BYTES: usize = 64 * 1024;
+const MAX_RUNTIME_OBSERVATION_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +20,31 @@ struct RuntimeStatus {
     active_handlers: i32,
     physical_release_proof: bool,
     incarnation: String,
+}
+
+const EXECUTION_PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'*');
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExecutionProof {
+    Active { handler_started: bool },
+    Released { handler_started: bool },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExecutionStatus {
+    state: String,
+    incarnation: String,
+    execution_id: String,
+    dispatch_attempt: Value,
+    #[serde(default)]
+    handler_started: Value,
+    #[serde(default)]
+    occupancy_seconds: Value,
 }
 
 pub(crate) struct ReadinessProbe(Client);
@@ -58,22 +85,7 @@ impl ReadinessProbe {
     /// runtime. A transport or decoding error never grants an incarnation.
     pub(crate) async fn idle_incarnation(&self, base_url: &str) -> Option<String> {
         let endpoint = Url::parse(base_url).ok()?.join("/runtime/status").ok()?;
-        let mut response = self.0.get(endpoint).send().await.ok()?;
-        if response.status() != StatusCode::OK
-            || response
-                .content_length()
-                .is_some_and(|length| length > MAX_RUNTIME_STATUS_BYTES as u64)
-        {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if chunk.len() > MAX_RUNTIME_STATUS_BYTES - bytes.len() {
-                return None;
-            }
-            append_within_limit(&mut bytes, &chunk, MAX_RUNTIME_STATUS_BYTES);
-        }
-        let status: RuntimeStatus = serde_json::from_slice(&bytes).ok()?;
+        let status: RuntimeStatus = self.read_observation(endpoint).await?;
         if status.schema_version != 1
             || status.max_concurrent_handlers != 1
             || status.active_handlers != 0
@@ -84,6 +96,69 @@ impl ReadinessProbe {
             return None;
         }
         Some(status.incarnation)
+    }
+
+    /// Observations are usable only for the specific physical lease queried.
+    pub(crate) async fn observe_execution(
+        &self,
+        base_url: &str,
+        execution_id: &str,
+        dispatch_attempt: Option<&str>,
+        incarnation: &str,
+    ) -> Option<ExecutionProof> {
+        if matches!(execution_id, "" | "." | "..") {
+            return None;
+        }
+        let encoded = utf8_percent_encode(execution_id, EXECUTION_PATH_SEGMENT);
+        let endpoint = Url::parse(base_url)
+            .ok()?
+            .join(&format!("/runtime/executions/{encoded}"))
+            .ok()?;
+        let status: ExecutionStatus = self.read_observation(endpoint).await?;
+        let attempt_matches = match &status.dispatch_attempt {
+            Value::Null => dispatch_attempt.is_none(),
+            Value::String(received) => dispatch_attempt == Some(received),
+            Value::Number(received) => dispatch_attempt == Some(received.as_str()),
+            _ => false,
+        };
+        if status.incarnation != incarnation
+            || status.execution_id != execution_id
+            || !attempt_matches
+        {
+            return None;
+        }
+        let handler_started = status.handler_started.as_bool().unwrap_or(false);
+        match status.state.as_str() {
+            "ACTIVE" => Some(ExecutionProof::Active { handler_started }),
+            "RELEASED"
+                if status
+                    .occupancy_seconds
+                    .as_f64()
+                    .is_some_and(|seconds| seconds.is_finite() && seconds >= 0.0) =>
+            {
+                Some(ExecutionProof::Released { handler_started })
+            }
+            _ => None,
+        }
+    }
+
+    async fn read_observation<T: DeserializeOwned>(&self, endpoint: Url) -> Option<T> {
+        let mut response = self.0.get(endpoint).send().await.ok()?;
+        if response.status() != StatusCode::OK
+            || response
+                .content_length()
+                .is_some_and(|length| length > MAX_RUNTIME_OBSERVATION_BYTES as u64)
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_RUNTIME_OBSERVATION_BYTES - bytes.len() {
+                return None;
+            }
+            append_within_limit(&mut bytes, &chunk, MAX_RUNTIME_OBSERVATION_BYTES);
+        }
+        serde_json::from_slice(&bytes).ok()
     }
 
     async fn is_ready(&self, url: &Url) -> bool {
@@ -195,6 +270,57 @@ mod tests {
         for _ in 0..6 {
             assert_eq!(probe.idle_incarnation(&base).await, None);
         }
+        runtime.shutdown().await;
+    }
+    #[tokio::test]
+    async fn a_release_receipt_must_match_the_runtime_execution_and_attempt() {
+        let runtime = Fixture::start().await;
+        let path = "/runtime/executions/id%20%2F%2B%3F";
+        let released = json!({
+            "state": "RELEASED", "incarnation": "process-1", "executionId": "id /+?",
+            "dispatchAttempt": "2", "handlerStarted": true, "occupancySeconds": 0.125
+        });
+        runtime.push("GET", path, Reply::Json(200, released.clone()));
+        let mut active = released.clone();
+        active["state"] = json!("ACTIVE");
+        active.as_object_mut().unwrap().remove("occupancySeconds");
+        runtime.push("GET", path, Reply::Json(200, active));
+        for (field, value) in [
+            ("incarnation", json!("other-process")),
+            ("executionId", json!("different-execution")),
+            ("dispatchAttempt", json!("1")),
+            ("occupancySeconds", json!(-0.1)),
+            ("occupancySeconds", json!("0.125")),
+            ("occupancySeconds", serde_json::from_str("1e999").unwrap()),
+        ] {
+            let mut invalid = released.clone();
+            invalid[field] = value;
+            runtime.push("GET", path, Reply::Json(200, invalid));
+        }
+        let base = format!("http://{}", runtime.addr);
+        let probe = ReadinessProbe::new().unwrap();
+        let observe = || probe.observe_execution(&base, "id /+?", Some("2"), "process-1");
+        assert_eq!(
+            observe().await,
+            Some(ExecutionProof::Released {
+                handler_started: true
+            })
+        );
+        assert_eq!(
+            observe().await,
+            Some(ExecutionProof::Active {
+                handler_started: true
+            })
+        );
+        for _ in 0..6 {
+            assert_eq!(observe().await, None);
+        }
+        assert!(
+            runtime
+                .requests()
+                .iter()
+                .all(|request| request.path() == path)
+        );
         runtime.shutdown().await;
     }
 }

@@ -111,3 +111,12 @@ body is bounded at 64 KiB, matching the Java probe. The loopback test covers a
 busy runtime, decimal schema version, string-valued proof, blank or oversized
 incarnation and an oversized body. These are prerequisites for adoption.
 Physical release after dispatch and catalog integration remain lifecycle work.
+
+The private probe now reads the physical execution receipt at
+`GET /runtime/executions/{executionId}` with the same bounded JSON reader.
+The receipt must match the runtime incarnation, execution ID and dispatch
+attempt. A `RELEASED` receipt also requires finite, nonnegative occupancy time.
+The loopback test covers stale receipts, invalid occupancy, a valid ACTIVE
+observation, a valid release and URL encoding of the execution ID. All four
+`container_readiness` tests passed. The managed pool will still own the
+physical slot and decide when to release it.
