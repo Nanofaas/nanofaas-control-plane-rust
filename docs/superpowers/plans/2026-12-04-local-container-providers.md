@@ -28,6 +28,11 @@ pins the original argument vectors for launch, ownership discovery and the
 absence check after failed removal. Its publication argument records Java's
 behavior pending the host binding decision.
 
+The [private CLI adapter checkpoint](../../reviews/2026-12-04-container-cli-adapter.md)
+exercises the original workflows with a static fake executable. An exhausted
+port query now produces a discovery error, preserving the running replica for
+retry. [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
+
 Java shares lifecycle logic across its Docker and containerd adapters in
 `platform/libs/container-deployment-runtime`. The adapter operates on
 concrete functions and replicas through pull, run, remove and list. The runtime

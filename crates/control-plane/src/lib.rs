@@ -14,6 +14,11 @@ mod cli_command;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_command.rs"]
 mod cli_command_tests;
+#[cfg(all(test, unix))]
+mod cli_container;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/cli_container.rs"]
+mod cli_container_tests;
 pub mod config;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod deployment_result;
