@@ -1219,6 +1219,7 @@ dependencies = [
  "percent-encoding",
  "rand",
  "reqwest",
+ "secrecy",
  "serde",
  "serde_json",
  "tokio",

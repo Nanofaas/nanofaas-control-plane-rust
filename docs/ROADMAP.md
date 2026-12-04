@@ -436,3 +436,5 @@ D28 proposta: policy delle CA esplicite e rifiuto dei bundle invalidi, [prova e 
 D28 approvata il 2026-12-04: solo bundle CA esplicito quando presente, rifiuto all’avvio di bundle vuoti/malformati; CA di sistema se nessun bundle fornito. Implementazione ancora da accettare, SDK invariati.
 
 Il [bootstrap privato D26/D28](reviews/2026-12-04-bootstrap-single-snapshot-root-review.md) è accettato dopo la correzione della doppia lettura e 1.039 test locali passati, uno ignorato. Il provider pubblico e il refresh restano aperti; i controlli architetturali v2 fanno parte delle nuove accettazioni.
+
+Estrazione privata delle credenziali accettata: [revisione indipendente](reviews/2026-12-04-kubernetes-credential-extraction.md), 1.058 test core passati/uno ignorato, SDK invariati. Riusa selezione e parsing del bootstrap, senza nuovi proprietari o dipendenze normali. Prossimo incremento: refresh 401 nel client condiviso; plugin e provider pubblico restano aperti.

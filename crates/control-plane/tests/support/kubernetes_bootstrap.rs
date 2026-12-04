@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use kube::config::KubeconfigError;
+use kube::config::{AuthInfo, Kubeconfig, KubeconfigError};
 use serde_json::json;
 
 use crate::kubernetes_bootstrap::{
-    BootstrapError, BootstrapSources, CaBundleError, ServiceAccountCaError, load,
+    BootstrapError, BootstrapSources, CaBundleError, ServiceAccountCaError, SourceCredential,
+    UnsupportedCredential, credential_from_auth_info, credential_from_token_bytes,
+    extract_kubeconfig_credential, java_basic_auth, load, load_credential,
     parse_kubeconfig_snapshot, resolve_provider_namespace,
 };
 use crate::kubernetes_client::SharedTokenClient;
@@ -1648,4 +1650,461 @@ fn snapshot_keeps_first_document_values_across_multi_document_yaml() {
         .and_then(|named| named.cluster.as_ref())
         .expect("second-document cluster exists");
     assert_eq!(extra.server.as_deref(), Some("https://extra/"));
+}
+
+fn kubeconfig_with_auth(user: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: http://127.0.0.1:1/\nusers:\n- name: u\n  user:\n{user}contexts:\n- name: ctx\n  context:\n    cluster: c\n    user: u\n    namespace: probe\ncurrent-context: ctx\n"
+    )
+}
+
+fn kubeconfig_with_missing_cluster(user: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters: []\nusers:\n- name: u\n  user:\n{user}contexts:\n- name: ctx\n  context:\n    cluster: absent-cluster\n    user: u\ncurrent-context: ctx\n"
+    )
+}
+
+fn kubeconfig_with_broken_tls_paths(user: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://127.0.0.1:1/\n    certificate-authority: missing-ca.pem\nusers:\n- name: u\n  user:\n{user}    client-certificate: missing-client.crt\n    client-key: missing-client.key\ncontexts:\n- name: ctx\n  context:\n    cluster: c\n    user: u\ncurrent-context: ctx\n"
+    )
+}
+
+fn two_context_kubeconfig(token_a: &str, token_b: &str, current: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: http://127.0.0.1:1/\n- name: c-b\n  cluster:\n    server: http://127.0.0.1:2/\nusers:\n- name: u-a\n  user:\n    token: {token_a}\n- name: u-b\n  user:\n    token: {token_b}\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\n- name: ctx-b\n  context:\n    cluster: c-b\n    user: u-b\ncurrent-context: {current}\n"
+    )
+}
+
+fn kubeconfig_with_named_context(context: &str, token: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: http://127.0.0.1:1/\nusers:\n- name: u\n  user:\n    token: {token}\ncontexts:\n- name: {context}\n  context:\n    cluster: c\n    user: u\ncurrent-context: {context}\n"
+    )
+}
+
+fn parsed_auth(yaml: &str) -> AuthInfo {
+    let config = Kubeconfig::from_yaml(yaml).expect("parse kubeconfig");
+    config.auth_infos[0]
+        .auth_info
+        .clone()
+        .expect("auth info exists")
+}
+
+fn assert_token(credential: &SourceCredential, expected: &[u8]) {
+    match credential {
+        SourceCredential::Token(bytes) => assert_eq!(bytes, expected),
+        other => panic!("expected token, got {other:?}"),
+    }
+}
+
+#[test]
+fn inline_token_is_extracted_and_token_file_is_ignored() {
+    let yaml = kubeconfig_with_auth("    token: synthetic-inline\n    tokenFile: ignored-token\n");
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential =
+        extract_kubeconfig_credential(&config, "ctx").expect("inline token extraction");
+
+    assert_token(&credential, b"synthetic-inline");
+}
+
+#[test]
+fn token_file_only_is_ignored_without_reading_it() {
+    let yaml = kubeconfig_with_auth("    tokenFile: missing-token\n");
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential = extract_kubeconfig_credential(&config, "ctx").expect("tokenFile is ignored");
+
+    assert_eq!(credential, SourceCredential::Empty);
+}
+
+#[test]
+fn nonempty_inline_token_suppresses_auth_provider() {
+    let yaml = kubeconfig_with_auth(
+        "    token: synthetic-inline\n    auth-provider:\n      name: gcp\n      config:\n        access-token: synthetic-provider\n",
+    );
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential = extract_kubeconfig_credential(&config, "ctx").expect("inline token wins");
+
+    assert_token(&credential, b"synthetic-inline");
+}
+
+#[test]
+fn inline_token_with_exec_is_explicitly_unsupported() {
+    let yaml = kubeconfig_with_auth(
+        "    token: synthetic-inline\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: /bin/false\n      interactiveMode: Never\n",
+    );
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential =
+        extract_kubeconfig_credential(&config, "ctx").expect("exec is a typed unsupported path");
+
+    assert_eq!(
+        credential,
+        SourceCredential::Unsupported(UnsupportedCredential::Exec)
+    );
+}
+
+#[test]
+fn empty_inline_token_with_auth_provider_is_explicitly_unsupported() {
+    let yaml = kubeconfig_with_auth(
+        "    auth-provider:\n      name: gcp\n      config:\n        access-token: synthetic-provider\n",
+    );
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential = extract_kubeconfig_credential(&config, "ctx")
+        .expect("auth-provider is a typed unsupported path");
+
+    assert_eq!(
+        credential,
+        SourceCredential::Unsupported(UnsupportedCredential::AuthProvider)
+    );
+}
+
+#[test]
+fn empty_inline_token_with_exec_is_explicitly_unsupported() {
+    let yaml = kubeconfig_with_auth(
+        "    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: /bin/false\n      interactiveMode: Never\n",
+    );
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential =
+        extract_kubeconfig_credential(&config, "ctx").expect("exec is a typed unsupported path");
+
+    assert_eq!(
+        credential,
+        SourceCredential::Unsupported(UnsupportedCredential::Exec)
+    );
+}
+
+#[test]
+fn auth_provider_and_exec_without_inline_token_report_provider_path() {
+    let yaml = kubeconfig_with_auth(
+        "    auth-provider:\n      name: gcp\n      config:\n        access-token: synthetic-provider\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: /bin/false\n      interactiveMode: Never\n",
+    );
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential = extract_kubeconfig_credential(&config, "ctx")
+        .expect("provider merge runs and exec is skipped");
+
+    assert_eq!(
+        credential,
+        SourceCredential::Unsupported(UnsupportedCredential::AuthProvider)
+    );
+}
+
+#[test]
+fn inline_token_with_provider_and_exec_reports_exec_path() {
+    let yaml = kubeconfig_with_auth(
+        "    token: synthetic-inline\n    auth-provider:\n      name: gcp\n      config:\n        access-token: synthetic-provider\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: /bin/false\n      interactiveMode: Never\n",
+    );
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential =
+        extract_kubeconfig_credential(&config, "ctx").expect("exec may replace the inline token");
+
+    assert_eq!(
+        credential,
+        SourceCredential::Unsupported(UnsupportedCredential::Exec)
+    );
+}
+
+#[test]
+fn java_basic_eligibility_requires_nonempty_fields_and_ignores_basic_on_reload() {
+    let both_nonempty = parsed_auth(&kubeconfig_with_auth(
+        "    username: synthetic-user\n    password: synthetic-pass\n",
+    ));
+    assert!(java_basic_auth(&both_nonempty));
+
+    let empty_username = parsed_auth(&kubeconfig_with_auth(
+        "    username: \"\"\n    password: synthetic-pass\n",
+    ));
+    assert!(!java_basic_auth(&empty_username));
+
+    let empty_password = parsed_auth(&kubeconfig_with_auth(
+        "    username: synthetic-user\n    password: \"\"\n",
+    ));
+    assert!(!java_basic_auth(&empty_password));
+
+    let username_only = parsed_auth(&kubeconfig_with_auth("    username: synthetic-user\n"));
+    assert!(!java_basic_auth(&username_only));
+
+    let whitespace = parsed_auth(&kubeconfig_with_auth(
+        "    username: \" \"\n    password: \" \"\n",
+    ));
+    assert!(java_basic_auth(&whitespace));
+
+    let basic_plus_token = parsed_auth(&kubeconfig_with_auth(
+        "    username: synthetic-user\n    password: synthetic-pass\n    token: synthetic-inline\n",
+    ));
+    assert!(java_basic_auth(&basic_plus_token));
+    let config = Kubeconfig::from_yaml(&kubeconfig_with_auth(
+        "    username: synthetic-user\n    password: synthetic-pass\n    token: synthetic-inline\n",
+    ))
+    .expect("parse kubeconfig");
+    let credential =
+        extract_kubeconfig_credential(&config, "ctx").expect("reload extraction ignores Basic");
+    assert_token(&credential, b"synthetic-inline");
+
+    let basic_only = Kubeconfig::from_yaml(&kubeconfig_with_auth(
+        "    username: synthetic-user\n    password: synthetic-pass\n",
+    ))
+    .expect("parse kubeconfig");
+    let credential =
+        extract_kubeconfig_credential(&basic_only, "ctx").expect("reload extraction ignores Basic");
+    assert_eq!(credential, SourceCredential::Empty);
+}
+
+#[test]
+fn extract_does_not_require_a_valid_cluster_or_read_ca_and_key_paths() {
+    let yaml = kubeconfig_with_broken_tls_paths("    token: synthetic-inline\n");
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let credential = extract_kubeconfig_credential(&config, "ctx")
+        .expect("credential extraction must not read CA/client-key files");
+
+    assert_token(&credential, b"synthetic-inline");
+
+    let missing_cluster = Kubeconfig::from_yaml(&kubeconfig_with_missing_cluster(
+        "    token: synthetic-inline\n",
+    ))
+    .expect("parse missing-cluster kubeconfig");
+    let credential = extract_kubeconfig_credential(&missing_cluster, "ctx")
+        .expect("credential extraction must not require a live cluster");
+    assert_token(&credential, b"synthetic-inline");
+}
+
+#[test]
+fn extract_requires_the_selected_context_but_not_its_cluster() {
+    let yaml = kubeconfig_with_missing_cluster("    token: synthetic-inline\n");
+    let config = Kubeconfig::from_yaml(&yaml).expect("parse kubeconfig");
+
+    let error = extract_kubeconfig_credential(&config, "absent")
+        .expect_err("missing selected context fails");
+
+    match error {
+        BootstrapError::Kubeconfig(KubeconfigError::LoadContext(name)) => {
+            assert_eq!(name, "absent");
+        }
+        other => panic!("expected LoadContext, got {other:?}"),
+    }
+}
+
+#[test]
+fn credential_from_token_bytes_preserves_initial_sa_snapshot() {
+    assert_eq!(
+        credential_from_token_bytes(Vec::new()),
+        SourceCredential::Empty
+    );
+    assert_token(
+        &credential_from_token_bytes(b"synthetic-sa".to_vec()),
+        b"synthetic-sa",
+    );
+}
+
+#[tokio::test]
+async fn loaded_config_auth_snapshot_extracts_without_reparse() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &kubeconfig_with_auth("    token: synthetic-inline\n"),
+    );
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+    let credential = credential_from_auth_info(&loaded.config.auth_info);
+
+    assert_token(&credential, b"synthetic-inline");
+}
+
+#[test]
+fn load_credential_uses_pinned_context_and_shared_merge() {
+    let dir = TempDir::new();
+    let first = dir.write(
+        "first",
+        &two_context_kubeconfig("synthetic-a", "synthetic-first-b", "ctx-b"),
+    );
+    let second = dir.write(
+        "second",
+        &two_context_kubeconfig("synthetic-second-a", "synthetic-second-b", "ctx-b"),
+    );
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![first, second];
+    input.context = Some("ctx-a".to_string());
+
+    let credential = load_credential(&input).expect("merge first-wins with pinned context");
+    assert_token(&credential, b"synthetic-a");
+
+    input.context = Some("ctx-b".to_string());
+    let credential = load_credential(&input).expect("pinned context selects ctx-b");
+    assert_token(&credential, b"synthetic-first-b");
+
+    input.context = None;
+    let credential = load_credential(&input).expect("current context selects ctx-b");
+    assert_token(&credential, b"synthetic-first-b");
+
+    input.context = Some(String::new());
+    let credential = load_credential(&input).expect("empty override falls back to current");
+    assert_token(&credential, b"synthetic-first-b");
+}
+
+#[test]
+fn load_credential_follows_source_transitions_with_sa_fallback() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    let config = dir.write(
+        "config",
+        &kubeconfig_with_auth("    token: synthetic-inline\n"),
+    );
+    let input = sources(&dir);
+
+    let credential = load_credential(&input).expect("initial inline token");
+    assert_token(&credential, b"synthetic-inline");
+
+    fs::remove_file(&config).expect("remove kubeconfig");
+    let credential = load_credential(&input).expect("SA fallback");
+    assert_token(&credential, b"synthetic-sa");
+
+    dir.write(
+        "config",
+        &kubeconfig_with_auth("    token: synthetic-rotated\n"),
+    );
+    let credential = load_credential(&input).expect("kubeconfig reappears");
+    assert_token(&credential, b"synthetic-rotated");
+}
+
+#[test]
+fn load_credential_pins_context_across_sa_fallback() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    let config = dir.write(
+        "config",
+        &two_context_kubeconfig("synthetic-a", "synthetic-b", "ctx-a"),
+    );
+    let mut input = sources(&dir);
+    input.context = Some("ctx-a".to_string());
+
+    let credential = load_credential(&input).expect("initial pinned context");
+    assert_token(&credential, b"synthetic-a");
+
+    fs::remove_file(&config).expect("remove kubeconfig");
+    let credential = load_credential(&input).expect("SA fallback keeps pinned context metadata");
+    assert_token(&credential, b"synthetic-sa");
+
+    dir.write(
+        "config",
+        &two_context_kubeconfig("synthetic-rotated", "synthetic-other", "ctx-b"),
+    );
+    let credential = load_credential(&input)
+        .expect("pinned ctx-a remains selected even when current-context is ctx-b");
+    assert_token(&credential, b"synthetic-rotated");
+
+    dir.write(
+        "config",
+        &kubeconfig_with_named_context("ctx-b", "synthetic-other"),
+    );
+    let error = load_credential(&input).expect_err("pinned ctx-a must fail when it is absent");
+    match error {
+        BootstrapError::Kubeconfig(KubeconfigError::LoadContext(name)) => {
+            assert_eq!(name, "ctx-a");
+        }
+        other => panic!("expected LoadContext, got {other:?}"),
+    }
+}
+
+#[test]
+fn load_credential_ignores_broken_ca_and_key_paths_and_missing_cluster() {
+    let dir = TempDir::new();
+    let input = sources(&dir);
+
+    dir.write(
+        "config",
+        &kubeconfig_with_broken_tls_paths("    token: synthetic-inline\n"),
+    );
+    let credential = load_credential(&input).expect("broken CA/client-key paths are not read");
+    assert_token(&credential, b"synthetic-inline");
+
+    dir.write(
+        "config",
+        &kubeconfig_with_missing_cluster("    token: synthetic-inline\n"),
+    );
+    let credential =
+        load_credential(&input).expect("missing cluster does not invalidate credential selection");
+    assert_token(&credential, b"synthetic-inline");
+}
+
+#[test]
+fn load_credential_handles_empty_missing_and_malformed_sources() {
+    let dir = TempDir::new();
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+    input.service_account_token_path = dir.path().join("sa-token");
+
+    dir.write_bytes("sa-token", b"");
+    assert_eq!(
+        load_credential(&input).expect("empty SA token"),
+        SourceCredential::Empty
+    );
+
+    fs::remove_file(dir.path().join("sa-token")).expect("remove SA token");
+    assert_eq!(
+        load_credential(&input).expect("missing SA token"),
+        SourceCredential::Empty
+    );
+
+    dir.write_bytes("sa-token", b"synthetic-sa-bytes");
+    assert_token(
+        &load_credential(&input).expect("nonempty SA token"),
+        b"synthetic-sa-bytes",
+    );
+
+    input.kubeconfig_paths = vec![dir.write("malformed", "contexts: [invalid yaml")];
+    dir.write("sa-token", "synthetic-sa");
+    let error =
+        load_credential(&input).expect_err("malformed kubeconfig fails without SA fallback");
+    assert!(
+        matches!(error, BootstrapError::Kubeconfig(KubeconfigError::Parse(_))),
+        "{error:?}"
+    );
+
+    input.kubeconfig_paths = vec![dir.write_bytes("invalid-utf8", &[0xC3, 0x28])];
+    let error = load_credential(&input).expect_err("invalid UTF-8 fails");
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, _))
+        ),
+        "{error:?}"
+    );
+
+    input.kubeconfig_paths = vec![dir.write_bytes("empty", b"")];
+    let credential = load_credential(&input).expect("empty kubeconfig falls back to SA");
+    assert_token(&credential, b"synthetic-sa");
+
+    input.kubeconfig_paths = vec![dir.write("whitespace", " \n\t")];
+    let error = load_credential(&input).expect_err("whitespace-only kubeconfig fails");
+    assert!(
+        matches!(error, BootstrapError::WhitespaceOnlyKubeconfig(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn load_credential_reports_missing_current_context() {
+    let dir = TempDir::new();
+    let mut input = sources(&dir);
+    let yaml = "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: http://127.0.0.1:1/\nusers:\n- name: u\n  user:\n    token: synthetic-inline\ncontexts:\n- name: ctx\n  context:\n    cluster: c\n    user: u\n";
+    dir.write("config", yaml);
+
+    let error = load_credential(&input).expect_err("missing current context fails");
+    match error {
+        BootstrapError::Kubeconfig(KubeconfigError::CurrentContextNotSet) => {}
+        other => panic!("expected CurrentContextNotSet, got {other:?}"),
+    }
+
+    input.context = Some("ctx".to_string());
+    assert_token(
+        &load_credential(&input).expect("explicit context permits selection"),
+        b"synthetic-inline",
+    );
 }

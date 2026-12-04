@@ -1,7 +1,8 @@
 # Kubernetes credential source refresh implementation plan
 
-Status: Java precedence investigation independently verified; credential-only
-extraction assigned to DeepSeek at xhigh. Facade integration is not yet accepted.
+Status: credential-only extraction independently accepted (1,058 core tests
+passed, one ignored); facade integration is the next bounded assignment.
+See ../../reviews/2026-12-04-kubernetes-credential-extraction.md.
 DeepSeek implements bounded assignments at xhigh; Codex independently reviews.
 
 **Goal:** Re-evaluate kubeconfig/service-account token sources on HTTP 401,
@@ -58,7 +59,7 @@ returns the load error. A second 401 is not refreshed again in the same attempt.
 
 ## Task 1 — Prove and implement source-aware 401 refresh
 
-- [ ] Resolve the source extraction interface from the analysis before edits.
+- [x] Resolve the source extraction interface from the analysis before edits.
   Initial bootstrap and token-only refresh must not acquire separate state.
 - [ ] Write failing tests for inline kubeconfig token replacement, kubeconfig
   disappearance to SA, appearance after SA bootstrap, empty replacement and
@@ -131,3 +132,22 @@ implementation or a new compatibility exception.
 - Java's key-algorithm detection reads referenced key material but catches I/O
   failures. Retaining native transport avoids rereading TLS identity; verify
   observable error behavior instead of claiming Java performs no key reads.
+
+## Facade integration review constraints
+
+Reuse the accepted extraction helpers. Do not call full bootstrap on reload.
+Initial kubeconfig credentials come from loaded Config.auth_info. Initial SA
+credentials may read the explicit SA token path without re-evaluating the
+kubeconfig list; no cross-file atomic snapshot is claimed. Native token-file
+caching must not remain active behind a facade-owned credential.
+
+Bootstrap/unsupported/header-mapping failures must remain non-transport errors.
+In particular, do not wrap them in std::io::Error: the accepted management
+retry classifier treats a direct Service(io::Error) as retryable transport.
+Tests must assert no retry storm or generation publication after reload errors.
+
+Use the existing response body until a replacement is available. Empty reload
+returns the original 401 body. The next attempt overrides Authorization exactly
+once; native extra-header extension appends, so verify there is only one value.
+Retain transport identity and prove endpoint/CA/mTLS file changes do not cause
+a new client construction or TLS-material read.

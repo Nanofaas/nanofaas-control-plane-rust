@@ -17,13 +17,15 @@
 //! Strict PEM and DER validation reuses existing rustls facilities; there is no
 //! custom parser or system-root merging.
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use kube::Config;
-use kube::config::{Cluster, KubeConfigOptions, Kubeconfig, KubeconfigError};
+use kube::config::{AuthInfo, Cluster, KubeConfigOptions, Kubeconfig, KubeconfigError};
+use secrecy::ExposeSecret;
 use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
@@ -57,6 +59,34 @@ pub(crate) struct LoadedConfig {
     /// service-account fallback. A later refresh must not overwrite the
     /// originally retained context identity with this reload result.
     pub(crate) selected_context: Option<String>,
+}
+
+/// Credential-only extraction outcome. Token bytes are kept as bytes so
+/// callers can apply them without a string/JSON round trip.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum SourceCredential {
+    Token(Vec<u8>),
+    Empty,
+    Unsupported(UnsupportedCredential),
+}
+
+/// Plugin/provider paths observed as unsupported for the private extractor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsupportedCredential {
+    AuthProvider,
+    Exec,
+}
+
+impl fmt::Debug for SourceCredential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Token(_) => formatter.write_str("Token(<redacted>)"),
+            Self::Empty => formatter.write_str("Empty"),
+            Self::Unsupported(reason) => {
+                formatter.debug_tuple("Unsupported").field(reason).finish()
+            }
+        }
+    }
 }
 
 /// Loading errors. Client construction remains `kube::Error` at the existing
@@ -99,7 +129,20 @@ pub(crate) enum ServiceAccountCaError {
     Pem(tokio_rustls::rustls::pki_types::pem::Error),
 }
 
-pub(crate) async fn load(sources: &BootstrapSources) -> Result<LoadedConfig, BootstrapError> {
+fn explicit_context(sources: &BootstrapSources) -> Option<String> {
+    // Java `Utils.isNotNullOrEmpty`: an empty override is absent.
+    sources
+        .context
+        .as_ref()
+        .filter(|name| !name.is_empty())
+        .cloned()
+}
+
+fn resolve_selected_context(explicit: Option<String>, merged: &Kubeconfig) -> Option<String> {
+    explicit.or_else(|| merged.current_context.clone())
+}
+
+fn select_and_merge(sources: &BootstrapSources) -> Result<Option<Kubeconfig>, BootstrapError> {
     let mut merged: Option<Kubeconfig> = None;
     for path in &sources.kubeconfig_paths {
         let Some(config) = select_kubeconfig_file(path)? else {
@@ -110,54 +153,169 @@ pub(crate) async fn load(sources: &BootstrapSources) -> Result<LoadedConfig, Boo
             None => config,
         });
     }
+    Ok(merged)
+}
 
-    if let Some(merged) = merged {
-        // Java `Utils.isNotNullOrEmpty`: an empty override is absent.
-        let explicit = sources
-            .context
-            .as_ref()
-            .filter(|name| !name.is_empty())
-            .cloned();
-        let selected_context = explicit.clone().or_else(|| merged.current_context.clone());
-        let options = KubeConfigOptions {
-            context: explicit,
-            cluster: None,
-            user: None,
-        };
-        // Strictly parse the selected raw CA source before moving the merged
-        // config. This avoids cloning the full kubeconfig and catches a
-        // truncated or invalid-base64 trailing PEM block that the lenient
-        // native `pem::parse_many` path may silently drop.
-        let strict_bundle = kubeconfig_ca_bundle(&merged, selected_context.as_deref())?;
-        let mut config = Config::from_custom_kubeconfig(merged, &options)
-            .await
-            .map_err(BootstrapError::Kubeconfig)?;
-        config.root_cert = validate_root_bundle(strict_bundle)?;
+pub(crate) async fn load(sources: &BootstrapSources) -> Result<LoadedConfig, BootstrapError> {
+    let Some(merged) = select_and_merge(sources)? else {
+        let mut config = Config::new(service_account_endpoint(
+            sources.host.as_deref(),
+            sources.port,
+        )?);
+        if let Some(namespace) =
+            service_account_namespace(sources.service_account_namespace_path.as_deref())
+        {
+            config.default_namespace = namespace;
+        }
+        if let Some(token_file) = service_account_token(&sources.service_account_token_path) {
+            config.auth_info.token_file = Some(token_file);
+        }
+        config.root_cert =
+            validate_root_bundle(service_account_ca(&sources.service_account_ca_path)?)?;
+        // Preserve Fabric8's static trust store: no periodic file reload.
+        config.root_cert_file = None;
         return Ok(LoadedConfig {
             config,
-            selected_context,
+            selected_context: None,
         });
-    }
+    };
 
-    let mut config = Config::new(service_account_endpoint(
-        sources.host.as_deref(),
-        sources.port,
-    )?);
-    if let Some(namespace) =
-        service_account_namespace(sources.service_account_namespace_path.as_deref())
-    {
-        config.default_namespace = namespace;
-    }
-    if let Some(token_file) = service_account_token(&sources.service_account_token_path) {
-        config.auth_info.token_file = Some(token_file);
-    }
-    config.root_cert = validate_root_bundle(service_account_ca(&sources.service_account_ca_path)?)?;
-    // Preserve Fabric8's static trust store: no periodic file reload.
-    config.root_cert_file = None;
+    let explicit = explicit_context(sources);
+    let selected_context = resolve_selected_context(explicit.clone(), &merged);
+    let options = KubeConfigOptions {
+        context: explicit,
+        cluster: None,
+        user: None,
+    };
+    // Strictly parse the selected raw CA source before moving the merged
+    // config. This avoids cloning the full kubeconfig and catches a truncated
+    // or invalid-base64 trailing PEM block that the lenient native
+    // `pem::parse_many` path may silently drop.
+    let strict_bundle = kubeconfig_ca_bundle(&merged, selected_context.as_deref())?;
+    let mut config = Config::from_custom_kubeconfig(merged, &options)
+        .await
+        .map_err(BootstrapError::Kubeconfig)?;
+    config.root_cert = validate_root_bundle(strict_bundle)?;
     Ok(LoadedConfig {
         config,
-        selected_context: None,
+        selected_context,
     })
+}
+
+/// Pure initial-auth helper for a service-account token snapshot that was
+/// already read during bootstrap. It does not touch the filesystem.
+pub(crate) fn credential_from_token_bytes(bytes: Vec<u8>) -> SourceCredential {
+    if bytes.is_empty() {
+        SourceCredential::Empty
+    } else {
+        SourceCredential::Token(bytes)
+    }
+}
+
+/// Java Basic eligibility: both username and password must be nonempty.
+/// This is distinct from reloaded effective-token extraction, which ignores
+/// username/password.
+pub(crate) fn java_basic_auth(auth_info: &AuthInfo) -> bool {
+    auth_info
+        .username
+        .as_deref()
+        .is_some_and(|username| !username.is_empty())
+        && auth_info
+            .password
+            .as_ref()
+            .is_some_and(|password| !password.expose_secret().is_empty())
+}
+
+/// Selects the user of the already-parsed selected context. The referenced
+/// cluster is deliberately not looked up: Java merges auth without requiring a
+/// live/reusable cluster, and the retained transport owns endpoint/TLS.
+fn selected_auth_info<'a>(
+    merged: &'a Kubeconfig,
+    selected_context: &str,
+) -> Result<Option<&'a AuthInfo>, BootstrapError> {
+    let context = merged
+        .contexts
+        .iter()
+        .find(|named| named.name == selected_context)
+        .and_then(|named| named.context.as_ref())
+        .ok_or_else(|| {
+            BootstrapError::Kubeconfig(KubeconfigError::LoadContext(selected_context.to_string()))
+        })?;
+    let Some(user_name) = context.user.as_ref() else {
+        return Ok(None);
+    };
+    Ok(merged
+        .auth_infos
+        .iter()
+        .find(|named| &named.name == user_name)
+        .and_then(|named| named.auth_info.as_ref()))
+}
+
+/// Fabric8-observed reloaded extraction. Kubeconfig `tokenFile` is ignored;
+/// Basic fields are ignored here; exec/auth-provider are typed unsupported
+/// outcomes rather than silently choosing another credential.
+pub(crate) fn credential_from_auth_info(auth_info: &AuthInfo) -> SourceCredential {
+    let inline_token = auth_info
+        .token
+        .as_ref()
+        .map(|token| token.expose_secret())
+        .filter(|token| !token.is_empty());
+    if let Some(token) = inline_token {
+        // Exec runs even with a nonempty inline token and may replace it.
+        if auth_info.exec.is_some() {
+            return SourceCredential::Unsupported(UnsupportedCredential::Exec);
+        }
+        return SourceCredential::Token(token.as_bytes().to_vec());
+    }
+    if auth_info.auth_provider.is_some() {
+        return SourceCredential::Unsupported(UnsupportedCredential::AuthProvider);
+    }
+    if auth_info.exec.is_some() {
+        return SourceCredential::Unsupported(UnsupportedCredential::Exec);
+    }
+    SourceCredential::Empty
+}
+
+/// Pure extraction over an already-parsed kubeconfig snapshot. It never reads
+/// CA/client-key/token files and never validates the cluster, so initial auth
+/// can derive from the loaded snapshot rather than re-reading it.
+pub(crate) fn extract_kubeconfig_credential(
+    merged: &Kubeconfig,
+    selected_context: &str,
+) -> Result<SourceCredential, BootstrapError> {
+    let Some(auth_info) = selected_auth_info(merged, selected_context)? else {
+        return Ok(SourceCredential::Empty);
+    };
+    Ok(credential_from_auth_info(auth_info))
+}
+
+fn read_service_account_token(path: &Path) -> Option<Vec<u8>> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+fn service_account_credential(path: &Path) -> SourceCredential {
+    read_service_account_token(path).map_or(SourceCredential::Empty, credential_from_token_bytes)
+}
+
+/// Credential-only reload: shares file selection/merge/context resolution with
+/// `load`, but never constructs a `Config`, reads CA/client-key material, or
+/// validates the cluster. It reads only the selected kubeconfig snapshot(s) and
+/// the service-account token source.
+pub(crate) fn load_credential(
+    sources: &BootstrapSources,
+) -> Result<SourceCredential, BootstrapError> {
+    let Some(merged) = select_and_merge(sources)? else {
+        return Ok(service_account_credential(
+            &sources.service_account_token_path,
+        ));
+    };
+    let selected_context = resolve_selected_context(explicit_context(sources), &merged)
+        .ok_or_else(|| BootstrapError::Kubeconfig(KubeconfigError::CurrentContextNotSet))?;
+    extract_kubeconfig_credential(&merged, &selected_context)
 }
 
 /// Provider resource namespace, independent of the client config namespace.
@@ -441,14 +599,10 @@ fn service_account_namespace(path: Option<&Path>) -> Option<String> {
 }
 
 fn service_account_token(path: &Path) -> Option<String> {
-    let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
+    let bytes = read_service_account_token(path)?;
     // Java sends Authorization only for a nonempty token. An empty readable
     // file leaves initial auth absent; the future source-refresh owner still
     // has the original path from `BootstrapSources`.
-    let bytes = fs::read(path).ok()?;
     if bytes.is_empty() {
         return None;
     }
