@@ -494,3 +494,39 @@ fn overlays_can_patch_multiple_operations_in_one_fragment() {
         "empty"
     );
 }
+
+#[test]
+fn forecast_trace_fragment_composes_with_and_without_runtime_config() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let forecast = read_json(&manifest_path("src/openapi/forecasting.json"));
+    let runtime_config = read_json(&manifest_path("src/openapi/runtime-config.json"));
+    for include_runtime_config in [false, true] {
+        let mut fragments = vec![("forecasting".into(), forecast.clone())];
+        if include_runtime_config {
+            fragments.push(("runtime-config".into(), runtime_config.clone()));
+        }
+        let document = compose(&core, &fragments).expect("forecast fragment composes");
+        let trace = &document["paths"]["/v1/admin/forecasting/trace"];
+        assert_eq!(trace["get"]["operationId"], "getForecastTraceSummary");
+        assert_eq!(trace["put"]["operationId"], "replaceForecastTrace");
+        assert_eq!(trace["put"]["parameters"][0]["name"], "If-Match");
+        assert!(trace["put"]["parameters"][0]["required"].as_bool().unwrap());
+        for code in ["200", "400", "404", "409", "413"] {
+            assert!(trace["put"]["responses"].get(code).is_some(), "{code}");
+        }
+        let schemas = &document["components"]["schemas"];
+        assert_eq!(
+            schemas["ForecastTrace"]["properties"]["entries"]["maxItems"],
+            100_000
+        );
+        assert_eq!(
+            schemas["ForecastTrace"]["properties"]["producedAt"]["format"],
+            "date-time"
+        );
+        assert_eq!(
+            document["paths"].get("/v1/admin/runtime-config").is_some(),
+            include_runtime_config
+        );
+    }
+    assert!(core["paths"].get("/v1/admin/forecasting/trace").is_none());
+}

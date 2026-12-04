@@ -547,6 +547,12 @@ dal control plane. Il codice resta compilato per i test fino alla
 composizione del modulo con sorgente oracle, configurazione e route admin.
 [Casi Java riproducibili](../tools/java-oracles/forecasting-native-models/README.md)
 
+Il frammento OpenAPI della traccia Oracle deriva dal contratto Java
+al commit `8a681ff4`. La prova di composizione verifica GET e PUT,
+`If-Match`, i limiti e gli esiti con e senza `runtime-config`.
+L’attivazione nell’artefatto resta legata alla consegna delle route.
+[Contratto della traccia](../crates/control-plane/src/openapi/forecasting.json)
+
 ### Raccomandazione dell’autoscaler interno
 
 Il calcolo delle repliche usa le osservazioni delle metriche e il numero
