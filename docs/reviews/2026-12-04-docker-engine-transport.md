@@ -34,7 +34,10 @@ caps cumulative progress at 16 MiB and bounds ordinary response bodies at
 The adapter negotiates API 1.41–1.44 with fixtures for disjoint and newer
 daemon ranges. It reuses NanoFaaS's canonical replica-index parser and exact
 millicore conversion. A successful discovery returns the Engine ID with the
-replica name. A failed start leaves the resource discoverable. A missing ID
+replica name. A failed start carries the ID returned by the acknowledged
+create, including when the start response ends early. This lets the lifecycle
+roll back by ID and record the survivor if removal fails. A create conflict
+continues to return a distinct error. A missing ID
 or a labelled name outside the verified prefix fails discovery. The
 lifecycle owns validation of the saved prefix against the function and
 namespace, adoption, and cleanup retry. An empty host publication IP appears
@@ -52,3 +55,7 @@ library suite without default features passed 909 tests with one ignored.
 Clippy passed for its library and tests with warnings denied. The fake socket verifies
 requests and fault handling. Real daemon execution, production composition
 and lifecycle admission remain pending.
+
+The private adapter regression after the typed start error passed 41 socket
+fixtures. A truncated start response leaves an acknowledged ID available
+for an exact removal request in the fixture.

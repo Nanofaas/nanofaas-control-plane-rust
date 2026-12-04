@@ -193,6 +193,9 @@ container replacements. The core library suite passed 961 tests with one
 ignored. Clippy and the scoped architecture check across 28 Cargo profiles
 passed. The catalog and dispatch wiring, including bounded
 polling and waiters during transitions, remain part of the one-shot acceptance.
+The transport fixture also cancels a real loopback exchange after the runtime
+receives the request, using the existing pre-send admission hook. A later
+matching receipt releases the slot.
 
 ## Private Docker cleanup checkpoint
 

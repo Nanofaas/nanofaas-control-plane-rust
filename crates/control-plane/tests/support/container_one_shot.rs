@@ -1,6 +1,9 @@
 use crate::container_one_shot::OneShotReplica;
 use crate::container_readiness::ReadinessProbe;
+use crate::http_pool::{HttpPool, PoolConfig, PoolError};
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
+use axum::body::Bytes;
+use hyper::Request;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +57,7 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 1));
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "other", 2));
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 2));
+    runtime.push("POST", "/invoke", Reply::Hold);
 
     let probe = ReadinessProbe::new().unwrap();
     assert!(
@@ -72,7 +76,46 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
         lease.endpoint_url(),
         format!("http://{}/invoke", runtime.addr)
     );
-    assert!(lease.mark_dispatched("exec", 2));
+    let pool = HttpPool::new(PoolConfig {
+        max_connections: 1,
+        pending_max: 1,
+        acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(1),
+    });
+    let mut transport = pool.acquire(&lease.endpoint_url()).await.unwrap();
+    let request = Request::post(transport.path_and_query())
+        .header("host", transport.host_header())
+        .header("x-execution-id", "exec")
+        .header("x-dispatch-attempt", "2")
+        .body(Bytes::from_static(b"{}"))
+        .unwrap();
+    let dispatch = transport.exchange_if(
+        request,
+        || {
+            if lease.mark_dispatched("exec", 2) {
+                Ok(())
+            } else {
+                Err(PoolError::AdmissionRefused)
+            }
+        },
+        |_| async { Ok(()) },
+    );
+    let received = async {
+        while !runtime
+            .requests()
+            .iter()
+            .any(|request| request.path() == "/invoke")
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        result = dispatch => panic!("the held transport completed before cancellation: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(1), received) => {
+            result.expect("the runtime received the dispatch before cancellation");
+        }
+    }
+    drop(transport);
     drop(lease);
     for _ in 0..3 {
         assert!(!replica.observe_release(&probe).await);

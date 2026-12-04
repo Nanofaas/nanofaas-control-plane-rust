@@ -671,7 +671,8 @@ async fn start_failure_leaves_container_discoverable() {
         .expect_err("start failure is reported");
     assert!(matches!(
         error,
-        DockerEngineError::Status { status: 500, .. }
+        DockerEngineError::StartFailed { id, source }
+            if id == "survivor" && matches!(*source, DockerEngineError::Status { status: 500, .. })
     ));
     assert!(
         !server
@@ -689,6 +690,33 @@ async fn start_failure_leaves_container_discoverable() {
     assert_eq!(
         replicas[0].base_url.as_deref(),
         Some("http://127.0.0.1:31001")
+    );
+}
+
+#[tokio::test]
+async fn start_transport_failure_retains_the_acknowledged_create_id() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(201, r#"{"Id":"created-before-start"}"#),
+        ResponseSpec::with_length(500, "incomplete", 100),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let client = connect(&server).await;
+    let case = case("runContainer_onDockerNetworkDoesNotPublishAHostPort");
+    let error = client
+        .run_container(&fixture_spec(&case))
+        .await
+        .expect_err("the start response ended early");
+    let DockerEngineError::StartFailed { id, source } = error else {
+        panic!("start error lost its acknowledged create ID: {error}");
+    };
+    assert_eq!(id, "created-before-start");
+    assert!(matches!(*source, DockerEngineError::Transport(_)));
+    client.remove_container(&id).await.unwrap();
+    assert_eq!(
+        server.requests()[3].path,
+        "/v1.44/containers/created-before-start?force=1"
     );
 }
 

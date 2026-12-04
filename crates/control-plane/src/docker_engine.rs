@@ -91,6 +91,8 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 pub(crate) enum DockerEngineError {
     Transport(reqwest::Error),
     Status { status: u16, body: String },
+    /// Create succeeded and returned an ID before start failed.
+    StartFailed { id: String, source: Box<DockerEngineError> },
     Conflict,
     NotFound,
     ResponseTooLarge,
@@ -111,6 +113,9 @@ impl fmt::Display for DockerEngineError {
             Self::Transport(error) => write!(formatter, "Docker Engine transport: {error}"),
             Self::Status { status, body } => {
                 write!(formatter, "Docker Engine returned status {status}: {body}")
+            }
+            Self::StartFailed { id, source } => {
+                write!(formatter, "Docker Engine could not start container {id}: {source}")
             }
             Self::Conflict => formatter.write_str("container name conflict"),
             Self::NotFound => formatter.write_str("Docker Engine resource not found"),
@@ -147,6 +152,7 @@ impl std::error::Error for DockerEngineError {
         match self {
             Self::Transport(error) => Some(error),
             Self::Json(error) => Some(error),
+            Self::StartFailed { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }
@@ -344,8 +350,8 @@ impl DockerEngineClient {
         Ok(())
     }
 
-    /// Creates and starts one container. A failed start returns the runtime
-    /// error without deleting the container, leaving ownership discoverable.
+    /// Creates and starts one container. If start fails after acknowledged
+    /// creation, the caller receives the ID needed for exact rollback.
     pub(crate) async fn run_container(
         &self,
         spec: &RunContainerSpec,
@@ -382,12 +388,20 @@ impl DockerEngineClient {
             "/containers/{}/start",
             utf8_percent_encode(&created.id, PATH_SEGMENT)
         ));
-        let (status, response) = self
-            .send(reqwest::Method::POST, &start_path, None, MAX_RESPONSE_BYTES)
-            .await?;
         // Docker reports 304 when the container was already started.
-        if status != 204 && status != 304 {
-            return Err(status_error(status, response));
+        let start = match self
+            .send(reqwest::Method::POST, &start_path, None, MAX_RESPONSE_BYTES)
+            .await
+        {
+            Ok((status, _)) if status == 204 || status == 304 => Ok(()),
+            Ok((status, response)) => Err(status_error(status, response)),
+            Err(error) => Err(error),
+        };
+        if let Err(source) = start {
+            return Err(DockerEngineError::StartFailed {
+                id: created.id,
+                source: Box::new(source),
+            });
         }
 
         Ok(ContainerHandle {
