@@ -894,6 +894,46 @@ async fn reconcile_adopts_with_idle_proof_and_creates_missing_replica() {
 }
 
 #[tokio::test]
+async fn reconciliation_fills_a_gap_without_replacing_the_higher_replica() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(
+            200,
+            json!([
+                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"},
+                {"Id":"id-3","Names":["/nanofaas-echo-r3"],"State":"running"}
+            ])
+            .to_string(),
+        ),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let provider = provider_for(&fake, &runtime, false).await;
+    provider.reconcile(&provider_spec(), 3, None).await.unwrap();
+    assert_eq!(provider.replica_status(3).ready_replicas, 3);
+
+    let requests = fake.requests();
+    assert!(requests.iter().all(|request| request.method != "DELETE"));
+    let created: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path.contains("/containers/create"))
+        .collect();
+    assert_eq!(created.len(), 1);
+    assert!(created[0].path.ends_with("name=nanofaas-echo-r2"));
+    assert_eq!(
+        requests.last().unwrap().path,
+        "/v1.44/containers/id-2/start"
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn successful_empty_discovery_replaces_stale_state() {
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -1104,5 +1144,264 @@ async fn namespace_mismatch_is_rejected_without_mutation() {
     };
     assert!(matches!(error, DockerProviderError::Identity(_)));
     assert_eq!(fake.requests().len(), 1);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_scale_down_removes_highest_first_and_keeps_the_target() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    let initial = provider.provision(&spec, 3, None).await.expect("provision");
+    let target = initial
+        .deployment_objects
+        .get("invocationTargetInstance")
+        .cloned()
+        .expect("target");
+
+    let mut busy = provider.acquire_ordinary().expect("retained admission");
+    assert_eq!(busy.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
+    assert!(busy.mark_dispatched());
+
+    provider
+        .scale_down(&spec, 1)
+        .await
+        .expect("scale down removes idle higher indexes");
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        deletes,
+        vec![
+            "/v1.44/containers/id-3?force=1",
+            "/v1.44/containers/id-2?force=1"
+        ]
+    );
+    assert_eq!(provider.replica_status(1).ready_replicas, 1);
+
+    let after = provider
+        .provision(&spec, 1, None)
+        .await
+        .expect("idempotent");
+    assert_eq!(
+        after.deployment_objects.get("invocationTargetInstance"),
+        Some(&target)
+    );
+    let mut retained = provider
+        .acquire_ordinary()
+        .expect("retained replica serves");
+    assert_eq!(
+        retained.endpoint_url(),
+        "http://nanofaas-echo-r1:8080/invoke"
+    );
+    assert!(retained.mark_dispatched());
+    drop(retained);
+    drop(busy);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_shot_scale_down_keeps_a_busy_retained_replica_without_probing() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    }
+    let provider = provider_for(&fake, &runtime, true).await;
+    let spec = provider_spec();
+    let initial = provider.provision(&spec, 3, None).await.expect("provision");
+    let target = initial
+        .deployment_objects
+        .get("invocationTargetInstance")
+        .cloned()
+        .expect("target");
+
+    let mut busy = provider
+        .acquire_one_shot("exec", 1)
+        .expect("retained one-shot reservation");
+    assert!(busy.mark_dispatched());
+    let probes_before = runtime.requests().len();
+
+    provider
+        .scale_down(&spec, 1)
+        .await
+        .expect("idle departing one-shot slots are drained");
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        deletes,
+        vec![
+            "/v1.44/containers/id-3?force=1",
+            "/v1.44/containers/id-2?force=1"
+        ]
+    );
+    assert_eq!(
+        runtime.requests().len(),
+        probes_before,
+        "retained one-shot replicas must not be re-probed during live scale"
+    );
+    assert_eq!(provider.replica_status(1).ready_replicas, 1);
+    let after = provider
+        .provision(&spec, 1, None)
+        .await
+        .expect("idempotent");
+    assert_eq!(
+        after.deployment_objects.get("invocationTargetInstance"),
+        Some(&target)
+    );
+    drop(busy);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_scale_down_keeps_capacity_while_a_departing_lease_drains() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let provider = provider_for(&fake, &runtime, false).await;
+    let mut spec = provider_spec();
+    spec.concurrency = Some(1);
+    provider.provision(&spec, 3, None).await.unwrap();
+    drop(provider.acquire_ordinary().unwrap());
+    drop(provider.acquire_ordinary().unwrap());
+    let mut departing = provider.acquire_ordinary().unwrap();
+    assert_eq!(
+        departing.endpoint_url(),
+        "http://nanofaas-echo-r3:8080/invoke"
+    );
+    assert!(departing.mark_dispatched());
+
+    let (scaled, retained) = tokio::join!(provider.scale_down(&spec, 1), async {
+        timeout(Duration::from_secs(1), async {
+            while provider.replica_status(1).ready_replicas == 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(provider.replica_status(1).ready_replicas, 2);
+        let mut retained = provider
+            .acquire_ordinary()
+            .expect("retained replica still admits");
+        assert_eq!(
+            retained.endpoint_url(),
+            "http://nanofaas-echo-r1:8080/invoke"
+        );
+        assert!(retained.mark_dispatched());
+        drop(departing);
+        retained
+    });
+    scaled.unwrap();
+    assert_eq!(provider.replica_status(1).ready_replicas, 1);
+    assert!(provider.acquire_ordinary().is_none());
+    drop(retained);
+    assert!(provider.acquire_ordinary().is_some());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_scale_down_stops_on_a_busy_departing_replica_without_delete() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    let initial = provider.provision(&spec, 1, None).await.expect("provision");
+    let target = initial
+        .deployment_objects
+        .get("invocationTargetInstance")
+        .cloned()
+        .expect("target");
+
+    let mut busy = provider.acquire_ordinary().expect("ordinary admission");
+    assert!(busy.mark_dispatched());
+    let error = provider.scale_down(&spec, 0).await.expect_err("busy drain");
+    assert!(matches!(error, DockerProviderError::DrainPending(_)));
+    assert!(
+        !fake
+            .requests()
+            .iter()
+            .any(|request| request.method == "DELETE")
+    );
+    assert_eq!(provider.replica_status(0).ready_replicas, 1);
+    assert!(provider.acquire_ordinary().is_some());
+    let after = provider
+        .provision(&spec, 0, None)
+        .await
+        .expect("idempotent");
+    assert_eq!(
+        after.deployment_objects.get("invocationTargetInstance"),
+        Some(&target)
+    );
+
+    drop(busy);
+    provider
+        .scale_down(&spec, 0)
+        .await
+        .expect("drained retry removes the replica");
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(deletes, vec!["/v1.44/containers/id-1?force=1"]);
     runtime.shutdown().await;
 }

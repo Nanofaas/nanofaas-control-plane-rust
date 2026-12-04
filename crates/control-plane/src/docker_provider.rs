@@ -302,11 +302,8 @@ impl DockerProvider {
         if self.one_shot {
             return None;
         }
-        let per_replica = per_replica_concurrency(spec.concurrency);
-        let live = backends.len();
         let pool = ManagedReplicaPool::new();
-        pool.update_backends(backends);
-        let _ = pool.update_limits(pool_global_limit(live, per_replica), per_replica as usize);
+        update_ordinary_membership(&pool, spec, backends);
         Some(Arc::new(pool))
     }
 
@@ -616,6 +613,96 @@ impl DockerProvider {
         self.result(spec, &target)
     }
 
+    /// Live scale-down. Caller-serialized with lifecycle mutation; the durable
+    /// desired state is owned elsewhere and is not touched here. Departing
+    /// replicas are removed highest index first under the existing invocation
+    /// target. A failed drain or removal stops the operation and keeps every
+    /// surviving ID tracked. Failed one-shot departures stay fenced.
+    pub(crate) async fn scale_down(
+        &self,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+    ) -> Result<(), DockerProviderError> {
+        validate_spec(spec, &self.function)?;
+        validate_desired(desired_replicas)?;
+
+        let (departing, pool) = {
+            let state = self.state();
+            if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+                return Err(DockerProviderError::InvalidSpec(
+                    "scale-down requires a ready invocation target".to_owned(),
+                ));
+            }
+            let indexes: Vec<i32> = state
+                .replicas
+                .range((
+                    std::ops::Bound::Excluded(desired_replicas),
+                    std::ops::Bound::Unbounded,
+                ))
+                .rev()
+                .map(|(index, _)| *index)
+                .collect();
+            (indexes, state.pool.clone())
+        };
+
+        for index in departing {
+            let (id, name, slot, was_ready) = {
+                let mut state = self.state();
+                let replica = state
+                    .replicas
+                    .get_mut(&index)
+                    .expect("caller owns scale mutation");
+                let was_ready = std::mem::replace(&mut replica.ready, false);
+                if let Some(slot) = &replica.slot {
+                    slot.begin_drain();
+                } else if let Some(pool) = &pool {
+                    pool.begin_drain(&replica.id);
+                }
+                (
+                    replica.id.clone(),
+                    replica.name.clone(),
+                    replica.slot.clone(),
+                    was_ready,
+                )
+            };
+            let deadline = Instant::now() + self.readiness_deadline;
+            let drained = match (&slot, &pool) {
+                (Some(slot), _) => slot.wait_drained(&self.readiness, deadline).await,
+                (None, Some(pool)) => pool.wait_drained(&id, deadline).await,
+                (None, None) => true,
+            };
+            let result = if drained {
+                self.engine
+                    .remove_container(&id)
+                    .await
+                    .map_err(DockerProviderError::from)
+            } else {
+                Err(DockerProviderError::DrainPending(name))
+            };
+            {
+                let mut state = self.state();
+                if result.is_ok() {
+                    if let Some(slot) = slot {
+                        let _ = slot.confirm_removed(&id);
+                    }
+                    state.replicas.remove(&index);
+                } else if pool.is_some() && was_ready {
+                    // Java republishes the surviving ordinary membership on failure.
+                    state
+                        .replicas
+                        .get_mut(&index)
+                        .expect("failed removal remains tracked")
+                        .ready = true;
+                }
+                if let Some(pool) = &pool {
+                    update_ordinary_membership(pool, spec, ordinary_backends(&state.replicas));
+                }
+            }
+            result?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn replica_status(&self, desired_replicas: i32) -> ReplicaStatus {
         let ready = self
             .state()
@@ -890,6 +977,17 @@ impl DockerProvider {
             ]),
         }
     }
+}
+
+fn update_ordinary_membership(
+    pool: &ManagedReplicaPool,
+    spec: &FunctionSpec,
+    backends: Vec<String>,
+) {
+    let per_replica = per_replica_concurrency(spec.concurrency);
+    let total = pool_global_limit(backends.len(), per_replica);
+    pool.update_backends(backends);
+    let _ = pool.update_limits(total, per_replica as usize);
 }
 
 fn ordinary_backends(replicas: &BTreeMap<i32, ObservedReplica>) -> Vec<String> {

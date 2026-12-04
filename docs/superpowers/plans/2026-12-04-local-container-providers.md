@@ -304,6 +304,31 @@ cargo test --locked --offline --no-default-features \
   -p nanofaas-control-plane --lib managed_replica_pool
 ```
 
+### Live replica count changes
+
+The original local provider removes departing replicas from the highest
+index down. A live shrink keeps the invocation target identity and the
+retained replica's admission state, even with a request already running.
+During a failed live increase, it keeps the contiguous ready prefix and
+removes the failed replica and any started replicas after that gap. The
+durable desired count still belongs to the catalog. Keep these cases distinct
+from creating a new deployment generation. [Original Java scale probe](../../../tools/java-oracles/container-ordinary-lifecycle/README.md)
+
+Select departing replicas by their actual indexes, and fill absent indexes
+within the desired range. Java can leave replicas 1 and 3 after a failed
+rolling update and then try to recreate replica 3 instead of replica 2.
+Rust restart reconciliation already fills the gap without replacing the
+higher replica. The live scale-up path must apply the same rule.
+[Java issue #315](https://github.com/Nanofaas/nanofaas/issues/315)
+
+The private Rust scale-down fences and drains one departing replica at a
+time. It leaves the global admission limit in place while that replica has
+outstanding leases and recalculates the limit after confirmed removal.
+When a drain fails, ordinary routing is restored for the surviving replica.
+A failed one-shot departure remains fenced while its slot retains ownership.
+The independent control-plane run passed 997 tests with one ignored, including
+four live shrink cases and a startup recovery with a sparse replica inventory.
+
 ## Private Docker cleanup checkpoint
 
 The Engine cleanup worker requires a catalog identity validated against the

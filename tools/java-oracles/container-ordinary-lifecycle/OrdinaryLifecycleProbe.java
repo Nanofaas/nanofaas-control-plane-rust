@@ -20,6 +20,9 @@ public final class OrdinaryLifecycleProbe {
                 """, FunctionSpec.class);
         runAdmission(spec);
         runRemoval(spec);
+        runScaleDown(spec);
+        runPartialScaleUp(spec);
+        runUpdateGap(spec);
         runOverflow();
     }
 
@@ -92,6 +95,72 @@ public final class OrdinaryLifecycleProbe {
         }
     }
 
+    private static void runScaleDown(FunctionSpec spec) {
+        var adapter = new FakeRuntime(3);
+        try (var factory = new ManagedReplicaPoolFactory(); var provider = provider(adapter, factory)) {
+            var current = provider.reconcile(spec, 3, savedPrefix());
+            try (var retained = requireTarget(provider, current, "retained")) {
+                require(retained.replicaId().equals("http://replica-1:8080"), "wrong retained replica");
+                require(retained.markDispatched(), "could not occupy the retained replica");
+                provider.setReplicas("echo", 1);
+                require(adapter.removed.equals(List.of(PREFIX + "-r3", PREFIX + "-r2")), "wrong removal order");
+                require(provider.provision(spec).deploymentObjects().equals(current.deploymentObjects()),
+                        "scale-down replaced the invocation target");
+                try (var after = requireTarget(provider, current, "after-shrink")) {
+                    require(after.replicaId().equals(retained.replicaId()), "remaining replica was not admitted");
+                }
+                System.out.println("scaleDown=removed3Then2 retainedBusyReplica=admitted sameGeneration=true");
+            }
+        }
+    }
+
+    private static void runPartialScaleUp(FunctionSpec spec) {
+        var adapter = new FakeRuntime(1, true);
+        try (var factory = new ManagedReplicaPoolFactory(); var provider = provider(adapter, factory, 3)) {
+            var current = provider.reconcile(spec, 1, savedPrefix());
+            try {
+                provider.setReplicas("echo", 4);
+                throw new AssertionError("scale-up succeeded despite the configured readiness failure");
+            } catch (IllegalStateException expected) {
+                require(expected.getMessage().equals("fixture readiness failure"), "unexpected scale-up error");
+            }
+            require(adapter.started.stream().sorted().toList().equals(List.of(2, 3, 4)), "wrong launched indices");
+            require(adapter.removed.equals(List.of(PREFIX + "-r3", PREFIX + "-r4")), "wrong suffix cleanup");
+            require(provider.getReplicaStatus("echo").readyReplicas() == 2, "ready prefix was not retained");
+            require(provider.provision(spec).deploymentObjects().equals(current.deploymentObjects()),
+                    "scale-up replaced the invocation target");
+            System.out.println("partialScaleUp=retained1And2 removed3And4 sameGeneration=true");
+        }
+    }
+
+    private static void runUpdateGap(FunctionSpec spec) {
+        var adapter = new FakeRuntime(3, true);
+        try (var factory = new ManagedReplicaPoolFactory(); var provider = provider(adapter, factory)) {
+            provider.reconcile(spec, 3, savedPrefix());
+            var updated = JsonMapper.shared().readValue("""
+                    {"name":"echo","image":"echo:latest","executionMode":"DEPLOYMENT",
+                     "timeoutMs":20,"concurrency":2,"env":{"MODE":"new"}}
+                    """, FunctionSpec.class);
+            adapter.failStart = 2;
+            try {
+                provider.updateSpec(updated);
+                throw new AssertionError("rolling update succeeded despite replica 2 failure");
+            } catch (IllegalStateException expected) {
+                require(expected.getMessage().equals("fixture start failure"), "unexpected update failure");
+            }
+            adapter.failStart = 0;
+            try {
+                provider.setReplicas("echo", 3);
+                throw new AssertionError("expected Java to retry at an occupied index");
+            } catch (ContainerNameConflictException expected) {
+                require(adapter.started.equals(List.of(3, 2, 3)), "wrong retry index");
+                var survivors = adapter.containers.stream().map(ManagedContainer::replicaIndex).sorted().toList();
+                require(survivors.equals(List.of(1, 3)), "replica gap was not reproduced");
+                System.out.printf("failedRollingUpdate=missing2 scaleRetry=conflictAt3 survivors=%s%n", survivors);
+            }
+        }
+    }
+
     private static Map<String, String> savedPrefix() {
         return Map.of(ProvisionResult.CONTAINER_NAME_PREFIX, PREFIX);
     }
@@ -104,34 +173,62 @@ public final class OrdinaryLifecycleProbe {
     }
 
     private static LocalManagedDeploymentProvider provider(FakeRuntime adapter, ManagedReplicaPoolFactory factory) {
+        return provider(adapter, factory, 0);
+    }
+
+    private static LocalManagedDeploymentProvider provider(
+            FakeRuntime adapter, ManagedReplicaPoolFactory factory, int unreadyIndex) {
         return new LocalManagedDeploymentProvider("container-local",
                 new LocalDeploymentSettings(null, READINESS_TIMEOUT, Duration.ofMillis(5)), adapter,
                 new EndpointProbe() {
-                    @Override public void awaitReady(String url, Duration timeout, Duration interval) { }
-                    @Override public boolean isReady(String url) { return true; }
+                    @Override public void awaitReady(String url, Duration timeout, Duration interval) {
+                        if (!isReady(url)) throw new IllegalStateException("fixture readiness failure");
+                    }
+                    @Override public boolean isReady(String url) { return !url.equals(endpoint(unreadyIndex)); }
                 }, factory);
+    }
+
+    private static String endpoint(int index) {
+        return "http://replica-" + index + ":8080";
     }
 
     private static final class FakeRuntime implements ContainerRuntimeAdapter {
         final List<ManagedContainer> containers = new ArrayList<>();
         final List<String> removed = new ArrayList<>();
+        final List<Integer> started = new ArrayList<>();
+        final boolean allowStarts;
+        int failStart;
 
         FakeRuntime(int count) {
+            this(count, false);
+        }
+
+        FakeRuntime(int count, boolean allowStarts) {
+            this.allowStarts = allowStarts;
             for (int i = 1; i <= count; i++) {
-                containers.add(new ManagedContainer(PREFIX + "-r" + i, i, "http://replica-" + i + ":8080", true));
+                containers.add(new ManagedContainer(PREFIX + "-r" + i, i, endpoint(i), true));
             }
         }
 
         @Override public boolean isAvailable() { return true; }
-        @Override public void pullImage(String image) { throw new AssertionError("unexpected pull"); }
-        @Override public ManagedContainer runContainer(ContainerInstanceSpec spec) {
-            throw new AssertionError("unexpected start");
+        @Override public void pullImage(String image) { require(allowStarts, "unexpected pull"); }
+        @Override public synchronized ManagedContainer runContainer(ContainerInstanceSpec spec) {
+            require(allowStarts, "unexpected start");
+            int index = Integer.parseInt(spec.labels().get(LocalManagedDeploymentProvider.REPLICA_LABEL));
+            started.add(index);
+            if (index == failStart) throw new IllegalStateException("fixture start failure");
+            if (containers.stream().anyMatch(replica -> replica.name().equals(spec.containerName()))) {
+                throw new ContainerNameConflictException(spec.containerName(), null);
+            }
+            var replica = new ManagedContainer(spec.containerName(), index, endpoint(index), true);
+            containers.add(replica);
+            return replica;
         }
-        @Override public void removeContainer(String name) {
+        @Override public synchronized void removeContainer(String name) {
             removed.add(name);
             containers.removeIf(container -> container.name().equals(name));
         }
-        @Override public List<ManagedContainer> listManagedContainers(String label) {
+        @Override public synchronized List<ManagedContainer> listManagedContainers(String label) {
             require(label.equals("echo"), "unexpected ownership label");
             return List.copyOf(containers);
         }
