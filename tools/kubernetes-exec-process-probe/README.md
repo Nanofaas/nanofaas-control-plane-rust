@@ -36,3 +36,34 @@ in the future product executor. Tokio's Command.output forces both streams to
 pipes; an executor that discards stderr should configure stdio then spawn and
 wait_with_output instead. Do not claim stderr is discarded merely by setting
 it before calling output.
+# Later cancellation evidence (2026-12-04)
+
+The original single successful cancellation is a feasibility observation, not
+a robust reaping guarantee. The executor regression exposed zombies: eight
+isolated root repeats failed, and five host repeats outside the sandbox failed.
+Root observed a killed `sleep` child in `/proc` state Z while its runtime lived.
+
+`reap-race.py` / `reap-race.rs` isolate this with native Tokio 1.54.1 and compare
+two alternatives. Root observed native 5/5 failures, preregistered SIGCHLD 5/5
+failures, and explicit owned async-wait cleanup 8/8 passes. Run with the pinned
+toolchain and cached dependencies:
+
+```sh
+python3 tools/kubernetes-exec-process-probe/reap-race.py --attempts 3
+```
+
+The diagnostic expects to reproduce the native/control failure and requires
+every owned-cleanup run to pass. It fails explicitly if the race is not observed;
+it is not a permanent general CI gate or proof that every scheduling interleaving
+is covered. A future dependency fix requires revisiting this expectation.
+No product or manifest files are retained by the runner, and no new package,
+process supervisor or periodic task is added. Only the diagnostic's cancellation
+owner spawns a task to await the single killed child. Runtime shutdown and
+descendant processes remain outside this probe.
+
+The upstream [Tokio #8749](https://github.com/tokio-rs/tokio/issues/8749)
+documents an orphan-queue race affecting 1.54.1;
+[PR #8750](https://github.com/tokio-rs/tokio/pull/8750) merged a fix on November 9.
+The changelog inspected on December 4 still listed 1.54.1 as the latest release;
+no released fix was verified. The product workaround must remain narrow and
+be reassessed when a fixed release is adopted and local regressions pass.

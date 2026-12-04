@@ -48,7 +48,7 @@ to the provider. No state persists after the call.
   including both absent; ignore expiration; Some token wins even empty;
   otherwise require nonempty cert and key. Invalid/no-op output is Unchanged.
 - [ ] Prove current-thread progress and cancellation/reaping of the direct child,
-  with no detached worker. Capture diagnostics with a synthetic secret and a
+  using the bounded cleanup exception below. Capture diagnostics with a synthetic secret and a
   deliberate leak positive control so the assertion cannot pass vacuously.
 - [ ] Run focused tests, fmt and core Clippy; report dependency delta, ownership,
   exact test scope and limitations. Root reviews before integration/commit.
@@ -83,3 +83,28 @@ setup only): `cargo test -p nanofaas-control-plane --locked --offline
 --all-targets -- -D warnings`, `sh scripts/check_architecture.sh target/exec-arch`.
 Architecture extraction limitations and unknown references must be reported;
 passing source rules is not proof of locks, macros or every runtime path.
+
+## Evidence-driven lifecycle amendment: A8
+
+Root's independent cancellation test failed with a killed but unreaped child,
+including eight isolated repeats and five host repeats. The versioned native
+probe in `tools/kubernetes-exec-process-probe/reap-race.py` reproduced the issue;
+preregistering SIGCHLD did not fix it. An explicit owned async-wait control passed
+eight consecutive runs. See the probe README and upstream Tokio #8749/#8750.
+
+Replace the planned direct wait_with_output ownership with one concrete child
+guard. Capture the runtime Handle when creating it; normal stdout reading and
+child wait remain inline, with the completed child removed from the guard.
+On cancellation/error Drop, start_kill synchronously and transfer only that child
+to a cleanup task that awaits wait(). Keep native kill_on_drop as fallback.
+This explicitly permits one cleanup task per cancelled exec, not one task per
+ordinary request, a periodic reaper, global queue, thread or blocking wait.
+The captured Handle permits dropping the owner outside an entered runtime.
+Reaping still requires the captured runtime to remain alive; no claim about
+runtime shutdown or descendants is added. Do not retain credential buffers in
+the cleanup task. No new dependency or public compatibility change is needed.
+
+Root authorized this narrow exception because the simpler native drop path
+failed its lifecycle test. Revisit after adopting a released Tokio fix, with
+repeated local cancellation regressions before removing the guard. Acceptance
+still requires the real executor tests, not only the isolated control.

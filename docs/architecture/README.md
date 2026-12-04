@@ -60,6 +60,10 @@ triple is not evidence about every cross-compilation target.
   detached blocking task. Select the auth branch before applying an exec result,
   so an empty token cannot activate a previously ignored provider. This is a
   manual/lifecycle test obligation, not an import-graph guarantee.
+  A8 permits a task only for cancelled-child cleanup after the native reaping
+  path failed: that task owns the killed child and awaits it, without retaining
+  credential buffers. Normal execution stays inline. Runtime shutdown and
+  descendant cleanup are separate limits; see the exec plan and debt ledger.
 - Management retries have one policy owner in the client facade. Constructors
   using that facade must disable native transport retries; credential replay
   remains bounded separately. Verify actual requests on an exhausted retry
