@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use crate::container_cleanup::cleanup_owned;
 use crate::container_env::runtime_environment;
-use crate::container_names::ContainerIdentity;
+use crate::container_names::{ContainerIdentity, OwnedReplica};
 use crate::docker_engine::{
-    DockerEngineClient, DockerEngineError, OwnedReplica, ReplicaAddressing, RunContainerSpec,
+    DockerEngineClient, DockerEngineError, ReplicaAddressing, RunContainerSpec,
 };
 use nanofaas_protocol::ResourceSpec;
 use serde_json::{Value, json};

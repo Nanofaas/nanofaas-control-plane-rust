@@ -25,7 +25,9 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::container_names::{FUNCTION_LABEL, MANAGED_LABEL, replica_index};
+use crate::container_names::{
+    ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
+};
 
 const DOCKER_BASE_URL: &str = "http://localhost";
 const FUNCTION_PORT: u16 = 8080;
@@ -187,25 +189,6 @@ pub(crate) struct RunContainerSpec {
 pub(crate) enum ReplicaAddressing {
     Host { bind_host: Option<String> },
     Network { name: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ContainerHandle {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) replica_index: i32,
-    pub(crate) base_url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OwnedReplica {
-    /// Immutable Engine ID, retained so later start/remove calls do not rely
-    /// on mutable container names.
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) replica_index: i32,
-    pub(crate) base_url: Option<String>,
-    pub(crate) running: bool,
 }
 
 #[derive(Debug, Deserialize)]

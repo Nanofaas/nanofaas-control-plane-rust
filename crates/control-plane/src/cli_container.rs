@@ -41,7 +41,9 @@ use std::time::Duration;
 use nanofaas_protocol::ResourceSpec;
 
 use crate::cli_command::{CommandError, CommandSpec, run};
-use crate::container_names::{FUNCTION_LABEL, MANAGED_LABEL, replica_index};
+use crate::container_names::{
+    ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
+};
 use crate::cpu_quantity::millicores as shared_millicores;
 
 const FUNCTION_PORT: u16 = 8080;
@@ -350,24 +352,6 @@ pub(crate) struct CliRunSpec {
     /// Java CLI strict memory: requires a positive limit and pins swap to it.
     pub(crate) strict_memory: bool,
     pub(crate) cpuset: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ContainerHandle {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) replica_index: i32,
-    pub(crate) base_url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OwnedReplica {
-    /// Immutable Engine ID from the untruncated inventory.
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) replica_index: i32,
-    pub(crate) base_url: Option<String>,
-    pub(crate) running: bool,
 }
 
 #[derive(Debug)]

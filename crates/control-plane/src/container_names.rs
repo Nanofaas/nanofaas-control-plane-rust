@@ -1,4 +1,4 @@
-//! Docker container names and ownership labels used by the Java `container-local` provider.
+//! Container identities used across the local provider and runtime adapters.
 //! The adapter receives the complete names. The lifecycle validates the saved
 //! prefix before comparing the discovered replica indices and ownership labels.
 
@@ -9,6 +9,28 @@ use std::fmt::Write;
 pub(crate) const MANAGED_LABEL: &str = "io.nanofaas.managed";
 #[cfg(unix)]
 pub(crate) const FUNCTION_LABEL: &str = "io.nanofaas.function";
+
+/// A started container with an address supplied by the runtime adapter.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContainerHandle {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) replica_index: i32,
+    pub(crate) base_url: String,
+}
+
+/// An owned container from the runtime inventory. The immutable ID remains
+/// usable for cleanup when the container is stopped or has no address.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnedReplica {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) replica_index: i32,
+    pub(crate) base_url: Option<String>,
+    pub(crate) running: bool,
+}
 
 /// Catalog identity tied to the selected backend namespace. The original
 /// function name scopes labels even when different names normalize alike.

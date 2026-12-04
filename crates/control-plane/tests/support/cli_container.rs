@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cli_command::CommandError;
-use crate::cli_container::{CliContainerRuntime, CliError, CliRunSpec, OwnedReplica};
+use crate::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
+use crate::container_names::OwnedReplica;
 use serde_json::Value;
 
 struct FakeResponse {

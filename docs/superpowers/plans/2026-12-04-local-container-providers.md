@@ -91,6 +91,9 @@ namespace prefixes the generated name and scopes `io.nanofaas.function` as
 `namespace/function`. The legacy path accepts only the function's computed
 legacy prefix. Retain the recovered prefix for later scale operations.
 The Engine adapter receives the complete names and labels from the provider.
+The Engine and CLI adapters return the same private types for started
+containers and observed inventory. Cleanup uses the immutable ID even when
+inventory has no ready address.
 
 NanoFaaS one-shot recipes use the Docker Engine entry point documented above.
 Their lifecycle also requires physical execution probes and admission epochs

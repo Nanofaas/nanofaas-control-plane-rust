@@ -1,5 +1,5 @@
-use crate::container_names::{ContainerIdentity, replica_index};
-use crate::docker_engine::{DockerEngineClient, OwnedReplica, ReplicaAddressing};
+use crate::container_names::{ContainerIdentity, OwnedReplica, replica_index};
+use crate::docker_engine::{DockerEngineClient, ReplicaAddressing};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
