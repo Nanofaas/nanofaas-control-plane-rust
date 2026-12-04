@@ -46,6 +46,10 @@ must be explicit and must not claim public support.
   returned metadata, durable save, visible publication. A precommit save failure
   requires deprovision compensation; partial compensation retains an unavailable
   cleanup record. Do not lose that record if a second persistence attempt fails.
+  Also handle ProvisionRollback with cleanup_failures returned by provision
+  itself before any successful ProvisionResult: remote writes may already exist.
+  Reuse provider metadata construction for the recovery handle; test actual
+  create/fail/failed-cleanup requests rather than assuming every Err is clean.
 - [ ] PATCH: commit changed spec before remote update, keep a minimal volatile
   pending-application flag on the existing record, clear on successful apply.
   An identical healthy PATCH stays local; identical pending PATCH reapplies.

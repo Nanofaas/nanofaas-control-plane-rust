@@ -76,8 +76,11 @@ Legend:
 
 Failure/cancellation:
 
-- Provider failure before save: no candidate publication; old durable/visible
-  state intact; return typed provider error.
+- Build/watch failures before resource writes: no candidate publication; old
+  durable/visible state intact. A provision failure is not automatically clean:
+  ProvisionRollback with cleanup_failures means writes survived rollback before
+  any successful ProvisionResult. Retain the recovery record and pending cleanup
+  information in this path as well.
 - Provider success, save `NotCommitted`: compensate with provider
   `deprovision`. Clean compensation leaves old state intact and returns a
   failure; partial compensation retains a recovery record and pending cleanup
