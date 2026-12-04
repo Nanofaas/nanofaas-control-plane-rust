@@ -1,6 +1,8 @@
 #!/bin/sh
 # Same entry point for local use and a CI job; no .local configuration required.
 set -eu
+# Also covers cargo metadata spawned internally by archunit.
+export CARGO_NET_OFFLINE=true
 cd "$(dirname "$0")/.."
 output=${1:-target/architecture}
 mkdir -p "$output"

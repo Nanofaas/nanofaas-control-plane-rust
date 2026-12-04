@@ -34,15 +34,17 @@ the rule table and this document must be reviewed together.
 ## Command and exit status
 
 ```sh
-CARGO_TARGET_DIR=target/architecture-evaluation/archunit-build \
+CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-build \
   cargo test --manifest-path tools/architecture/Cargo.toml --locked --offline
 
-CARGO_TARGET_DIR=target/architecture-evaluation/archunit-build \
+CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-build \
   cargo run --manifest-path tools/architecture/Cargo.toml --locked --offline -- . --json
 ```
 
 `tools/architecture` has its own lockfile and workspace marker; it is not part
-of any product dependency graph. The CLI accepts an optional root path and
+of any product dependency graph. Set `CARGO_NET_OFFLINE=true` for archunit's
+internal Cargo metadata process too; the shared entry script does this. The CLI
+accepts an optional root path and
 `--json` (JSON is always emitted); it always runs all four rules. Tests select
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
