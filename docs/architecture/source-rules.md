@@ -1,6 +1,6 @@
-# Source-boundary rules (version 2)
+# Source-boundary rules (version 3)
 
-Status: version 2, adopted 2026-12-04 for the bounded architecture-assurance
+Status: version 3, adopted 2026-12-04 for the bounded architecture-assurance
 rollout. This document owns the source-rule contract; the executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -12,7 +12,7 @@ The checker evaluates source-visible dependency syntax extracted by
 paths, and visible macro/attribute paths. It does **not** build a type graph, a
 call graph, or evaluate runtime reachability.
 
-Only flat control-plane production modules (`crates/control-plane/src/*.rs`)
+Only flat files in the control-plane source tree (`crates/control-plane/src/*.rs`)
 participate in the rules. Test targets are included in extraction so parser and
 resolution diagnostics are visible, but sources under `tests/` do not
 participate in any rule. A nested Rust file under `crates/control-plane/src/`
@@ -27,6 +27,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
+| `local-provider-boundary` | Flat `src/*.rs` | `docker_engine`, `container_names` and `container_readiness` are private to the local provider. Those modules may use each other and transport or value helpers. References to catalog storage and the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
 
 The target lists are explicit. Adding a module does not silently widen a rule;
 the rule table and this document must be reviewed together.
@@ -37,6 +38,11 @@ root can install the concrete provider, each physical attempt can reserve a repl
 and the coordinator can serialize its lifecycle. No other runtime-to-`kubernetes_*` edge is exempted. `api`,
 `registry`, `catalog` and `http_pool` remain forbidden to reach the provider;
 provider code remains forbidden to reach application modules.
+The local-provider fixture exercises both directions and the Kubernetes boundary.
+It allows structural module declarations and imports within the local provider.
+The adapter and helpers appear in source checks under `cfg(test)`, including
+when they have no production Cargo feature. The existing extraction limits for
+macros and unresolved references apply to this rule.
 
 ## Command and exit status
 
@@ -52,7 +58,7 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-
 of any product dependency graph. Set `CARGO_NET_OFFLINE=true` for archunit's
 internal Cargo metadata process too; the shared entry script does this. The CLI
 accepts an optional root path and
-`--json` (JSON is always emitted); it always runs all four rules. Tests select
+`--json` (JSON is always emitted); it always runs all five rules. Tests select
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
 
@@ -103,7 +109,7 @@ repository check.
 
 | Fixture | Expected result |
 | --- | --- |
-| `clean` | All four rules pass; `lib.rs` `mod` declarations are allowed. |
+| `clean` | All five rules pass; `lib.rs` `mod` declarations are allowed. |
 | `reexport_bypass` | Provider re-export in `lib.rs` is forbidden, preventing a downstream `crate::Client` reference from hiding its implementation origin. |
 | `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
 | `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |
@@ -121,8 +127,6 @@ repository check.
 
 ## Exceptions and non-goals
 
-There are no exceptions to the four version-2 rules. The advisory
-capacity↔invocation and capacity↔concurrency_control module cycles are not
-enforced here; they are tracked in the architecture review and are not a global
-cycle ban. Source-refresh, public provider/catalog/D23 integration, and D28
-public enablement remain planned scope gates, not rule exceptions.
+The Kubernetes facade exceptions are the three owners listed above.
+Capacity↔invocation and capacity↔concurrency_control cycles remain advisory
+findings in the architecture review.

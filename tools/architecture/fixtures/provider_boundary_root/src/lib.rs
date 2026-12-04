@@ -8,3 +8,5 @@ mod kubernetes_provider;
 mod kubernetes_client;
 mod kubernetes_resource_manager;
 mod invocation;
+mod docker_engine;
+mod container_names;

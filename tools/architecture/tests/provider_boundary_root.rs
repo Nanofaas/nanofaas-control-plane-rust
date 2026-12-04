@@ -21,6 +21,10 @@ fn orchestration_provider_edges_do_not_open_provider_internals_or_reverse_edges(
     };
     let expected = BTreeSet::from([
         (
+            "src/docker_engine.rs".into(),
+            "src/kubernetes_client.rs".into(),
+        ),
+        (
             "src/invocation.rs".into(),
             "src/kubernetes_client.rs".into(),
         ),
@@ -73,4 +77,25 @@ fn allowed_owner_cannot_reexport_provider_types_to_bypass_the_boundary() {
         "state re-export must not hide api -> provider; diagnostics: {:?}",
         result.diagnostics
     );
+}
+
+#[test]
+fn local_backend_internals_are_confined_to_the_local_provider() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/provider_boundary_root");
+    let result = evaluate(&root, &[RuleId::LocalProviderBoundary]).unwrap();
+    assert!(result.fatal.is_empty(), "{:?}", result.fatal);
+    let edges: BTreeSet<_> = result.rules[0]
+        .violations
+        .iter()
+        .map(|violation| (violation.source.as_str(), violation.target.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        BTreeSet::from([
+            ("src/api.rs", "src/docker_engine.rs"),
+            ("src/kubernetes_client.rs", "src/container_names.rs"),
+            ("src/docker_engine.rs", "src/registry.rs"),
+        ])
+    );
+    assert!(!result.passed());
 }

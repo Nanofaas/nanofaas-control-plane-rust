@@ -1,6 +1,6 @@
 //! Source-boundary architecture checks for the NanoFaaS Rust port.
 //!
-//! Version 2 operates on archunit's source-visible dependency extraction:
+//! Version 3 operates on archunit's source-visible dependency extraction:
 //! `use`, `pub use`, `mod`, qualified paths and macro path references. It is
 //! deliberately not a type or call graph, and it does not parse Rust itself.
 //!
@@ -18,7 +18,7 @@ use archunit::{
     locate_project_from,
 };
 
-/// The precise source-boundary rules in version 2.
+/// The precise source-boundary rules in version 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleId {
     /// Non-provider runtime modules must not reference `kubernetes_*`
@@ -35,15 +35,18 @@ pub enum RuleId {
     /// The HTTP pool transport (`http_pool`) must not reach application modules
     /// or the private provider.
     HttpPoolToApplication,
+    /// Restrict local-provider helpers to their own component.
+    LocalProviderBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
         Self::HttpPoolToApplication,
+        Self::LocalProviderBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -54,6 +57,7 @@ impl RuleId {
             Self::KubernetesToApplication => "kubernetes-to-application",
             Self::CatalogToOrchestration => "catalog-to-orchestration",
             Self::HttpPoolToApplication => "http-pool-to-application",
+            Self::LocalProviderBoundary => "local-provider-boundary",
         }
     }
 }
@@ -82,6 +86,10 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: RuleId::HttpPoolToApplication,
         summary: "http_pool transport must not reach application modules or the private provider",
+    },
+    Rule {
+        id: RuleId::LocalProviderBoundary,
+        summary: "local provider code stays private and independent of application orchestration and Kubernetes",
     },
 ];
 
@@ -171,6 +179,7 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::KubernetesToApplication => is_kubernetes_impl(path),
         RuleId::CatalogToOrchestration => is_flat_src_module(path) && file_stem(path) == "catalog",
         RuleId::HttpPoolToApplication => is_flat_src_module(path) && file_stem(path) == "http_pool",
+        RuleId::LocalProviderBoundary => is_flat_src_module(path),
     }
 }
 
@@ -183,6 +192,7 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
         RuleId::CatalogToOrchestration | RuleId::HttpPoolToApplication => {
             is_named_application_module(path, ORCHESTRATION_AND_API) || is_kubernetes_impl(path)
         }
+        RuleId::LocalProviderBoundary => is_flat_src_module(path),
     }
 }
 
@@ -194,7 +204,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         RuleId::RuntimeToKubernetes => file_stem(source) == "lib" && kind == ImportKind::Mod,
         RuleId::KubernetesToApplication
         | RuleId::CatalogToOrchestration
-        | RuleId::HttpPoolToApplication => false,
+        | RuleId::HttpPoolToApplication
+        | RuleId::LocalProviderBoundary => false,
     }
 }
 
@@ -207,6 +218,22 @@ fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -
         "state" | "catalog_coordinator" | "invocation"
     ) && file_stem(target) == "kubernetes_provider"
         && matches!(kind, ImportKind::Use | ImportKind::PathReference)
+}
+
+fn is_local_provider_impl(path: &str) -> bool {
+    is_flat_src_module(path)
+        && matches!(
+            file_stem(path),
+            "container_names" | "container_readiness" | "docker_engine"
+        )
+}
+
+fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -> bool {
+    if is_local_provider_impl(source) {
+        return is_named_application_module(target, API_STATE_COORDINATION)
+            || file_stem(target) == "catalog";
+    }
+    is_local_provider_impl(target) && !(file_stem(source) == "lib" && kind == ImportKind::Mod)
 }
 
 /// One source-visible dependency that violates a selected rule.
@@ -389,6 +416,8 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
                 || kind_allowed(rule, reference.source(), reference.kind())
                 || (rule == RuleId::RuntimeToKubernetes
                     && managed_provider_edge_allowed(reference.source(), target, reference.kind()))
+                || (rule == RuleId::LocalProviderBoundary
+                    && !local_provider_edge_forbidden(reference.source(), target, reference.kind()))
             {
                 continue;
             }
