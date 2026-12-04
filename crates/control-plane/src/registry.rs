@@ -780,7 +780,11 @@ impl Registry {
             .collect()
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn pending_restore_entry(
         &self,
         name: &str,

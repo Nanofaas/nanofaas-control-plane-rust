@@ -58,6 +58,14 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("server.port", "SERVER_PORT"),
     ("management.server.port", "MANAGEMENT_SERVER_PORT"),
     ("nanofaas.registry.path", "NANOFAAS_REGISTRY_PATH"),
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    (
+        "nanofaas.registry.restore-retry-interval",
+        "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
+    ),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
     ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
     (
@@ -259,10 +267,6 @@ const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
 /// compiled. The core-only binary keeps rejecting them by name.
 #[cfg(feature = "k8s-deployment-provider")]
 const PROVIDER_INPUTS: &[(&str, &str)] = &[
-    (
-        "nanofaas.registry.restore-retry-interval",
-        "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
-    ),
     ("nanofaas.k8s.namespace", "NANOFAAS_K8S_NAMESPACE"),
     ("nanofaas.k8s.callback-url", "NANOFAAS_K8S_CALLBACKURL"),
 ];
@@ -940,7 +944,10 @@ fn apply_canonical_value(
             state.config.retry_max_backoff =
                 parse_positive_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
         }
-        #[cfg(feature = "k8s-deployment-provider")]
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         "nanofaas.registry.restore-retry-interval" => {
             state.config.restore_retry_interval = parse_positive_duration(
                 source,
@@ -1654,11 +1661,15 @@ mod tests {
                 config.k8s_callback_url,
                 crate::config::DEFAULT_K8S_CALLBACK_URL
             );
-            assert_eq!(
-                config.restore_retry_interval,
-                crate::config::DEFAULT_RESTORE_RETRY_INTERVAL
-            );
         }
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        assert_eq!(
+            config.restore_retry_interval,
+            crate::config::DEFAULT_RESTORE_RETRY_INTERVAL
+        );
     }
 
     #[test]
@@ -2381,7 +2392,10 @@ mod tests {
         let unknown = parse_err(&[], &[("NANOFAAS_UNKNOWN_SETTING", "1")]);
         assert!(unknown.contains("NANOFAAS_UNKNOWN_SETTING"), "{unknown}");
 
-        #[cfg(not(feature = "k8s-deployment-provider"))]
+        #[cfg(not(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )))]
         {
             let restore = parse_err(&[], &[("NANOFAAS_REGISTRY_RESTORERETRYINTERVAL", "1s")]);
             assert!(
@@ -2394,16 +2408,22 @@ mod tests {
             );
             assert!(restore.contains("M4"), "{restore}");
         }
-        #[cfg(feature = "k8s-deployment-provider")]
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         {
             let restore = parse_ok(&[], &[("NANOFAAS_REGISTRY_RESTORERETRYINTERVAL", "1s")]);
             assert_eq!(restore.restore_retry_interval, Duration::from_secs(1));
+            let invalid = parse_err(&[], &[("NANOFAAS_REGISTRY_RESTORERETRYINTERVAL", "0s")]);
+            assert!(invalid.contains("positive duration"), "{invalid}");
+        }
+        #[cfg(feature = "k8s-deployment-provider")]
+        {
             let namespace = parse_ok(&[], &[("NANOFAAS_K8S_NAMESPACE", " probe ")]);
             assert_eq!(namespace.k8s_namespace.as_deref(), Some(" probe "));
             let callback = parse_ok(&[], &[("NANOFAAS_K8S_CALLBACKURL", "http://example")]);
             assert_eq!(callback.k8s_callback_url, "http://example");
-            let invalid = parse_err(&[], &[("NANOFAAS_REGISTRY_RESTORERETRYINTERVAL", "0s")]);
-            assert!(invalid.contains("positive duration"), "{invalid}");
         }
 
         let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
@@ -2448,7 +2468,10 @@ mod tests {
 
     #[test]
     fn unsupported_canonical_cli_properties_are_diagnosed() {
-        #[cfg(not(feature = "k8s-deployment-provider"))]
+        #[cfg(not(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )))]
         {
             let restore = parse_err(&["--nanofaas.registry.restore-retry-interval=5m"], &[]);
             assert!(
@@ -2457,10 +2480,16 @@ mod tests {
             );
             assert!(restore.contains("M4"), "{restore}");
         }
-        #[cfg(feature = "k8s-deployment-provider")]
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         {
             let restore = parse_ok(&["--nanofaas.registry.restore-retry-interval=5m"], &[]);
             assert_eq!(restore.restore_retry_interval, Duration::from_secs(5 * 60));
+        }
+        #[cfg(feature = "k8s-deployment-provider")]
+        {
             let namespace = parse_ok(&["--nanofaas.k8s.namespace=probe"], &[]);
             assert_eq!(namespace.k8s_namespace.as_deref(), Some("probe"));
             let callback = parse_ok(&["--nanofaas.k8s.callback-url=http://example"], &[]);

@@ -36,10 +36,16 @@ target/debug/nanofaas-control-plane \
 Registration, scaling and deletion share catalog transactions with
 Kubernetes. The transactions validate the requested operation before saving
 and preserve exact ownership for recovery and retries. The one-shot receipt
-path, host-port publication, rolling environment updates, the Docker CLI
-adapter and automatic retry of unavailable Docker records after startup
-remain open. The preview's process checks use a simulated Engine and real
+path, host-port publication, rolling environment updates and the Docker CLI
+adapter remain open. The preview's process checks use a simulated Engine and real
 local HTTP dispatch. Real Docker startup remains a separate acceptance case.
+
+Docker startup recovery uses the same owned catalog timer as Kubernetes.
+The positive `nanofaas.registry.restore-retry-interval` defaults to 30 seconds.
+A failed startup reconciliation retains the durable identity and keeps the
+function unavailable. Each retry checks the pending generation and backend,
+persists the reconciled record, then installs dispatch capacity. A clean
+startup creates no retry task.
 
 The one-shot recipes select the Engine without setting a named network.
 Their direct runtime URLs use mapped host ports. The private allocator keeps
@@ -147,8 +153,9 @@ reachability and leaves the application lifecycle test for binary wiring.
 
 The process regression `binary_docker_runs_and_restores_a_named_network_function`
 uses the same Unix Engine fixture as the adapter tests. It checks registration,
-dispatch to both replicas after growth, exact-ID scale-down, process restart
-with the saved deployment prefix, and persistent deletion. An injected
+dispatch to both replicas after growth, exact-ID scale-down, retry after a
+failed startup inventory request using the saved deployment prefix, and
+persistent deletion. An injected
 Engine error during DELETE must return `409 FUNCTION_REMOVAL_PENDING`, keep
 the catalog identity, and block invocation until a retry deletes the same ID.
 Ordinary runs skip the test because it requires isolated namespaces.

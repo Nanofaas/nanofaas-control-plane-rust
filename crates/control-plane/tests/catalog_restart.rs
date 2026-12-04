@@ -54,6 +54,7 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
         version_response(),
+        ResponseSpec::json(500, r#"{"message":"simulated startup inventory failure"}"#),
         ResponseSpec::json(200, running.to_string()),
         ResponseSpec::json(200, running.to_string()),
         ResponseSpec::json(500, r#"{"message":"simulated removal failure"}"#),
@@ -71,6 +72,7 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         args.extend([
             "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
             "--nanofaas.container-local.network-name=probe-network".to_owned(),
+            "--nanofaas.registry.restore-retry-interval=20ms".to_owned(),
         ]);
         let process = ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]);
         (process, api, management)
@@ -121,8 +123,19 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
 
     let (process, api, management) = spawn();
     wait_until_ready(management).await;
-    let restored = request(api, "GET", REPLICAS, &[], &[]).await;
-    assert_eq!(restored.status, 200, "{restored:?}");
+    let restored = tokio::time::timeout(WAIT, async {
+        loop {
+            let response = request(api, "GET", REPLICAS, &[], &[]).await;
+            if response.status == 200 {
+                break response;
+            }
+            assert_eq!(response.status, 409, "{response:?}");
+            assert_eq!(response.json()["error"], "FUNCTION_APPLICATION_PENDING");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("catalog restore retry makes the existing container available");
     assert_eq!(
         restored.json(),
         json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
@@ -154,7 +167,10 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     stop(process).await;
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 14, "{requests:?}");
+    assert_eq!(requests.len(), 15, "{requests:?}");
+    assert_eq!(requests[9].method, "GET");
+    assert!(requests[9].path.starts_with("/v1.44/containers/json?"));
+    assert_eq!(requests[10].path, requests[9].path);
     let creates: Vec<_> = requests
         .iter()
         .filter(|request| request.path.contains("/containers/create?"))

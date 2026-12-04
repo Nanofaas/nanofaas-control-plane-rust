@@ -330,7 +330,11 @@ impl AppState {
                     .map_err(|error| AppStateError::Registry(error.to_string()))?
             }
         };
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         let mut restore_pending = Vec::new();
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let (Some(provider), Some(storage)) = (&provider, &catalog) {
@@ -383,7 +387,13 @@ impl AppState {
                                 .replace_entry(&name, entry, config.max_registry_bytes)
                                 .map_err(|error| AppStateError::Registry(error.to_string()))?;
                         }
-                        Err(error) => registry.mark_restore_failed(&name, error.to_string()),
+                        Err(error) => {
+                            registry.mark_restore_failed(&name, error.to_string());
+                            let generation = registry
+                                .generation(&name)
+                                .expect("known recovery generation");
+                            restore_pending.push((name, generation));
+                        }
                     }
                 }
                 let storage = storage.clone();
@@ -467,11 +477,21 @@ impl AppState {
                 Arc::clone(&capacity),
             )
         });
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         if let Some(catalog) = &catalog {
-            #[cfg(feature = "k8s-deployment-provider")]
+            #[cfg(any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
             let interval = config.restore_retry_interval;
-            #[cfg(not(feature = "k8s-deployment-provider"))]
+            #[cfg(not(any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )))]
             let interval = std::time::Duration::from_secs(30);
             catalog.start_restore_retries(restore_pending, interval);
         }

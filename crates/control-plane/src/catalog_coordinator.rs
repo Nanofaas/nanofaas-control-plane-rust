@@ -128,7 +128,11 @@ enum Mutation {
         name: String,
         replicas: i32,
     },
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     RetryRestore {
         name: String,
         generation: u64,
@@ -157,11 +161,19 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     restore_timer: Option<JoinHandle<()>>,
 }
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 impl Drop for CoordinatorInner {
     fn drop(&mut self) {
         if let Some(timer) = &self.restore_timer {
@@ -503,7 +515,11 @@ impl CatalogCoordinator {
         self.lock_inner().failed
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn start_restore_retries(
         self: &Arc<Self>,
         mut pending: Vec<(String, u64)>,
@@ -539,7 +555,11 @@ impl CatalogCoordinator {
     pub(crate) fn begin_shutdown(&self) {
         let mut inner = self.lock_inner();
         inner.closed = true;
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         if let Some(timer) = &inner.restore_timer {
             timer.abort();
         }
@@ -557,10 +577,18 @@ impl CatalogCoordinator {
             .await
             .expect("mutation semaphore is never closed");
         let tasks = std::mem::take(&mut self.lock_inner().tasks);
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         let timer = self.lock_inner().restore_timer.take();
         let mut failure = None;
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         if let Some(timer) = timer
             && let Err(error) = timer.await
             && !error.is_cancelled()
@@ -683,7 +711,11 @@ impl CatalogCoordinator {
             self.lock_registry().complete_scale(name);
             return Ok(MutationOutcome::Function(response));
         }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         if let Mutation::RetryRestore { name, generation } = &mutation {
             return self.retry_restore(name, *generation).await;
         }
@@ -736,7 +768,11 @@ impl CatalogCoordinator {
                 feature = "container-deployment-provider",
             ))]
             Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
             Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
             Mutation::Remove { name } => Some(name.clone()),
             Mutation::Register(_) | Mutation::Update { .. } => None,
@@ -774,7 +810,11 @@ impl CatalogCoordinator {
                     feature = "container-deployment-provider",
                 ))]
                 Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
                 Mutation::Remove { name } => match candidate.remove(&name)? {
                     Some(response) => Planned::Removed(response),
@@ -972,7 +1012,11 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     async fn retry_restore(
         &self,
         name: &str,
@@ -981,13 +1025,13 @@ impl CatalogCoordinator {
         let Some(mut entry) = self.lock_registry().pending_restore_entry(name, generation) else {
             return Ok(MutationOutcome::NotFound);
         };
-        let provider = self
-            .managed_provider
-            .as_ref()
-            .expect("restore timer requires provider");
-        if let Err(error) = reconcile_entry(provider, &mut entry).await {
-            self.lock_registry()
-                .mark_restore_failed(name, error.to_string());
+        let Some(provider) = self.managed_backend().filter(|provider| {
+            entry.deployment_metadata.deployment_backend.as_deref() == Some(provider.backend_id())
+        }) else {
+            return Ok(MutationOutcome::NotFound);
+        };
+        if let Err(error) = provider.reconcile(&mut entry).await {
+            self.lock_registry().mark_restore_failed(name, error);
             return Err(MutationError::Provider);
         }
         let mut candidate = self.lock_registry().clone();

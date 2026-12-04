@@ -200,11 +200,15 @@ fn print_usage() {
     println!(
         "  --nanofaas.retry.max-backoff DURATION                Maximum retry delay (NANOFAAS_RETRY_MAXBACKOFF; absent = 2s; nonpositive or below initial rejected)."
     );
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    println!(
+        "  --nanofaas.registry.restore-retry-interval DURATION  Failed startup-reconcile retry cadence (NANOFAAS_REGISTRY_RESTORERETRYINTERVAL; absent = 30s; nonpositive rejected)."
+    );
     #[cfg(feature = "k8s-deployment-provider")]
     {
-        println!(
-            "  --nanofaas.registry.restore-retry-interval DURATION  Failed startup-reconcile retry cadence (NANOFAAS_REGISTRY_RESTORERETRYINTERVAL; absent = 30s; nonpositive rejected)."
-        );
         println!(
             "  --nanofaas.k8s.namespace NAME                        Provider resource namespace (NANOFAAS_K8S_NAMESPACE; blank falls through to POD_NAMESPACE then default)."
         );

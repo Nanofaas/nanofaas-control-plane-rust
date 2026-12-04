@@ -112,7 +112,10 @@ pub const DEFAULT_RETRY_MAX_OUTSTANDING: usize = 264;
 
 /// Java `FunctionCatalogProperties.restoreRetryInterval` default. The enabled
 /// provider retries only failed startup reconciles at this cadence.
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 pub const DEFAULT_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 /// Java `nanofaas.k8s.callback-url` default from `application.yml`.
 #[cfg(feature = "k8s-deployment-provider")]
@@ -409,7 +412,10 @@ pub struct Config {
     /// Java `nanofaas.registry.restore-retry-interval`: positive cadence for
     /// retrying failed startup reconciles. No periodic task starts on a clean
     /// start.
-    #[cfg(feature = "k8s-deployment-provider")]
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub restore_retry_interval: Duration,
     #[cfg(feature = "container-deployment-provider")]
     pub container_local: ContainerLocalConfig,
@@ -497,7 +503,10 @@ impl Default for Config {
             k8s_namespace: None,
             #[cfg(feature = "k8s-deployment-provider")]
             k8s_callback_url: DEFAULT_K8S_CALLBACK_URL.to_string(),
-            #[cfg(feature = "k8s-deployment-provider")]
+            #[cfg(any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
             restore_retry_interval: DEFAULT_RESTORE_RETRY_INTERVAL,
             #[cfg(feature = "container-deployment-provider")]
             container_local: ContainerLocalConfig::default(),
@@ -698,7 +707,10 @@ impl Config {
                 return Err(ConfigError::InvalidLimit(name));
             }
         }
-        #[cfg(feature = "k8s-deployment-provider")]
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         if self.restore_retry_interval.is_zero() {
             return Err(ConfigError::InvalidLimit("restore_retry_interval"));
         }
@@ -771,7 +783,10 @@ impl Config {
                 return Err(ConfigError::DurationOutOfRange(name));
             }
         }
-        #[cfg(feature = "k8s-deployment-provider")]
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         if self.restore_retry_interval.as_nanos() > nanosecond_limit {
             return Err(ConfigError::DurationOutOfRange("restore_retry_interval"));
         }
