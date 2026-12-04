@@ -1,4 +1,4 @@
-//! Ordinary Kubernetes Pod admission pool for tests and the optional provider.
+//! Ordinary managed replica admission for tests and the Kubernetes provider.
 //!
 //! This is the private foundation for the ordinary (non-physical
 //! slot) path of the original Java `ManagedReplicaPool`. One mutex-protected
@@ -100,10 +100,9 @@ impl ManagedReplicaPool {
         self.lock().ready = ready.into_iter().collect();
     }
 
-    /// Full membership update. Supplied addresses become ready; removed
-    /// addresses with active leases remain draining and counted. Empty removed
-    /// slots are dropped immediately, so retained state never accumulates
-    /// historical addresses.
+    /// Full membership update. Supplied identities become ready. Removed
+    /// identities with active leases remain draining and counted. Kubernetes
+    /// uses endpoint URLs as identities and Docker uses immutable runtime IDs.
     pub(crate) fn update_backends(&self, backends: Vec<String>) {
         let mut state = self.lock();
         let ready: HashSet<String> = backends.iter().cloned().collect();
@@ -130,6 +129,25 @@ impl ManagedReplicaPool {
         if let Some(slot) = state.slots.get_mut(backend) {
             slot.draining = true;
         }
+    }
+
+    /// Waits after admission is fenced. Keeping the caller's absolute
+    /// deadline lets a provider drain multiple replicas within one budget.
+    #[cfg(test)]
+    pub(crate) async fn wait_drained(&self, backend: &str, deadline: tokio::time::Instant) -> bool {
+        use std::time::Duration;
+        use tokio::time::{Instant, sleep, timeout_at};
+
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let drained = timeout_at(deadline, async {
+            while self.slot_in_flight(backend).unwrap_or_default() != 0 {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        drained.is_ok() && Instant::now() < deadline
     }
 
     pub(crate) fn close(&self) {

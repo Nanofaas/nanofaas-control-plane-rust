@@ -273,6 +273,60 @@ fn repeated_membership_churn_retains_no_history() {
 }
 
 #[test]
+fn immutable_backend_key_separates_replacement_leases_and_counts() {
+    let pool = ManagedReplicaPool::new();
+    pool.update_backends(vec!["engine-old".into()]);
+    pool.update_limits(2, 1).unwrap();
+    let mut retired = acquire(&pool);
+
+    pool.update_backends(vec!["engine-new".into()]);
+    assert!(!retired.mark_dispatched());
+    let mut replacement = acquire(&pool);
+    assert_eq!(replacement.backend(), "engine-new");
+    assert!(replacement.mark_dispatched());
+    assert!(pool.acquire().is_none());
+
+    retired.release();
+    assert_eq!(pool.slot_in_flight("engine-old"), None);
+    assert_eq!(pool.slot_in_flight("engine-new"), Some(1));
+    assert_eq!(pool.in_flight(), 1);
+    assert!(pool.acquire().is_none());
+    replacement.release();
+    assert_eq!(pool.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_drain_uses_one_deadline_for_multiple_leases() {
+    use std::time::Duration;
+    use tokio::time::{Instant, sleep};
+
+    let pool = ManagedReplicaPool::new();
+    pool.update_backends(vec!["engine-first".into(), "engine-second".into()]);
+    let mut first = acquire(&pool);
+    let mut second = acquire(&pool);
+    assert!(first.mark_dispatched());
+    assert!(second.mark_dispatched());
+    pool.begin_drain("engine-first");
+    pool.begin_drain("engine-second");
+
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let (drained, ()) = tokio::join!(pool.wait_drained("engine-first", deadline), async {
+        sleep(Duration::from_millis(10)).await;
+        drop(first);
+    });
+    assert!(drained);
+    assert!(!pool.wait_drained("engine-second", deadline).await);
+    assert!(Instant::now() >= deadline);
+    assert_eq!(pool.slot_in_flight("engine-second"), Some(1));
+    assert!(pool.acquire().is_none());
+    drop(second);
+    assert!(
+        pool.wait_drained("engine-second", Instant::now() + Duration::from_millis(10))
+            .await
+    );
+}
+
+#[test]
 fn readiness_change_between_acquire_and_send_fences_dispatch() {
     let pool = ManagedReplicaPool::new();
     pool.update_backends(vec!["http://a".into()]);

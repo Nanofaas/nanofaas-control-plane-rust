@@ -274,6 +274,26 @@ warnings denied and the source and dependency architecture checks passed.
 Public catalog wiring, live scaling, ordinary dispatch and real-runtime
 verification remain in the acceptance criteria above.
 
+### Ordinary replica admission
+
+Docker can use immutable container IDs as keys in the shared ordinary pool.
+The provider resolves the selected ID to the observed URL before issuing the
+lease to dispatch. The pool retains a retiring replica's outstanding count
+until its leases end. A replacement has a separate slot even when its DNS
+address is unchanged. Kubernetes continues to use its existing endpoint keys.
+
+The pinned Java provider uses a single function-timeout budget to drain
+ordinary invocations before explicit DELETE and then attempts removal even
+when they have not finished. Its scale-down uses the readiness timeout and
+leaves containers in place if the drain fails. As with the one-shot wait, the
+shared Rust drain helper bounds polling by the caller's absolute deadline.
+[Pinned Java removal and scale-down](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib managed_replica_pool
+```
+
 ## Private Docker cleanup checkpoint
 
 The Engine cleanup worker requires a catalog identity validated against the
