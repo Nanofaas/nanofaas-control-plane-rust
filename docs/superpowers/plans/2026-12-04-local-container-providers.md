@@ -190,6 +190,10 @@ and completion rechecks the exact dispatch object under the lock before
 releasing occupancy. A replacement gets a distinct slot, even if it reuses
 the old address. The provider schedules observations and supplies the
 confirmed Engine ID when removing a slot.
+An observation requested for a specific execution and attempt checks both
+when it takes the dispatch snapshot. After slot reuse, an old observer makes
+no receipt request for the replacement. The general drain loop can still
+observe the current dispatch of each slot it has fenced.
 
 A managed error result can use the lease to ask whether the handler started.
 Only a matching receipt for a sent request supplies that proof. ACTIVE can

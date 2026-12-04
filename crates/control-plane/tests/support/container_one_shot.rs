@@ -281,6 +281,34 @@ async fn execution_evidence_requires_a_sent_lease_and_a_matching_receipt() {
 }
 
 #[tokio::test]
+async fn targeted_release_skips_the_next_dispatch_without_probing_it() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 1));
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 2));
+    let probe = ReadinessProbe::new().unwrap();
+    let replica = adopt(&runtime, &probe, "engine-1").await;
+
+    let mut first = replica.acquire("exec", 1).unwrap();
+    assert!(first.mark_dispatched());
+    assert!(replica.observe_release_for(&probe, "exec", 1).await);
+    let mut next = replica.acquire("exec", 2).unwrap();
+    assert!(next.mark_dispatched());
+
+    assert!(!replica.observe_release_for(&probe, "exec", 1).await);
+    assert!(!replica.observe_release_for(&probe, "other", 2).await);
+    assert_eq!(runtime.requests().len(), 2);
+    assert!(replica.owns_execution("exec"));
+    assert!(replica.observe_release_for(&probe, "exec", 2).await);
+    assert!(!replica.owns_execution("exec"));
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn late_duplicate_observation_preserves_the_next_reservation() {
     let runtime = Fixture::start().await;
     runtime.push(

@@ -112,8 +112,30 @@ impl OneShotReplica {
     /// cancellation holds the slot lock. A late observation can affect only
     /// the exact dispatch object that was current when the query began.
     pub(crate) async fn observe_release(&self, probe: &ReadinessProbe) -> bool {
+        self.observe_matching_release(probe, |_| true).await
+    }
+
+    /// An execution-specific observer may reach the slot after it has already
+    /// been reused. Match the attempt while taking the dispatch snapshot.
+    pub(crate) async fn observe_release_for(
+        &self,
+        probe: &ReadinessProbe,
+        execution_id: &str,
+        attempt: i32,
+    ) -> bool {
+        self.observe_matching_release(probe, |dispatch| {
+            dispatch.execution_id == execution_id && dispatch.attempt == attempt
+        })
+        .await
+    }
+
+    async fn observe_matching_release(
+        &self,
+        probe: &ReadinessProbe,
+        matches_dispatch: impl FnOnce(&Dispatch) -> bool,
+    ) -> bool {
         let dispatch = match &self.0.lock().phase {
-            Phase::Sent(dispatch) => Arc::clone(dispatch),
+            Phase::Sent(dispatch) if matches_dispatch(dispatch) => Arc::clone(dispatch),
             _ => return false,
         };
         matches!(
