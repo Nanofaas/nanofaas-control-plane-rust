@@ -40,3 +40,33 @@ The local preflight found no `docker`, `podman`, `nerdctl` or `ctr` on PATH
 and no socket at `/var/run/docker.sock`, `/run/containerd/containerd.sock` or
 `/run/podman/podman.sock`. Local protocol fixtures can verify the control
 plane and transport. Real container startup remains a separate check.
+
+## Runtime lifecycle cases from the pinned Java commit
+
+The Docker Engine adapter contract is in
+[`docker-engine.json`](../../../tests/fixtures/local-provider/docker-engine.json).
+The lifecycle fixtures should drive the catalog and provider together. The
+following expectations come from Java commit `8a681ff4a83badd28f8350f68f227737e8cb5ce8`
+and apply after the adapter increment.
+
+| Case | Expected behavior | Java regression |
+|---|---|---|
+| Name and identity | `Word_Stats` → `nanofaas-word-stats-f1153f98e2d7b875`. Names that normalize to the same slug get distinct prefixes. The catalog persists the actual prefix and the invocation incarnation. | `ContainerLocalDeploymentProviderTest.provision_reportsThePrefixTheReplicaContainersAreActuallyNamedWith`, `distinctFunctionNamesDoNotReplaceEachOther` |
+| Adopt a legacy deployment | Adopt running `nanofaas-echo-r1` for saved prefix `nanofaas-echo`; scale to two by creating `nanofaas-echo-r2`. Preserve the prefix across restart and use a new invocation incarnation. Check the discovered names and indexes before adoption. | `ContainerLocalDeploymentProviderTest.reconcileAdoptsOwnedLegacyPrefixAndKeepsItForScaleUp` |
+| Zero initial replicas | Register with minimum zero and start no containers. The response has a null endpoint. Scale to one and report ready after the runtime probe. | `ContainerLocalDeploymentProviderTest.provisionWithZeroMinReplicas_scalesToOneAndReportsReadyStatus` |
+| Scale down | After scaling one replica to three, reducing the target to one removes replicas 3 and 2 in that order. The first ready replica continues serving. | `ContainerLocalDeploymentProviderTest.setReplicas_scalesUpAndDownAndTracksReadyReplicas` |
+| Failed partial removal | With three replicas and removal failing for replica 2, attempt removal of 3, 2 and 1. Retain the identity of replica 2 and admit no new work. A repeat DELETE removes the survivor. | `ContainerLocalDeprovisionRecoveryTest.oneFailingReplicaStillRemovesTheOthersAndKeepsOnlyTheSurvivorTracked`, `aSecondAttemptResumesTheCleanupAndLeavesNothingBehind` |
+| Provider restart | Shutdown releases the proxy and leaves live containers recoverable. A new provider rediscovers the survivors by ownership labels before cleanup. | `ContainerLocalDeprovisionRecoveryTest.aNewProviderRediscoversAndRemovesTheContainersLeftByTheOldOne` |
+
+For Docker's `container-local` backend, the current prefix hashes the original
+UTF-8 function name. The provider appends the first eight SHA-256 bytes in hex
+to the normalized slug, with the slug limited to 44 characters. A configured
+namespace prefixes the generated name and scopes `io.nanofaas.function` as
+`namespace/function`. The legacy path accepts only the function's computed
+legacy prefix. Retain the recovered prefix for later scale operations.
+The Engine adapter receives the complete names and labels from the provider.
+
+NanoFaaS one-shot recipes use the Docker Engine entry point documented above.
+Their lifecycle also requires physical execution probes and admission epochs
+before retaining or adopting a container. Track that separately from ordinary
+warm replica readiness in the lifecycle increment.
