@@ -3,10 +3,16 @@ use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::ReplicaStatus;
 use crate::docker_engine::{DockerEngineClient, DockerEngineError};
 use crate::docker_provider::{DockerProvider, DockerProviderError};
-use crate::kubernetes_http_fixture::{Fixture, Reply};
+use crate::http_pool::{HttpPool, PoolConfig, PoolError};
+use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
+use axum::body::Bytes;
+use hyper::Request;
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tokio::time::{Instant, timeout};
+
+const EXECUTION_PATH: &str = "/runtime/executions/exec";
 
 fn provider_spec() -> FunctionSpec {
     serde_json::from_value(json!({
@@ -66,6 +72,208 @@ async fn provider_for(fake: &FakeDocker, runtime: &Fixture, one_shot: bool) -> D
 
 fn pull_response() -> ResponseSpec {
     ResponseSpec::json(200, r#"{"status":"Pulled"}"#)
+}
+
+fn receipt(state: &str, attempt: i32) -> Reply {
+    Reply::Json(
+        200,
+        json!({
+            "state": state,
+            "incarnation": "process-1",
+            "executionId": "exec",
+            "dispatchAttempt": attempt,
+            "handlerStarted": true,
+            "occupancySeconds": 0.125
+        }),
+    )
+}
+
+#[tokio::test]
+async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..2 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    }
+    runtime.push("POST", "/invoke", Reply::Hold);
+    runtime.push("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 2));
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 1));
+    let provider = provider_for(&fake, &runtime, true).await;
+    provider.provision(&provider_spec(), 2, None).await.unwrap();
+    let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+    assert_eq!(lease.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
+    assert!(provider.acquire_one_shot("exec", 2).is_none());
+
+    let pool = HttpPool::new(PoolConfig {
+        max_connections: 1,
+        pending_max: 1,
+        acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(1),
+    });
+    let mut transport = pool
+        .acquire(&format!("http://{}/invoke", runtime.addr))
+        .await
+        .unwrap();
+    let request = Request::post(transport.path_and_query())
+        .header("host", transport.host_header())
+        .header("x-execution-id", "exec")
+        .header("x-dispatch-attempt", "1")
+        .body(Bytes::from_static(b"{}"))
+        .unwrap();
+    let dispatch = transport.exchange_if(
+        request,
+        || {
+            lease
+                .mark_dispatched()
+                .then_some(())
+                .ok_or(PoolError::AdmissionRefused)
+        },
+        |_| async { Ok(()) },
+    );
+    tokio::select! {
+        result = dispatch => panic!("the held dispatch finished before cancellation: {result:?}"),
+        arrived = timeout(Duration::from_secs(1), async {
+            while !runtime.requests().iter().any(|request| request.path() == "/invoke") {
+                tokio::task::yield_now().await;
+            }
+        }) => arrived.unwrap(),
+    }
+    drop(transport);
+    drop(lease);
+
+    assert!(provider.acquire_one_shot("exec", 2).is_none());
+    let other = provider.acquire_one_shot("other", 1).unwrap();
+    assert_eq!(other.endpoint_url(), "http://nanofaas-echo-r2:8080/invoke");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    assert!(!provider.observe_release("exec", 2, deadline).await);
+    for _ in 0..2 {
+        assert!(!provider.observe_release("exec", 1, deadline).await);
+        assert!(provider.acquire_one_shot("exec", 2).is_none());
+    }
+    assert!(provider.observe_release("exec", 1, deadline).await);
+    assert_eq!(
+        provider.acquire_one_shot("exec", 2).unwrap().endpoint_url(),
+        "http://nanofaas-echo-r1:8080/invoke"
+    );
+    drop(other);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_and_timed_out_deletes_keep_the_slot_until_a_later_drain() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    runtime.push("GET", EXECUTION_PATH, Reply::Hold);
+    runtime.push("GET", EXECUTION_PATH, Reply::Hold);
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 1));
+    let provider = provider_for(&fake, &runtime, true).await;
+    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+    assert!(lease.mark_dispatched());
+    drop(lease);
+    let before = fake.requests().len();
+
+    tokio::select! {
+        result = provider.deprovision() => panic!("DELETE completed before cancellation: {result:?}"),
+        arrived = timeout(Duration::from_secs(1), async {
+            while !runtime.requests().iter().any(|request| request.path() == EXECUTION_PATH) {
+                tokio::task::yield_now().await;
+            }
+        }) => arrived.unwrap(),
+    }
+    assert!(provider.acquire_one_shot("other", 1).is_none());
+    assert!(matches!(
+        provider.deprovision().await,
+        Err(DockerProviderError::DrainPending(_))
+    ));
+    assert_eq!(fake.requests().len(), before);
+
+    provider.deprovision().await.unwrap();
+    let requests = fake.requests();
+    assert_eq!(requests.len(), before + 2);
+    assert_eq!(requests[before + 1].path, "/v1.44/containers/id-1?force=1");
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn reconcile_reuses_the_slot_for_the_same_engine_id_and_incarnation() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(
+            200,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+        ),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    let gate = Arc::new(Gate::new(2));
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push(
+        "GET",
+        "/health",
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, json!({"status":"up"}))),
+        },
+    );
+    for _ in 0..2 {
+        runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    }
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 1));
+    let provider = provider_for(&fake, &runtime, true).await;
+    let spec = provider_spec();
+    provider.provision(&spec, 1, None).await.unwrap();
+
+    let (reconciled, ()) = tokio::join!(provider.reconcile(&spec, 1, None), async {
+        timeout(Duration::from_secs(1), async {
+            while runtime
+                .requests()
+                .iter()
+                .filter(|request| request.path() == "/health")
+                .count()
+                < 2
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+        assert!(lease.mark_dispatched());
+        gate.arrive_and_wait().await;
+    });
+    reconciled.unwrap();
+    assert!(provider.acquire_one_shot("other", 1).is_none());
+    assert!(
+        provider
+            .observe_release("exec", 1, Instant::now() + Duration::from_secs(1))
+            .await
+    );
+    assert!(provider.acquire_one_shot("other", 1).is_some());
+    runtime.shutdown().await;
 }
 
 #[tokio::test]

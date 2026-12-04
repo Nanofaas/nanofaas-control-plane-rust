@@ -259,15 +259,20 @@ ignored. The source architecture rules and all 28 Linux Cargo profiles
 passed. The review added a retry that preserves two failed removals at the
 same replica index when the next inventory read fails.
 
-The fixture rewrites named-network runtime URLs to loopback in test builds.
-The Engine socket is simulated and the catalog route is not wired at this
-checkpoint. For the next increment, connect ready one-shot replicas to the
-existing physical slots, so the accepted idle observation establishes the slot
-incarnation in the same adoption path. Verify that pending deletion cannot
-reopen admission, that a cancelled HTTP exchange retains occupancy, and that
-the exact release receipt reopens the slot. The existing HTTP pre-send hook
-is the dispatch fence. Keep live scaling, ordinary dispatch and real-runtime
-verification in the public-provider acceptance criteria above.
+The Engine socket is simulated. The fixture checks the named-network endpoint
+on the acquired lease and uses a local HTTP connection to exercise the real
+pre-send hook. The provider keeps one physical slot per verified Engine ID
+and runtime incarnation. A retry cannot use an idle second replica while its
+first attempt owns the original slot. DELETE retains the occupied slots if
+the wait is cancelled or times out. Reconciliation reuses a retained slot
+with the same Engine ID and incarnation, including when it becomes occupied
+between the idle probe and publication.
+The independent one-shot integration check added three lifecycle tests. The
+control-plane library reported 987 passed and one ignored. Clippy with
+warnings denied and the source and dependency architecture checks passed.
+
+Public catalog wiring, live scaling, ordinary dispatch and real-runtime
+verification remain in the acceptance criteria above.
 
 ## Private Docker cleanup checkpoint
 

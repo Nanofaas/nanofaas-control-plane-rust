@@ -67,6 +67,19 @@ impl OneShotReplica {
             return None;
         }
         let incarnation = probe.idle_incarnation(&base_url).await?;
+        Self::adopt_with_incarnation(engine_id, base_url, incarnation)
+    }
+
+    /// Builds the slot from a positive idle probe already obtained by the
+    /// caller during the read-only adoption pass.
+    pub(crate) fn adopt_with_incarnation(
+        engine_id: String,
+        base_url: String,
+        incarnation: String,
+    ) -> Option<Self> {
+        if engine_id.is_empty() || incarnation.is_empty() {
+            return None;
+        }
         Some(Self(Arc::new(Slot {
             engine_id,
             base_url,
@@ -76,6 +89,10 @@ impl OneShotReplica {
                 draining: false,
             }),
         })))
+    }
+
+    pub(crate) fn matches_runtime(&self, engine_id: &str, incarnation: &str) -> bool {
+        self.0.engine_id == engine_id && self.0.incarnation == incarnation
     }
 
     pub(crate) fn acquire(&self, execution_id: &str, attempt: i32) -> Option<OneShotLease> {
