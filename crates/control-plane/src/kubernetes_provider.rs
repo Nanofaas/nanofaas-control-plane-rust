@@ -11,9 +11,7 @@ use crate::kubernetes_bootstrap::ProviderEnvironment;
 use crate::kubernetes_client::SharedTokenClient;
 #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
 use crate::kubernetes_client::SourceFacadeError;
-use crate::kubernetes_endpoints::EndpointSliceObserver;
-#[cfg(test)]
-use crate::kubernetes_endpoints::EndpointSliceView;
+use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
 use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, PartialDeprovision, ReplicaStatus, ResourceOperationError,
 };
