@@ -172,7 +172,10 @@ socket and a loopback runtime:
    reopen the replacement. Correlate Engine identity and runtime incarnation.
 4. An execution with an existing physical reservation cannot retry on a
    different replica before the original reservation is released. An unrelated
-   execution can still use the idle replica.
+   execution can still use the idle replica. The Rust slot binds identity
+   when it reserves capacity and preserves it when the request is sent.
+   The provider must serialize that check and reservation across all replicas
+   of the function. [Original Java admission probe](../../../tools/java-oracles/container-execution-admission/README.md)
 
 These are the behaviors exercised by Java's `ReplicaEpochFenceTest` and
 `AcceptedDispatchTransitionTest`. Reuse the current admission path where the

@@ -70,8 +70,14 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
         .is_none()
     );
     let replica = adopt(&runtime, &probe, "engine-1").await;
-    drop(replica.acquire().expect("unsent reservation"));
-    let mut lease = replica.acquire().expect("unsent drop released the slot");
+    let unsent = replica.acquire("exec", 1).expect("unsent reservation");
+    assert!(replica.owns_execution("exec"));
+    assert!(!replica.owns_execution("other"));
+    drop(unsent);
+    assert!(!replica.owns_execution("exec"));
+    let mut lease = replica
+        .acquire("exec", 2)
+        .expect("unsent drop released the slot");
     assert_eq!(
         lease.endpoint_url(),
         format!("http://{}/invoke", runtime.addr)
@@ -92,7 +98,7 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
     let dispatch = transport.exchange_if(
         request,
         || {
-            if lease.mark_dispatched("exec", 2) {
+            if lease.mark_dispatched() {
                 Ok(())
             } else {
                 Err(PoolError::AdmissionRefused)
@@ -117,12 +123,14 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
     }
     drop(transport);
     drop(lease);
+    assert!(replica.owns_execution("exec"));
     for _ in 0..3 {
         assert!(!replica.observe_release(&probe).await);
-        assert!(replica.acquire().is_none());
+        assert!(replica.acquire("exec", 1).is_none());
     }
     assert!(replica.observe_release(&probe).await);
-    assert!(replica.acquire().is_some());
+    assert!(!replica.owns_execution("exec"));
+    assert!(replica.acquire("exec", 1).is_some());
     assert!(!replica.observe_release(&probe).await);
     runtime.shutdown().await;
 }
@@ -137,7 +145,7 @@ async fn draining_after_transport_acquisition_refuses_send_without_invoking_runt
     );
     let probe = ReadinessProbe::new().unwrap();
     let replica = adopt(&runtime, &probe, "engine-1").await;
-    let mut lease = replica.acquire().unwrap();
+    let mut lease = replica.acquire("exec", 1).unwrap();
     let pool = HttpPool::new(PoolConfig {
         max_connections: 1,
         pending_max: 1,
@@ -157,7 +165,7 @@ async fn draining_after_transport_acquisition_refuses_send_without_invoking_runt
         .exchange_if(
             request,
             || {
-                if lease.mark_dispatched("exec", 1) {
+                if lease.mark_dispatched() {
                     Ok(())
                 } else {
                     Err(PoolError::AdmissionRefused)
@@ -171,7 +179,7 @@ async fn draining_after_transport_acquisition_refuses_send_without_invoking_runt
     drop(transport);
     drop(lease);
     assert!(replica.is_drained());
-    assert!(replica.acquire().is_none());
+    assert!(replica.acquire("exec", 1).is_none());
     assert!(
         runtime
             .requests()
@@ -205,8 +213,8 @@ async fn drain_deadline_bounds_the_receipt_probe_and_keeps_the_slot_fenced() {
 
     let probe = ReadinessProbe::new().unwrap();
     let replica = adopt(&runtime, &probe, "engine-1").await;
-    let mut lease = replica.acquire().unwrap();
-    assert!(lease.mark_dispatched("exec", 1));
+    let mut lease = replica.acquire("exec", 1).unwrap();
+    assert!(lease.mark_dispatched());
     drop(lease);
     replica.begin_drain();
 
@@ -219,12 +227,12 @@ async fn drain_deadline_bounds_the_receipt_probe_and_keeps_the_slot_fenced() {
     .expect("the drain budget bounds a slow receipt response");
     assert!(!first);
     assert!(!replica.is_drained());
-    assert!(replica.acquire().is_none());
+    assert!(replica.acquire("exec", 1).is_none());
 
     let retry_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     assert!(replica.wait_drained(&probe, retry_deadline).await);
     assert!(replica.is_drained());
-    assert!(replica.acquire().is_none());
+    assert!(replica.acquire("exec", 1).is_none());
     runtime.shutdown().await;
 }
 
@@ -248,8 +256,8 @@ async fn late_duplicate_observation_preserves_the_next_reservation() {
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 1));
     let probe = ReadinessProbe::new().unwrap();
     let replica = adopt(&runtime, &probe, "engine-1").await;
-    let mut first = replica.acquire().unwrap();
-    assert!(first.mark_dispatched("exec", 1));
+    let mut first = replica.acquire("exec", 1).unwrap();
+    assert!(first.mark_dispatched());
     let fast_observer = async {
         tokio::time::timeout(Duration::from_secs(1), async {
             while runtime.requests().len() < 2 {
@@ -259,14 +267,14 @@ async fn late_duplicate_observation_preserves_the_next_reservation() {
         .await
         .expect("slow observer reached the fixture");
         assert!(replica.observe_release(&probe).await);
-        let mut next = replica.acquire().unwrap();
-        assert!(next.mark_dispatched("exec", 2));
+        let mut next = replica.acquire("exec", 2).unwrap();
+        assert!(next.mark_dispatched());
         gate.arrive_and_wait().await;
     };
     let (slow_released, ()) = tokio::join!(replica.observe_release(&probe), fast_observer);
     assert!(!slow_released);
-    assert!(!first.mark_dispatched("exec", 3));
-    assert!(replica.acquire().is_none());
+    assert!(!first.mark_dispatched());
+    assert!(replica.acquire("exec", 1).is_none());
     runtime.shutdown().await;
 }
 
@@ -285,26 +293,26 @@ async fn removal_closes_only_the_verified_container_identity() {
     );
     let probe = ReadinessProbe::new().unwrap();
     let retired = adopt(&runtime, &probe, "engine-1").await;
-    let mut lease = retired.acquire().unwrap();
+    let mut lease = retired.acquire("exec", 1).unwrap();
     retired.begin_drain();
-    assert!(!lease.mark_dispatched("exec", 1));
-    assert!(retired.acquire().is_none());
+    assert!(!lease.mark_dispatched());
+    assert!(retired.acquire("exec", 1).is_none());
     assert!(!retired.confirm_removed("engine-2"));
     assert!(!retired.is_drained());
     assert!(retired.confirm_removed("engine-1"));
 
     let replacement = adopt(&runtime, &probe, "engine-2").await;
-    let mut replacement_lease = replacement.acquire().unwrap();
-    assert!(replacement_lease.mark_dispatched("exec", 1));
+    let mut replacement_lease = replacement.acquire("exec", 1).unwrap();
+    assert!(replacement_lease.mark_dispatched());
     drop(lease);
     assert!(retired.is_drained());
-    assert!(retired.acquire().is_none());
-    assert!(replacement.acquire().is_none());
+    assert!(retired.acquire("exec", 1).is_none());
+    assert!(replacement.acquire("exec", 1).is_none());
     replacement.begin_drain();
     assert!(!replacement.confirm_removed("engine-1"));
     assert!(!replacement.is_drained());
     assert!(replacement.confirm_removed("engine-2"));
     assert!(replacement.is_drained());
-    assert!(replacement.acquire().is_none());
+    assert!(replacement.acquire("exec", 1).is_none());
     runtime.shutdown().await;
 }
