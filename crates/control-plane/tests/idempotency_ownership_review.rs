@@ -526,6 +526,12 @@ async fn non_ascii_header_keys_are_neither_ignored_nor_lossily_merged() {
         assert_eq!(replay, first);
         assert!(identities.insert(first["executionId"].as_str().unwrap().to_owned()));
     }
+    let captured = upstream.requests();
+    let forwarded: Vec<_> = captured
+        .iter()
+        .map(|request| request.header("idempotency-key"))
+        .collect();
+    assert_eq!(forwarded, [Some("\u{a0}"), Some("ÿ"), Some("þ")]);
     assert_eq!(upstream.request_count(), 3);
     server.shutdown().await;
     upstream.shutdown().await;

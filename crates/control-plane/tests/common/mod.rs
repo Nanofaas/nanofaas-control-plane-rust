@@ -574,8 +574,13 @@ async fn read_http_request(stream: &mut TcpStream) -> io::Result<CapturedRequest
             ));
         }
     };
-    let head = std::str::from_utf8(&buffer[..header_end])
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    // HTTP field values may contain obs-text. Preserve each wire octet
+    // in the fixture's String representation, including nonbreaking space.
+    let head: String = buffer[..header_end]
+        .iter()
+        .copied()
+        .map(char::from)
+        .collect();
     let mut lines = head.split("\r\n");
     let request_line = lines
         .next()
@@ -596,7 +601,7 @@ async fn read_http_request(stream: &mut TcpStream) -> io::Result<CapturedRequest
             .split_once(':')
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid header line"))?;
         let name = name.trim().to_string();
-        let value = value.trim().to_string();
+        let value = value.trim_matches([' ', '\t']).to_string();
         if name.eq_ignore_ascii_case("content-length") {
             content_length = value.parse().unwrap_or(0);
         }
