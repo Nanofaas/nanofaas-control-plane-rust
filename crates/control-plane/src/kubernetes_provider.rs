@@ -6,7 +6,7 @@
 //! it does not add a public provider, bootstrap choice, second function
 //! registry or lifecycle authority.
 
-use crate::deployment_result::{ProvisionResult, ReplicaStatus};
+use crate::deployment_result::{ImageValidationError, ProvisionResult, ReplicaStatus};
 #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
 use crate::kubernetes_bootstrap::ProviderEnvironment;
 use crate::kubernetes_client::SharedTokenClient;
@@ -231,6 +231,7 @@ impl ProviderState {
 pub(crate) struct KubernetesProvider {
     client: SharedTokenClient,
     namespace: String,
+    validation_namespace: String,
     resource_manager: KubernetesResourceManager,
     builder: KubernetesResourceBuilder,
     observer: Mutex<Option<EndpointSliceObserver>>,
@@ -246,6 +247,7 @@ impl KubernetesProvider {
     pub(crate) async fn from_environment(
         configured_namespace: Option<&str>,
         callback_url: Option<&str>,
+        image_pull_policy: Option<&str>,
     ) -> Result<Self, ProviderBootstrapError> {
         let environment =
             ProviderEnvironment::current().map_err(ProviderBootstrapError::Environment)?;
@@ -253,8 +255,19 @@ impl KubernetesProvider {
             .await
             .map_err(ProviderBootstrapError::Client)?;
         let namespace = environment.provider_namespace(configured_namespace);
-        let builder = KubernetesResourceBuilder::new(callback_url, None);
-        Ok(Self::new(client, namespace, builder))
+        let builder = KubernetesResourceBuilder::new(callback_url, image_pull_policy);
+        let kube_client = client.client();
+        let validation_namespace = configured_namespace
+            .filter(|value| !crate::java_text::java_is_blank(value))
+            .or_else(|| {
+                let namespace = kube_client.default_namespace();
+                (!crate::java_text::java_is_blank(namespace)).then_some(namespace)
+            })
+            .unwrap_or("default")
+            .to_string();
+        let mut provider = Self::new(client, namespace, builder);
+        provider.validation_namespace = validation_namespace;
+        Ok(provider)
     }
 
     pub(crate) fn new(
@@ -265,6 +278,7 @@ impl KubernetesProvider {
         let resource_manager = KubernetesResourceManager::new(client.client(), namespace.clone());
         Self {
             client,
+            validation_namespace: namespace.clone(),
             namespace,
             resource_manager,
             builder,
@@ -289,6 +303,15 @@ impl KubernetesProvider {
     #[cfg(test)]
     pub(crate) fn supports(spec: &FunctionSpec) -> bool {
         spec.execution_mode == Some(ExecutionMode::Deployment)
+    }
+
+    pub(crate) async fn validate_registration_image(
+        &self,
+        spec: &FunctionSpec,
+    ) -> Result<(), ImageValidationError> {
+        self.resource_manager
+            .validate_image(&self.builder, spec, &self.validation_namespace)
+            .await
     }
 
     pub(crate) async fn provision(

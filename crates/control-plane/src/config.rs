@@ -411,6 +411,9 @@ pub struct Config {
     /// builder. A blank value omits the `CALLBACK_URL` pod environment.
     #[cfg(feature = "k8s-deployment-provider")]
     pub k8s_callback_url: String,
+    /// Pull policy shared by registration validation and function Deployment.
+    #[cfg(feature = "k8s-deployment-provider")]
+    pub k8s_image_pull_policy: Option<String>,
     /// Java `nanofaas.registry.restore-retry-interval`: positive cadence for
     /// retrying failed startup reconciles. No periodic task starts on a clean
     /// start.
@@ -507,6 +510,8 @@ impl Default for Config {
             k8s_namespace: None,
             #[cfg(feature = "k8s-deployment-provider")]
             k8s_callback_url: DEFAULT_K8S_CALLBACK_URL.to_string(),
+            #[cfg(feature = "k8s-deployment-provider")]
+            k8s_image_pull_policy: None,
             #[cfg(any(
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"

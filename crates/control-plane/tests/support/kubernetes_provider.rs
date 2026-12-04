@@ -20,10 +20,10 @@ use kube::Config as KubeConfig;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec, RuntimeMode};
 use serde_json::{Value, json};
 
+use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
 use crate::kubernetes_provider::{BACKEND_ID, KubernetesProvider, ProviderError};
-use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_resources::KubernetesResourceBuilder;
 use crate::managed_replica_pool::{ManagedReplicaLease, pool_global_limit};
 
@@ -63,15 +63,31 @@ fn builder() -> KubernetesResourceBuilder {
 }
 
 fn provider(fixture: &Fixture) -> KubernetesProvider {
+    image_validation_success(fixture);
     KubernetesProvider::new(shared(fixture.addr), NAMESPACE.to_string(), builder())
 }
 
 fn management_provider(fixture: &Fixture) -> KubernetesProvider {
+    image_validation_success(fixture);
     KubernetesProvider::new(
         management_shared(fixture.addr),
         NAMESPACE.to_string(),
         builder(),
     )
+}
+
+const VALIDATION_PODS: &str = "/api/v1/namespaces/probe/pods";
+const VALIDATION_POD: &str = "/api/v1/namespaces/probe/pods/imgval-echo";
+
+fn image_validation_success(fixture: &Fixture) {
+    let pod = json!({
+        "apiVersion":"v1", "kind":"Pod",
+        "metadata":{"name":"imgval-echo","uid":"validated-image"},
+        "status":{"phase":"Running"},
+    });
+    fixture.set_method_reply("POST", VALIDATION_PODS, Reply::Json(201, pod.clone()));
+    fixture.set_method_reply("GET", VALIDATION_POD, Reply::Json(200, pod));
+    fixture.set_method_reply("DELETE", VALIDATION_POD, Reply::Status(200));
 }
 
 fn spec_for(name: &str, concurrency: Option<i32>, timeout_ms: Option<i32>) -> FunctionSpec {

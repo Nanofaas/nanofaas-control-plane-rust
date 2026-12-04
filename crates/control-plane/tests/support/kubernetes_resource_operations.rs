@@ -18,11 +18,10 @@ use nanofaas_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::deployment_result::ReplicaStatus;
+use crate::deployment_result::{ImageValidationError, ReplicaStatus};
 use crate::kubernetes_http_fixture::{Fixture, RecordedRequest, Reply};
 use crate::kubernetes_resource_manager::{
-    DeprovisionFailure, ImageValidationError, KubernetesResourceManager, OwnedResourceKind,
-    ResourceOperationError,
+    DeprovisionFailure, KubernetesResourceManager, OwnedResourceKind, ResourceOperationError,
 };
 use crate::kubernetes_resources::{BuildError, KubernetesResourceBuilder};
 
@@ -47,11 +46,13 @@ async fn image_validation_create_conflict_never_deletes_the_existing_pod() {
     let fixture = Fixture::start().await;
     fixture.push("POST", PODS, Reply::Status(409));
     let result = manager(fixture.addr)
-        .validate_image(&builder(), &spec(ScalingStrategy::Internal, 1, 3))
+        .validate_image(
+            &builder(),
+            &spec(ScalingStrategy::Internal, 1, 3),
+            NAMESPACE,
+        )
         .await;
-    assert!(
-        matches!(result, Err(ImageValidationError::Kubernetes(kube::Error::Api(error))) if error.code == 409)
-    );
+    assert!(matches!(result, Err(ImageValidationError::Backend)));
     let requests = fixture.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "POST");
@@ -82,6 +83,7 @@ async fn image_validation_cleans_up_only_the_acknowledged_pod_uid() {
         .validate_image(
             &KubernetesResourceBuilder::new(None, Some("Never")),
             &function,
+            NAMESPACE,
         )
         .await;
     assert!(matches!(result, Err(ImageValidationError::NotFound)));
@@ -119,7 +121,12 @@ async fn image_validation_does_not_consume_a_replacement_pod_status() {
     let function = spec(ScalingStrategy::Internal, 1, 3);
 
     fixture.push("GET", VALIDATION_POD, Reply::Json(200, running.clone()));
-    assert!(manager.validate_image(&builder, &function).await.is_ok());
+    assert!(
+        manager
+            .validate_image(&builder, &function, NAMESPACE)
+            .await
+            .is_ok()
+    );
     running["metadata"]["uid"] = json!("replacement");
     fixture.push(
         "POST",
@@ -132,7 +139,7 @@ async fn image_validation_does_not_consume_a_replacement_pod_status() {
         ),
     );
     fixture.push("GET", VALIDATION_POD, Reply::Json(200, running));
-    let result = manager.validate_image(&builder, &function).await;
+    let result = manager.validate_image(&builder, &function, NAMESPACE).await;
     assert!(matches!(result, Err(ImageValidationError::InvalidIdentity)));
     assert_eq!(
         fixture.requests()[5].json()["preconditions"]["uid"],
@@ -157,7 +164,11 @@ async fn image_validation_reports_a_pull_error_after_uid_guarded_cleanup() {
     });
     fixture.push("GET", VALIDATION_POD, Reply::Json(200, pod));
     let result = manager(fixture.addr)
-        .validate_image(&builder(), &spec(ScalingStrategy::Internal, 1, 3))
+        .validate_image(
+            &builder(),
+            &spec(ScalingStrategy::Internal, 1, 3),
+            NAMESPACE,
+        )
         .await;
     assert!(
         matches!(result, Err(ImageValidationError::RegistryUnavailable(message)) if message == "ErrImagePull: registry timed out")

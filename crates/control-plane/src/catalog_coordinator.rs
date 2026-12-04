@@ -27,6 +27,8 @@ use crate::capacity::CapacityRegistry;
 use crate::catalog::DeploymentMetadata;
 use crate::catalog::{Catalog, CatalogEntry, CatalogLimits, CatalogRejection, CatalogSaveError};
 use crate::config::FunctionDefaults;
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+use crate::deployment_result::ImageValidationError;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
@@ -87,6 +89,11 @@ pub(crate) enum MutationError {
         feature = "container-deployment-provider",
     ))]
     Provider,
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    ImageValidation {
+        image: String,
+        error: ImageValidationError,
+    },
     /// A selected provider intentionally does not implement this operation in
     /// the current increment. Reported before any durable mutation.
     #[cfg(any(
@@ -238,6 +245,18 @@ impl ManagedBackend<'_> {
             Self::Kubernetes(provider) => provider.backend_id(),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             Self::Docker(provider, _) => provider.backend_id(),
+        }
+    }
+
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    async fn validate_registration_image(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+    ) -> Result<(), ImageValidationError> {
+        match self {
+            Self::Kubernetes(kubernetes) => kubernetes.validate_registration_image(spec).await,
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(_, _) => Ok(()),
         }
     }
 
@@ -937,6 +956,14 @@ impl CatalogCoordinator {
         let generation = candidate
             .generation(&name)
             .expect("registered candidate has an identity");
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        provider
+            .validate_registration_image(&function_spec)
+            .await
+            .map_err(|error| MutationError::ImageValidation {
+                image: spec.image.clone(),
+                error,
+            })?;
         let result = match provider.provision(&function_spec, &recovery).await {
             Ok(result) => result,
             Err(resources) => {

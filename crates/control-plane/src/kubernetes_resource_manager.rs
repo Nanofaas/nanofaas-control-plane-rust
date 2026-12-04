@@ -7,7 +7,7 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
-use crate::deployment_result::ReplicaStatus;
+use crate::deployment_result::{ImageValidationError, ReplicaStatus};
 use crate::java_text::java_is_blank;
 use crate::kubernetes_resources::{
     BuildError, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
@@ -25,15 +25,12 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
 
-#[cfg(test)]
 use k8s_openapi::api::core::v1::Pod;
-#[cfg(test)]
 use kube::api::Preconditions;
 
 const SERVICE_ABSENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVICE_ABSENCE_POLL: Duration = Duration::from_millis(100);
 
-#[cfg(test)]
 async fn wait_for_image(
     pods: &Api<Pod>,
     name: &str,
@@ -43,7 +40,7 @@ async fn wait_for_image(
         if let Some(pod) = pods
             .get_opt(name)
             .await
-            .map_err(ImageValidationError::Kubernetes)?
+            .map_err(|_| ImageValidationError::Backend)?
         {
             if pod.metadata.uid.as_deref() != Some(uid) {
                 return Err(ImageValidationError::InvalidIdentity);
@@ -220,16 +217,6 @@ pub(crate) struct KubernetesResourceManager {
     namespace: String,
 }
 
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) enum ImageValidationError {
-    Kubernetes(kube::Error),
-    InvalidIdentity,
-    NotFound,
-    AuthRequired,
-    RegistryUnavailable(String),
-}
-
 impl KubernetesResourceManager {
     pub(crate) fn new(client: Client, namespace: impl Into<String>) -> Self {
         Self {
@@ -241,17 +228,17 @@ impl KubernetesResourceManager {
     /// Validate within the caller's owned registration. A rejected or ambiguous
     /// create cannot authorize cleanup. A successful response names a Pod UID
     /// that must match both observations and the delete precondition.
-    #[cfg(test)]
     pub(crate) async fn validate_image(
         &self,
         builder: &KubernetesResourceBuilder,
         spec: &FunctionSpec,
+        namespace: &str,
     ) -> Result<(), ImageValidationError> {
-        let pods = Api::<Pod>::namespaced(self.client.clone(), &self.namespace);
+        let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
         let response = pods
             .create(&PostParams::default(), &builder.validation_pod(spec))
             .await
-            .map_err(ImageValidationError::Kubernetes)?;
+            .map_err(|_| ImageValidationError::Backend)?;
         let name = response
             .metadata
             .name
@@ -282,7 +269,7 @@ impl KubernetesResourceManager {
         {
             eprintln!(
                 "Failed to delete image validation pod {}/{}: {error}",
-                self.namespace, name
+                namespace, name
             );
         }
         result

@@ -52,7 +52,6 @@ impl KubernetesResourceBuilder {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn validation_pod(&self, spec: &FunctionSpec) -> k8s_openapi::api::core::v1::Pod {
         k8s_openapi::api::core::v1::Pod {
             metadata: ObjectMeta {

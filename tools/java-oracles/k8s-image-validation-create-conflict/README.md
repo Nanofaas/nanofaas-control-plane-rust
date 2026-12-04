@@ -37,3 +37,22 @@ create=409 requests=[POST, DELETE] failure=409
 In the Rust resource-operation fixture, a failed POST sends no DELETE.
 After acknowledged creation, the delete request carries the UID of that
 Pod and observation of an unrelated replacement cannot validate its image.
+
+The optional Kubernetes provider runs validation in the owned registration
+transaction after duplicate and capacity checks. Catalog publication and
+Deployment writes start only after validation succeeds. The existing
+transaction serializes the operation. The validator uses the explicit
+namespace when configured and the kube client’s namespace otherwise,
+matching the Java validator. The `nanofaas.k8s.image-pull-policy` option is
+shared with Deployment construction and defaults to `Always` when omitted
+or blank. The server chooses a temporary Pod name using `generateName`.
+The image-result wait is bounded to 20 seconds. Cleanup is best effort
+with UID preconditions and uses the existing Kubernetes client deadlines.
+A POST without an acknowledged UID cannot authorize cleanup.
+
+```sh
+cargo test --locked --no-default-features --features k8s-deployment-provider \
+  -p nanofaas-control-plane --lib registration_rejects_image_validation_conflict
+cargo test --locked --no-default-features --features k8s-deployment-provider \
+  -p nanofaas-control-plane --lib image_validation
+```

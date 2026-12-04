@@ -1,5 +1,7 @@
 use crate::body_buffer::append_within_limit;
 use crate::catalog_coordinator::MutationError;
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+use crate::deployment_result::ImageValidationError;
 use crate::invocation::{
     AdmissionError, DispatchInput, ExecutionStatusSnapshot, IngressInvocation, KeyedLookup,
     TerminalAnswer, TerminalState, TimeoutHeaderError, archived_status_code, caller_timeout_ms,
@@ -2343,6 +2345,27 @@ fn mutation_error_response(error: MutationError) -> Response {
             "INTERNAL_ERROR",
             "An unexpected error occurred",
         ),
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        MutationError::ImageValidation { image, error } => match error {
+            ImageValidationError::NotFound => api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "IMAGE_NOT_FOUND",
+                &format!("Image not found in registry: {image}"),
+            ),
+            ImageValidationError::AuthRequired => api_error(
+                StatusCode::FAILED_DEPENDENCY,
+                "IMAGE_PULL_AUTH_REQUIRED",
+                &format!("Image pull authentication failed for: {image}"),
+            ),
+            ImageValidationError::RegistryUnavailable(details) => api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "IMAGE_REGISTRY_UNAVAILABLE",
+                &format!("Unable to validate image in registry: {image} ({details})"),
+            ),
+            ImageValidationError::Backend | ImageValidationError::InvalidIdentity => {
+                internal_error()
+            }
+        },
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",

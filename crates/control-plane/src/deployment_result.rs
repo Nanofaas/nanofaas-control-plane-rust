@@ -17,3 +17,14 @@ pub(crate) struct ReplicaStatus {
     pub(crate) desired_replicas: i32,
     pub(crate) ready_replicas: i32,
 }
+
+/// Registration outcome independent of the provider's transport and wire DTOs.
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[derive(Debug)]
+pub(crate) enum ImageValidationError {
+    Backend,
+    InvalidIdentity,
+    NotFound,
+    AuthRequired,
+    RegistryUnavailable(String),
+}

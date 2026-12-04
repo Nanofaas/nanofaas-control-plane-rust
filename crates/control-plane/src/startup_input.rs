@@ -274,6 +274,10 @@ const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
 const PROVIDER_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.k8s.namespace", "NANOFAAS_K8S_NAMESPACE"),
     ("nanofaas.k8s.callback-url", "NANOFAAS_K8S_CALLBACKURL"),
+    (
+        "nanofaas.k8s.image-pull-policy",
+        "NANOFAAS_K8S_IMAGEPULLPOLICY",
+    ),
 ];
 
 #[cfg(not(feature = "k8s-deployment-provider"))]
@@ -417,6 +421,11 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
     UnsupportedInput {
         property: "nanofaas.k8s.callback-url",
         env: "NANOFAAS_K8S_CALLBACKURL",
+        area: "the k8s-deployment-provider module (not built in the core-only binary)",
+    },
+    UnsupportedInput {
+        property: "nanofaas.k8s.image-pull-policy",
+        env: "NANOFAAS_K8S_IMAGEPULLPOLICY",
         area: "the k8s-deployment-provider module (not built in the core-only binary)",
     },
     UnsupportedInput {
@@ -974,6 +983,10 @@ fn apply_canonical_value(
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.k8s.callback-url" => {
             state.config.k8s_callback_url = value.to_string();
+        }
+        #[cfg(feature = "k8s-deployment-provider")]
+        "nanofaas.k8s.image-pull-policy" => {
+            state.config.k8s_image_pull_policy = Some(value.to_string());
         }
         #[cfg(feature = "container-deployment-provider")]
         "nanofaas.container-local.runtime-adapter" => {
@@ -2504,7 +2517,17 @@ mod tests {
             assert_eq!(namespace.k8s_namespace.as_deref(), Some("probe"));
             let callback = parse_ok(&["--nanofaas.k8s.callback-url=http://example"], &[]);
             assert_eq!(callback.k8s_callback_url, "http://example");
+            let policy = parse_ok(
+                &["--nanofaas.k8s.image-pull-policy=Never"],
+                &[("NANOFAAS_K8S_IMAGEPULLPOLICY", "IfNotPresent")],
+            );
+            assert_eq!(policy.k8s_image_pull_policy.as_deref(), Some("Never"));
         }
+        #[cfg(not(feature = "k8s-deployment-provider"))]
+        assert!(
+            parse_err(&["--nanofaas.k8s.image-pull-policy=Never"], &[])
+                .contains("k8s-deployment-provider")
+        );
 
         let spring = parse_err(&["--spring.profiles.active=prod"], &[]);
         assert!(spring.contains("spring.profiles.active"), "{spring}");

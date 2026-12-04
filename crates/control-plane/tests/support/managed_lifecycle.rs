@@ -8,6 +8,89 @@ use crate::resolve::resolve;
 use crate::state::AppState;
 
 #[tokio::test]
+async fn registration_rejects_image_validation_conflict_and_keeps_catalog_unchanged() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let fixture = Fixture::start().await;
+    let path = managed_catalog_path(&fixture, "image-validation");
+    let state = AppState::new_with_managed_provider(
+        persistent_managed_config(path.clone()),
+        Arc::new(provider(&fixture)),
+    )
+    .await
+    .unwrap();
+    fixture.push("POST", "/api/v1/namespaces/probe/pods", Reply::Status(409));
+    let router = crate::api::router(state.clone());
+    let request = || {
+        Request::post("/v1/functions")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&spec(Some(1), Some(30_000))).unwrap(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request())
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        500
+    );
+    assert!(state.list_functions().is_empty());
+    assert!(!path.exists());
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path(), "/api/v1/namespaces/probe/pods");
+
+    fixture.push(
+        "GET",
+        VALIDATION_POD,
+        Reply::Json(
+            200,
+            json!({
+                "apiVersion":"v1", "kind":"Pod",
+                "metadata":{"name":"imgval-echo","uid":"validated-image"},
+                "status":{"containerStatuses":[{
+                    "name":"validate", "image":"nanofaas/echo:1", "imageID":"",
+                    "ready":false, "restartCount":0,
+                    "state":{"waiting":{"reason":"ErrImagePull","message":"manifest unknown"}}
+                }]}
+            }),
+        ),
+    );
+    let response = router.oneshot(request()).await.unwrap();
+    assert_eq!(response.status().as_u16(), 422);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({
+            "error":"IMAGE_NOT_FOUND",
+            "message":"Image not found in registry: nanofaas/echo:1"
+        })
+    );
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].path(), VALIDATION_POD);
+    assert_eq!(requests[3].method, "DELETE");
+    assert_eq!(
+        requests[3].json()["preconditions"]["uid"],
+        "validated-image"
+    );
+    assert!(!path.exists());
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn catalog_size_refusal_compensates_provisioned_resources() {
     let fixture = Fixture::start().await;
     let watch_closed = Arc::new(AtomicUsize::new(0));
@@ -45,7 +128,16 @@ async fn catalog_size_refusal_compensates_provisioned_resources() {
         .map(|r| r.path())
         .collect();
     // Provisioning removes an obsolete HPA. Compensation then removes all three objects.
-    assert_eq!(deletes, [HPA_PATH, HPA_PATH, SERVICE_PATH, DEPLOYMENT_PATH]);
+    assert_eq!(
+        deletes,
+        [
+            VALIDATION_POD,
+            HPA_PATH,
+            HPA_PATH,
+            SERVICE_PATH,
+            DEPLOYMENT_PATH
+        ]
+    );
     wait_for_watch(&fixture, 1).await;
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
@@ -120,6 +212,7 @@ async fn api_partial_delete_blocks_patch_and_invocation_until_delete_retry() {
     assert_eq!(
         deletes,
         [
+            VALIDATION_POD,
             HPA_PATH,
             HPA_PATH,
             SERVICE_PATH,
