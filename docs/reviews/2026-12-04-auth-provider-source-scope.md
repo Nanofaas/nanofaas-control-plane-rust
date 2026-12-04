@@ -37,9 +37,9 @@ settling the Rust implementation:
    provider plus exec and Basic precedence. Reuse source selection, not another
    parser or retained selector.
 2. Expiry boundary (ten-second margin), malformed payload, Base64URL payload and
-   timestamps beyond signed 32-bit seconds. Source currently uses the standard
-   Base64 decoder and casts exp to Integer; these are investigation targets,
-   not demonstrated bugs or approved behavioral deviations in this review.
+   timestamps beyond signed 32-bit seconds. The Base64URL and wide-integer
+   defects are now reproduced: see D32 below. Exact expiry-boundary and
+   malformed-input runtime evidence remain pending.
 3. Discovery/token wire requests, unsuccessful/malformed responses, absent and
    rotated refresh tokens, and persistence when the selected user/file changes.
 4. CA source fallback, missing CA, explicit identity-provider CA and local TLS;
@@ -59,3 +59,21 @@ justify any dependency change against the core graph and edge footprint.
 No new exception to architecture rules, SDK edit, real credentials or remote
 application test is implied. Runtime evidence and bounded implementation plan
 remain required after exec acceptance.
+
+## D32 — correct OIDC expiration decoding
+
+Root reproduced four original classifier cases twice, including two controls.
+Future exp 1893456000 is correctly unexpired; the same exp with a valid payload
+containing Base64URL `_` is incorrectly expired. Future exp 4102444800 is also
+incorrectly expired; past exp 946684800 is correctly expired. Versioned driver,
+runner, source scope and reproduction commands:
+`tools/java-oracles/k8s-oidc-expiry`. No HTTP, signature or authorization claim.
+
+Reported [Java #306](https://github.com/Nanofaas/nanofaas/issues/306).
+The [JWT standard](https://www.rfc-editor.org/rfc/rfc7519.html) specifies
+Base64URL and NumericDate without a signed-32-bit ceiling. Rust must decode
+URL-safe payloads and preserve numeric expiration range while retaining the
+ten-second margin. This is authorized by the standing demonstrated-bug policy.
+No additional JWT/signature-validation framework is required for an outgoing
+refresh hint. Status: correction required for the upcoming OIDC increment,
+not implemented or accepted yet; SDKs unchanged.
