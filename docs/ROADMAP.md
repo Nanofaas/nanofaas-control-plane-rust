@@ -555,3 +555,10 @@ i limiti configurati. Per ora il calcolo è compilato nei test. Il prossimo
 incremento collega lettura delle metriche, repliche desiderate e pronte
 dello stesso snapshot e protezioni su rollout, cooldown e risveglio.
 [Oracolo Java per i target](../tools/java-oracles/autoscaler-metric-targets/README.md)
+
+Il calcolo riusa un solo campione per tipo di metrica a ogni decisione.
+Due target `rps` possono quindi essere configurati in qualsiasi ordine
+senza consumare due volte il delta del contatore. Il caso è riprodotto
+con il resolver e il calcolatore Java originali.
+[Bug Java #321](https://github.com/Nanofaas/nanofaas/issues/321) ·
+[Riproduzione locale](../tools/java-oracles/autoscaler-duplicate-rps/README.md)
