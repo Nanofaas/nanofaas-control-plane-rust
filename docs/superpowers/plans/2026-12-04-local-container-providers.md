@@ -129,14 +129,15 @@ recorded rootless containerd deployments. Preserve this product path when
 evaluating transports. [Pinned deployment guide](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/deployment-containerd.md)
 
 The upstream Rust `containerd-client` can supply Unix gRPC transport and
-request namespaces. Its API generation requires `protoc`. Verify the
-dependency graph and binary size in isolation before enabling it in the
-control plane. Establish which component will own OCI configuration, task
+request namespaces. Its API generation requires `protoc`. The isolated
+probe passes with Rust 1.100.1 and distinguishes a missing task from a failed
+inventory request. Its report records dependency graphs and the size of the
+read-only probe. Establish which component will own OCI configuration, task
 creation, CNI and restart cleanup before accepting the transport. `nerdctl`
 already drives CNI and would introduce an executable prerequisite and its own
 network and lifecycle state. Check those differences against the rootless
 deployment before considering a public CLI adapter.
-[Rust client](https://docs.rs/containerd-client/latest/containerd_client/) · [Build requirements](https://github.com/containerd/rust-extensions/blob/main/README.md) · [nerdctl rootless](https://github.com/containerd/nerdctl/blob/main/docs/rootless.md)
+[Reproducible transport probe](../../../tools/containerd-transport-probe/README.md) · [nerdctl rootless](https://github.com/containerd/nerdctl/blob/main/docs/rootless.md)
 
 The first protocol fixture covers version availability, namespace on every
 request, creation and CNI address discovery, failed start, and teardown that
