@@ -15,7 +15,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `api`, `state` | HTTP mapping and application composition → orchestration | `AppState` wires shared handles; it must not become a second authority |
 | `catalog_coordinator` | Serialize durable lifecycle mutations → catalog, registry and derived effects | One mutation serialization boundary; cancellation of a caller does not cancel an accepted mutation |
 | `catalog` | Bounded durable storage and recovery | File snapshot; no API/provider/invocation orchestration |
-| `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns generation counters and leases; generation allocator owns identity |
+| `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns the shared admission-kind value, generation counters and leases; generation allocator owns identity |
 | `invocation`, `queue`, scheduler | Attempt execution, logical completion, waiting and selection → admission, transport and policy | Logical result and physical attempt are distinct lifetimes; queued work retains its generation contract |
 | `http_pool` | HTTP/TLS connection ownership and dispatch | Pool owns connection lifetime; no application or provider knowledge |
 | `concurrency_control` | Pure controller calculations and governor orchestration (existing coupling recorded below) | Capacity owns live controller state; governor schedules observations, not a competing copy |

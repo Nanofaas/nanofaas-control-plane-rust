@@ -36,12 +36,19 @@ use crate::concurrency_control::{
 };
 use crate::config::MetricsProfile;
 use crate::generation::FunctionGeneration;
-use crate::invocation::InvocationKind;
 use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
 };
 #[cfg(feature = "concurrency-control")]
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
+
+/// Which door admitted the execution. It is carried by the coordinator, not by
+/// each queue ticket; the record stores only the derived readable flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvocationKind {
+    Sync,
+    Async,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityError {

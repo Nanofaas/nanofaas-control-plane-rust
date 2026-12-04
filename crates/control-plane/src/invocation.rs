@@ -6,6 +6,8 @@
 //! admission permits and retained input bytes stay owned by that dispatch until
 //! it finishes.
 
+// Preserve the existing public path while capacity owns the admission kind.
+pub use crate::capacity::InvocationKind;
 use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
 use crate::config::Config;
 use crate::generation::FunctionGeneration;
@@ -739,14 +741,6 @@ impl AdmissionError {
             Self::SyncQueue(_) | Self::SyncInternal => None,
         }
     }
-}
-
-/// Which door admitted the execution. It is carried by the coordinator, not by
-/// each queue ticket; the record stores only the derived readable flag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InvocationKind {
-    Sync,
-    Async,
 }
 
 impl InvocationKind {
