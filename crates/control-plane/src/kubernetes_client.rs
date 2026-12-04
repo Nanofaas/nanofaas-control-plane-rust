@@ -24,7 +24,8 @@
 
 use crate::kubernetes_bootstrap::{
     BootstrapError, BootstrapSources, LoadedConfig, SourceCredential, UnsupportedCredential,
-    credential_from_auth_info, java_basic_auth, load, load_credential, service_account_credential,
+    credential_from_auth_info, java_basic_auth, load, load_credential, resolve_selected_exec,
+    service_account_credential,
 };
 use crate::kubernetes_retry::{
     MAX_MANAGEMENT_RETRIES, backoff, is_retryable_transport, retry_delay, should_retry_status,
@@ -119,7 +120,7 @@ impl std::fmt::Display for CredentialRefreshError {
 impl std::error::Error for CredentialRefreshError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Bootstrap(_) => None,
+            Self::Bootstrap(error) => Some(error),
             Self::InvalidHeader(error) => Some(error),
             Self::Unsupported(_) | Self::InvalidUtf8 => None,
         }
@@ -132,7 +133,6 @@ impl std::error::Error for CredentialRefreshError {
 pub(crate) enum SourceFacadeError {
     Bootstrap(BootstrapError),
     Credential(CredentialRefreshError),
-    BasicWithPlugins,
     Native(kube::Error),
 }
 
@@ -141,9 +141,6 @@ impl std::fmt::Display for SourceFacadeError {
         match self {
             Self::Bootstrap(error) => write!(formatter, "{error:?}"),
             Self::Credential(error) => write!(formatter, "{error}"),
-            Self::BasicWithPlugins => {
-                formatter.write_str("Basic authentication with plugins is unsupported")
-            }
             Self::Native(error) => write!(formatter, "{error}"),
         }
     }
@@ -152,10 +149,9 @@ impl std::fmt::Display for SourceFacadeError {
 impl std::error::Error for SourceFacadeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Bootstrap(_) => None,
+            Self::Bootstrap(error) => Some(error),
             Self::Credential(error) => Some(error),
             Self::Native(error) => Some(error),
-            Self::BasicWithPlugins => None,
         }
     }
 }
@@ -701,14 +697,18 @@ impl SharedTokenClient {
         sources.context = loaded.selected_context.clone();
 
         let mut config = loaded.config;
+        // Resolve selected exec exactly once on the local loaded AuthInfo
+        // before native Client construction. The helper clears exec, so native
+        // kube cannot invoke it a second time. Basic selection is evaluated
+        // afterwards, preserving Java's Basic-over-plugin wire precedence.
+        resolve_selected_exec(&mut config.auth_info)
+            .await
+            .map_err(SourceFacadeError::Bootstrap)?;
         let basic = java_basic_auth(&config.auth_info);
         let initial_authorization;
         let refresh_source;
 
         if basic {
-            if config.auth_info.auth_provider.is_some() || config.auth_info.exec.is_some() {
-                return Err(SourceFacadeError::BasicWithPlugins);
-            }
             clear_non_basic_auth(&mut config.auth_info);
             initial_authorization = None;
             refresh_source = RefreshSource::Disabled;
@@ -1005,7 +1005,7 @@ impl State {
                 (rebuilt, None)
             }
             RefreshSource::Bootstrap(sources) => {
-                let credential = load_credential(sources).map_err(|error| {
+                let credential = load_credential(sources).await.map_err(|error| {
                     ManagementAttemptError::Credential(CredentialRefreshError::Bootstrap(error))
                 })?;
                 let authorization = match credential {

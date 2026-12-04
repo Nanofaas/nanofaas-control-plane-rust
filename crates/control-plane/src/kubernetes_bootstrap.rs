@@ -25,12 +25,13 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use kube::Config;
 use kube::config::{AuthInfo, Cluster, KubeConfigOptions, Kubeconfig, KubeconfigError};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 
 use crate::java_text::java_is_blank;
+use crate::kubernetes_exec::{ExecError, ExecUpdate, execute};
 
 /// Explicit source inputs. No environment or home-directory discovery.
 pub(crate) struct BootstrapSources {
@@ -109,6 +110,23 @@ pub(crate) enum BootstrapError {
     /// A supplied root bundle is empty or contains a certificate that is not a
     /// valid trust anchor.
     InvalidCaBundle(CaBundleError),
+    /// The private exec executor failed with a redacted I/O category.
+    Exec(ExecError),
+}
+
+impl fmt::Display for BootstrapError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for BootstrapError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Exec(error) => Some(error),
+            _ => None,
+        }
+    }
 }
 
 /// D28 root-bundle validation failure. No credential bytes are retained.
@@ -251,9 +269,11 @@ fn selected_auth_info<'a>(
         .and_then(|named| named.auth_info.as_ref()))
 }
 
-/// Fabric8-observed reloaded extraction. Kubeconfig `tokenFile` is ignored;
-/// Basic fields are ignored here; exec/auth-provider are typed unsupported
-/// outcomes rather than silently choosing another credential.
+/// Fabric8-observed extraction. Kubeconfig `tokenFile` is ignored; Basic
+/// fields are ignored here. After `resolve_selected_exec` has run, exec is
+/// removed and the local AuthInfo carries the selected token/certificate.
+/// An unresolved exec remains an explicit unsupported outcome rather than
+/// silently choosing another credential.
 pub(crate) fn credential_from_auth_info(auth_info: &AuthInfo) -> SourceCredential {
     let inline_token = auth_info
         .token
@@ -261,7 +281,6 @@ pub(crate) fn credential_from_auth_info(auth_info: &AuthInfo) -> SourceCredentia
         .map(|token| token.expose_secret())
         .filter(|token| !token.is_empty());
     if let Some(token) = inline_token {
-        // Exec runs even with a nonempty inline token and may replace it.
         if auth_info.exec.is_some() {
             return SourceCredential::Unsupported(UnsupportedCredential::Exec);
         }
@@ -276,9 +295,54 @@ pub(crate) fn credential_from_auth_info(auth_info: &AuthInfo) -> SourceCredentia
     SourceCredential::Empty
 }
 
+/// Resolve the selected exec command directly into a local AuthInfo snapshot.
+/// The original inline-empty/provider condition is inspected once. In the
+/// provider branch, exec is cleared but not run and the provider remains for
+/// explicit unsupported classification (Basic callers may clear it). Otherwise
+/// the ignored provider is cleared before the exec result is applied. Token
+/// output replaces the inline token (including an empty token, which clears the
+/// fallback); certificate output is base64-encoded into AuthInfo data and leaves
+/// the inline fallback untouched; Unchanged leaves fallback untouched. Exec is
+/// always removed so native kube cannot execute it a second time.
+pub(crate) async fn resolve_selected_exec(auth_info: &mut AuthInfo) -> Result<(), BootstrapError> {
+    let inline_empty = auth_info
+        .token
+        .as_ref()
+        .is_none_or(|token| token.expose_secret().is_empty());
+    let provider_branch = inline_empty && auth_info.auth_provider.is_some();
+    let exec = auth_info.exec.take();
+    if provider_branch {
+        return Ok(());
+    }
+    auth_info.auth_provider = None;
+    let Some(exec) = exec else {
+        return Ok(());
+    };
+    match execute(&exec).await.map_err(BootstrapError::Exec)? {
+        ExecUpdate::Unchanged => {}
+        ExecUpdate::Token(token) => {
+            auth_info.token = Some(SecretString::from(token));
+        }
+        ExecUpdate::Certificate {
+            client_certificate_data,
+            client_key_data,
+        } => {
+            auth_info.client_certificate_data = Some(
+                base64::engine::general_purpose::STANDARD
+                    .encode(client_certificate_data.as_bytes()),
+            );
+            auth_info.client_key_data = Some(SecretString::from(
+                base64::engine::general_purpose::STANDARD.encode(client_key_data.as_bytes()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Pure extraction over an already-parsed kubeconfig snapshot. It never reads
-/// CA/client-key/token files and never validates the cluster, so initial auth
-/// can derive from the loaded snapshot rather than re-reading it.
+/// CA/client-key/token files and never validates the cluster. Exec must already
+/// have been resolved by `resolve_selected_exec` when this is used for a
+/// selected source; otherwise it remains a typed unsupported path.
 pub(crate) fn extract_kubeconfig_credential(
     merged: &Kubeconfig,
     selected_context: &str,
@@ -304,8 +368,9 @@ pub(crate) fn service_account_credential(path: &Path) -> SourceCredential {
 /// Credential-only reload: shares file selection/merge/context resolution with
 /// `load`, but never constructs a `Config`, reads CA/client-key material, or
 /// validates the cluster. It reads only the selected kubeconfig snapshot(s) and
-/// the service-account token source.
-pub(crate) fn load_credential(
+/// the service-account token source. The selected AuthInfo is cloned and the
+/// merged snapshot dropped before awaiting exec.
+pub(crate) async fn load_credential(
     sources: &BootstrapSources,
 ) -> Result<SourceCredential, BootstrapError> {
     let Some(merged) = select_and_merge(sources)? else {
@@ -315,7 +380,13 @@ pub(crate) fn load_credential(
     };
     let selected_context = resolve_selected_context(explicit_context(sources), &merged)
         .ok_or_else(|| BootstrapError::Kubeconfig(KubeconfigError::CurrentContextNotSet))?;
-    extract_kubeconfig_credential(&merged, &selected_context)
+    let auth_info = selected_auth_info(&merged, &selected_context)?.cloned();
+    drop(merged);
+    let Some(mut auth_info) = auth_info else {
+        return Ok(SourceCredential::Empty);
+    };
+    resolve_selected_exec(&mut auth_info).await?;
+    Ok(credential_from_auth_info(&auth_info))
 }
 
 /// Provider resource namespace, independent of the client config namespace.

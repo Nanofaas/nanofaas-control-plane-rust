@@ -4,6 +4,9 @@
 //! exercise local loopback HTTP/TLS fixtures, synthetic kubeconfig and
 //! service-account files, and no cluster, environment, exec or OIDC plugin.
 
+#[path = "kubernetes_exec_source.rs"]
+mod exec_integration;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1492,10 +1495,10 @@ async fn unsupported_replacement_is_non_transport_and_does_not_publish_or_replay
         &config_path,
         kubeconfig_with_user(
             &format!("http://{}", fixture.addr),
-            "    token: token1\n    exec:\n      command: /bin/false\n      apiVersion: client.authentication.k8s.io/v1beta1\n",
+            "    auth-provider:\n      name: oidc\n      config:\n        id-token: ignored-provider\n",
         ),
     )
-    .expect("unsupported exec source");
+    .expect("unsupported provider source");
     let error = api
         .get(RESOURCE_NAME)
         .await
@@ -1804,7 +1807,7 @@ async fn basic_auth_without_plugins_uses_native_auth_and_never_refreshes() {
 }
 
 #[tokio::test]
-async fn basic_with_plugin_paths_and_plugin_only_sources_are_rejected() {
+async fn basic_with_exec_is_accepted_and_provider_only_remains_unsupported() {
     let dir = TempDir::new();
     let basic_exec = dir.write(
         "basic-exec",
@@ -1818,29 +1821,29 @@ async fn basic_with_plugin_paths_and_plugin_only_sources_are_rejected() {
         dir.write("sa-token", "sa-token"),
         dir.write("sa-ca", TLS_TEST_CERT_PEM),
     );
-    let error = source_construction_error(basic_sources).await;
-    assert!(
-        matches!(error, SourceFacadeError::BasicWithPlugins),
-        "{error:?}"
-    );
+    SharedTokenClient::from_bootstrap(basic_sources)
+        .await
+        .expect("Basic wins while exec runs as an initial side effect");
 
-    let exec_only = dir.write(
-        "exec-only",
+    let provider_only = dir.write(
+        "provider-only",
         &kubeconfig_with_user(
             "http://127.0.0.1:1",
-            "    exec:\n      command: /bin/false\n      apiVersion: client.authentication.k8s.io/v1beta1\n",
+            "    auth-provider:\n      name: oidc\n      config:\n        id-token: ignored-provider\n",
         ),
     );
-    let exec_sources = sources(
-        exec_only,
+    let provider_sources = sources(
+        provider_only,
         dir.write("sa-token-2", "sa-token"),
         dir.write("sa-ca-2", TLS_TEST_CERT_PEM),
     );
-    let error = source_construction_error(exec_sources).await;
+    let error = source_construction_error(provider_sources).await;
     assert!(
         matches!(
             error,
-            SourceFacadeError::Credential(CredentialRefreshError::Unsupported(_))
+            SourceFacadeError::Credential(CredentialRefreshError::Unsupported(
+                crate::kubernetes_bootstrap::UnsupportedCredential::AuthProvider
+            ))
         ),
         "{error:?}"
     );
@@ -1884,23 +1887,25 @@ async fn ineligible_basic_fields_are_cleared_and_do_not_send_native_basic() {
 #[tokio::test]
 async fn initial_unsupported_and_invalid_header_sources_are_rejected_without_a_client() {
     let dir = TempDir::new();
-    let exec = dir.write(
-        "exec",
+    let provider = dir.write(
+        "provider",
         &kubeconfig_with_user(
             "http://127.0.0.1:1",
-            "    token: token1\n    exec:\n      command: /bin/false\n      apiVersion: client.authentication.k8s.io/v1beta1\n",
+            "    auth-provider:\n      name: oidc\n      config:\n        id-token: ignored-provider\n",
         ),
     );
-    let exec_sources = sources(
-        exec,
+    let provider_sources = sources(
+        provider,
         dir.write("sa-token", "sa-token"),
         dir.write("sa-ca", TLS_TEST_CERT_PEM),
     );
-    let error = source_construction_error(exec_sources).await;
+    let error = source_construction_error(provider_sources).await;
     assert!(
         matches!(
             error,
-            SourceFacadeError::Credential(CredentialRefreshError::Unsupported(_))
+            SourceFacadeError::Credential(CredentialRefreshError::Unsupported(
+                crate::kubernetes_bootstrap::UnsupportedCredential::AuthProvider
+            ))
         ),
         "{error:?}"
     );

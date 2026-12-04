@@ -1,6 +1,7 @@
 # Exec integration: independent verification checkpoint
 
-Status: current implementation checked, final frozen-source acceptance pending.
+Status: private Task 2 integration accepted after independent checks and
+comparison with the frozen agent delivery.
 This does not enable a public provider or establish a product requirement for
 additional authentication features. See kubernetes-product-scope review.
 
@@ -35,5 +36,13 @@ before native client creation; refresh keeps the native transport snapshot.
 Logs are disposable output under target/architecture-evaluation, prefixed
 exec-integration-root and exec-integration-architecture; commands above reproduce
 the checks without relying on .local. The local SDK comparison is a supplemental
-workspace check, not a standalone CI command. Final acceptance must compare the
-agent's frozen files to the checked source and record any subsequent changes.
+workspace check, not a standalone CI command. Root compared all five delivered file hashes with the checked snapshot; all
+matched. No source changes followed the reported verification.
+
+## Accepted source hashes
+
+- `crates/control-plane/src/kubernetes_bootstrap.rs`: `e40777ec7c4cf6b3d0f6fc4caf8579a966ee22e86ee551d29f3090219248f795`
+- `crates/control-plane/src/kubernetes_client.rs`: `be3b8b4601626b38828e8fe38c16f458713424d0e169150fac3877047b64b704`
+- `crates/control-plane/tests/support/kubernetes_bootstrap.rs`: `119b8369a24a31f5201e62f72813a5f50d0d2576200f68c5b2ba2cb49fbe3f0d`
+- `crates/control-plane/tests/support/kubernetes_source_facade.rs`: `1e82cd86e73f032d52096c6cc95d9b32d548beeb700bd894a15bc615a0623f92`
+- `crates/control-plane/tests/support/kubernetes_exec_source.rs`: `48012b5c13aa96f2e5f6c44f8fe4a2d79f08e351cc969e8df06a8a6299de0591`

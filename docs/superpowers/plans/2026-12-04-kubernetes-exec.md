@@ -1,6 +1,7 @@
 # Kubernetes exec credential implementation plan
 
-Status: Task 1 independently accepted; Task 2 authorized next. See
+Status: Tasks 1 and 2 independently accepted as private foundations. Task 2
+evidence: ../../reviews/2026-12-04-exec-integration-checkpoint.md. See
 ../../reviews/2026-12-04-kubernetes-exec-root-review.md for checks and limits.
 
 **Goal:** Add corrected exec authentication to the private Kubernetes source facade.
@@ -82,15 +83,15 @@ The management fail-safe must cancel the child owner and release the existing
 refresh lock without partial publication; a later request must make progress.
 Do not introduce a separate timeout, credential cache or global dispatch limit.
 
-- [ ] Add failing initial execution-count, fallback/empty-token, ignored-provider
+- [x] Add failing initial execution-count, fallback/empty-token, ignored-provider
   temporal-precedence, Basic+exec and certificate-only local mTLS tests.
-- [ ] Implement initial resolution and async credential-only reload, reusing
+- [x] Implement initial resolution and async credential-only reload, reusing
   shared source selection and the existing generation/refresh publication site.
   Drop full merged source data before awaiting where straightforward. No std
   mutex held across await; retain one existing async refresh owner.
-- [ ] Add source401/proactive rotation and coalescing tests, cancellation with no
+- [x] Add source401/proactive rotation and coalescing tests, cancellation with no
   partial publication, transport retention and subsequent request progress.
-- [ ] Run full locked/offline no-default core suite, fmt, Clippy, architecture
+- [x] Run full locked/offline no-default core suite, fmt, Clippy, architecture
   profiles + violation fixtures and SDK hash verification. Root independently
   reviews/tests and records acceptance; public provider/OIDC remain pending.
 
