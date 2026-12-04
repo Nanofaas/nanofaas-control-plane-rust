@@ -92,3 +92,13 @@ labels and uniqueness of discovered indices before adopting any replica.
 The full legal control-plane composition with Kubernetes, both queues,
 concurrency control and build metadata passed Clippy with warnings denied.
 This records the pre-Docker integration baseline for the shared control plane.
+
+The private HTTP readiness probe uses the runtime's existing `GET /health`
+contract. It requires a 2xx response and drains its body without keeping the
+payload. A local fixture verifies retry after 503 and 302 and checks that the
+client does not follow the redirect. A separate fixture sends successful
+headers and stalls the body. The configured overall deadline now stops the
+probe, without allowing the two-second per-request timeout to overrun it.
+Both tests passed via `cargo test --locked --offline --no-default-features
+-p nanofaas-control-plane --lib container_readiness`. The probe is ready
+for lifecycle integration.

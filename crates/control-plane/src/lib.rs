@@ -47,6 +47,9 @@ compile_error!("concurrency-control requires async-queue or sync-queue");
 #[cfg(test)]
 mod container_names;
 
+#[cfg(test)]
+mod container_readiness;
+
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resources;
 
