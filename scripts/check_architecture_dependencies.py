@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Check resolved Cargo boundaries. Offline, all legal features, explicit host target."""
+import argparse
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = ROOT / "tools/architecture-dependencies.json"
+
+
+def run(args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.PIPE)
+
+
+def metadata(root):
+    return json.loads(run([
+        "cargo", "metadata", "--manifest-path", str(root / "Cargo.toml"),
+        "--format-version", "1", "--no-deps", "--locked", "--offline",
+    ]))
+
+
+def normal_packages(root, package, target, features=()):
+    command = [
+        "cargo", "tree", "--manifest-path", str(root / "Cargo.toml"),
+        "--package", package, "--no-default-features", "--edges", "normal,build",
+        "--prefix", "none", "--format", "{p}", "--target", target,
+        "--locked", "--offline",
+    ]
+    if features:
+        command.extend(["--features", ",".join(features)])
+    packages = sorted({line.split()[0] for line in run(command).splitlines() if line.strip()})
+    if package not in packages:
+        raise RuntimeError("Cargo tree did not report the requested root package")
+    return packages
+
+
+def forbidden(packages, policy):
+    return sorted(set(packages) & set(policy["forbidden_core_packages"]))
+
+
+def declarations(data, policy):
+    packages = {p["name"]: p for p in data["packages"] if p["id"] in data["workspace_members"]}
+    errors = []
+    if set(packages) != set(policy["workspace_edges"]):
+        errors.append("workspace members differ from the reviewed boundary contract")
+    for name, package in packages.items():
+        allowed = policy["workspace_edges"].get(name, [])
+        for dependency in package["dependencies"]:
+            if dependency["name"] in packages and dependency["name"] not in allowed:
+                errors.append(f"forbidden workspace dependency: {name} -> {dependency['name']} ({dependency['kind'] or 'normal'})")
+    core = packages.get(policy["core_package"])
+    if core is None:
+        errors.append("core package absent")
+    else:
+        if core["features"].get("default", []):
+            errors.append("core must have no default optional modules")
+        if set(core["features"]) - {"default"} != set(policy["known_features"]):
+            errors.append("core feature inventory differs from the reviewed matrix")
+    return errors
+
+
+def feature_matrix(policy):
+    names = policy["known_features"]
+    for size in range(len(names) + 1):
+        for selected in itertools.combinations(names, size):
+            if all(key not in selected or set(selected) & set(required)
+                   for key, required in policy["requires_any"].items()):
+                yield selected
+
+
+def host_target():
+    return next(line.split(": ", 1)[1] for line in run(["rustc", "-vV"]).splitlines()
+                if line.startswith("host: "))
+
+
+def check(root, policy, target):
+    errors = declarations(metadata(root), policy)
+    profiles = []
+    for features in feature_matrix(policy):
+        packages = normal_packages(root, policy["core_package"], target, features)
+        banned = forbidden(packages, policy)
+        profiles.append({"features": list(features), "package_count": len(packages), "forbidden": banned})
+        if banned:
+            errors.append(f"core profile {list(features)} includes {banned}")
+    return {
+        "status": "failed" if errors else "passed", "target": target,
+        "scope": "resolved normal+build dependencies; dev dependencies excluded; declared workspace edges include every dependency kind",
+        "profiles": profiles, "errors": errors,
+    }
+
+
+class ViolationFixtures(unittest.TestCase):
+    """Real Cargo resolution, not fabricated tree output."""
+    def test_dependency_kinds_aliases_and_transitivity(self):
+        policy = json.loads(POLICY.read_text())
+        target = host_target()
+        cases = {
+            "allowed": ("", False),
+            "normal": ('[dependencies]\nkube={path="kube"}', True),
+            "renamed": ('[dependencies]\nrenamed={package="kube",path="kube"}', True),
+            "build": ('[build-dependencies]\nkube={path="kube"}', True),
+            "dev_only": ('[dev-dependencies]\nkube={path="kube"}', False),
+            "transitive": ('[dependencies]\nbridge={path="bridge"}', True),
+        }
+        for name, (dependencies, should_fail) in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory(prefix="nanofaas-architecture-") as temporary:
+                root = Path(temporary)
+                for package, extra in [("kube", ""), ("bridge", '[dependencies]\nkube={path="../kube"}')]:
+                    folder = root / package
+                    (folder / "src").mkdir(parents=True)
+                    (folder / "src/lib.rs").write_text("pub struct Marker;\n")
+                    (folder / "Cargo.toml").write_text(f'[package]\nname="{package}"\nversion="0.1.0"\nedition="2024"\n{extra}\n')
+                (root / "src").mkdir()
+                (root / "src/lib.rs").write_text("pub struct Root;\n")
+                (root / "Cargo.toml").write_text('[package]\nname="app"\nversion="0.1.0"\nedition="2024"\n[workspace]\n' + dependencies + '\n')
+                run(["cargo", "generate-lockfile", "--manifest-path", str(root / "Cargo.toml"), "--offline"])
+                self.assertEqual(bool(forbidden(normal_packages(root, "app", target), policy)), should_fail)
+
+    def test_inventory_and_default_module_violations(self):
+        policy = json.loads(POLICY.read_text())
+        baseline = metadata(ROOT)
+        self.assertEqual(declarations(baseline, policy), [])
+        for violation in ("default", "feature", "workspace_edge"):
+            with self.subTest(violation=violation):
+                data = json.loads(json.dumps(baseline))
+                packages = {p["name"]: p for p in data["packages"]}
+                core = packages[policy["core_package"]]
+                if violation == "default":
+                    core["features"]["default"] = ["async-queue"]
+                elif violation == "feature":
+                    core["features"]["unreviewed"] = []
+                else:
+                    packages["nanofaas-protocol"]["dependencies"].append({"name": policy["core_package"], "kind": None})
+                self.assertTrue(declarations(data, policy))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--target")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(ViolationFixtures))
+        return 0 if result.wasSuccessful() else 1
+    result = check(args.root.resolve(), json.loads(POLICY.read_text()), args.target or host_target())
+    text = json.dumps(result, indent=2) + "\n"
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text)
+    print(text, end="")
+    return 0 if result["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"Cargo/tool invocation failed (not a passed check): {error.stderr}")

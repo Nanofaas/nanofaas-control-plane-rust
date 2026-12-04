@@ -1,0 +1,23 @@
+# Bounded initial findings and exceptions
+
+Scope: current control-plane lifecycle/admission/transport and private Kubernetes
+foundations. Not an exhaustive audit of CLI, every optional module or real clusters.
+
+| ID | Priority / status | Evidence and consequence | Action / removal condition |
+|---|---|---|---|
+| A1 | P0 before credential refresh/public bootstrap | Bootstrap validates bytes then native loader reopens the file; concurrent odd UTF-16 replacement can panic | Parse one snapshot, preserve relative path semantics, regress invalid/rotated sources before dependent work |
+| A2 | P1 structural debt | `capacity` imports `invocation::InvocationKind`, while invocation uses capacity | Move shared value to the lower-level owner and preserve existing re-export; separate behavior-preserving commit |
+| A3 | P1 structural debt | Capacity uses controller policy; controller module also contains governor that uses capacity | Separate pure calculations from governor orchestration when this boundary is next changed; no new crate/trait required |
+| A4 | P2 documented derived-state invariant | Provider settings and pool contain per-pod limits | Keep serialized publication; consolidate only if it removes ownership complexity without stale updates |
+| A6 | Closed: subset limitation | Initial capacity-generation subset missed removal of lifecycle ownership | Existing `generic_path_cells_are_lifecycle_owned_in_every_build` catches the exact mutation; focused baseline 1 passed, mutant killed; no new test needed |
+| A7 | P2 review on next admission change | `api::invoke` combines ordered Spring-compatible validation, keyed replay/waiter ownership and fresh dispatch branching; `conclude_attempt` combines retry preparation and terminal publication | Consider extracting cohesive keyed/fresh admission operations only with explicit body/guard ownership and precedence tests; do not split solely for metric reduction |
+| A5 | Unproven risk, not a requested fix | Hypothesized panic after catalog commit; no reachable panic demonstrated, listener panics already contained | Revisit only with concrete failure evidence; no blanket catch_unwind |
+
+A2/A3 are explicitly tolerated existing cycles, not a general exemption from
+source rules. The initial checker does not claim global acyclicity. A new reverse
+edge is not authorized by these two scoped observations. Owner: Codex; revisit
+before changes to the corresponding admission/controller boundary.
+
+Private provider public wiring and source refresh are planned port scope, not
+architecture defects. Large files containing inline tests are not by themselves
+evidence that runtime responsibilities are confused.

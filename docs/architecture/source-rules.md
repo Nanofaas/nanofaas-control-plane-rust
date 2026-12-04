@@ -1,0 +1,113 @@
+# Source-boundary rules (version 1)
+
+Status: version 1, adopted 2026-12-04 for the bounded architecture-assurance
+rollout. This document owns the source-rule contract; the executable tool is
+`tools/architecture`. The broader architecture contract is in
+`docs/architecture/README.md`.
+
+## Scope
+
+The checker evaluates source-visible dependency syntax extracted by
+`archunit 0.0.4`: private `use`, `pub use`, `mod`, `extern crate`, qualified
+paths, and visible macro/attribute paths. It does **not** build a type graph, a
+call graph, or evaluate runtime reachability.
+
+Only flat control-plane production modules (`crates/control-plane/src/*.rs`)
+participate in the rules. Test targets are included in extraction so parser and
+resolution diagnostics are visible, but sources under `tests/` do not
+participate in any rule. A nested Rust file under `crates/control-plane/src/`
+is a fatal unsupported-layout condition: the flat selectors would otherwise
+silently ignore it, so relocation must add explicit component ownership first.
+
+## Rule table
+
+| Rule | Source | Forbidden internal target |
+| --- | --- | --- |
+| `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod` and `pub use`; every other syntax kind is a violation. |
+| `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
+| `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
+| `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
+
+The target lists are explicit. Adding a module does not silently widen a rule;
+the rule table and this document must be reviewed together.
+
+## Command and exit status
+
+```sh
+CARGO_TARGET_DIR=target/architecture-evaluation/archunit-build \
+  cargo test --manifest-path tools/architecture/Cargo.toml --locked --offline
+
+CARGO_TARGET_DIR=target/architecture-evaluation/archunit-build \
+  cargo run --manifest-path tools/architecture/Cargo.toml --locked --offline -- . --json
+```
+
+`tools/architecture` has its own lockfile and workspace marker; it is not part
+of any product dependency graph. The CLI accepts an optional root path and
+`--json` (JSON is always emitted); it always runs all four rules. Tests select
+individual rules through the library API. Exit status is `1` for violations,
+fatal extraction or rule-selection conditions, or a failed project load.
+
+## Diagnostics policy
+
+The checker fails on:
+
+- project-load failures;
+- `read-file`, `parse-file`, `missing-module`, `ambiguous-module`,
+  `module-cycle`, `invalid-path-attribute`, and `ambiguous-reference`
+  diagnostics;
+- an `unknown-reference` whose subject begins with `crate::`, `super::`, or
+  `self::`;
+- a selected rule that matched zero source files;
+- an empty rule selection;
+- a nested production source layout under `crates/control-plane/src/`.
+
+Every other diagnostic is surfaced with a total and per-kind count, and up to
+20 samples. The report sets `other_diagnostics_unverified` and never claims
+that those references are clean. The current repository baseline is 3954
+`unknown-reference` diagnostics (mostly `Self` and method/type paths), no fatal
+diagnostics, and no rule violations. Selectors match 37 runtime modules, 7
+`kubernetes_*` modules, 1 catalog storage module and 1 HTTP-pool transport
+module; CLI, protocol and `xtask` sources are outside these component rules.
+
+Known extraction limits:
+
+- `cfg(test)` and `cfg(feature = "...")` branches are combined, not evaluated.
+  A reference in an inline `cfg(test)` block in a production file is therefore
+  reported like production syntax. Test files under `tests/` are excluded by
+  path, but inline test modules cannot be distinguished at file granularity.
+- Macro body tokens are not parsed. A dependency that appears only inside a
+  `macro_rules!` body is not detected; the fixture asserts this known gap rather
+  than pretending it is covered.
+- Generated code is outside extraction.
+- The rules are file-level import/path checks, not type or call-graph checks.
+
+## Fixtures
+
+`tools/architecture/fixtures/` contains standalone Cargo projects. The
+integration tests run real archunit extraction and the same evaluator as the
+repository check.
+
+| Fixture | Expected result |
+| --- | --- |
+| `clean` | All four rules pass; `lib.rs` `mod` and `pub use` are allowed. |
+| `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
+| `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |
+| `qualified_path` | One `runtime-to-kubernetes` path-reference violation. |
+| `lib_use_forbidden` | One `runtime-to-kubernetes` violation for a non-structural `use` in `lib.rs`. |
+| `cfg_test` | The inline `cfg(test)` reference is reported (combined cfg branches). |
+| `cfg_feature` | The `cfg(feature)` reference is reported. |
+| `macro_blindspot` | No violation and no extracted path from the macro body; the gap is explicit. |
+| `invalid_syntax` | Fatal `parse-file` diagnostic. |
+| `empty_selector` | Fatal empty-selector condition. |
+| `empty_rule_selection` | Evaluated with `rules = []`; fatal `no rules selected`. |
+| `nested_layout` | Fatal unsupported nested source layout, including the relocated file. |
+| `tests_excluded` | A resolved test-support reference exists in extraction but is excluded from the runtime rule. |
+| `application_violations` | One exact violation each for the Kubernetes, catalog, and HTTP-pool boundaries. |
+
+## Exceptions and non-goals
+
+There are no exceptions to the four version-1 rules. The advisory
+capacity↔invocation and capacity↔concurrency_control module cycles are not
+enforced here; they are tracked in the architecture review and are not a global
+cycle ban. Source-refresh, public provider/catalog/D23 integration, and D28
+public enablement remain planned scope gates, not rule exceptions.

@@ -1,0 +1,218 @@
+{
+  "date": "2026-12-04",
+  "base_commit": "25f330a2a3bd05115beb797df0a5caab9d798ece",
+  "working_tree_note": "Includes unaccepted private D28 bootstrap; hashes identify analyzed source, not a released revision.",
+  "source_sha256": {
+    "crates/control-plane/src/api.rs": "f711e0dee76c001a9b113ae590528839b5c543bc6c3ff72d011b126cd28a1906",
+    "crates/control-plane/src/body_buffer.rs": "f053cd7ec2d51f527e89d25a21f0c16a8e01a03af76575ffd458d0fd813d81d5",
+    "crates/control-plane/src/boot_duration.rs": "5ef725374787d43aabf83e630dd2734500072d76d3e706c4ea0e93937c9918a7",
+    "crates/control-plane/src/build_metadata.rs": "3db39b7dfe3219ddb06b8f08d82acf0703018ce08785900e9698837281d75edf",
+    "crates/control-plane/src/caffeine_expiry.rs": "8442b16aa9267950a41b75e2acf4f115633c4ed1c87afe711845861b41f69f3f",
+    "crates/control-plane/src/capacity.rs": "f4945afc0724febd5008c501a807e0f80d2fe5b3883d3bdee67104a7557cc334",
+    "crates/control-plane/src/catalog.rs": "1728d9f12de5b63e0125eab019727929a985511ef493a345ae1cd5db7f2c4b3f",
+    "crates/control-plane/src/catalog_coordinator.rs": "fd2f0e7f5fb090c9a4b4984fc8a997d3869f0f64fc3813c54afbe74b13446e56",
+    "crates/control-plane/src/concurrency_control.rs": "cc881306a2847e5754c873e9cf654c98e6104ef808213dee1b7b1575820e3add",
+    "crates/control-plane/src/config.rs": "91dfdf1ad2d8827869cf3a5fc655096ef09e0a594aec70ed0278dee333fca732",
+    "crates/control-plane/src/generation.rs": "e7dabe06479f81d3a2d86841990ebe68f8762a827601c05a490c967785d5b8df",
+    "crates/control-plane/src/http_pool.rs": "47827930ff9814277f29e4e73efefbfcd5ed0e5125e9b57936bf1b68144d3025",
+    "crates/control-plane/src/idempotency.rs": "7fc315143cb379aaf9d252aa2cf56bf5d8cbd3072278efba687a1f4e5a89af96",
+    "crates/control-plane/src/invocation.rs": "7c2274f0eeac9de8bb247319b1c26fa0a8d80e752a41dd32663c5435230abaec",
+    "crates/control-plane/src/java_text.rs": "624144fff509f138f054e272ccbd94e837e104ff9b290d420976eef48c07c1f0",
+    "crates/control-plane/src/kubernetes_bootstrap.rs": "1235dd6c991f6f7f60fb9f17ee3d6f80e35819a6be0958bb79978a2408aa0050",
+    "crates/control-plane/src/kubernetes_client.rs": "0bf1643d74c360d0fc59d9b2d1e2dd43377c0765b3036bd81b8f3f7b7b04c3ec",
+    "crates/control-plane/src/kubernetes_endpoints.rs": "ddeb756d44f318a2e3d463cbceb4280fcc4e68a048212dbc7e8b401d62205dff",
+    "crates/control-plane/src/kubernetes_provider.rs": "7ec5f213d0c54e4e6f6f6922d85b318498d37387ffdcbdc5076ad9289b670036",
+    "crates/control-plane/src/kubernetes_resource_manager.rs": "f923657b74bb947d280f76d346416f710144246334838d2cc5699e2941d4214f",
+    "crates/control-plane/src/kubernetes_resources.rs": "9b0ba6e7b130fcd0370700e0dac3d924dc240487fb430688364caec1b8064dd7",
+    "crates/control-plane/src/kubernetes_retry.rs": "0cab7bf35d3b7e92441c433e1cc0c26623645d0c2d295fb35cf34112bd3f78f9",
+    "crates/control-plane/src/lib.rs": "211ff85965c7dcda67b4fa884a1a890bedd1e89901cb3e4bfbf6003db59f731f",
+    "crates/control-plane/src/main.rs": "cbe2ca3bbea37aad27e09e204938b2bb53c42743c88af674c7e053b55187788a",
+    "crates/control-plane/src/managed_replica_pool.rs": "51ade87ea57c39dc7b672663692fa5952a405468f1609a9b30a1732b0034861a",
+    "crates/control-plane/src/management.rs": "6ff1836f5cfb89fa405a612331660948b5821f3a99a97ac100e3a1aa90347945",
+    "crates/control-plane/src/openapi.rs": "8603ff58b19fdd3f43b1f56e1590c4fee27a4af85aaa85f14f1ffacbb5c1a45c",
+    "crates/control-plane/src/pending_work.rs": "8848c53bbbd6186bc2921ca860e052bc987a387af3f75a4c3f4e29b4fc6eaf51",
+    "crates/control-plane/src/queue.rs": "8d2b4f32b6c4de2b325745d9d78c1117035b547cbb6c84fe0f9637c75f52da13",
+    "crates/control-plane/src/rate.rs": "293456214f081cb27f5908527b7534c2964f1b321330b49800a4ef6f55bf2797",
+    "crates/control-plane/src/registry.rs": "9b581bbb8099b889d8ed4a76011c19bd7bc3f13ac5419ddece9da20f62124cc1",
+    "crates/control-plane/src/resolve.rs": "59e850a49ff69b5cfa03dd9cbc826e3ed745442f514d19543e2ef359471ee39c",
+    "crates/control-plane/src/retry.rs": "ffa52128af12661ddaf7d6971a22814d665012b43d4cb3628882d8538ffc4fc7",
+    "crates/control-plane/src/scheduler.rs": "3759ffc775bc1b94d46f2477bc3da68c8bfabf02b2cb6f8287f061f193b5bed9",
+    "crates/control-plane/src/scheduler_engine.rs": "8def3d0c887b9e3c04f1843d37e382e6bf46ac0fd9c38595e1bc6bd39e413f8a",
+    "crates/control-plane/src/scheduler_worker.rs": "771365ace4d8742c521730e13601a5219f086648eb75d86c12f7a499d8004bdf",
+    "crates/control-plane/src/server.rs": "075746e2e20f1d68bdbf231c653710febd8c03acdd3e039b30e51366c144a504",
+    "crates/control-plane/src/spring_number.rs": "1371eb9321c8363e4f4661797592b580eb4fc23119fc4827253a2cd2fdc83f62",
+    "crates/control-plane/src/startup_input.rs": "247bbadd3dfe945ec99c8d8afd6e902703a68d7fdaac2bc9b1350094593e2156",
+    "crates/control-plane/src/state.rs": "68f207902383f910b50c9f16e21a75a65ef14ad3ef77a9b458424d0aa2aec2a0",
+    "crates/control-plane/src/sync_queue.rs": "3decdcd126b4f44ec5907ccff17e8106e5e01ce3c814c11d81ca4eaad98a8c64",
+    "crates/control-plane/src/sync_wait_estimator.rs": "1751b175011a729a72fac195fc2e244787298da567aebe8dc77e78d667115028",
+    "crates/control-plane/src/text_charset.rs": "c1060a4a58a9a517c4bac2e2e2ddd2af465fc38a9e5bff712c6edf651f7e2a62",
+    "crates/control-plane/src/timer.rs": "a30a5258e7ae7f8a5c0253f932763c0d77169a0f6a41e0b9b9285d2e08c5c384"
+  },
+  "coverage": {
+    "scope": "no-default-feature control-plane library tests; 743 passed, 1 ignored; private cfg(test) foundations included; no integration/CLI/SDK/feature matrix coverage",
+    "source_files": 39,
+    "totals": {
+      "branches": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "functions": {
+        "count": 2057,
+        "covered": 1748,
+        "percent": 84.97812348079728
+      },
+      "instantiations": {
+        "count": 2612,
+        "covered": 2214,
+        "percent": 84.76263399693721
+      },
+      "lines": {
+        "count": 22204,
+        "covered": 19481,
+        "percent": 87.73644388398488
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 25141,
+        "covered": 22212,
+        "notcovered": 2929,
+        "percent": 88.34970764886043
+      }
+    }
+  },
+  "complexity": {
+    "status": "advisory",
+    "source_files": 44,
+    "functions": 2119,
+    "parser_error_nodes": 0,
+    "scope": "control-plane/src syntax, all cfg branches and inline tests; no macro expansion or build-generated code; no integration/support files outside src",
+    "highest_cognitive": [
+      {
+        "file": "crates/control-plane/src/api.rs",
+        "name": "invoke",
+        "line": 342,
+        "cyclomatic": 86.0,
+        "cognitive": 85.0
+      },
+      {
+        "file": "crates/control-plane/src/invocation.rs",
+        "name": "conclude_attempt",
+        "line": 1843,
+        "cyclomatic": 30.0,
+        "cognitive": 59.0
+      },
+      {
+        "file": "crates/control-plane/src/boot_duration.rs",
+        "name": "parse_iso",
+        "line": 135,
+        "cyclomatic": 49.0,
+        "cognitive": 44.0
+      },
+      {
+        "file": "crates/control-plane/src/invocation.rs",
+        "name": "run_execution",
+        "line": 3584,
+        "cyclomatic": 29.0,
+        "cognitive": 44.0
+      },
+      {
+        "file": "crates/control-plane/src/config.rs",
+        "name": "validate",
+        "line": 520,
+        "cyclomatic": 27.0,
+        "cognitive": 33.0
+      },
+      {
+        "file": "crates/control-plane/src/text_charset.rs",
+        "name": "parse_content_type",
+        "line": 305,
+        "cyclomatic": 34.0,
+        "cognitive": 31.0
+      },
+      {
+        "file": "crates/control-plane/src/invocation.rs",
+        "name": "sweep_at",
+        "line": 2892,
+        "cyclomatic": 26.0,
+        "cognitive": 28.0
+      },
+      {
+        "file": "crates/control-plane/src/api.rs",
+        "name": "invoke_response",
+        "line": 1751,
+        "cyclomatic": 24.0,
+        "cognitive": 25.0
+      },
+      {
+        "file": "crates/control-plane/src/catalog_coordinator.rs",
+        "name": "run_mutation",
+        "line": 286,
+        "cyclomatic": 45.0,
+        "cognitive": 25.0
+      },
+      {
+        "file": "crates/control-plane/src/concurrency_control.rs",
+        "name": "govern_once",
+        "line": 872,
+        "cyclomatic": 19.0,
+        "cognitive": 25.0
+      },
+      {
+        "file": "crates/control-plane/src/text_charset.rs",
+        "name": "decode_utf16",
+        "line": 212,
+        "cyclomatic": 16.0,
+        "cognitive": 25.0
+      },
+      {
+        "file": "crates/control-plane/src/api.rs",
+        "name": "admit_queued",
+        "line": 1177,
+        "cyclomatic": 22.0,
+        "cognitive": 23.0
+      },
+      {
+        "file": "crates/control-plane/src/kubernetes_resources.rs",
+        "name": "kubernetes_cpu",
+        "line": 354,
+        "cyclomatic": 41.0,
+        "cognitive": 22.0
+      },
+      {
+        "file": "crates/control-plane/src/invocation.rs",
+        "name": "retire_function",
+        "line": 2759,
+        "cyclomatic": 19.0,
+        "cognitive": 20.0
+      },
+      {
+        "file": "crates/control-plane/src/api.rs",
+        "name": "enqueue_async",
+        "line": 950,
+        "cyclomatic": 26.0,
+        "cognitive": 19.0
+      }
+    ]
+  },
+  "mutations": {
+    "scope": "capacity_generation unit-test subset, 24 tests; source snapshot; no-default-features",
+    "total": 5,
+    "caught": 2,
+    "timeout": 2,
+    "survived": 1,
+    "status": "advisory findings, exit 3; not an all-tests mutation score",
+    "lifecycle_survivor_followup": {
+      "baseline_tests": 1,
+      "caught": 1,
+      "timeout": 0,
+      "result": "existing lifecycle-owned metric test catches the exact mutation"
+    }
+  }
+}

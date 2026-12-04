@@ -1,0 +1,98 @@
+# Architecture acceptance contract
+
+Effective 2026-12-04; incremental acceptance of the existing port, not a rewrite.
+See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
+[rollout](../superpowers/plans/2026-12-04-architecture-assurance.md) and
+[tool evaluation](tool-evaluation.md). Rules cover named boundaries only.
+
+## Responsibilities and dependency direction
+
+| Component | Responsibility / allowed direction | State owner and extension point |
+|---|---|---|
+| `protocol` | Wire DTOs and shared validation; no server, CLI or provider dependency | Value objects; extend the existing contract without changing SDKs |
+| `cli` | Client commands → protocol | Client configuration; no dependency on server implementation |
+| `xtask` | Build composition and artifact validation | Build descriptors; no runtime dependency on server |
+| `api`, `state` | HTTP mapping and application composition → orchestration | `AppState` wires shared handles; it must not become a second authority |
+| `catalog_coordinator` | Serialize durable lifecycle mutations → catalog, registry and derived effects | One mutation serialization boundary; cancellation of a caller does not cancel an accepted mutation |
+| `catalog` | Bounded durable storage and recovery | File snapshot; no API/provider/invocation orchestration |
+| `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns generation counters and leases; generation allocator owns identity |
+| `invocation`, `queue`, scheduler | Attempt execution, logical completion, waiting and selection → admission, transport and policy | Logical result and physical attempt are distinct lifetimes; queued work retains its generation contract |
+| `http_pool` | HTTP/TLS connection ownership and dispatch | Pool owns connection lifetime; no application or provider knowledge |
+| `concurrency_control` | Pure controller calculations and governor orchestration (existing coupling recorded below) | Capacity owns live controller state; governor schedules observations, not a competing copy |
+| `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
+| `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |
+
+Provider implementation may use `resolve` and protocol types, but must not call
+API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
+root may declare/re-export private provider modules; that does not authorize
+runtime calls. During the current private milestone, production runtime modules
+must not reference `kubernetes_*`. Public integration must deliberately update
+this rule and its fixtures; do not broaden an exclusion to make it pass.
+
+Workspace direction and all legal current feature profiles are specified in
+`tools/architecture-dependencies.json`. Core means normal **and build** dependencies,
+not dev dependencies: kube/k8s-openapi must remain absent. New features require an
+explicit inventory update and review of their legal combinations. Checking a host
+triple is not evidence about every cross-compilation target.
+
+## Ownership, locks and lifecycle (manual acceptance plus targeted tests)
+
+- Capacity entries have one mutex. Listener callbacks run after releasing it.
+  Non-clone leases release once, including cancellation/Drop; old generations
+  cannot release capacity belonging to their replacements.
+- Physical replica ownership lasts until the actual HTTP attempt ends, even when
+  a callback has already supplied the logical result. Drop replica ownership
+  before releasing dispatch capacity and waking waiters.
+- Catalog save/commit/effects preserve transaction ordering. Do not hold the
+  registry mutex over disk I/O or add generic panic recovery without a demonstrated
+  failure path and defined recovery semantics.
+- Provider `settings` serializes per-pod changes with observation publication.
+  Inner view/index locks are sequential. Copying settings and dropping this lock
+  early permits stale publication; shortening lock duration is not itself a fix.
+- `settings.per_pod` and replica pool `per_pod` are derived copies, not independent
+  writable authorities. Review every setter and publication path together.
+- Credential refresh must preserve the initial endpoint/TLS identity snapshot
+  when only credentials change, and coalesce concurrent refresh publication.
+  Source parsing must consume a single byte snapshot before refresh is enabled.
+
+These properties are not proved by an import graph. Review the call/Drop paths
+and run relevant lifecycle, abort, generation, scheduler-switch and provider tests.
+
+## Idiomatic SOLID and KISS
+
+Cohesive functions/modules and explicit ownership implement single responsibility.
+Use concrete types and enums for the current alternatives. Introduce a trait only
+for a demonstrated substitution/extension contract, with behavioral tests; do not
+introduce a crate, factory, generic repository or indirection to satisfy an acronym.
+An extension must name the existing owner and why a new state copy, task, lock,
+dependency or abstraction is necessary. Delete superseded mechanisms.
+
+## Increment acceptance
+
+Every DeepSeek assignment and Codex review records:
+
+1. Affected boundaries, state owner, lock/Drop and publication invariants.
+2. Behavioral scope and compatibility decisions already approved.
+3. New complexity/dependencies and their concrete justification.
+4. Exact commands, feature/target/test scope, negative fixtures and limitations.
+5. Remaining findings, priority and removal condition for any exception.
+
+Passing tests alone cannot accept fragile ownership or inappropriate dependencies.
+Precise checked rules block acceptance. Complexity and coverage start as advisory
+observations, not arbitrary score gates. Do not describe parser-based analysis as
+whole-program architecture verification. SDKs remain unchanged; execution remains
+local and edge footprint must be measured independently of developer-tool cost.
+
+## Local / CI entry point
+
+With dependencies fetched and the pinned Rust toolchain on PATH:
+
+```sh
+sh scripts/check_architecture.sh
+```
+
+This invokes the same versioned commands in either environment, requires no
+`.local` files, and fails on a tool/extraction error. The first controls are independently accepted in the linked root review;
+bootstrap blocker closure remains tracked in the rollout plan.
+Optional deeper probes and their installation commands are in the tool evaluation.
+No remote application-test workflow is enabled by adding this entry point.

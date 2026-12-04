@@ -1,0 +1,21 @@
+[package]
+name = "nanofaas-architecture-checks"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+# Developer tool: separate resolution and lockfile, absent from product graphs.
+[workspace]
+
+[dependencies]
+archunit = "=0.0.4"
+serde_json = "1"
+
+[lib]
+name = "architecture_checks"
+path = "src/lib.rs"
+
+[[bin]]
+name = "architecture-checks"
+path = "src/main.rs"

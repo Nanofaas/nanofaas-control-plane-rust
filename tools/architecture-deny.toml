@@ -1,0 +1,9 @@
+# Advisory dependency inventory; no license/advisory audit is implied.
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

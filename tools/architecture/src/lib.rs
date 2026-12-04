@@ -1,0 +1,407 @@
+//! Source-boundary architecture checks for the NanoFaaS Rust port.
+//!
+//! Version 1 operates on archunit's source-visible dependency extraction:
+//! `use`, `pub use`, `mod`, qualified paths and macro path references. It is
+//! deliberately not a type or call graph, and it does not parse Rust itself.
+//!
+//! Rules are selected by workspace-relative source paths. Test targets are
+//! extracted so parser diagnostics are visible, but only flat `src/*.rs`
+//! modules participate in the rules; `tests/` and support fixtures are
+//! excluded by path.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use archunit::{
+    ArchUnitError, DependencyExtraction, ExtractionDiagnostic, ExtractionDiagnosticKind,
+    ImportKind, ProjectLocator, SourceOptions, enumerate_source_files, extract_dependencies,
+    locate_project_from,
+};
+
+/// The precise source-boundary rules in version 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleId {
+    /// Non-provider runtime modules must not reference `kubernetes_*`
+    /// implementation modules. `lib.rs` may only declare them with `mod` or
+    /// re-export them with `pub use`.
+    RuntimeToKubernetes,
+    /// `kubernetes_*` implementation modules must not reference the application
+    /// `api`, `state`, `catalog_coordinator`, `invocation`, `queue` or
+    /// `registry` modules. `resolve` and the protocol crate remain allowed.
+    KubernetesToApplication,
+    /// Catalog storage (`catalog`) must not reach orchestration modules, `api`
+    /// or the private provider.
+    CatalogToOrchestration,
+    /// The HTTP pool transport (`http_pool`) must not reach application modules
+    /// or the private provider.
+    HttpPoolToApplication,
+}
+
+impl RuleId {
+    /// Every rule, in stable report order.
+    pub const ALL: [Self; 4] = [
+        Self::RuntimeToKubernetes,
+        Self::KubernetesToApplication,
+        Self::CatalogToOrchestration,
+        Self::HttpPoolToApplication,
+    ];
+
+    /// Stable report and command-line spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RuntimeToKubernetes => "runtime-to-kubernetes",
+            Self::KubernetesToApplication => "kubernetes-to-application",
+            Self::CatalogToOrchestration => "catalog-to-orchestration",
+            Self::HttpPoolToApplication => "http-pool-to-application",
+        }
+    }
+}
+
+/// One selected rule and its human-readable contract.
+#[derive(Debug, Clone, Copy)]
+pub struct Rule {
+    pub id: RuleId,
+    pub summary: &'static str,
+}
+
+/// Tiny explicit rule table. There is no generic selector framework.
+pub const RULES: &[Rule] = &[
+    Rule {
+        id: RuleId::RuntimeToKubernetes,
+        summary: "non-provider runtime modules must not reference kubernetes_* implementation",
+    },
+    Rule {
+        id: RuleId::KubernetesToApplication,
+        summary: "kubernetes_* implementation must not reference application api/state/catalog_coordinator/invocation/queue/registry",
+    },
+    Rule {
+        id: RuleId::CatalogToOrchestration,
+        summary: "catalog storage must not reach orchestration, api or the private provider",
+    },
+    Rule {
+        id: RuleId::HttpPoolToApplication,
+        summary: "http_pool transport must not reach application modules or the private provider",
+    },
+];
+
+/// Returns the rule table entry for `id`.
+#[must_use]
+pub fn summary(id: RuleId) -> &'static str {
+    RULES
+        .iter()
+        .find(|rule| rule.id == id)
+        .map_or("", |rule| rule.summary)
+}
+
+/// Application modules named explicitly by the Kubernetes boundary rule.
+const API_STATE_COORDINATION: &[&str] = &[
+    "api",
+    "state",
+    "catalog_coordinator",
+    "invocation",
+    "queue",
+    "registry",
+];
+
+/// Orchestration/application modules forbidden to catalog storage and the HTTP
+/// pool transport. The list is explicit so a new module requires a deliberate
+/// rule review rather than silent inclusion.
+const ORCHESTRATION_AND_API: &[&str] = &[
+    "api",
+    "catalog_coordinator",
+    "invocation",
+    "capacity",
+    "queue",
+    "registry",
+    "state",
+    "scheduler",
+    "scheduler_engine",
+    "scheduler_worker",
+    "concurrency_control",
+    "managed_replica_pool",
+    "pending_work",
+];
+
+fn file_stem(path: &str) -> &str {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.strip_suffix(".rs").unwrap_or(file)
+}
+
+/// Matches the flat control-plane module layout: `crates/control-plane/src/name.rs`.
+/// A standalone fixture root (`src/name.rs`) uses the same evaluator. Other
+/// workspace crates are deliberately outside these component rules; the Cargo
+/// dependency checker covers workspace direction. Nested modules are rejected
+/// by `nested_src_layout` rather than silently ignored.
+fn is_flat_src_module(path: &str) -> bool {
+    let rest = path
+        .strip_prefix("crates/control-plane/src/")
+        .or_else(|| path.strip_prefix("src/"));
+    rest.is_some_and(|rest| !rest.contains('/') && rest.ends_with(".rs"))
+}
+
+fn is_kubernetes_impl(path: &str) -> bool {
+    is_flat_src_module(path) && file_stem(path).starts_with("kubernetes_")
+}
+
+/// The control-plane source root, plus a standalone fixture root. A nested
+/// production module would otherwise be invisible to the flat selectors, so it
+/// is rejected instead of silently passing.
+fn is_control_plane_src(path: &str) -> bool {
+    path.starts_with("crates/control-plane/src/") || path.starts_with("src/")
+}
+
+fn nested_src_layout(path: &str) -> bool {
+    if !is_control_plane_src(path) || !path.ends_with(".rs") {
+        return false;
+    }
+    let rest = path
+        .strip_prefix("crates/control-plane/src/")
+        .or_else(|| path.strip_prefix("src/"));
+    rest.is_some_and(|rest| rest.contains('/'))
+}
+
+fn is_named_application_module(path: &str, names: &[&str]) -> bool {
+    is_flat_src_module(path) && names.contains(&file_stem(path))
+}
+
+fn source_matches(rule: RuleId, path: &str) -> bool {
+    match rule {
+        RuleId::RuntimeToKubernetes => is_flat_src_module(path) && !is_kubernetes_impl(path),
+        RuleId::KubernetesToApplication => is_kubernetes_impl(path),
+        RuleId::CatalogToOrchestration => is_flat_src_module(path) && file_stem(path) == "catalog",
+        RuleId::HttpPoolToApplication => is_flat_src_module(path) && file_stem(path) == "http_pool",
+    }
+}
+
+fn target_matches(rule: RuleId, path: &str) -> bool {
+    match rule {
+        RuleId::RuntimeToKubernetes => is_kubernetes_impl(path),
+        RuleId::KubernetesToApplication => {
+            is_named_application_module(path, API_STATE_COORDINATION)
+        }
+        RuleId::CatalogToOrchestration | RuleId::HttpPoolToApplication => {
+            is_named_application_module(path, ORCHESTRATION_AND_API) || is_kubernetes_impl(path)
+        }
+    }
+}
+
+/// `lib.rs` may structurally declare or re-export provider modules. Any other
+/// syntax from any runtime module is forbidden.
+fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
+    match rule {
+        RuleId::RuntimeToKubernetes => {
+            file_stem(source) == "lib" && matches!(kind, ImportKind::Mod | ImportKind::PubUse)
+        }
+        RuleId::KubernetesToApplication
+        | RuleId::CatalogToOrchestration
+        | RuleId::HttpPoolToApplication => false,
+    }
+}
+
+/// One source-visible dependency that violates a selected rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    pub rule: RuleId,
+    pub source: String,
+    pub target: String,
+    pub referenced_path: String,
+    pub line: usize,
+    pub kind: ImportKind,
+}
+
+/// Per-rule result, including whether the selector matched anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleReport {
+    pub rule: RuleId,
+    pub matched_sources: usize,
+    pub violations: Vec<Violation>,
+}
+
+/// One non-fatal diagnostic retained for the report. It is not a claim that the
+/// diagnostic is harmless.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticSample {
+    pub source: String,
+    pub line: Option<usize>,
+    pub kind: String,
+    pub subject: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Extraction diagnostics, grouped and sampled. Fatal diagnostics also appear
+/// in [`Evaluation::fatal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsReport {
+    pub total: usize,
+    pub by_kind: BTreeMap<String, usize>,
+    pub samples: Vec<DiagnosticSample>,
+    /// True when non-fatal diagnostics remain. The check does not claim those
+    /// references are clean.
+    pub other_diagnostics_unverified: bool,
+}
+
+/// The complete result of evaluating the selected source rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evaluation {
+    pub root: PathBuf,
+    pub rules: Vec<RuleReport>,
+    /// Rule-selection and extraction failures that make the verdict invalid.
+    pub fatal: Vec<String>,
+    pub diagnostics: DiagnosticsReport,
+}
+
+impl Evaluation {
+    /// Passes only when extraction produced no fatal condition and every rule
+    /// found zero violations.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.fatal.is_empty() && self.rules.iter().all(|rule| rule.violations.is_empty())
+    }
+
+    /// Returns every violation in rule order.
+    pub fn violations(&self) -> impl Iterator<Item = &Violation> {
+        self.rules.iter().flat_map(|rule| rule.violations.iter())
+    }
+}
+
+fn is_explicit_internal(path: &str) -> bool {
+    path.starts_with("crate::") || path.starts_with("super::") || path.starts_with("self::")
+}
+
+fn is_fatal(diagnostic: &ExtractionDiagnostic) -> bool {
+    match diagnostic.kind() {
+        ExtractionDiagnosticKind::ReadFile
+        | ExtractionDiagnosticKind::ParseFile
+        | ExtractionDiagnosticKind::MissingModule
+        | ExtractionDiagnosticKind::AmbiguousModule
+        | ExtractionDiagnosticKind::ModuleCycle
+        | ExtractionDiagnosticKind::InvalidPathAttribute
+        | ExtractionDiagnosticKind::AmbiguousReference => true,
+        ExtractionDiagnosticKind::UnknownReference => {
+            diagnostic.subject().is_some_and(is_explicit_internal)
+        }
+        _ => false,
+    }
+}
+
+fn diagnostic_line(diagnostic: &ExtractionDiagnostic) -> String {
+    match diagnostic.line() {
+        Some(line) => format!("{}:{}", diagnostic.source(), line),
+        None => diagnostic.source().to_owned(),
+    }
+}
+
+fn summarize_diagnostics(
+    diagnostics: &[ExtractionDiagnostic],
+    fatal: &mut Vec<String>,
+) -> DiagnosticsReport {
+    let mut by_kind = BTreeMap::new();
+    let mut samples = Vec::new();
+    let mut other_diagnostics_unverified = false;
+
+    for diagnostic in diagnostics {
+        *by_kind
+            .entry(diagnostic.kind().as_str().to_owned())
+            .or_insert(0) += 1;
+        if is_fatal(diagnostic) {
+            let subject = diagnostic.subject().unwrap_or("");
+            fatal.push(format!(
+                "{}: {} {}",
+                diagnostic_line(diagnostic),
+                diagnostic.kind().as_str(),
+                subject
+            ));
+        } else {
+            other_diagnostics_unverified = true;
+            if samples.len() < 20 {
+                samples.push(DiagnosticSample {
+                    source: diagnostic.source().to_owned(),
+                    line: diagnostic.line(),
+                    kind: diagnostic.kind().as_str().to_owned(),
+                    subject: diagnostic.subject().map(str::to_owned),
+                    detail: diagnostic.detail().map(str::to_owned),
+                });
+            }
+        }
+    }
+
+    DiagnosticsReport {
+        total: diagnostics.len(),
+        by_kind,
+        samples,
+        other_diagnostics_unverified,
+    }
+}
+
+/// Extracts the project at `root` and evaluates `rules`.
+///
+/// Test, example and benchmark targets are included so extraction diagnostics
+/// are surfaced. Rules themselves match only flat `src/*.rs` modules.
+pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitError> {
+    let project = locate_project_from(&ProjectLocator::from_path(root))?;
+    let options = SourceOptions::new().with_dev_targets(true);
+    let sources = enumerate_source_files(&project, options)?;
+    let extraction: DependencyExtraction = extract_dependencies(&project, options)?;
+
+    let mut reports = Vec::with_capacity(rules.len());
+    let mut fatal = Vec::new();
+
+    if rules.is_empty() {
+        fatal.push("no rules selected".to_owned());
+    }
+    for source in &sources {
+        if nested_src_layout(source.identifier()) {
+            fatal.push(format!(
+                "unsupported nested source layout: {} (rules require flat src/*.rs \
+                 modules; add explicit component ownership before relocating)",
+                source.identifier()
+            ));
+        }
+    }
+
+    for &rule in rules {
+        let matched_sources = sources
+            .iter()
+            .filter(|source| source_matches(rule, source.identifier()))
+            .count();
+        if matched_sources == 0 {
+            fatal.push(format!("rule {} matched no source files", rule.as_str()));
+        }
+
+        let mut violations = Vec::new();
+        for reference in extraction.references() {
+            let Some(target) = reference.internal_target() else {
+                continue;
+            };
+            if !source_matches(rule, reference.source())
+                || !target_matches(rule, target)
+                || kind_allowed(rule, reference.source(), reference.kind())
+            {
+                continue;
+            }
+            violations.push(Violation {
+                rule,
+                source: reference.source().to_owned(),
+                target: target.to_owned(),
+                referenced_path: reference.referenced_path().to_owned(),
+                line: reference.line(),
+                kind: reference.kind(),
+            });
+        }
+
+        reports.push(RuleReport {
+            rule,
+            matched_sources,
+            violations,
+        });
+    }
+
+    let diagnostics = summarize_diagnostics(extraction.diagnostics(), &mut fatal);
+    Ok(Evaluation {
+        root: root.to_path_buf(),
+        rules: reports,
+        fatal,
+        diagnostics,
+    })
+}

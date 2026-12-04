@@ -2,6 +2,16 @@
 
 Stato aggiornato al 2026-12-03. La roadmap distingue incrementi accettati e lavoro ancora aperto; ogni accettazione rimanda alle proprie prove. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
 
+## Supervisione architetturale dal 2026-12-04
+
+Ogni incremento segue il [contratto architetturale](architecture/README.md):
+responsabilità, direzione delle dipendenze, ownership e lifecycle sono criteri di
+accettazione insieme alla compatibilità e ai test. L'adozione dei controlli è
+[tracciata separatamente](superpowers/plans/2026-12-04-architecture-assurance.md);
+le metriche partono come baseline informative. Il [registro dei rilievi](architecture/debt.md)
+distingue il blocco del bootstrap dalle semplificazioni rinviabili, senza aprire
+una riscrittura generale. SDK invariati e verifiche di esecuzione locali.
+
 ## Stato e responsabilità
 
 Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Registry/bootstrap, dispatch HTTP e lifecycle Rust verificati con 65 test, incluso il runner dei 40 contratti. CLI minima integrata e verificata con 56 test, inclusa la catena CLI/server/upstream. Composizione e manifest verificati. M1 accettata sulla [baseline assoluta](testing/footprint-m1-baseline.md): core 6,97 MiB, picco RSS mediano 9,10 MiB, otto drain a zero; confronto nominale inconclusivo per uno slot perso dal driver.

@@ -1,0 +1,12 @@
+{
+  "core_package": "nanofaas-control-plane",
+  "workspace_edges": {
+    "nanofaas-protocol": [],
+    "nanofaas-control-plane": ["nanofaas-protocol"],
+    "nanofaas-cli": ["nanofaas-protocol"],
+    "xtask": []
+  },
+  "known_features": ["async-queue", "build-metadata", "concurrency-control", "sync-queue"],
+  "requires_any": {"concurrency-control": ["async-queue", "sync-queue"]},
+  "forbidden_core_packages": ["kube", "kube-client", "kube-core", "kube-runtime", "k8s-openapi"]
+}
