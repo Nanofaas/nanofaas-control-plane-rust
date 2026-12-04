@@ -250,3 +250,98 @@ async fn scheduler_switches_both_ways_and_null_is_a_validation_failure() {
     assert_eq!(reset["namespaces"]["scheduler"]["strategy"], "per-function");
     restarted.shutdown().await;
 }
+
+#[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+#[tokio::test]
+async fn scheduler_switch_preserves_pending_invocation_and_dispatches_it_once() {
+    use common::{FakeUpstream, FakeUpstreamConfig};
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    let (release, blocked) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        release: Some(blocked),
+        body: br#"{"ok":true}"#.to_vec(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        runtime_config_enabled: true,
+        experimental_in_memory: true,
+        ..common::retry_default()
+    })
+    .await;
+    let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+    let registration = json!({
+        "name":"echo", "image":"unused", "executionMode":"EXTERNAL",
+        "endpointUrl":format!("{}/invoke", upstream.url()), "concurrency":1,
+        "timeoutMs":10000, "queueSize":5, "maxRetries":0,
+    });
+    assert_eq!(
+        request(
+            server.api_addr,
+            "POST",
+            "/v1/functions",
+            &headers,
+            &serde_json::to_vec(&registration).unwrap()
+        )
+        .await
+        .status,
+        201
+    );
+    let enqueue = |body: &'static [u8]| {
+        request(
+            server.api_addr,
+            "POST",
+            "/v1/functions/echo:enqueue",
+            &headers,
+            body,
+        )
+    };
+    assert_eq!(enqueue(br#"{"input":1}"#).await.status, 202);
+    assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+    let second = enqueue(br#"{"input":2}"#).await;
+    assert_eq!(second.status, 202, "{second:?}");
+    let second = second.json();
+    let id = second["executionId"].as_str().unwrap();
+    assert_eq!(server.state.queue_snapshot().pending, 1);
+
+    let switched = call(
+        &server,
+        "PATCH",
+        "/scheduler",
+        json!({
+            "expectedRevision": 0, "values": {"strategy": "shared-queue"},
+        }),
+    )
+    .await;
+    assert_eq!(switched.status, 200, "{switched:?}");
+    assert_eq!(
+        switched.json()["effectiveConfig"]["namespaces"]["scheduler"]["strategy"],
+        "shared-queue"
+    );
+    assert_eq!(server.state.queue_snapshot().pending, 1);
+    assert_eq!(upstream.request_count(), 1);
+
+    release.send(true).unwrap();
+    let path = format!("/v1/executions/{id}");
+    let completed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let response = request(server.api_addr, "GET", &path, &[], &[]).await;
+            assert_eq!(response.status, 200, "{response:?}");
+            let response = response.json();
+            if response["status"] == "success" {
+                break response;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("pending invocation must complete after the switch");
+    assert_eq!(completed["output"], json!({"ok":true}));
+    assert_eq!(server.state.queue_snapshot().pending, 0);
+    server.shutdown().await;
+    assert_eq!(upstream.request_count(), 2);
+    upstream.shutdown().await;
+}

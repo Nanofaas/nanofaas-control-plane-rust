@@ -57,9 +57,11 @@ A feature compilata e route disabilitate, Prometheus espone revisione e timer
 a zero come nella baseline Java. Il worker admin viene creato solo quando
 le route sono abilitate. Il core esclude il modulo e la sua OpenAPI.
 Il test di saturazione interno verifica due transazioni ammesse e il commit
-dopo la cancellazione del chiamante. Restano da verificare tramite HTTP lo
-switch durante lavoro pendente e il rifiuto interno del motore, oltre ai
-test di processo che esercitano questi due casi.
+dopo la cancellazione del chiamante. La quinta prova HTTP del profilo con
+entrambe le code mantiene un tentativo esterno aperto durante il cambio
+di scheduler e verifica che la chiamata pendente parta una sola volta
+dopo il rilascio del primo tentativo. Il rifiuto interno del motore è
+coperto nel test del motore. La risposta HTTP di quel caso resta da verificare.
 
 La CLI espone `control-plane config get [namespace]`,
 `control-plane config validate <namespace> -f <file>` e

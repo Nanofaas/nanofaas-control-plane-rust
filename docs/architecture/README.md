@@ -17,6 +17,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `catalog` | Bounded durable storage and recovery | File snapshot; no API/provider/invocation orchestration |
 | `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns the shared admission-kind value, generation counters and leases; generation allocator owns identity |
 | `invocation`, `queue`, scheduler | Attempt execution, logical completion, waiting and selection → admission, transport and policy | Logical result and physical attempt are distinct lifetimes; queued work retains its generation contract |
+| `runtime_config` | Administrative transactions → invocation and scheduler owners | Owns revision, admin metrics and the bounded PATCH worker. Each target owner publishes only its own live settings |
 | `http_pool` | HTTP/TLS connection ownership and dispatch | Pool owns connection lifetime; no application or provider knowledge |
 | `concurrency_control` | Controller calculations and value types | Capacity owns the live controller state for each function generation |
 | `concurrency_governor` | Schedule observations and apply controller decisions → registry, queue, capacity and policy | One cancellable governor task samples the existing owners |
@@ -63,6 +64,11 @@ The Cargo manifests and build guards determine which artifacts can be built.
 - Catalog save/commit/effects preserve transaction ordering. Do not hold the
   registry mutex over disk I/O or add generic panic recovery without a demonstrated
   failure path and defined recovery semantics.
+- Runtime configuration serializes PATCH and coherent HTTP snapshots. An
+  admitted change belongs to the admin worker even if the request disconnects.
+  The invocation lock owns limits with their counters. Scheduler changes commit
+  under the existing scheduler gate before the revision advances. The metrics
+  lock is only held during an in-memory read or publication.
 - Provider `settings` serializes per-pod changes with observation publication.
   Inner view/index locks are sequential. Copying settings and dropping this lock
   early permits stale publication; shortening lock duration is not itself a fix.

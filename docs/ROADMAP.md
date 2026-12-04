@@ -506,6 +506,7 @@ code, con un test di libreria ignorato. Passano anche le quattro prove HTTP
 del profilo senza code. La correzione del [bug Java #318](https://github.com/Nanofaas/nanofaas/issues/318)
 restituisce 422 per valori nulli senza avanzare la revisione. I comandi CLI
 `control-plane config get/validate/patch` sono verificati anche contro il
-server Rust locale. Restano aperte le prove HTTP del cambio con lavoro
-pendente o rifiuto del motore.
+server Rust locale. Una quinta prova HTTP verifica che il cambio con lavoro
+pendente preservi la coda e che l’invocazione parta una sola volta. Resta
+aperta la risposta HTTP in caso di rifiuto interno del motore.
 [Contratto e riproduzione](superpowers/plans/2026-12-04-runtime-config.md)
