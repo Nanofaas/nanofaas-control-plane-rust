@@ -2,8 +2,23 @@
 
 use std::time::Duration;
 
-use reqwest::{Client, Url, redirect::Policy};
+use crate::body_buffer::append_within_limit;
+use crate::java_text::java_is_blank;
+use reqwest::{Client, StatusCode, Url, redirect::Policy};
+use serde::Deserialize;
 use tokio::time::{sleep, timeout};
+
+const MAX_RUNTIME_STATUS_BYTES: usize = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStatus {
+    schema_version: i32,
+    max_concurrent_handlers: i32,
+    active_handlers: i32,
+    physical_release_proof: bool,
+    incarnation: String,
+}
 
 pub(crate) struct ReadinessProbe(Client);
 
@@ -37,6 +52,38 @@ impl ReadinessProbe {
         })
         .await
         .unwrap_or(false)
+    }
+
+    /// One-shot recovery is permitted only with positive evidence from the
+    /// runtime. A transport or decoding error never grants an incarnation.
+    pub(crate) async fn idle_incarnation(&self, base_url: &str) -> Option<String> {
+        let endpoint = Url::parse(base_url).ok()?.join("/runtime/status").ok()?;
+        let mut response = self.0.get(endpoint).send().await.ok()?;
+        if response.status() != StatusCode::OK
+            || response
+                .content_length()
+                .is_some_and(|length| length > MAX_RUNTIME_STATUS_BYTES as u64)
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_RUNTIME_STATUS_BYTES - bytes.len() {
+                return None;
+            }
+            append_within_limit(&mut bytes, &chunk, MAX_RUNTIME_STATUS_BYTES);
+        }
+        let status: RuntimeStatus = serde_json::from_slice(&bytes).ok()?;
+        if status.schema_version != 1
+            || status.max_concurrent_handlers != 1
+            || status.active_handlers != 0
+            || !status.physical_release_proof
+            || java_is_blank(&status.incarnation)
+            || status.incarnation.encode_utf16().count() > 256
+        {
+            return None;
+        }
+        Some(status.incarnation)
     }
 
     async fn is_ready(&self, url: &Url) -> bool {
@@ -113,6 +160,41 @@ mod tests {
         .expect("the configured readiness deadline must interrupt the body read");
         assert!(!ready);
         assert_eq!(runtime.requests().len(), 1);
+        runtime.shutdown().await;
+    }
+    #[tokio::test]
+    async fn one_shot_adoption_requires_an_idle_runtime_with_physical_release_proof() {
+        let runtime = Fixture::start().await;
+        let path = "/runtime/status";
+        let idle = json!({
+            "schemaVersion": 1,
+            "maxConcurrentHandlers": 1,
+            "activeHandlers": 0,
+            "physicalReleaseProof": true,
+            "incarnation": "process-1"
+        });
+        runtime.push("GET", path, Reply::Json(200, idle.clone()));
+        for (field, value) in [
+            ("activeHandlers", json!(1)),
+            ("schemaVersion", json!(1.0)),
+            ("physicalReleaseProof", json!("true")),
+            ("incarnation", json!(" ")),
+            ("incarnation", json!("😀".repeat(129))),
+            ("extra", json!("x".repeat(64 * 1024))),
+        ] {
+            let mut invalid = idle.clone();
+            invalid[field] = value;
+            runtime.push("GET", path, Reply::Json(200, invalid));
+        }
+        let base = format!("http://{}", runtime.addr);
+        let probe = ReadinessProbe::new().unwrap();
+        assert_eq!(
+            probe.idle_incarnation(&base).await.as_deref(),
+            Some("process-1")
+        );
+        for _ in 0..6 {
+            assert_eq!(probe.idle_incarnation(&base).await, None);
+        }
         runtime.shutdown().await;
     }
 }

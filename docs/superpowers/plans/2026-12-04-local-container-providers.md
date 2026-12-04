@@ -102,3 +102,12 @@ probe, without allowing the two-second per-request timeout to overrun it.
 Both tests passed via `cargo test --locked --offline --no-default-features
 -p nanofaas-control-plane --lib container_readiness`. The probe is ready
 for lifecycle integration.
+
+The private probe also verifies `GET /runtime/status` for one-shot recovery.
+An eligible response is HTTP 200, with integer schema version 1, exactly one
+supported handler, zero active handlers, a boolean physical-release proof
+and a nonblank incarnation of at most 256 UTF-16 code units. The response
+body is bounded at 64 KiB, matching the Java probe. The loopback test covers a
+busy runtime, decimal schema version, string-valued proof, blank or oversized
+incarnation and an oversized body. These are prerequisites for adoption.
+Physical release after dispatch and catalog integration remain lifecycle work.
