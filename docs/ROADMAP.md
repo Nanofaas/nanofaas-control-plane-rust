@@ -541,6 +541,8 @@ L’aggiornamento Holt è condiviso con SOJOURN, che mantiene i propri pesi
 e la propria semantica a un passo. Un solo conteggio per finestra e
 generazione alimenta EWMA e lo storico per il trend. Le prove distinguono
 assenza di traffico osservato, zero, dati scaduti e cambio di generazione.
-Il modello e lo stato delle osservazioni sono compilati per i test.
-Restano da collegare ingressi, ciclo di vita, sorgente oracle e configurazione.
+Il router di prova collega lo stato alle invocazioni esterne valide e
+alla sostituzione delle generazioni. Il refresh usa il task già posseduto
+dal control plane. Il codice resta compilato per i test fino alla
+composizione del modulo con sorgente oracle, configurazione e route admin.
 [Casi Java riproducibili](../tools/java-oracles/forecasting-native-models/README.md)

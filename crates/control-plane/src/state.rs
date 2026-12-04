@@ -6,6 +6,8 @@ use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
+#[cfg(test)]
+use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
@@ -208,6 +210,14 @@ struct AppStateInner {
     rate_limiter: RateLimiter,
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
+    #[cfg(test)]
+    forecast: Option<ForecastIngress>,
+}
+
+#[cfg(test)]
+struct ForecastIngress {
+    observations: Mutex<ForecastObservations>,
+    epoch_nanos: fn() -> i128,
 }
 
 impl AppState {
@@ -276,6 +286,21 @@ impl AppState {
             None,
         )
         .await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_forecast_observations(
+        mut self,
+        observations: ForecastObservations,
+        epoch_nanos: fn() -> i128,
+    ) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("unpublished application state")
+            .forecast = Some(ForecastIngress {
+            observations: Mutex::new(observations),
+            epoch_nanos,
+        });
+        self
     }
 
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
@@ -523,8 +548,53 @@ impl AppState {
                 rate_limiter: RateLimiter::now(),
                 #[cfg(feature = "runtime-config")]
                 runtime_config,
+                #[cfg(test)]
+                forecast: None,
             }),
         })
+    }
+
+    #[cfg(test)]
+    fn refresh_forecast_observations(&self, now: i128) {
+        if let Some(forecast) = &self.inner.forecast {
+            let generations = self.with_registry(|registry| registry.forecast_generations());
+            forecast
+                .observations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .reconcile(&generations, &[], now);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_forecast_arrival(&self, name: &str) {
+        if let Some(forecast) = &self.inner.forecast
+            && let Some(generation) = self.invocation().capacity().active_generation(name)
+        {
+            let now = (forecast.epoch_nanos)();
+            forecast
+                .observations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .record(&generation, now, now);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forecast_sample(
+        &self,
+        generation: &FunctionGeneration,
+        model: ForecastModel,
+        now: i128,
+    ) -> Option<ForecastSample> {
+        let forecast = self.inner.forecast.as_ref()?;
+        Some(
+            forecast
+                .observations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .snapshot(generation, model, now),
+        )
     }
 
     pub(crate) fn has_managed_provider(&self) -> bool {
@@ -866,6 +936,11 @@ impl AppState {
             return;
         }
         let weak = Arc::downgrade(&self.inner.invocation);
+        #[cfg(test)]
+        let forecast_state = self.inner.forecast.as_ref().map(|forecast| {
+            self.refresh_forecast_observations((forecast.epoch_nanos)());
+            Arc::downgrade(&self.inner)
+        });
         let maintenance_policy = MaintenancePolicy {
             eviction_interval: Duration::from_millis(
                 self.inner.config.http_pool_eviction_interval_ms,
@@ -885,6 +960,9 @@ impl AppState {
             let retention = async move {
                 let mut interval = tokio::time::interval(Duration::from_millis(500));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                #[cfg(test)]
+                let mut next_forecast_refresh =
+                    tokio::time::Instant::now() + Duration::from_secs(1);
                 loop {
                     interval.tick().await;
                     let Some(invocation) = weak.upgrade() else {
@@ -894,6 +972,22 @@ impl AppState {
                         break;
                     }
                     invocation.sweep_now();
+                    #[cfg(test)]
+                    {
+                        let now = tokio::time::Instant::now();
+                        if now >= next_forecast_refresh
+                            && let Some(inner) = forecast_state.as_ref().and_then(Weak::upgrade)
+                        {
+                            let state = AppState { inner };
+                            let forecast = state
+                                .inner
+                                .forecast
+                                .as_ref()
+                                .expect("forecast owner is installed");
+                            state.refresh_forecast_observations((forecast.epoch_nanos)());
+                            next_forecast_refresh = now + Duration::from_secs(1);
+                        }
+                    }
                 }
             };
             tokio::select! {

@@ -511,6 +511,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Err(_) => return bad_request(),
     };
 
+    #[cfg(test)]
+    if !headers
+        .keys()
+        .any(|name| name.as_str().starts_with("x-nanofaas-offload-"))
+    {
+        state.record_forecast_arrival(&name);
+    }
     let (dispatch, generation) = match state.dispatch_lookup(&name) {
         DispatchLookup::Available(dispatch, generation) => (dispatch, generation),
         DispatchLookup::Unavailable { name, reason } => {
@@ -1023,6 +1030,10 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         Ok(maps) => maps,
         Err(_) => return bad_request(),
     };
+    #[cfg(test)]
+    if !headers.contains_key("x-nanofaas-offload-hop") {
+        state.record_forecast_arrival(&name);
+    }
     let (dispatch, generation) = match state.dispatch_lookup(&name) {
         DispatchLookup::Available(dispatch, generation) => (dispatch, generation),
         DispatchLookup::Unavailable { name, reason } => {
@@ -2452,6 +2463,84 @@ mod tests {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll};
+
+    #[tokio::test(start_paused = true)]
+    async fn forecasting_observes_only_external_valid_ingress_for_the_active_generation() {
+        use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSettings};
+        use crate::generation::FunctionGeneration;
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        let observations = ForecastObservations::new(ForecastSettings {
+            window: Duration::from_secs(10),
+            max_age: Duration::from_secs(10),
+            max_functions: 2,
+            history: 8,
+            alpha: 0.5,
+        })
+        .unwrap();
+        let state = AppState::new(crate::config::Config {
+            experimental_in_memory: true,
+            ..crate::config::Config::default()
+        })
+        .await
+        .unwrap()
+        .with_forecast_observations(observations, || 0);
+        let app = router(state.clone());
+        let register = Request::post("/v1/functions")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"echo","image":"unused","executionMode":"LOCAL"}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(register).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+        state.start_background();
+        tokio::task::yield_now().await;
+        let generation = state
+            .invocation()
+            .capacity()
+            .active_generation("echo")
+            .unwrap();
+
+        for (path, body, forwarded) in [
+            ("/v1/functions/echo:invoke", r#"{"input":1}"#, false),
+            ("/v1/functions/echo:invoke", r#"{"input":2}"#, true),
+            ("/v1/functions/echo:enqueue", r#"{"input":3}"#, false),
+            ("/v1/functions/echo:enqueue", r#"{"input":4}"#, true),
+            ("/v1/functions/echo:invoke", "invalid", false),
+            ("/v1/functions/echo:enqueue", r#"{"input":null}"#, false),
+            ("/v1/functions/missing:invoke", r#"{"input":5}"#, false),
+        ] {
+            let mut request = Request::post(path).header("content-type", "application/json");
+            if forwarded {
+                request = request.header("X-NanoFaaS-Offload-Hop", "1");
+            }
+            app.clone()
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+        }
+        let snapshot = |generation: &FunctionGeneration| {
+            state
+                .forecast_sample(generation, ForecastModel::Ewma, 10_000_000_000)
+                .unwrap()
+                .estimate(10_000_000_000, 20_000_000_000, 10_000_000_000)
+        };
+        assert_eq!(snapshot(&generation).rate, Some(0.2));
+        assert_eq!(snapshot(&generation).revision, 1);
+        let missing = FunctionGeneration::new("missing", 1).unwrap();
+        assert_eq!(snapshot(&missing).rate, None);
+
+        state.remove_function("echo").await.unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(snapshot(&generation).rate, None);
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
 
     #[derive(Debug)]
     struct TestBodyError;

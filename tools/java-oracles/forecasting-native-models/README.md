@@ -37,10 +37,10 @@ cargo test --locked --no-default-features --features async-queue,concurrency-con
 
 The Rust model takes detached complete windows and has no access to the
 clock, generation ownership or publication. It limits projection to
-4,096 steps. The trend module is compiled for tests. The standalone
-forecasting feature still requires ingress and lifecycle wiring for the
-observation store, oracle state, configuration and admin endpoints. The WASM
-feature has a separate execution and resource acceptance.
+4,096 steps. The observation path runs in the router tests. The standalone
+forecasting feature still requires oracle state, configuration and admin
+endpoints. The WASM feature has a separate execution and resource
+acceptance.
 
 The observation owner can reuse one set of complete-window counters for
 EWMA and trend state. The Java baseline supplies the same accepted arrivals
@@ -53,3 +53,9 @@ history before calculating a trend so ARI does not hold the observation
 lock. The Rust observation tests compare six state transitions with the
 [Java EWMA trace](windows.tsv) and exercise an idle gap, detached trend
 inputs and the function-count limit.
+
+The router test also checks the immediate lifecycle snapshot, excludes
+forwarded, malformed and unregistered traffic, and verifies that the
+periodic refresh retires the removed function. It uses a fixed wall clock
+and Tokio’s paused timer. The refresh uses the existing maintenance task
+and releases the registry lock before accessing the observation store.

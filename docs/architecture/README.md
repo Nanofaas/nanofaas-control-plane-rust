@@ -71,6 +71,11 @@ The Cargo manifests and build guards determine which artifacts can be built.
   The invocation lock owns limits with their counters. Scheduler changes commit
   under the existing scheduler gate before the revision advances. The metrics
   lock is only held during an in-memory read or publication.
+- Forecast observation captures published generations under the registry
+  lock and updates the window store after releasing it. Ingress resolves
+  the active capacity generation before taking the forecast lock. The
+  periodic refresh uses the existing maintenance owner. Model evaluation
+  receives detached inputs.
 - Provider `settings` serializes per-pod changes with observation publication.
   Inner view/index locks are sequential. Copying settings and dropping this lock
   early permits stale publication; shortening lock duration is not itself a fix.

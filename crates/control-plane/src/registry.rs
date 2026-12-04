@@ -1021,6 +1021,19 @@ impl Registry {
             .collect()
     }
 
+    /// One coherent list of the identities currently visible to callers.
+    #[cfg(test)]
+    pub(crate) fn forecast_generations(&self) -> Vec<crate::generation::FunctionGeneration> {
+        self.functions
+            .values()
+            .filter(|function| function.is_available())
+            .map(|function| crate::generation::FunctionGeneration {
+                function: function.response.name.clone(),
+                id: function.generation,
+            })
+            .collect()
+    }
+
     /// Compact governor snapshot in the registry's existing catalog order.
     /// Unavailable recovery records are excluded: they have no capacity and
     /// must not receive an invented replica reading.
