@@ -61,7 +61,11 @@
           "io.nanofaas.managed": "true",
           "io.nanofaas.function": "echo",
           "io.nanofaas.replica": "1"
-        }
+        },
+        "name": "nanofaas-echo-r1",
+        "image": "example/echo:latest",
+        "bindHost": "127.0.0.1",
+        "hostPort": 18080
       },
       "expected": {
         "preserveLabels": true
@@ -120,7 +124,10 @@
       "javaCase": "nameConflictNeverDeletesExistingContainer",
       "input": {
         "name": "foreign-r1",
-        "createStatus": 409
+        "createStatus": 409,
+        "image": "img",
+        "bindHost": "127.0.0.1",
+        "hostPort": 18080
       },
       "expected": {
         "removeExisting": false,
