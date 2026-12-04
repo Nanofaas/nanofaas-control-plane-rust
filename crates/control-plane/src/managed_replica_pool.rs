@@ -1,6 +1,6 @@
-//! Test-only ordinary Kubernetes Pod admission pool.
+//! Ordinary Kubernetes Pod admission pool for tests and the optional provider.
 //!
-//! This is the private `cfg(test)` foundation for the ordinary (non-physical
+//! This is the private foundation for the ordinary (non-physical
 //! slot) path of the original Java `ManagedReplicaPool`. One mutex-protected
 //! state owns ordered membership, readiness, round-robin cursor, limits,
 //! closed state and global/per-Pod in-flight counts. It performs no I/O, has no

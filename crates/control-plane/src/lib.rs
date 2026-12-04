@@ -44,7 +44,7 @@ mod concurrency_control;
 ))]
 compile_error!("concurrency-control requires async-queue or sync-queue");
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resources;
 
 #[cfg(test)]
@@ -55,7 +55,7 @@ mod kubernetes_resources_tests;
 #[path = "../tests/support/kubernetes_http_fixture.rs"]
 mod kubernetes_http_fixture;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resource_manager;
 
 #[cfg(test)]
@@ -70,38 +70,38 @@ mod kubernetes_resource_operations_tests;
 #[path = "../tests/support/kubernetes_environment_update.rs"]
 mod kubernetes_environment_update_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_client;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_exec;
 
 #[cfg(test)]
 #[path = "../tests/support/kubernetes_watch_pacing.rs"]
 mod kubernetes_watch_pacing_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_endpoints;
 
 #[cfg(test)]
 #[path = "../tests/support/kubernetes_endpointslice_watch.rs"]
 mod kubernetes_endpointslice_watch_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_provider;
 
 #[cfg(test)]
 #[path = "../tests/support/kubernetes_provider.rs"]
 mod kubernetes_provider_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod managed_replica_pool;
 
 #[cfg(test)]
 #[path = "../tests/support/managed_replica_pool.rs"]
 mod managed_replica_pool_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_retry;
 
 #[cfg(test)]
@@ -112,7 +112,7 @@ mod kubernetes_shared_token_client_tests;
 #[path = "../tests/support/kubernetes_management_retries.rs"]
 mod kubernetes_management_retries_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_bootstrap;
 
 #[cfg(test)]

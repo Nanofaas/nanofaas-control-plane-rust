@@ -1,7 +1,7 @@
-//! Test-only typed Kubernetes resource manager.
+//! Typed Kubernetes resource manager for tests and the optional provider.
 //!
-//! This module is compiled only under `cfg(test)` until provider lifecycle
-//! integration exists. It exposes no Cargo feature or public capability and
+//! This module is compiled for the private test suite and the optional
+//! `k8s-deployment-provider` feature. It exposes no public capability and
 //! does not implement the approved D23 lifecycle (pending state, 409 mapping,
 //! invocation blocking, owned cancellation or restart recovery). It owns the
 //! primitive resource operations only: provision, reconcile, scale, replica

@@ -1097,7 +1097,7 @@ pub(crate) enum PreparedQueuedAttempt {
 
 pub struct InvocationShared {
     config: Config,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
     backoff: RetryBackoff,
     gate: Arc<dyn GenerationGate>,
@@ -1282,7 +1282,7 @@ impl InvocationShared {
         let inner = InvocationInner::new(&config);
         Ok(Arc::new(Self {
             config,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
             managed_provider: None,
             backoff,
             gate,
@@ -4164,7 +4164,7 @@ async fn dispatch(
         },
         ExecutionMode::External => dispatch_http(shared, context, || Ok(())).await,
         ExecutionMode::Deployment => {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
             if let Some(provider) = &shared.managed_provider {
                 let generation = _generation;
                 let active = || {
@@ -4380,7 +4380,7 @@ fn pool_failure(
     timeout_ms: i32,
 ) -> Result<TerminalAnswer, String> {
     match error {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         PoolError::AdmissionRefused => Ok(TerminalAnswer::error(
             "RUNTIME_HANDLER_SATURATED",
             "Managed target no longer admissible".into(),

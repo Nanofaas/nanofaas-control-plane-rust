@@ -1,4 +1,4 @@
-//! Test-only private Kubernetes provider composition.
+//! Private Kubernetes provider composition for tests and the optional feature.
 //!
 //! One explicit namespace, one compact EndpointSlice observer and one
 //! service-to-pool index. This module reuses the accepted resource manager,
@@ -6,8 +6,14 @@
 //! it does not add a public provider, bootstrap choice, second function
 //! registry or lifecycle authority.
 
+#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+use crate::kubernetes_bootstrap::ProviderEnvironment;
 use crate::kubernetes_client::SharedTokenClient;
-use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
+#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+use crate::kubernetes_client::SourceFacadeError;
+use crate::kubernetes_endpoints::EndpointSliceObserver;
+#[cfg(test)]
+use crate::kubernetes_endpoints::EndpointSliceView;
 use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, PartialDeprovision, ReplicaStatus, ResourceOperationError,
 };
@@ -58,6 +64,36 @@ pub(crate) enum ProviderError {
     Watch(watcher::Error),
     Resource(ResourceOperationError),
     Deprovision(PartialDeprovision),
+}
+
+/// Provider construction failure from documented environment inputs. Source
+/// selection and unsupported credential modes fail here before any listener is
+/// bound; there is no silent fallback to another credential.
+#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+#[derive(Debug)]
+pub(crate) enum ProviderBootstrapError {
+    Environment(crate::kubernetes_bootstrap::ProviderEnvironmentError),
+    Client(SourceFacadeError),
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+impl std::fmt::Display for ProviderBootstrapError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Environment(error) => write!(formatter, "{error}"),
+            Self::Client(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+impl std::error::Error for ProviderBootstrapError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Environment(error) => Some(error),
+            Self::Client(error) => Some(error),
+        }
+    }
 }
 
 impl std::fmt::Display for ProviderError {
@@ -225,6 +261,25 @@ pub(crate) struct KubernetesProvider {
 }
 
 impl KubernetesProvider {
+    /// Builds the provider from the documented product environment inputs.
+    /// The configured namespace/callback URL come from the validated startup
+    /// configuration; kubeconfig, ServiceAccount, in-cluster endpoint and
+    /// POD_NAMESPACE selection live in the provider-owned environment adapter.
+    #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+    pub(crate) async fn from_environment(
+        configured_namespace: Option<&str>,
+        callback_url: Option<&str>,
+    ) -> Result<Self, ProviderBootstrapError> {
+        let environment =
+            ProviderEnvironment::current().map_err(ProviderBootstrapError::Environment)?;
+        let client = SharedTokenClient::from_bootstrap(environment.bootstrap_sources())
+            .await
+            .map_err(ProviderBootstrapError::Client)?;
+        let namespace = environment.provider_namespace(configured_namespace);
+        let builder = KubernetesResourceBuilder::new(callback_url, None);
+        Ok(Self::new(client, namespace, builder))
+    }
+
     pub(crate) fn new(
         client: SharedTokenClient,
         namespace: String,
@@ -249,10 +304,12 @@ impl KubernetesProvider {
         BACKEND_ID
     }
 
+    #[cfg(test)]
     pub(crate) fn is_available(&self) -> bool {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn supports(spec: &FunctionSpec) -> bool {
         spec.execution_mode == Some(ExecutionMode::Deployment)
     }
@@ -343,6 +400,7 @@ impl KubernetesProvider {
 
     /// Test-only read-only access to the same shared observer view. It does not
     /// create a second slice store.
+    #[cfg(test)]
     pub(crate) fn view_for_test(&self) -> Option<EndpointSliceView> {
         self.state
             .view

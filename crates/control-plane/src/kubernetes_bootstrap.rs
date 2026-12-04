@@ -1,4 +1,4 @@
-//! Test-only Kubernetes bootstrap source selection.
+//! Kubernetes bootstrap source selection for tests and the optional provider.
 //!
 //! Builds an explicit native kube `Config` from caller-supplied paths. Each
 //! selected kubeconfig is read once into an owned byte snapshot, decoded and
@@ -343,6 +343,7 @@ pub(crate) async fn resolve_selected_exec(auth_info: &mut AuthInfo) -> Result<()
 /// CA/client-key/token files and never validates the cluster. Exec must already
 /// have been resolved by `resolve_selected_exec` when this is used for a
 /// selected source; otherwise it remains a typed unsupported path.
+#[cfg(test)]
 pub(crate) fn extract_kubeconfig_credential(
     merged: &Kubeconfig,
     selected_context: &str,
@@ -683,6 +684,137 @@ fn service_account_token(path: &Path) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Documented product inputs for the optional provider. This adapter owns only
+/// the environment/home/service-account selection that Java's
+/// `KubernetesClientConfig` performs through Fabric8 autoconfiguration:
+///
+/// - `KUBECONFIG` is a path list (colon on Unix, semicolon on Windows). When it
+///   is absent or empty, `$HOME/.kube/config` is the candidate. Missing,
+///   non-regular, unreadable and byte-empty candidates fall through exactly as
+///   the bootstrap loader already specifies.
+/// - In-cluster fallback uses the fixed ServiceAccount token/CA/namespace
+///   files; `KUBERNETES_SERVICE_HOST`/`KUBERNETES_SERVICE_PORT` override the
+///   default `https://kubernetes.default.svc/` endpoint only as a pair.
+/// - `POD_NAMESPACE` supplies the provider resource namespace only when the
+///   configured `nanofaas.k8s.namespace` is absent or blank.
+///
+/// It does not read arbitrary properties or implement OIDC/auth-provider
+/// discovery; unsupported kubeconfig credential modes still fail explicitly in
+/// the accepted bootstrap/client path.
+pub(crate) struct ProviderEnvironment {
+    pub(crate) kubeconfig_paths: Vec<PathBuf>,
+    pub(crate) service_account_token_path: PathBuf,
+    pub(crate) service_account_ca_path: PathBuf,
+    pub(crate) service_account_namespace_path: Option<PathBuf>,
+    pub(crate) host: Option<String>,
+    pub(crate) port: Option<u16>,
+    pub(crate) pod_namespace: Option<String>,
+}
+
+/// Environment capture failure. Only a malformed in-cluster port is rejected;
+/// absent files remain the documented service-account fallback.
+#[derive(Debug)]
+pub(crate) enum ProviderEnvironmentError {
+    InvalidServicePort(String),
+}
+
+impl fmt::Display for ProviderEnvironmentError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidServicePort(value) => write!(
+                formatter,
+                "KUBERNETES_SERVICE_PORT is not a valid u16 port: {value}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProviderEnvironmentError {}
+
+const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+
+impl ProviderEnvironment {
+    /// Captures only the five documented process inputs. No other environment
+    /// or home-directory value is copied or consulted. Path lists keep their
+    /// native OS representation via `var_os`/`split_paths`.
+    #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+    pub(crate) fn current() -> Result<Self, ProviderEnvironmentError> {
+        Self::from_lookup(|key| std::env::var_os(key))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_pairs(pairs: &[(&str, &str)]) -> Result<Self, ProviderEnvironmentError> {
+        Self::from_lookup(|key| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| std::ffi::OsString::from(*value))
+        })
+    }
+
+    /// One selection algorithm for the real process environment and the
+    /// synthetic test lookup. Values are OS strings so path-list splitting is
+    /// identical on every platform.
+    fn from_lookup<F>(lookup: F) -> Result<Self, ProviderEnvironmentError>
+    where
+        F: Fn(&str) -> Option<std::ffi::OsString>,
+    {
+        let kubeconfig_paths = match lookup("KUBECONFIG").filter(|value| !value.is_empty()) {
+            Some(list) => std::env::split_paths(&list).collect(),
+            None => lookup("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| vec![PathBuf::from(home).join(".kube/config")])
+                .unwrap_or_default(),
+        };
+        let host = lookup("KUBERNETES_SERVICE_HOST")
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string_lossy().into_owned());
+        let port = lookup("KUBERNETES_SERVICE_PORT")
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                let value = value.to_string_lossy();
+                value.parse::<u16>().map_err(|_| {
+                    ProviderEnvironmentError::InvalidServicePort(value.into_owned())
+                })
+            })
+            .transpose()?;
+        let pod_namespace = lookup("POD_NAMESPACE")
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string_lossy().into_owned());
+        let service_account_dir = Path::new(SERVICE_ACCOUNT_DIR);
+        Ok(Self {
+            kubeconfig_paths,
+            service_account_token_path: service_account_dir.join("token"),
+            service_account_ca_path: service_account_dir.join("ca.crt"),
+            service_account_namespace_path: Some(service_account_dir.join("namespace")),
+            host,
+            port,
+            pod_namespace,
+        })
+    }
+
+    /// Builds the explicit loader input; initial bootstrap selects no explicit
+    /// context (D26).
+    pub(crate) fn bootstrap_sources(&self) -> BootstrapSources {
+        BootstrapSources {
+            kubeconfig_paths: self.kubeconfig_paths.clone(),
+            service_account_token_path: self.service_account_token_path.clone(),
+            service_account_ca_path: self.service_account_ca_path.clone(),
+            service_account_namespace_path: self.service_account_namespace_path.clone(),
+            context: None,
+            host: self.host.clone(),
+            port: self.port,
+        }
+    }
+
+    /// Provider resource namespace, distinct from the kube client context
+    /// namespace. The configured value wins when non-blank; the raw value is
+    /// preserved without trimming.
+    pub(crate) fn provider_namespace(&self, configured: Option<&str>) -> String {
+        resolve_provider_namespace(configured, self.pod_namespace.as_deref())
+    }
+}
+
 fn service_account_ca(path: &Path) -> Result<Option<Vec<Vec<u8>>>, BootstrapError> {
     let Ok(metadata) = fs::metadata(path) else {
         return Ok(None);
@@ -710,4 +842,89 @@ fn service_account_ca(path: &Path) -> Result<Option<Vec<Vec<u8>>>, BootstrapErro
         other => BootstrapError::InvalidCaBundle(other),
     })?;
     Ok(Some(certificates))
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn kubeconfig_selection_follows_kubeconfig_then_home_then_empty() {
+        // Build the platform-native path list so the same split_paths algorithm
+        // is exercised on Unix and Windows.
+        let kubeconfig = std::env::join_paths([Path::new("/tmp/a"), Path::new("/tmp/b")])
+            .expect("join kubeconfig paths");
+        let kubeconfig = kubeconfig.to_string_lossy();
+        let from_env = ProviderEnvironment::from_pairs(&[
+            ("KUBECONFIG", kubeconfig.as_ref()),
+            ("HOME", "/home/ignored"),
+        ])
+        .unwrap();
+        assert_eq!(
+            from_env.kubeconfig_paths,
+            [PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
+        );
+
+        let from_home = ProviderEnvironment::from_pairs(&[("HOME", "/home/example")]).unwrap();
+        assert_eq!(
+            from_home.kubeconfig_paths,
+            [PathBuf::from("/home/example/.kube/config")]
+        );
+
+        let empty_kubeconfig =
+            ProviderEnvironment::from_pairs(&[("KUBECONFIG", ""), ("HOME", "/home/example")])
+                .unwrap();
+        assert_eq!(
+            empty_kubeconfig.kubeconfig_paths,
+            [PathBuf::from("/home/example/.kube/config")]
+        );
+
+        let absent = ProviderEnvironment::from_pairs(&[]).unwrap();
+        assert!(absent.kubeconfig_paths.is_empty());
+    }
+
+    #[test]
+    fn provider_namespace_preserves_raw_configured_then_pod_then_default() {
+        let environment =
+            ProviderEnvironment::from_pairs(&[("POD_NAMESPACE", "pod-ns")]).unwrap();
+        assert_eq!(
+            environment.provider_namespace(Some(" configured ")),
+            " configured "
+        );
+        assert_eq!(environment.provider_namespace(Some("  ")), "pod-ns");
+        assert_eq!(environment.provider_namespace(None), "pod-ns");
+        let no_pod = ProviderEnvironment::from_pairs(&[]).unwrap();
+        assert_eq!(no_pod.provider_namespace(None), "default");
+        assert_eq!(no_pod.provider_namespace(Some("")), "default");
+    }
+
+    #[test]
+    fn service_account_paths_and_in_cluster_endpoint_are_documented_inputs() {
+        let environment = ProviderEnvironment::from_pairs(&[
+            ("KUBERNETES_SERVICE_HOST", "10.0.0.1"),
+            ("KUBERNETES_SERVICE_PORT", "443"),
+        ])
+        .unwrap();
+        assert_eq!(
+            environment.service_account_token_path,
+            Path::new(SERVICE_ACCOUNT_DIR).join("token")
+        );
+        assert_eq!(
+            environment.service_account_ca_path,
+            Path::new(SERVICE_ACCOUNT_DIR).join("ca.crt")
+        );
+        assert_eq!(environment.host.as_deref(), Some("10.0.0.1"));
+        assert_eq!(environment.port, Some(443));
+        let sources = environment.bootstrap_sources();
+        assert_eq!(sources.host.as_deref(), Some("10.0.0.1"));
+        assert_eq!(sources.port, Some(443));
+        assert!(sources.context.is_none());
+
+        let invalid = ProviderEnvironment::from_pairs(&[("KUBERNETES_SERVICE_PORT", "not-a-port")]);
+        assert!(matches!(
+            invalid,
+            Err(ProviderEnvironmentError::InvalidServicePort(value))
+                if value == "not-a-port"
+        ));
+    }
 }

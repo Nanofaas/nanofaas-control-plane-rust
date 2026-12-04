@@ -238,3 +238,30 @@ are `scripts/check_sdk_rust_local.py` and `scripts/check_sdk_python_local.py`
 (the latter with `--callbacks --retries --idempotency`). This was an
 incremental-build snapshot with binary SHA-256
 `f892871e50eeb14b0027ba1c235c2084dcfd3c2a8e7790a24d58a8dcfdae04c2`.
+
+The Kubernetes OpenAPI fragment is composed only with the provider feature.
+The Java `ReplicaResponse` record names the function field `function` in the
+PUT response, whereas `ReplicaStatusResponse` uses `name` in the GET response.
+The feature-enabled process test checks both wire shapes, and
+`openapi_routes` checks the compiled document against the actual routes.
+
+The combined `k8s-deployment-provider,async-queue,sync-queue` build passed
+all 20 `managed_lifecycle` tests in parallel. The sync queue takes the actual
+HTTP dispatch path in the router tests. The async queue test verifies that
+a callback publishes the result while the physical request still owns the
+replica lease. The EndpointSlice withdrawal and queued callback fixtures use
+different loopback addresses on the runtime's fixed port 8080.
+
+The packaging suite passed 41 `xtask` tests, including the selected-feature
+artifact checks and clean-worktree provenance. Build the Kubernetes-specific
+distribution from the accepted commit in a clean worktree:
+
+```bash
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- build \
+  --modules k8s-deployment-provider --profile release --output artifacts/m4-kubernetes-release
+```
+
+Compare the manifest SHA-256 with the binary and confirm that the requested and
+effective module lists both contain exactly `k8s-deployment-provider`. Use the
+binary at that output path as `NANOFAAS_MEASURE_K8S_BINARY` for the process test
+and measurement command above.

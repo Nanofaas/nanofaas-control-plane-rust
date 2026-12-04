@@ -7,7 +7,7 @@ use crate::config::{Config, ConfigError};
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::kubernetes_provider::KubernetesProvider;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::queue::{QueueRuntime, QueueSnapshot};
@@ -32,6 +32,11 @@ pub enum AppStateError {
     Catalog(String),
     Registry(String),
     ClientBuild,
+    /// The optional managed provider could not be constructed from its
+    /// documented environment inputs. Authentication/source failures are
+    /// reported before any listener is bound.
+    #[cfg(feature = "k8s-deployment-provider")]
+    Provider(String),
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     Queue(String),
 }
@@ -43,6 +48,8 @@ impl fmt::Display for AppStateError {
             Self::Catalog(message) => write!(formatter, "{message}"),
             Self::Registry(message) => write!(formatter, "{message}"),
             Self::ClientBuild => formatter.write_str("failed to build the upstream HTTP client"),
+            #[cfg(feature = "k8s-deployment-provider")]
+            Self::Provider(message) => write!(formatter, "{message}"),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             Self::Queue(message) => write!(formatter, "{message}"),
         }
@@ -198,10 +205,25 @@ impl AppState {
     /// bound. The blocking load runs on `spawn_blocking`; the async reactor is
     /// never used for filesystem I/O.
     pub async fn new(config: Config) -> Result<Self, AppStateError> {
+        // The production binary composes the provider from the documented
+        // environment inputs before any listener is bound. Test builds keep the
+        // explicit private constructor below so existing core tests never read
+        // a developer's kubeconfig or home directory.
+        #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+        let provider = Some(Arc::new(
+            crate::kubernetes_provider::KubernetesProvider::from_environment(
+                config.k8s_namespace.as_deref(),
+                Some(config.k8s_callback_url.as_str()),
+            )
+            .await
+            .map_err(|error| AppStateError::Provider(error.to_string()))?,
+        ));
+        #[cfg(test)]
+        let provider: Option<Arc<KubernetesProvider>> = None;
         Self::build(
             config,
-            #[cfg(test)]
-            None,
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            provider,
         )
         .await
     }
@@ -216,7 +238,8 @@ impl AppState {
 
     async fn build(
         config: Config,
-        #[cfg(test)] provider: Option<Arc<KubernetesProvider>>,
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        provider: Option<Arc<KubernetesProvider>>,
     ) -> Result<Self, AppStateError> {
         let config = config.normalized();
         config.validate()?;
@@ -246,9 +269,9 @@ impl AppState {
                     .map_err(|error| AppStateError::Registry(error.to_string()))?
             }
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         let mut restore_pending = Vec::new();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let (Some(provider), Some(storage)) = (&provider, &catalog) {
             let names = registry.recovery_names_for(provider.backend_id());
             if !names.is_empty() {
@@ -305,7 +328,7 @@ impl AppState {
             Arc::clone(&capacity),
         )
         .map_err(|_| AppStateError::ClientBuild)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         let invocation = {
             let mut invocation = invocation;
             Arc::get_mut(&mut invocation)
@@ -322,12 +345,12 @@ impl AppState {
         let queue = QueueRuntime::start(&invocation, Arc::clone(&capacity), &config)
             .map_err(|error| AppStateError::Queue(error.to_string()))?;
         let needs_coordinator = catalog.is_some();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         let needs_coordinator = needs_coordinator || provider.is_some();
         let catalog = needs_coordinator.then(|| {
             CatalogCoordinator::new(
                 catalog,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "k8s-deployment-provider"))]
                 provider,
                 catalog_limits,
                 Arc::clone(&registry),
@@ -338,9 +361,13 @@ impl AppState {
                 Arc::clone(&capacity),
             )
         });
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(catalog) = &catalog {
-            catalog.start_restore_retries(restore_pending, std::time::Duration::from_secs(30));
+            #[cfg(feature = "k8s-deployment-provider")]
+            let interval = config.restore_retry_interval;
+            #[cfg(not(feature = "k8s-deployment-provider"))]
+            let interval = std::time::Duration::from_secs(30);
+            catalog.start_restore_retries(restore_pending, interval);
         }
         Ok(Self {
             inner: Arc::new(AppStateInner {
@@ -362,11 +389,11 @@ impl AppState {
     }
 
     pub(crate) fn has_managed_provider(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         {
             self.inner.invocation.managed_provider.is_some()
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "k8s-deployment-provider")))]
         {
             false
         }
@@ -547,7 +574,7 @@ impl AppState {
         self.with_registry(|registry| registry.get(name))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) async fn replica_counts(&self, name: &str) -> Result<(i32, i32), MutationError> {
         self.with_registry(|registry| registry.replica_target(name).map(|_| ()))?;
         let provider = self
@@ -563,7 +590,7 @@ impl AppState {
         Ok((status.desired_replicas, status.ready_replicas))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) async fn scale_function(
         &self,
         name: &str,

@@ -1,7 +1,7 @@
-//! Test-only typed Kubernetes resource construction.
+//! Typed Kubernetes resource construction for tests and the optional provider.
 //!
-//! This module is compiled only under `cfg(test)` until provider lifecycle
-//! integration exists. It does not expose a Cargo feature or public capability.
+//! This module is compiled for the private test suite and the optional
+//! `k8s-deployment-provider` feature. It exposes no public capability.
 
 use crate::java_text::java_is_blank;
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec};

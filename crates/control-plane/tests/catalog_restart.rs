@@ -51,6 +51,7 @@ impl TempCatalog {
         fs::write(&self.path, contents).expect("write catalog file");
     }
 
+    #[cfg(not(feature = "k8s-deployment-provider"))]
     fn text(&self) -> String {
         fs::read_to_string(&self.path).expect("read catalog text")
     }
@@ -279,6 +280,7 @@ fn managed_catalog() -> String {
         .to_string()
 }
 
+#[cfg(not(feature = "k8s-deployment-provider"))]
 #[tokio::test]
 async fn unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch() {
     let catalog = TempCatalog::new("managed-unavailable");
@@ -518,6 +520,7 @@ async fn experimental_volatile_mode_never_touches_an_explicit_catalog_path() {
 
 /// Adding a volatile removal marker must not silently change admission for an
 /// existing application-unavailable recovery record at its accepted byte cap.
+#[cfg(not(feature = "k8s-deployment-provider"))]
 #[tokio::test]
 async fn managed_recovery_restore_preserves_existing_exact_registry_budget() {
     use nanofaas_control_plane::{AppState, Config};
@@ -735,9 +738,22 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
                 .iter()
                 .any(|env| env["name"] == "TIMEOUT_MS" && env["value"] == "45000")
         );
+        for invalid in [json!({}), json!({"replicas": -1})] {
+            let response = request(
+                api,
+                "PUT",
+                REPLICAS,
+                &json_headers(),
+                &serde_json::to_vec(&invalid).unwrap(),
+            )
+            .await;
+            assert_eq!(response.status, 400, "{response:?}");
+            assert_eq!(response.json()["error"], "VALIDATION_ERROR");
+        }
+        assert!(!kube.requests().iter().any(|r| r.path() == scale));
         let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":2}"#).await;
         assert_eq!(scaled.status, 200, "{scaled:?}");
-        assert_eq!(scaled.json(), json!({"name":"echo","replicas":2}));
+        assert_eq!(scaled.json(), json!({"function":"echo","replicas":2}));
         assert_eq!(catalog.path.exists(), !volatile);
         if !volatile {
             let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();

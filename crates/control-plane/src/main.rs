@@ -200,6 +200,21 @@ fn print_usage() {
     println!(
         "  --nanofaas.retry.max-backoff DURATION                Maximum retry delay (NANOFAAS_RETRY_MAXBACKOFF; absent = 2s; nonpositive or below initial rejected)."
     );
+    #[cfg(feature = "k8s-deployment-provider")]
+    {
+        println!(
+            "  --nanofaas.registry.restore-retry-interval DURATION  Failed startup-reconcile retry cadence (NANOFAAS_REGISTRY_RESTORERETRYINTERVAL; absent = 30s; nonpositive rejected)."
+        );
+        println!(
+            "  --nanofaas.k8s.namespace NAME                        Provider resource namespace (NANOFAAS_K8S_NAMESPACE; blank falls through to POD_NAMESPACE then default)."
+        );
+        println!(
+            "  --nanofaas.k8s.callback-url URL                      CALLBACK_URL pod environment (NANOFAAS_K8S_CALLBACKURL; Java default application URL)."
+        );
+        println!(
+            "  Provider source inputs: KUBECONFIG path list (else $HOME/.kube/config) or the in-cluster ServiceAccount token/CA/namespace; KUBERNETES_SERVICE_HOST/PORT override the in-cluster endpoint."
+        );
+    }
     println!();
     println!(
         "Precedence: command line (last occurrence wins, including the Rust aliases above) > environment > defaults."
@@ -209,7 +224,12 @@ fn print_usage() {
     );
     println!("  --help                     Show this help.");
     println!();
+    #[cfg(not(feature = "k8s-deployment-provider"))]
     println!("Unsupported in this build and diagnosed explicitly: provider/queue/module settings,");
+    #[cfg(feature = "k8s-deployment-provider")]
+    println!(
+        "Unsupported in this build and diagnosed explicitly: queue/module settings and provider inputs outside the documented sources,"
+    );
     println!("  Spring/JVM inputs.");
     println!(
         "Unknown NANOFAAS_* environment inputs are rejected; NANOFAAS_JAVA_ROOT is a development-only reference path."

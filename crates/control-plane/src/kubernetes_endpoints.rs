@@ -1,6 +1,7 @@
-//! Test-only compact EndpointSlice observation for one Kubernetes namespace.
+//! Compact EndpointSlice observation for tests and the optional provider.
 //!
-//! This module is compiled only under `cfg(test)`. It uses kube-runtime's
+//! This module is compiled for the private test suite and the optional
+//! `k8s-deployment-provider` feature. It uses kube-runtime's
 //! native `watcher` for paginated list, watch, relist and 410 recovery, and
 //! keeps only a compact per-slice projection: namespace/name identity, the
 //! `kubernetes.io/service-name` label and ready backend URLs. Full typed
@@ -285,6 +286,7 @@ impl EndpointSliceObserver {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn ready_backends(&self, service: &str) -> Vec<String> {
         self.shared.ready_backends(service)
     }

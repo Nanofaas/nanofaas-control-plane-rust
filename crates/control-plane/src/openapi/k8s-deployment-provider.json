@@ -1,0 +1,236 @@
+{
+  "paths": {
+    "/v1/functions/{name}/replicas": {
+      "get": {
+        "summary": "Get the managed replica status of a function",
+        "operationId": "getFunctionReplicaStatus",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Replica count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplicaStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Function is not in DEPLOYMENT mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Function not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Function application or removal is pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Kubernetes could not complete the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Catalog unavailable or mutation admission exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Set the desired replica count of a function",
+        "operationId": "setFunctionReplicas",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplicaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replica count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplicaResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid replica count or function is not in DEPLOYMENT mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Function not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Function application or removal is pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Kubernetes could not complete the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Catalog unavailable or mutation admission exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ReplicaRequest": {
+        "type": "object",
+        "required": [
+          "replicas"
+        ],
+        "properties": {
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ReplicaResponse": {
+        "type": "object",
+        "required": [
+          "function",
+          "replicas"
+        ],
+        "properties": {
+          "function": {
+            "type": "string"
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ReplicaStatusResponse": {
+        "type": "object",
+        "required": [
+          "name",
+          "desiredReplicas",
+          "readyReplicas"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "desiredReplicas": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "readyReplicas": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "x-nanofaas-overlays": [
+    {
+      "operationId": "registerFunction",
+      "patch": {
+        "description": "Registers EXTERNAL, LOCAL or a Kubernetes-managed DEPLOYMENT function. Omission selects DEPLOYMENT. The registration is made visible after provider provisioning and the catalog commit.",
+        "responses": {
+          "501": null,
+          "500": {
+            "description": "Kubernetes could not provision the function",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

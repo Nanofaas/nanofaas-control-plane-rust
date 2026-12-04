@@ -1,6 +1,7 @@
 //! Private exec credential executor.
 //!
-//! This module is compiled only under `cfg(test)` for the current private
+//! This module is compiled for the private test suite and the optional provider
+//! feature for the current private
 //! milestone. It owns one local child process per call, parses structured
 //! credential output from stdout only, and returns a concrete credential update.
 //! It does not integrate with bootstrap or the shared client yet.

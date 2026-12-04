@@ -19,17 +19,17 @@
 //!   Readiness reports DOWN.
 
 use crate::capacity::CapacityRegistry;
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::catalog::DeploymentMetadata;
 use crate::catalog::{Catalog, CatalogEntry, CatalogLimits, CatalogRejection, CatalogSaveError};
 use crate::config::FunctionDefaults;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::registry::Unavailable;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,7 +37,7 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::kubernetes_provider::{KubernetesProvider, ProvisionResult};
 
 /// Bound on accepted-but-not-finished catalog mutations. Each pending task
@@ -61,7 +61,7 @@ pub(crate) enum MutationError {
     CommitUncertain(String),
     /// A concrete managed-provider operation failed. This is not a transport
     /// retry category; the coordinator has already applied any compensation.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     Provider,
 }
 
@@ -87,12 +87,12 @@ enum Mutation {
         name: String,
         request: FunctionUpdateRequest,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     Scale {
         name: String,
         replicas: i32,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     RetryRestore {
         name: String,
         generation: u64,
@@ -121,11 +121,11 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     restore_timer: Option<JoinHandle<()>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 impl Drop for CoordinatorInner {
     fn drop(&mut self) {
         if let Some(timer) = &self.restore_timer {
@@ -138,7 +138,7 @@ pub(crate) struct CatalogCoordinator {
     /// `None` is the provider-enabled in-memory profile: the same owned
     /// mutation/serialization owner runs, but no durable save is attempted.
     catalog: Option<Catalog>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     managed_provider: Option<Arc<KubernetesProvider>>,
     limits: CatalogLimits,
     registry: Arc<Mutex<Registry>>,
@@ -168,7 +168,8 @@ impl CatalogCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         catalog: Option<Catalog>,
-        #[cfg(test)] managed_provider: Option<Arc<KubernetesProvider>>,
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        managed_provider: Option<Arc<KubernetesProvider>>,
         limits: CatalogLimits,
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,
@@ -179,7 +180,7 @@ impl CatalogCoordinator {
     ) -> Arc<Self> {
         Arc::new(Self {
             catalog,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
             managed_provider,
             limits,
             registry,
@@ -230,7 +231,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) async fn scale(
         self: &Arc<Self>,
         name: &str,
@@ -278,7 +279,7 @@ impl CatalogCoordinator {
         self.lock_inner().failed
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) fn start_restore_retries(
         self: &Arc<Self>,
         mut pending: Vec<(String, u64)>,
@@ -314,7 +315,7 @@ impl CatalogCoordinator {
     pub(crate) fn begin_shutdown(&self) {
         let mut inner = self.lock_inner();
         inner.closed = true;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(timer) = &inner.restore_timer {
             timer.abort();
         }
@@ -332,10 +333,10 @@ impl CatalogCoordinator {
             .await
             .expect("mutation semaphore is never closed");
         let tasks = std::mem::take(&mut self.lock_inner().tasks);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         let timer = self.lock_inner().restore_timer.take();
         let mut failure = None;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(timer) = timer
             && let Err(error) = timer.await
             && !error.is_cancelled()
@@ -349,7 +350,7 @@ impl CatalogCoordinator {
                 failure = Some(format!("catalog mutation task failed: {error}"));
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = &self.managed_provider {
             provider.shutdown().await;
         }
@@ -398,7 +399,7 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Mutation::Scale { name, replicas } = &mutation {
             let provider = self
                 .managed_provider
@@ -434,11 +435,11 @@ impl CatalogCoordinator {
             self.lock_registry().complete_scale(name);
             return Ok(MutationOutcome::Function(response));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Mutation::RetryRestore { name, generation } = &mutation {
             return self.retry_restore(name, *generation).await;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = &self.managed_provider {
             match mutation {
                 Mutation::Register(spec) if spec.execution_mode == ExecutionMode::Deployment => {
@@ -464,10 +465,10 @@ impl CatalogCoordinator {
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
-            #[cfg(test)]
-            Mutation::Scale { .. } | Mutation::RetryRestore { .. } => {
-                unreachable!("handled under the serial lock")
-            }
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
             Mutation::Remove { name } => Some(name.clone()),
             Mutation::Register(_) | Mutation::Update { .. } => None,
         };
@@ -498,10 +499,10 @@ impl CatalogCoordinator {
                         Planned::NoChange(response)
                     }
                 }
-                #[cfg(test)]
-                Mutation::Scale { .. } | Mutation::RetryRestore { .. } => {
-                    unreachable!("handled under the serial lock")
-                }
+                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
+                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
                 Mutation::Remove { name } => match candidate.remove(&name)? {
                     Some(response) => Planned::Removed(response),
                     None => Planned::NotFound,
@@ -609,7 +610,7 @@ impl CatalogCoordinator {
         outcome
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     async fn run_managed_register(
         &self,
         spec: ResolvedFunctionSpec,
@@ -662,7 +663,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     fn publish_managed(
         &self,
         mut candidate: Registry,
@@ -691,7 +692,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     async fn retry_restore(
         &self,
         name: &str,
@@ -716,7 +717,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     async fn retain_register_recovery(
         &self,
         entry: CatalogEntry,
@@ -740,7 +741,7 @@ impl CatalogCoordinator {
     /// The caller already retained the recovery record in memory. A failed
     /// precommit write leaves that record usable; an uncertain commit takes
     /// precedence over the original provider failure.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     async fn save_recovery(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {
         match self.save_optional(entries).await {
             Err(error @ MutationError::CommitUncertain(_)) => Err(error),
@@ -748,7 +749,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     async fn run_managed_update(
         &self,
         name: &str,
@@ -815,7 +816,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     async fn run_managed_remove(
         &self,
         name: &str,
@@ -877,7 +878,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     fn restore_available(
         &self,
         name: &str,
@@ -1016,7 +1017,7 @@ fn map_rejection(rejection: CatalogRejection) -> MutationError {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> CatalogEntry {
     let mut function_spec = spec.to_function_spec();
     function_spec.endpoint_url = result.endpoint_url.clone();
@@ -1032,7 +1033,7 @@ fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> Catal
     CatalogEntry::new(function_spec, Some(metadata))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 pub(crate) async fn reconcile_entry(
     provider: &KubernetesProvider,
     entry: &mut CatalogEntry,

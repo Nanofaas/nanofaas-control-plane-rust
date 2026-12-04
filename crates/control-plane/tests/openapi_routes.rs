@@ -23,6 +23,10 @@ fn base_public_operations() -> BTreeSet<String> {
         "get /v1/functions/{name}",
         "delete /v1/functions/{name}",
         "patch /v1/functions/{name}",
+        #[cfg(feature = "k8s-deployment-provider")]
+        "get /v1/functions/{name}/replicas",
+        #[cfg(feature = "k8s-deployment-provider")]
+        "put /v1/functions/{name}/replicas",
         "post /v1/functions/{name}:invoke",
         "post /v1/functions/{name}:enqueue",
         "get /v1/executions/{executionId}",
@@ -156,7 +160,7 @@ async fn served_document_is_the_versioned_m1_subset() {
         unavailable
             .iter()
             .any(|value| value.as_str() == Some("DEPLOYMENT execution")),
-        "DEPLOYMENT remains explicitly unavailable"
+        "the historical M1 capability list records the DEPLOYMENT refusal"
     );
     assert!(
         !unavailable
@@ -202,6 +206,7 @@ async fn served_document_is_the_versioned_m1_subset() {
     // Explicitly absent: unimplemented methods, module routes, the management
     // listener, internal callbacks and the static self-document endpoint.
     for path in [
+        #[cfg(not(feature = "k8s-deployment-provider"))]
         "/v1/functions/{name}/replicas",
         "/openapi.yaml",
         "/actuator/health",
@@ -383,7 +388,11 @@ async fn real_route_presence_and_absence_match_the_document() {
         )
         .await
         .status,
-        404
+        if cfg!(feature = "k8s-deployment-provider") {
+            400
+        } else {
+            404
+        }
     );
     assert_eq!(
         request(server.api_addr, "GET", "/actuator/health", &[], &[])

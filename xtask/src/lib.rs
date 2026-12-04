@@ -20,20 +20,30 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "async-queue",
     "build-metadata",
     "concurrency-control",
+    "k8s-deployment-provider",
     "sync-queue",
 ];
 
-/// Crates that must never enter the core server-only build. Providers and CLI
-/// tooling are separate artifacts; YAML parsing is a CLI concern.
+/// Crates that must never enter any server-only build, including the enabled
+/// Kubernetes provider artifact.
 const FORBIDDEN_CORE_PACKAGES: &[&str] = &[
     "nanofaas-cli",
     "serde_yaml",
     "serde_yml",
-    "kube",
-    "k8s-openapi",
     "bollard",
     "containerd-client",
     "docker-api",
+];
+
+/// Kubernetes client/runtime packages that are legal only in a build that
+/// selects the reviewed `k8s-deployment-provider` module. The default and every
+/// other module profile must remain free of them.
+const PROVIDER_PACKAGES: &[&str] = &[
+    "kube",
+    "kube-client",
+    "kube-core",
+    "kube-runtime",
+    "k8s-openapi",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +229,7 @@ pub fn analyze_artifacts(
 ) -> Result<BuildArtifacts, String> {
     let known = modules::known_ids()?;
     let packages: BTreeSet<String> = units.iter().map(|unit| unit.package.clone()).collect();
-    core_dependency_check(&packages)?;
+    core_dependency_check(&packages, requested)?;
 
     let mut server: Option<&ArtifactUnit> = None;
     for unit in units {
@@ -277,13 +287,21 @@ pub fn analyze_artifacts(
     })
 }
 
-pub fn core_dependency_check(packages: &BTreeSet<String>) -> Result<(), String> {
+pub fn core_dependency_check(
+    packages: &BTreeSet<String>,
+    requested: &[String],
+) -> Result<(), String> {
+    let provider_enabled = requested
+        .iter()
+        .any(|module| module == "k8s-deployment-provider");
     let found: Vec<&str> = packages
         .iter()
         .filter(|package| {
             FORBIDDEN_CORE_PACKAGES.contains(&package.as_str())
-                || package.starts_with("kube-")
                 || package.starts_with("containerd-")
+                || (!provider_enabled
+                    && (PROVIDER_PACKAGES.contains(&package.as_str())
+                        || package.starts_with("kube-")))
         })
         .map(String::as_str)
         .collect();
@@ -291,7 +309,7 @@ pub fn core_dependency_check(packages: &BTreeSet<String>) -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "core server build must not include CLI/YAML/provider runtime crates: {}",
+            "server build must not include CLI/YAML/unselected-provider runtime crates: {}",
             found.join(", ")
         ))
     }
@@ -703,7 +721,7 @@ mod tests {
         let modules = resolve_selection(Some("java-default"), None).unwrap();
         let (buildable, missing) = buildability(&modules);
         assert!(!buildable);
-        assert_eq!(missing.len(), 4);
+        assert_eq!(missing.len(), 3);
         assert!(describe_selection(&modules).contains("buildable now: no"));
         let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
         assert_eq!(async_queue, ["async-queue"]);
@@ -847,6 +865,51 @@ mod tests {
             let units = parse_artifact_json(&stdout).unwrap();
             let error = analyze_artifacts(&units, &[]).unwrap_err();
             assert!(error.contains("must not include"), "{error}");
+        }
+    }
+
+    #[test]
+    fn provider_build_allows_locked_kubernetes_packages_only() {
+        let stdout = [
+            artifact("kube", "kube", &["lib"], &["client"], None),
+            artifact("kube-client", "kube-client", &["lib"], &["client"], None),
+            artifact("k8s-openapi", "k8s-openapi", &["lib"], &["v1_33"], None),
+            server_artifact(&["k8s-deployment-provider"]),
+        ]
+        .join("\n");
+        let units = parse_artifact_json(&stdout).unwrap();
+        let artifacts =
+            analyze_artifacts(&units, &["k8s-deployment-provider".to_string()]).unwrap();
+        assert_eq!(
+            artifacts.effective_modules,
+            ["k8s-deployment-provider".to_string()]
+        );
+
+        // A provider build still refuses unrelated runtime packages.
+        let stdout = [
+            artifact("kube", "kube", &["lib"], &["client"], None),
+            artifact("containerd-client", "containerd-client", &["lib"], &[], None),
+            server_artifact(&["k8s-deployment-provider"]),
+        ]
+        .join("\n");
+        let units = parse_artifact_json(&stdout).unwrap();
+        let error =
+            analyze_artifacts(&units, &["k8s-deployment-provider".to_string()]).unwrap_err();
+        assert!(error.contains("containerd-client"), "{error}");
+    }
+
+    #[test]
+    fn provider_packages_remain_forbidden_without_the_provider_module() {
+        for package in ["kube", "kube-runtime", "k8s-openapi"] {
+            let stdout = [
+                artifact(package, package, &["lib"], &[], None),
+                server_artifact(&["build-metadata"]),
+            ]
+            .join("\n");
+            let units = parse_artifact_json(&stdout).unwrap();
+            let error =
+                analyze_artifacts(&units, &["build-metadata".to_string()]).unwrap_err();
+            assert!(error.contains(package), "{error}");
         }
     }
 

@@ -110,6 +110,15 @@ pub const DEFAULT_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(100);
 pub const DEFAULT_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(2);
 pub const DEFAULT_RETRY_MAX_OUTSTANDING: usize = 264;
 
+/// Java `FunctionCatalogProperties.restoreRetryInterval` default. The enabled
+/// provider retries only failed startup reconciles at this cadence.
+#[cfg(feature = "k8s-deployment-provider")]
+pub const DEFAULT_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+/// Java `nanofaas.k8s.callback-url` default from `application.yml`.
+#[cfg(feature = "k8s-deployment-provider")]
+pub const DEFAULT_K8S_CALLBACK_URL: &str =
+    "http://control-plane.default.svc.cluster.local:8080/v1/internal/executions";
+
 /// Java `nanofaas.defaults`: values substituted by the resolver when a
 /// function registration omits `timeoutMs`, `concurrency`, `queueSize` or
 /// `maxRetries`. This is the single source of those defaults; explicit request
@@ -352,6 +361,21 @@ pub struct Config {
     /// scheduler fixes this at 264 (`8 + 256`); it is explicit here so the
     /// bound is testable and cannot grow without an accepted change.
     pub retry_max_outstanding: usize,
+    /// Java `nanofaas.k8s.namespace`: the provider resource namespace override.
+    /// A blank value falls through to `POD_NAMESPACE` and then `default`; the
+    /// value is preserved raw and is distinct from the kube client context
+    /// namespace.
+    #[cfg(feature = "k8s-deployment-provider")]
+    pub k8s_namespace: Option<String>,
+    /// Java `nanofaas.k8s.callback-url`, passed to the provider's resource
+    /// builder. A blank value omits the `CALLBACK_URL` pod environment.
+    #[cfg(feature = "k8s-deployment-provider")]
+    pub k8s_callback_url: String,
+    /// Java `nanofaas.registry.restore-retry-interval`: positive cadence for
+    /// retrying failed startup reconciles. No periodic task starts on a clean
+    /// start.
+    #[cfg(feature = "k8s-deployment-provider")]
+    pub restore_retry_interval: Duration,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -432,6 +456,12 @@ impl Default for Config {
             retry_initial_backoff: DEFAULT_RETRY_INITIAL_BACKOFF,
             retry_max_backoff: DEFAULT_RETRY_MAX_BACKOFF,
             retry_max_outstanding: DEFAULT_RETRY_MAX_OUTSTANDING,
+            #[cfg(feature = "k8s-deployment-provider")]
+            k8s_namespace: None,
+            #[cfg(feature = "k8s-deployment-provider")]
+            k8s_callback_url: DEFAULT_K8S_CALLBACK_URL.to_string(),
+            #[cfg(feature = "k8s-deployment-provider")]
+            restore_retry_interval: DEFAULT_RESTORE_RETRY_INTERVAL,
         }
     }
 }
@@ -629,6 +659,10 @@ impl Config {
                 return Err(ConfigError::InvalidLimit(name));
             }
         }
+        #[cfg(feature = "k8s-deployment-provider")]
+        if self.restore_retry_interval.is_zero() {
+            return Err(ConfigError::InvalidLimit("restore_retry_interval"));
+        }
         for (name, value) in [
             (
                 "http_pool_connect_timeout_ms",
@@ -697,6 +731,10 @@ impl Config {
             if value.as_nanos() > nanosecond_limit {
                 return Err(ConfigError::DurationOutOfRange(name));
             }
+        }
+        #[cfg(feature = "k8s-deployment-provider")]
+        if self.restore_retry_interval.as_nanos() > nanosecond_limit {
+            return Err(ConfigError::DurationOutOfRange("restore_retry_interval"));
         }
         // Java `InvocationCapacityProperties.validate`: the WebFlux codec limit
         // is a signed 32-bit integer, and a retained input must fit inside the

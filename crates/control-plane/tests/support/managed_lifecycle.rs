@@ -406,7 +406,7 @@ async fn router_invokes_discovered_replica_over_http() {
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<Value>(&body).unwrap(),
-                serde_json::json!({"name":"echo","replicas":3})
+                serde_json::json!({"function":"echo","replicas":3})
             );
         }
     }
@@ -1847,8 +1847,10 @@ async fn withdrawn_endpoint_rejects_reserved_invocation_after_http_pool_wait() {
     use tower::ServiceExt;
 
     let [_, a, b, c] = std::process::id().to_be_bytes();
+    // Port 8080 is fixed by the runtime ABI. Reserve a different loopback
+    // address from the regular lifecycle and queued-callback fixtures.
     let backend =
-        Backend::start_at(Mode::Normal, SocketAddr::from(([127, a ^ 128, b, c], 8080))).await;
+        Backend::start_at(Mode::Normal, SocketAddr::from(([127, a ^ 64, b, c], 8080))).await;
     let fixture = Fixture::start().await;
     let address = backend.addr.ip().to_string();
     let slice = slice_json(

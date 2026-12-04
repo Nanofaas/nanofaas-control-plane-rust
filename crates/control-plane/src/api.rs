@@ -77,7 +77,7 @@ pub fn router(state: AppState) -> Router {
         "/modules/build-metadata",
         get(crate::build_metadata::describe),
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     let router = if state.has_managed_provider() {
         router.route(
             "/v1/functions/{name}/replicas",
@@ -221,7 +221,7 @@ async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 async fn get_replica_status(State(state): State<AppState>, Path(name): Path<String>) -> Response {
     if state.catalog_failed() {
         return catalog_fail_closed();
@@ -237,13 +237,13 @@ async fn get_replica_status(State(state): State<AppState>, Path(name): Path<Stri
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 #[derive(serde::Deserialize)]
 struct ReplicaRequest {
     replicas: Option<i32>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 async fn set_replicas(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -276,7 +276,7 @@ async fn set_replicas(
         }
     };
     match state.scale_function(&name, replicas).await {
-        Ok(()) => Json(serde_json::json!({"name": name, "replicas": replicas})).into_response(),
+        Ok(()) => Json(serde_json::json!({"function": name, "replicas": replicas})).into_response(),
         Err(error) => mutation_error_response(error),
     }
 }
@@ -2311,7 +2311,7 @@ fn mutation_error_response(error: MutationError) -> Response {
         MutationError::Registry(RegistryError::InvalidUpdate { message }) => {
             api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &message)
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         MutationError::Provider => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",

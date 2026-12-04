@@ -38,8 +38,16 @@ def normal_packages(root, package, target, features=()):
     return packages
 
 
-def forbidden(packages, policy):
-    return sorted(set(packages) & set(policy["forbidden_core_packages"]))
+def provider_allowed(policy, features):
+    allowed = set()
+    for feature in features:
+        allowed.update(policy.get("provider_packages", {}).get(feature, ()))
+    return allowed
+
+
+def forbidden(packages, policy, features=()):
+    allowed = provider_allowed(policy, features)
+    return sorted(set(packages) & set(policy["forbidden_core_packages"]) - allowed)
 
 
 def declarations(data, policy):
@@ -82,7 +90,7 @@ def check(root, policy, target):
     profiles = []
     for features in feature_matrix(policy):
         packages = normal_packages(root, policy["core_package"], target, features)
-        banned = forbidden(packages, policy)
+        banned = forbidden(packages, policy, features)
         profiles.append({"features": list(features), "package_count": len(packages), "forbidden": banned})
         if banned:
             errors.append(f"core profile {list(features)} includes {banned}")
@@ -119,6 +127,18 @@ class ViolationFixtures(unittest.TestCase):
                 (root / "Cargo.toml").write_text('[package]\nname="app"\nversion="0.1.0"\nedition="2024"\n[workspace]\n' + dependencies + '\n')
                 run(["cargo", "generate-lockfile", "--manifest-path", str(root / "Cargo.toml"), "--offline"])
                 self.assertEqual(bool(forbidden(normal_packages(root, "app", target), policy)), should_fail)
+
+    def test_provider_feature_allows_only_reviewed_provider_packages(self):
+        policy = json.loads(POLICY.read_text())
+        packages = {"kube", "kube-client", "kube-runtime", "k8s-openapi"}
+        self.assertEqual(forbidden(packages, policy), sorted(packages))
+        self.assertEqual(
+            forbidden(packages, policy, ("k8s-deployment-provider",)), []
+        )
+        mixed = packages | {"bollard"}
+        self.assertEqual(
+            forbidden(mixed, policy, ("k8s-deployment-provider",)), ["bollard"]
+        )
 
     def test_inventory_and_default_module_violations(self):
         policy = json.loads(POLICY.read_text())

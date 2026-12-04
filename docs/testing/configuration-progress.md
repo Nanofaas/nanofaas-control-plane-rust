@@ -342,6 +342,9 @@ property name and the next area. They are not silently accepted and are not a
 permanent scope cut:
 
 - Provider reconciliation: `nanofaas.registry.restore-retry-interval` (M4).
+  The optional `k8s-deployment-provider` feature accepts this key and
+  `nanofaas.k8s.*`; the core-only binary keeps rejecting them. See
+  [kubernetes-provider-inputs](kubernetes-provider-inputs.md).
 - Outbound pool policy: `nanofaas.http-client.connect-timeout-ms`,
   `max-connections`, `pending-acquire-max-count`,
   `pending-acquire-timeout-ms`, `max-life-time-ms`, `eviction-interval-ms`,

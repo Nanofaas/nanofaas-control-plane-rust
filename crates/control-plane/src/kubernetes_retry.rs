@@ -1,6 +1,7 @@
 //! Test-only Kubernetes management retry policy and Retry-After parsing.
 //!
-//! Compiled only under `cfg(test)`. The policy follows Fabric8 8.0.0's bounded
+//! Compiled for the private test suite and the optional provider feature. The
+//! policy follows Fabric8 8.0.0's bounded
 //! management retries, with D24 using the computed Retry-After delay instead
 //! of the dependency's premature retry timing.
 

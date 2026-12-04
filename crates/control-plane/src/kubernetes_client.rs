@@ -1,6 +1,10 @@
-//! Test-only shared Kubernetes client facade.
+//! Shared Kubernetes client facade for tests and the optional provider.
 //!
-//! This module is compiled only under `cfg(test)`. It wraps a native kube
+//! This module is compiled for the private test suite and the optional
+//! `k8s-deployment-provider` feature. Explicit test constructors are gated to
+//! `cfg(test)`; the feature runtime composes only the bootstrap-source path.
+//!
+//! It wraps a native kube
 //! `Client` in a shared facade that refreshes credentials on HTTP 401 and
 //! replays the request once. Two refresh sources are supported: the existing
 //! explicit token-file `Config` path, and a private bootstrap-source path that
@@ -458,7 +462,10 @@ struct Current {
 enum RefreshSource {
     Disabled,
     /// Boxed because `Config` is much larger than the bootstrap source; one
-    /// enum value exists per facade client, not per request.
+    /// enum value exists per facade client, not per request. The explicit
+    /// token-file constructor is a private test seam; the feature runtime uses
+    /// the bootstrap-source path only.
+    #[cfg(test)]
     TokenFile(Box<Config>),
     Bootstrap(BootstrapSources),
 }
@@ -492,7 +499,8 @@ pub(crate) struct SharedTokenClient {
 
 impl SharedTokenClient {
     /// Builds from an explicit `Config`. Never calls `infer`, `try_default` or
-    /// any environment/home/service-account discovery.
+    /// any environment/home/service-account discovery. Private test seam.
+    #[cfg(test)]
     pub(crate) fn from_config(config: Config) -> Result<Self, kube::Error> {
         Self::build(
             config,
@@ -504,6 +512,7 @@ impl SharedTokenClient {
     }
 
     /// Test-only observer for published refresh generations.
+    #[cfg(test)]
     pub(crate) fn from_config_with_observer(
         config: Config,
         observer: Arc<dyn Fn(u64) + Send + Sync>,
@@ -528,6 +537,7 @@ impl SharedTokenClient {
     }
 
     /// Test-only source-backed constructor with a refresh-generation observer.
+    #[cfg(test)]
     pub(crate) async fn from_bootstrap_with_observer(
         sources: BootstrapSources,
         observer: Arc<dyn Fn(u64) + Send + Sync>,
@@ -538,7 +548,8 @@ impl SharedTokenClient {
     /// Explicit private observer-enabled facade for watch pacing. Fixed
     /// credentials are preserved; the static-auth native bypass is
     /// intentionally not used so a watched client actually passes through the
-    /// watch-only EOF adapter.
+    /// watch-only EOF adapter. Private test seam.
+    #[cfg(test)]
     pub(crate) fn for_watch(config: Config) -> Result<Self, kube::Error> {
         Self::build(
             config,
@@ -552,12 +563,15 @@ impl SharedTokenClient {
     /// Java management retry policy: native kube retry is disabled inside this
     /// constructor only, and the facade applies the bounded Fabric8 policy.
     /// Watch handshakes through this client also use the watch-only EOF pacing.
+    /// Private test seam.
+    #[cfg(test)]
     pub(crate) fn for_management(mut config: Config) -> Result<Self, kube::Error> {
         config.default_retry = false;
         Self::build(config, None, true, true, ManagementTimeouts::java_default())
     }
 
     /// Test-only management constructor with a refresh-generation observer.
+    #[cfg(test)]
     pub(crate) fn for_management_with_observer(
         mut config: Config,
         observer: Arc<dyn Fn(u64) + Send + Sync>,
@@ -574,6 +588,7 @@ impl SharedTokenClient {
 
     /// Test-only short-deadline seam for the management boundary. Production
     /// constructors use the Java defaults above.
+    #[cfg(test)]
     pub(crate) fn for_management_with_timeouts(
         mut config: Config,
         request_timeout: Duration,
@@ -600,6 +615,7 @@ impl SharedTokenClient {
         self.client.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.state
             .as_ref()
@@ -632,6 +648,7 @@ impl SharedTokenClient {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn watch_registration_count(&self) -> usize {
         self.state.as_ref().map_or(0, |state| {
             state
@@ -642,6 +659,7 @@ impl SharedTokenClient {
         })
     }
 
+    #[cfg(test)]
     fn build(
         config: Config,
         observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
@@ -999,6 +1017,7 @@ impl State {
 
         let (native_client, authorization) = match &self.refresh_source {
             RefreshSource::Disabled => return Ok(None),
+            #[cfg(test)]
             RefreshSource::TokenFile(config) => {
                 let rebuilt = Client::try_from(config.as_ref().clone())
                     .map_err(ManagementAttemptError::Kube)?;
@@ -1062,6 +1081,7 @@ fn proactive_due(last_refresh: SystemTime, now: SystemTime) -> bool {
 /// Mirrors kube's `Auth::try_from` precedence: auth-provider first, then
 /// Basic when both username and password are set, then inline token, then
 /// token_file. Only an effective token_file selects the refresh adapter.
+#[cfg(test)]
 fn effective_token_file(config: &Config) -> bool {
     let auth = &config.auth_info;
     auth.token_file.is_some()

@@ -28,10 +28,12 @@ root may declare private provider modules; re-exporting provider details is
 forbidden because it hides the origin of downstream references from the parser.
 For managed lifecycle and dispatch, `state`, `catalog_coordinator` and
 `invocation` may import or
-directly reference `kubernetes_provider`. The current wiring is compiled only
-for tests. This source rule checks the named files and reference kinds; Cargo's
-dependency graph separately checks isolation of the core build. Any further
-edge requires a rule update and fixture.
+directly reference `kubernetes_provider`. The current wiring is compiled for
+tests and for the optional `k8s-deployment-provider` feature. This source rule
+checks the named files and reference kinds; Cargo's dependency graph separately
+checks isolation of the core build and permits the reviewed Kubernetes packages
+only in that feature profile. Any further edge requires a rule update and
+fixture.
 
 Workspace direction and all legal current feature profiles are specified in
 `tools/architecture-dependencies.json`. Core means normal **and build** dependencies,
