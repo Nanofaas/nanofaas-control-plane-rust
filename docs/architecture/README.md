@@ -25,9 +25,12 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
 root may declare private provider modules; re-exporting provider details is
-forbidden because it hides the origin of downstream references from the parser. During the current private milestone, production runtime modules
-must not reference `kubernetes_*`. Public integration must deliberately update
-this rule and its fixtures; do not broaden an exclusion to make it pass.
+forbidden because it hides the origin of downstream references from the parser.
+For managed lifecycle, only `state` and `catalog_coordinator` may import or
+directly reference `kubernetes_provider`. The current wiring is compiled only
+for tests. This source rule checks the named files and reference kinds; Cargo's
+dependency graph separately checks isolation of the core build. Any further
+edge, including dispatch integration, requires a rule update and fixture.
 
 Workspace direction and all legal current feature profiles are specified in
 `tools/architecture-dependencies.json`. Core means normal **and build** dependencies,
