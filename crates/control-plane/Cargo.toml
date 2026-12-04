@@ -88,6 +88,8 @@ serde-saphyr = { version = "=2.2.0", optional = true }
 futures-util = { version = "0.3.34", optional = true }
 
 [dev-dependencies]
+# SHA-256 for the local container identity contract. Already locked through Rustls.
+aws-lc-rs = { version = "=1.19.0", default-features = false }
 # Already locked through kube; direct dev dependency for ExposeSecret in the
 # private bootstrap credential extractor. Not a new resolved package.
 secrecy = "=0.10.3"
