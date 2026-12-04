@@ -1,0 +1,65 @@
+# Public provider integration: current gaps and ownership
+
+Inspected on 2026-12-04 after the product-scope correction. This is a source
+review and next-task input, not acceptance of a public Kubernetes build.
+
+## Existing components and concrete gaps
+
+| Boundary | Current code | Integration required |
+| --- | --- | --- |
+| HTTP registration | `src/api.rs` calls `resolve::capability_refusal`, which refuses every DEPLOYMENT spec | Refusal must depend on an actually installed provider; never enable registration by merely deleting this guard |
+| Durable mutations | `src/catalog_coordinator.rs::run_mutation` owns bounded tasks, serialization, save and visible commit | Provider I/O must join this owned transaction; caller cancellation must not strand resources or skip cleanup |
+| In-memory mode | `src/state.rs` performs mutations directly without the durable coordinator | Both modes need the same managed lifecycle semantics; do not duplicate a second provider transaction implementation |
+| Restart | `src/registry.rs::availability` hides restored DEPLOYMENT records; state installs capacity only for available records | Reconcile managed recovery records before making them dispatchable; retain records when recovery cannot establish availability |
+| Dispatch | `src/invocation.rs::dispatch` returns 501 for DEPLOYMENT | Acquire a managed replica lease under the existing generation/physical-attempt lifecycle, select its endpoint and reuse HTTP transport |
+| Kubernetes operations | `src/kubernetes_provider.rs` already composes resource manager, observer and pool | Reuse provision/reconcile/update/deprovision/status/acquire/shutdown; do not build a parallel provider implementation |
+| Build boundary | Kubernetes modules are cfg(test), dependencies dev-only | Introduce the optional module with normal/build core graph isolation and explicit composition checks |
+
+All paths above are relative to `crates/control-plane`. The module's public
+feature must not be presented as complete while registration can succeed but
+invocation, cleanup or restart cannot.
+
+## Transaction and resource invariants
+
+Keep CatalogCoordinator's existing serialized mutation ownership. A registry
+snapshot is not a second catalog authority. Network and disk I/O must run
+outside std mutex guards. The owned task must finish or leave an explicit
+recoverable record even when the HTTP caller disappears.
+
+Before implementation, map provider-write, durable-save and visible-publication
+ordering for register, PATCH and DELETE against the existing Java product
+contract and accepted catalog behavior. In particular, remote write success
+followed by disk-save failure cannot be described as a clean rollback without
+successful compensation. Do not invent a generic transaction framework.
+
+D23 requires partial DELETE to retain cleanup information, refuse invocation
+and mutation with FUNCTION_REMOVAL_PENDING/409, attempt all removals, and allow
+a later DELETE to complete. Its existing review records restart limitations;
+do not assume the transient pending marker is persisted. Reuse the current
+recovery record and validate restart explicitly.
+
+A replica lease and the global/function physical permit represent different
+resources. Attach the lease to the existing attempt owner, release it before
+capacity wake-up, and fence it against function removal/re-registration and
+endpoint withdrawal. A callback result must not prematurely free physical work.
+No extra queue, cache or per-request background task is justified here.
+
+## Next bounded assignment
+
+After the current exec increment is frozen, DeepSeek should produce the exact
+managed mutation ordering table and proposed minimal code changes across the
+files above, including the in-memory path. Root reviews this before behavioral
+changes. This targeted design step resolves an actual dependency of public
+provider integration; it must not expand into OIDC or Fabric8 internals.
+
+The subsequent implementation slice must demonstrate through local API tests:
+registration and invocation via discovered backend, PATCH, complete DELETE,
+partial DELETE followed by retry, restart reconciliation, caller cancellation,
+and old-generation fencing. Use existing loopback Kubernetes/backend fixtures;
+no VM or actual cluster is required, and no real-cluster claim follows.
+
+Retain core build refusal when the optional provider is absent. Run existing
+catalog failure-injection tests and SDK contracts alongside the new path.
+Measure the enabled artifact separately from the core; passing correctness
+checks does not establish its edge footprint. Architecture rules must cover
+both feature profiles, with deliberate dependency violations.
