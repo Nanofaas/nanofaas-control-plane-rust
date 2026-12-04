@@ -1350,6 +1350,80 @@ async fn ordinary_scale_down_keeps_capacity_while_a_departing_lease_drains() {
 }
 
 #[tokio::test]
+async fn ordinary_scale_down_retry_keeps_confirmed_removals_and_fences_only_the_departure() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"remove replica 2 failed"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    let initial = provider.provision(&spec, 3, None).await.unwrap();
+    let result = provider.scale_down(&spec, 1).await;
+    assert!(matches!(
+        result,
+        Err(DockerProviderError::Engine(DockerEngineError::Status {
+            status: 500,
+            ..
+        }))
+    ));
+    assert_eq!(provider.replica_status(1).ready_replicas, 2);
+
+    let leases: Vec<_> = (0..2)
+        .map(|_| provider.acquire_ordinary().unwrap())
+        .collect();
+    let endpoints: Vec<_> = leases.iter().map(|lease| lease.endpoint_url()).collect();
+    assert_eq!(
+        endpoints,
+        [
+            "http://nanofaas-echo-r1:8080/invoke",
+            "http://nanofaas-echo-r2:8080/invoke"
+        ]
+    );
+    drop(leases);
+
+    provider.scale_down(&spec, 1).await.unwrap();
+    assert_eq!(provider.replica_status(1).ready_replicas, 1);
+    assert_eq!(
+        provider
+            .provision(&spec, 1, None)
+            .await
+            .unwrap()
+            .deployment_objects,
+        initial.deployment_objects
+    );
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        deletes,
+        [
+            "/v1.44/containers/id-3?force=1",
+            "/v1.44/containers/id-2?force=1",
+            "/v1.44/containers/id-2?force=1",
+        ]
+    );
+    assert_eq!(runtime.requests().len(), 3);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn ordinary_scale_down_stops_on_a_busy_departing_replica_without_delete() {
     let fake = FakeDocker::start(vec![
         version_response(),
