@@ -576,6 +576,19 @@ mod http_pool_fixture;
 mod kubernetes_http_fixture;
 
 #[cfg(feature = "k8s-deployment-provider")]
+fn write_loopback_kubeconfig(catalog: &TempCatalog, addr: SocketAddr) -> PathBuf {
+    let kubeconfig = catalog.directory().join("kubeconfig.json");
+    fs::write(&kubeconfig, json!({
+            "apiVersion":"v1", "kind":"Config",
+            "current-context":"local",
+            "clusters":[{"name":"local","cluster":{"server":format!("http://{addr}")}}],
+            "contexts":[{"name":"local","context":{"cluster":"local","user":"local","namespace":"client-context"}}],
+            "users":[{"name":"local","user":{"token":"loopback-fixture"}}]
+        }).to_string()).unwrap();
+    kubeconfig
+}
+
+#[cfg(feature = "k8s-deployment-provider")]
 #[tokio::test]
 async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     use http_pool_fixture::{Fixture as Runtime, Mode};
@@ -595,14 +608,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     for volatile in [false, true] {
         let kube = Kube::start().await;
         let catalog = TempCatalog::new("managed-kubeconfig");
-        let kubeconfig = catalog.directory().join("kubeconfig.json");
-        fs::write(&kubeconfig, json!({
-            "apiVersion":"v1", "kind":"Config",
-            "current-context":"local",
-            "clusters":[{"name":"local","cluster":{"server":format!("http://{}",kube.addr)}}],
-            "contexts":[{"name":"local","context":{"cluster":"local","user":"local","namespace":"client-context"}}],
-            "users":[{"name":"local","user":{"token":"loopback-fixture"}}]
-        }).to_string()).unwrap();
+        let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
 
         let deployment = format!("{DEPLOYMENTS}/fn-echo");
         let service = format!("{SERVICES}/fn-echo");
@@ -868,4 +874,60 @@ async fn measure_managed_dispatch(process: &ServerProcess, api: SocketAddr, vola
             "loadKernelHwmKiB": memory_kib("VmHWM:")
         })
     );
+}
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[tokio::test]
+async fn binary_refuses_delete_in_a_different_kubernetes_namespace() {
+    use kubernetes_http_fixture::{Fixture, Reply};
+
+    let kube = Fixture::start().await;
+    kube.set_contains(
+        "GET",
+        "endpointslices?&labelSelector",
+        Reply::Json(
+            200,
+            json!({
+                "apiVersion":"discovery.k8s.io/v1","kind":"EndpointSliceList",
+                "metadata":{"resourceVersion":"1"},"items":[]
+            }),
+        ),
+    );
+    kube.set_contains(
+        "GET",
+        "watch=true",
+        Reply::Watch {
+            events: vec![],
+            hold: Some(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+        },
+    );
+    let catalog = TempCatalog::new("managed-other-namespace");
+    let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
+    let mut snapshot: Value = serde_json::from_str(&managed_catalog()).unwrap();
+    snapshot["functions"][0]["deploymentMetadata"]["deploymentObjects"] = json!({
+        "namespace":"old-probe","deployment":"fn-managed","service":"fn-managed"
+    });
+    catalog.write(&snapshot.to_string());
+    let (api, management) = free_addr_pair();
+    let process = ServerProcess::spawn(
+        &persistent_args(api, management, &catalog.path),
+        &[
+            ("KUBECONFIG", kubeconfig.to_str().unwrap()),
+            ("NANOFAAS_K8S_NAMESPACE", "probe"),
+        ],
+    );
+    wait_until_ready(management).await;
+    let removed = request(api, "DELETE", "/v1/functions/managed", &[], &[]).await;
+    assert_eq!(removed.status, 503, "{removed:?}");
+    assert_eq!(removed.json()["error"], "SERVICE_UNAVAILABLE");
+    assert!(
+        kube.requests()
+            .iter()
+            .all(|request| request.method == "GET")
+    );
+    let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(saved, snapshot);
+
+    stop(process).await;
+    kube.shutdown().await;
 }
