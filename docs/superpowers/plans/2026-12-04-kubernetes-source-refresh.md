@@ -1,8 +1,8 @@
 # Kubernetes credential source refresh implementation plan
 
-Status: credential-only extraction independently accepted (1,058 core tests
-passed, one ignored); facade integration is assigned to DeepSeek at xhigh.
-See ../../reviews/2026-12-04-kubernetes-credential-extraction.md.
+Status: credential-only extraction and private source-backed 401 facade accepted.
+Facade verification: 1,075 core tests passed, one ignored; final focused follow-up
+17 passed. See ../../reviews/2026-12-04-kubernetes-source-facade-root-review.md.
 DeepSeek implements bounded assignments at xhigh; Codex independently reviews.
 
 **Goal:** Re-evaluate kubeconfig/service-account token sources on HTTP 401,
@@ -61,21 +61,26 @@ returns the load error. A second 401 is not refreshed again in the same attempt.
 
 - [x] Resolve the source extraction interface from the analysis before edits.
   Initial bootstrap and token-only refresh must not acquire separate state.
-- [ ] Write failing tests for inline kubeconfig token replacement, kubeconfig
+- [x] Test inline kubeconfig token replacement, kubeconfig
   disappearance to SA, appearance after SA bootstrap, empty replacement and
   malformed replacement. Assert actual Authorization sequence and request count.
-- [ ] Cover context pinning across source transitions and original endpoint
+- [x] Cover context pinning across source transitions and original endpoint
   retention, including client certificate/key file changes for mutual TLS.
   Changing a CA file alongside the token must not silently replace
   trust or invalidate an otherwise usable existing trust snapshot.
-- [ ] Implement the minimal shared path and extend existing refresh ownership.
+- [x] Implement the minimal shared path and extend existing refresh ownership.
   Static explicit credentials/basic auth retain their evidenced precedence.
   Unsupported plugin modes remain explicit outstanding scope.
-- [ ] Verify concurrent 401s publish once for a successful refresh, old request
-  owners remain valid, and cancellation releases the refresh lock. Empty-token
+- [x] Verify concurrent 401s publish once for a successful refresh and old request
+  owners remain valid. Review cancellation: no await under the refresh guard;
+  existing shared-path tests pass, no source-specific cancellation test claimed. Empty-token
   and failed reload paths do not publish a new generation or replay.
-- [ ] Run focused tests, existing management retry/timeout/watch tests, fmt and
+- [x] Run focused tests, existing management retry/timeout/watch tests, fmt and
   clippy; freeze source and report exact outcomes for independent root checking.
+
+No pre-implementation runtime RED was captured. A later intentional mutation
+re-enabling native retries failed the final budget test; restoring the guard
+passed. The root review records this distinction and the test-only follow-up.
 
 ## Remaining gates
 

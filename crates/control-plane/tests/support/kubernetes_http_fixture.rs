@@ -25,6 +25,10 @@ pub(crate) struct RecordedRequest {
     pub(crate) method: String,
     pub(crate) target: String,
     pub(crate) content_type: Option<String>,
+    /// Every `Authorization` header value in wire order. `authorization` keeps
+    /// the last value for existing assertions; new facade tests assert this
+    /// vector has exactly one entry so a native extra-header append is visible.
+    pub(crate) authorization_values: Vec<String>,
     pub(crate) authorization: Option<String>,
     pub(crate) body: Vec<u8>,
     pub(crate) received_at: tokio::time::Instant,
@@ -329,6 +333,7 @@ async fn handle_connection(
                 method: head.method.clone(),
                 target: head.target.clone(),
                 content_type: head.content_type.clone(),
+                authorization_values: head.authorization_values.clone(),
                 authorization: head.authorization.clone(),
                 body,
                 received_at: tokio::time::Instant::now(),
@@ -575,6 +580,7 @@ struct RequestHead {
     target: String,
     content_length: usize,
     content_type: Option<String>,
+    authorization_values: Vec<String>,
     authorization: Option<String>,
 }
 
@@ -589,6 +595,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
 
     let mut content_length = 0usize;
     let mut content_type = None;
+    let mut authorization_values = Vec::new();
     let mut authorization = None;
     loop {
         let mut line = String::new();
@@ -604,7 +611,11 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
         match name.to_ascii_lowercase().as_str() {
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
             "content-type" => content_type = Some(value.trim().to_string()),
-            "authorization" => authorization = Some(value.trim().to_string()),
+            "authorization" => {
+                let value = value.trim().to_string();
+                authorization_values.push(value.clone());
+                authorization = Some(value);
+            }
             _ => {}
         }
     }
@@ -613,6 +624,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
         target,
         content_length,
         content_type,
+        authorization_values,
         authorization,
     }))
 }

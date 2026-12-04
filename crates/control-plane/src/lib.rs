@@ -117,6 +117,10 @@ mod kubernetes_bootstrap;
 mod kubernetes_bootstrap_tests;
 
 #[cfg(test)]
+#[path = "../tests/support/kubernetes_source_facade.rs"]
+mod kubernetes_source_facade_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 

@@ -1,27 +1,34 @@
-//! Test-only shared token-file Kubernetes client foundation.
+//! Test-only shared Kubernetes client facade.
 //!
 //! This module is compiled only under `cfg(test)`. It wraps a native kube
-//! `Client` in a shared facade that, for explicit token-file authentication,
-//! rebuilds the inner client from the same `Config` on a 401 and replays the
-//! request once. It does not implement bootstrap discovery, inline kubeconfig
-//! token reload, exec/OIDC or a public capability. It does implement a
-//! test-only watch-only clean-EOF pacing adapter in the facade.
+//! `Client` in a shared facade that refreshes credentials on HTTP 401 and
+//! replays the request once. Two refresh sources are supported: the existing
+//! explicit token-file `Config` path, and a private bootstrap-source path that
+//! reloads only kubeconfig/service-account credentials while retaining the
+//! original native transport, endpoint and TLS snapshot. It does not implement
+//! exec/OIDC plugins, proactive refresh or a public capability. It does
+//! implement a test-only watch-only clean-EOF pacing adapter in the facade.
 //!
-//! Fixed/non-file authentication uses the native client directly unless the
+//! Fixed/non-refresh authentication uses the native client directly unless the
 //! management policy or explicit `for_watch` path selects the facade, in which
 //! case the bounded Fabric8 retries or watch pacing apply without kube's native
-//! retry. For token-file authentication, `Client::new` wraps the facade service
-//! in kube's bounded
-//! 1024-message `Buffer` worker, while each native inner `Client` has its own
-//! bounded `Buffer`. The facade therefore adds one buffer/worker over the
-//! native client. Old inner clients are retained only while outstanding
-//! requests/streams own them; there is no per-request task or unbounded client
-//! list.
+//! retry. For refresh-capable clients, `Client::new` wraps the facade service
+//! in kube's bounded 1024-message `Buffer` worker, while each native inner
+//! `Client` has its own bounded `Buffer`. The facade therefore adds one
+//! buffer/worker over the native client. Old inner clients are retained only
+//! while outstanding requests/streams own them; there is no per-request task or
+//! unbounded client list. Source refreshes publish an Authorization header in
+//! the existing `Current` snapshot and never rebuild the native client.
 
+use crate::kubernetes_bootstrap::{
+    BootstrapError, BootstrapSources, LoadedConfig, SourceCredential, UnsupportedCredential,
+    credential_from_auth_info, java_basic_auth, load, load_credential, service_account_credential,
+};
 use crate::kubernetes_retry::{
     MAX_MANAGEMENT_RETRIES, backoff, is_retryable_transport, retry_delay, should_retry_status,
 };
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
+use hyper::header::{AUTHORIZATION, HeaderValue};
 use k8s_openapi::jiff::Timestamp;
 use kube::client::Body;
 use kube::{Client, Config};
@@ -74,13 +81,86 @@ impl ManagementTimeouts {
     }
 }
 
+/// Typed credential-source reload failures. These are deliberately not
+/// transport errors: the management classifier must not retry them as I/O.
+#[derive(Debug)]
+pub(crate) enum CredentialRefreshError {
+    Bootstrap(BootstrapError),
+    Unsupported(UnsupportedCredential),
+    InvalidUtf8,
+    InvalidHeader(hyper::header::InvalidHeaderValue),
+}
+
+impl std::fmt::Display for CredentialRefreshError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bootstrap(error) => write!(formatter, "{error:?}"),
+            Self::Unsupported(UnsupportedCredential::AuthProvider) => {
+                formatter.write_str("auth-provider credential source is unsupported")
+            }
+            Self::Unsupported(UnsupportedCredential::Exec) => {
+                formatter.write_str("exec credential source is unsupported")
+            }
+            Self::InvalidUtf8 => formatter.write_str("credential is not valid UTF-8"),
+            Self::InvalidHeader(error) => {
+                write!(formatter, "credential is not a valid HTTP header: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CredentialRefreshError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bootstrap(_) => None,
+            Self::InvalidHeader(error) => Some(error),
+            Self::Unsupported(_) | Self::InvalidUtf8 => None,
+        }
+    }
+}
+
+/// Initial source-backed client construction failures. Bootstrap/parse/header
+/// failures remain typed and non-transport.
+#[derive(Debug)]
+pub(crate) enum SourceFacadeError {
+    Bootstrap(BootstrapError),
+    Credential(CredentialRefreshError),
+    BasicWithPlugins,
+    Native(kube::Error),
+}
+
+impl std::fmt::Display for SourceFacadeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bootstrap(error) => write!(formatter, "{error:?}"),
+            Self::Credential(error) => write!(formatter, "{error}"),
+            Self::BasicWithPlugins => {
+                formatter.write_str("Basic authentication with plugins is unsupported")
+            }
+            Self::Native(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SourceFacadeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bootstrap(_) => None,
+            Self::Credential(error) => Some(error),
+            Self::Native(error) => Some(error),
+            Self::BasicWithPlugins => None,
+        }
+    }
+}
+
 /// Typed management timeout categories. A per-send header timeout is a
 /// retryable transport failure; the action fail-safe is terminal and is not
-/// retried as transport I/O.
+/// retried as transport I/O. Credential-source failures are also terminal.
 #[derive(Debug)]
 pub(crate) enum ManagementAttemptError {
     HeaderTimeout,
     ActionFailSafe,
+    Credential(CredentialRefreshError),
     Kube(kube::Error),
 }
 
@@ -89,6 +169,7 @@ impl std::fmt::Display for ManagementAttemptError {
         match self {
             Self::HeaderTimeout => formatter.write_str("management request headers timed out"),
             Self::ActionFailSafe => formatter.write_str("management action fail-safe timed out"),
+            Self::Credential(error) => write!(formatter, "{error}"),
             Self::Kube(error) => write!(formatter, "{error}"),
         }
     }
@@ -98,6 +179,7 @@ impl std::error::Error for ManagementAttemptError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Kube(error) => Some(error),
+            Self::Credential(error) => Some(error),
             Self::HeaderTimeout | Self::ActionFailSafe => None,
         }
     }
@@ -108,12 +190,12 @@ impl ManagementAttemptError {
         match self {
             Self::HeaderTimeout => true,
             Self::Kube(error) => is_retryable_transport(error),
-            Self::ActionFailSafe => false,
+            Self::ActionFailSafe | Self::Credential(_) => false,
         }
     }
 
     /// Preserve a native kube error's original chain at the facade boundary;
-    /// timeout categories are boxed as the typed enum.
+    /// timeout and credential categories are boxed as their typed enums.
     fn into_box_error(self) -> BoxError {
         match self {
             Self::Kube(error) => error.into(),
@@ -356,19 +438,32 @@ async fn execute_with_watch_pacing(
     ))
 }
 
+#[derive(Clone)]
 struct Current {
     generation: u64,
-    client: Client,
+    native_client: Client,
+    /// Facade-owned bearer header for source-backed clients. It is sensitive
+    /// and is the only active credential state; native token/token_file auth is
+    /// cleared for these clients.
+    authorization: Option<HeaderValue>,
+}
+
+/// The single concrete refresh owner for a facade client.
+enum RefreshSource {
+    Disabled,
+    /// Boxed because `Config` is much larger than the bootstrap source; one
+    /// enum value exists per facade client, not per request.
+    TokenFile(Box<Config>),
+    Bootstrap(BootstrapSources),
 }
 
 struct State {
-    config: Config,
     current: Mutex<Current>,
     refresh: tokio::sync::Mutex<()>,
     observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     management: bool,
     management_timeouts: ManagementTimeouts,
-    refresh_enabled: bool,
+    refresh_source: RefreshSource,
     watch_registry: Mutex<HashMap<String, Arc<Notify>>>,
 }
 
@@ -414,6 +509,24 @@ impl SharedTokenClient {
             false,
             ManagementTimeouts::java_default(),
         )
+    }
+
+    /// Source-backed management facade. Loads the supplied bootstrap sources
+    /// once, retains the original selected context and native transport, and
+    /// owns only the facade credential refresh on HTTP 401. No arbitrary
+    /// `Config` override is accepted.
+    pub(crate) async fn from_bootstrap(
+        sources: BootstrapSources,
+    ) -> Result<Self, SourceFacadeError> {
+        Self::build_bootstrap(sources, None).await
+    }
+
+    /// Test-only source-backed constructor with a refresh-generation observer.
+    pub(crate) async fn from_bootstrap_with_observer(
+        sources: BootstrapSources,
+        observer: Arc<dyn Fn(u64) + Send + Sync>,
+    ) -> Result<Self, SourceFacadeError> {
+        Self::build_bootstrap(sources, Some(observer)).await
     }
 
     /// Explicit private observer-enabled facade for watch pacing. Fixed
@@ -482,7 +595,9 @@ impl SharedTokenClient {
     }
 
     pub(crate) fn generation(&self) -> u64 {
-        self.state.as_ref().map_or(1, |state| state.snapshot().0)
+        self.state
+            .as_ref()
+            .map_or(1, |state| state.snapshot().generation)
     }
 
     /// Registers one observer-scoped fast-empty-watch signal for a namespace.
@@ -537,31 +652,133 @@ impl SharedTokenClient {
             });
         }
         let default_namespace = config.default_namespace.clone();
+        let refresh_source = if refresh_enabled {
+            RefreshSource::TokenFile(Box::new(config))
+        } else {
+            RefreshSource::Disabled
+        };
         let state = Arc::new(State {
-            config,
             current: Mutex::new(Current {
                 generation: 1,
-                client: inner,
+                native_client: inner,
+                authorization: None,
             }),
             refresh: tokio::sync::Mutex::new(()),
             observer,
             management,
             management_timeouts,
-            refresh_enabled,
+            refresh_source,
             watch_registry: Mutex::new(HashMap::new()),
         });
 
-        let service_state = Arc::clone(&state);
-        let service = service_fn(move |request: hyper::Request<Body>| {
-            let state = Arc::clone(&service_state);
-            async move { execute_with_watch_pacing(state, request).await }
-        });
-        let client = Client::new(service, default_namespace);
         Ok(Self {
-            client,
+            client: facade_client(&state, default_namespace),
             state: Some(state),
         })
     }
+
+    /// Source-only constructor: the caller supplies bootstrap paths, never an
+    /// arbitrary native `Config`. Initial credential extraction uses the
+    /// already-loaded snapshot (or the explicit service-account token path)
+    /// without a second kubeconfig parse. The retained native client is built
+    /// once; refresh publishes only the Authorization header.
+    async fn build_bootstrap(
+        mut sources: BootstrapSources,
+        observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    ) -> Result<Self, SourceFacadeError> {
+        let loaded: LoadedConfig = load(&sources).await.map_err(SourceFacadeError::Bootstrap)?;
+        sources.context = loaded.selected_context.clone();
+
+        let mut config = loaded.config;
+        let basic = java_basic_auth(&config.auth_info);
+        let initial_authorization;
+        let refresh_source;
+
+        if basic {
+            if config.auth_info.auth_provider.is_some() || config.auth_info.exec.is_some() {
+                return Err(SourceFacadeError::BasicWithPlugins);
+            }
+            clear_non_basic_auth(&mut config.auth_info);
+            initial_authorization = None;
+            refresh_source = RefreshSource::Disabled;
+        } else {
+            let credential = if loaded.selected_context.is_none() {
+                service_account_credential(&sources.service_account_token_path)
+            } else {
+                credential_from_auth_info(&config.auth_info)
+            };
+            initial_authorization = match credential {
+                SourceCredential::Token(bytes) => {
+                    Some(authorization_header(bytes).map_err(SourceFacadeError::Credential)?)
+                }
+                SourceCredential::Empty => None,
+                SourceCredential::Unsupported(reason) => {
+                    return Err(SourceFacadeError::Credential(
+                        CredentialRefreshError::Unsupported(reason),
+                    ));
+                }
+            };
+            clear_source_native_auth(&mut config.auth_info);
+            refresh_source = RefreshSource::Bootstrap(sources);
+        }
+
+        // The facade owns the bounded Fabric8 retry policy for management
+        // requests; native kube retries must not compete behind it.
+        config.default_retry = false;
+        let default_namespace = config.default_namespace.clone();
+        let inner = Client::try_from(config).map_err(SourceFacadeError::Native)?;
+        let state = Arc::new(State {
+            current: Mutex::new(Current {
+                generation: 1,
+                native_client: inner,
+                authorization: initial_authorization,
+            }),
+            refresh: tokio::sync::Mutex::new(()),
+            observer,
+            management: true,
+            management_timeouts: ManagementTimeouts::java_default(),
+            refresh_source,
+            watch_registry: Mutex::new(HashMap::new()),
+        });
+
+        Ok(Self {
+            client: facade_client(&state, default_namespace),
+            state: Some(state),
+        })
+    }
+}
+
+fn facade_client(state: &Arc<State>, default_namespace: String) -> Client {
+    let service_state = Arc::clone(state);
+    let service = service_fn(move |request: hyper::Request<Body>| {
+        let state = Arc::clone(&service_state);
+        async move { execute_with_watch_pacing(state, request).await }
+    });
+    Client::new(service, default_namespace)
+}
+
+fn clear_source_native_auth(auth: &mut kube::config::AuthInfo) {
+    auth.token = None;
+    auth.token_file = None;
+    auth.username = None;
+    auth.password = None;
+    auth.auth_provider = None;
+    auth.exec = None;
+}
+
+fn clear_non_basic_auth(auth: &mut kube::config::AuthInfo) {
+    auth.token = None;
+    auth.token_file = None;
+    auth.auth_provider = None;
+    auth.exec = None;
+}
+
+fn authorization_header(token: Vec<u8>) -> Result<HeaderValue, CredentialRefreshError> {
+    let token = String::from_utf8(token).map_err(|_| CredentialRefreshError::InvalidUtf8)?;
+    let mut value = HeaderValue::try_from(format!("Bearer {token}"))
+        .map_err(CredentialRefreshError::InvalidHeader)?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 async fn send_with_header_timeout(
@@ -583,12 +800,11 @@ async fn send_with_header_timeout(
 }
 
 impl State {
-    fn snapshot(&self) -> (u64, Client) {
-        let current = self
-            .current
+    fn snapshot(&self) -> Current {
+        self.current
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (current.generation, current.client.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     async fn execute(
@@ -604,10 +820,12 @@ impl State {
         }
     }
 
-    /// One attempt, including the single token-file 401 refresh and replay.
-    /// The optional header deadline applies to each actual send; the response
-    /// body is never covered. This is the only 401 refresh/replay ownership
-    /// implementation for both native and management paths.
+    /// One attempt, including the single 401 refresh and replay. The optional
+    /// header deadline applies to each actual send; the response body is never
+    /// covered. This is the only 401 refresh/replay ownership implementation
+    /// for both native and management paths. The initial response is retained
+    /// until the refresh outcome is known; an empty replacement returns that
+    /// original 401 unchanged.
     async fn execute_once(
         &self,
         request: hyper::Request<Body>,
@@ -615,16 +833,18 @@ impl State {
     ) -> Result<hyper::Response<Body>, ManagementAttemptError> {
         let (parts, body) = request.into_parts();
         let replay_body = body.try_clone();
-        let (generation, client) = self.snapshot();
+        let current = self.snapshot();
+        let mut parts = parts;
+        apply_authorization(&mut parts, current.authorization.as_ref());
 
         let response = send_with_header_timeout(
-            &client,
+            &current.native_client,
             hyper::Request::from_parts(parts.clone(), body),
             header_timeout,
         )
         .await?;
 
-        if response.status() != hyper::StatusCode::UNAUTHORIZED || !self.refresh_enabled {
+        if response.status() != hyper::StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
 
@@ -634,17 +854,20 @@ impl State {
             return Ok(response);
         };
 
-        drop(response);
-        let refreshed = self
-            .refresh(generation)
-            .await
-            .map_err(ManagementAttemptError::Kube)?;
-        send_with_header_timeout(
-            &refreshed,
-            hyper::Request::from_parts(parts, replay_body),
-            header_timeout,
-        )
-        .await
+        // Retain the original response until a nonempty replacement is known.
+        match self.refresh(current.generation).await? {
+            Some(refreshed) => {
+                drop(response);
+                apply_authorization(&mut parts, refreshed.authorization.as_ref());
+                send_with_header_timeout(
+                    &refreshed.native_client,
+                    hyper::Request::from_parts(parts, replay_body),
+                    header_timeout,
+                )
+                .await
+            }
+            None => Ok(response),
+        }
     }
 
     /// Fabric8's bounded management retry policy. Each attempt keeps the
@@ -732,33 +955,75 @@ impl State {
         }
     }
 
-    async fn refresh(&self, snapshot_generation: u64) -> Result<Client, kube::Error> {
+    /// Unified refresh owner. Returns `Some` with the published snapshot when a
+    /// nonempty replacement is available, or `None` for disabled/empty
+    /// sources. A coalesced caller reuses the already-published snapshot. The
+    /// native client is rebuilt only for the legacy token-file source; the
+    /// bootstrap source retains its transport and publishes only the
+    /// Authorization header. Publication happens in one place.
+    async fn refresh(
+        &self,
+        snapshot_generation: u64,
+    ) -> Result<Option<Current>, ManagementAttemptError> {
         let _guard = self.refresh.lock().await;
 
-        // Another caller may have published a refresh while we waited.
-        let (generation, client) = self.snapshot();
-        if generation != snapshot_generation {
-            return Ok(client);
+        let current = self.snapshot();
+        if current.generation != snapshot_generation {
+            // Another caller already published; stale waiters reuse it.
+            return Ok(Some(current));
         }
 
-        // Rebuild from the same explicit Config to reread the token file. This
-        // is synchronous credential/file work, not HTTP I/O, and publishes
-        // nothing on failure.
-        let rebuilt = Client::try_from(self.config.clone())?;
-        let new_generation = generation + 1;
+        let (native_client, authorization) = match &self.refresh_source {
+            RefreshSource::Disabled => return Ok(None),
+            RefreshSource::TokenFile(config) => {
+                let rebuilt = Client::try_from(config.as_ref().clone())
+                    .map_err(ManagementAttemptError::Kube)?;
+                (rebuilt, None)
+            }
+            RefreshSource::Bootstrap(sources) => {
+                let credential = load_credential(sources).map_err(|error| {
+                    ManagementAttemptError::Credential(CredentialRefreshError::Bootstrap(error))
+                })?;
+                let authorization = match credential {
+                    SourceCredential::Token(bytes) => {
+                        authorization_header(bytes).map_err(ManagementAttemptError::Credential)?
+                    }
+                    SourceCredential::Empty => return Ok(None),
+                    SourceCredential::Unsupported(reason) => {
+                        return Err(ManagementAttemptError::Credential(
+                            CredentialRefreshError::Unsupported(reason),
+                        ));
+                    }
+                };
+                (current.native_client.clone(), Some(authorization))
+            }
+        };
 
-        let mut current = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        current.generation = new_generation;
-        current.client = rebuilt.clone();
-        drop(current);
+        let new_generation = current.generation + 1;
+        let published = {
+            let mut current = self
+                .current
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            current.generation = new_generation;
+            current.native_client = native_client;
+            current.authorization = authorization;
+            current.clone()
+        };
 
         if let Some(observer) = &self.observer {
             observer(new_generation);
         }
-        Ok(rebuilt)
+        Ok(Some(published))
+    }
+}
+
+fn apply_authorization(
+    parts: &mut hyper::http::request::Parts,
+    authorization: Option<&HeaderValue>,
+) {
+    if let Some(authorization) = authorization {
+        parts.headers.insert(AUTHORIZATION, authorization.clone());
     }
 }
 

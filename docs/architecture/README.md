@@ -54,6 +54,11 @@ triple is not evidence about every cross-compilation target.
 - Credential refresh must preserve the initial endpoint/TLS identity snapshot
   when only credentials change, and coalesce concurrent refresh publication.
   Source parsing must consume a single byte snapshot before refresh is enabled.
+- Management retries have one policy owner in the client facade. Constructors
+  using that facade must disable native transport retries; credential replay
+  remains bounded separately. Verify actual requests on an exhausted retry
+  budget: a short sequence ending in success cannot distinguish stacked retry
+  policies from one policy.
 
 These properties are not proved by an import graph. Review the call/Drop paths
 and run relevant lifecycle, abort, generation, scheduler-switch and provider tests.

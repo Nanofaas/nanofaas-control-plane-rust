@@ -297,7 +297,7 @@ fn read_service_account_token(path: &Path) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
-fn service_account_credential(path: &Path) -> SourceCredential {
+pub(crate) fn service_account_credential(path: &Path) -> SourceCredential {
     read_service_account_token(path).map_or(SourceCredential::Empty, credential_from_token_bytes)
 }
 
