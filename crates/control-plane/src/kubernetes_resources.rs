@@ -3,6 +3,7 @@
 //! This module is compiled for the private test suite and the optional
 //! `k8s-deployment-provider` feature. It exposes no public capability.
 
+use crate::container_env::runtime_environment;
 use crate::cpu_quantity::{CpuQuantityError, millicores};
 use crate::java_text::java_is_blank;
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec};
@@ -23,15 +24,6 @@ use nanofaas_protocol::{
 };
 use std::collections::BTreeMap;
 
-const RESERVED_ENV: [&str; 6] = [
-    "FUNCTION_NAME",
-    "WARM",
-    "TIMEOUT_MS",
-    "EXECUTION_MODE",
-    "WATCHDOG_CMD",
-    "CALLBACK_URL",
-];
-const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
 const APP_LABEL: &str = "nanofaas";
 const FUNCTION_LABEL: &str = "function";
 const SCALE_TO_ZERO_STABILIZATION_SECONDS: i32 = 30;
@@ -189,44 +181,14 @@ impl KubernetesResourceBuilder {
     }
 
     pub(crate) fn environment(&self, spec: &FunctionSpec) -> Vec<EnvVar> {
-        let mut env = Vec::new();
-        let name = spec.name.clone().unwrap_or_default();
-        env.push(env_var("FUNCTION_NAME", name));
-        env.push(env_var("WARM", "true"));
-        let timeout = spec
-            .timeout_ms
-            .map(|timeout| timeout.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        env.push(env_var("TIMEOUT_MS", timeout.clone()));
-        if spec.timeout_ms.is_some()
-            && !spec
-                .env
-                .as_ref()
-                .is_some_and(|env| env.contains_key(HANDLER_TIMEOUT_ENV))
-        {
-            env.push(env_var(HANDLER_TIMEOUT_ENV, timeout));
-        }
-        if let Some(mode) = spec.runtime_mode {
-            env.push(env_var("EXECUTION_MODE", runtime_mode_name(mode)));
-        }
-        if let Some(command) = &spec.runtime_command
-            && !java_is_blank(command)
-        {
-            env.push(env_var("WATCHDOG_CMD", command.clone()));
-        }
-        if let Some(callback) = &self.callback_url
-            && !java_is_blank(callback)
-        {
-            env.push(env_var("CALLBACK_URL", callback.clone()));
-        }
-        if let Some(spec_env) = &spec.env {
-            for (key, value) in spec_env {
-                if !RESERVED_ENV.contains(&key.as_str()) {
-                    env.push(env_var(key, value.clone()));
-                }
-            }
-        }
-        env
+        runtime_environment(spec, self.callback_url.as_deref())
+            .into_iter()
+            .map(|(name, value)| EnvVar {
+                name,
+                value: Some(value),
+                value_from: None,
+            })
+            .collect()
     }
 }
 
@@ -236,22 +198,6 @@ pub(crate) fn is_headless(service: &Service) -> bool {
         .as_ref()
         .and_then(|spec| spec.cluster_ip.as_deref())
         == Some("None")
-}
-
-fn env_var(name: impl Into<String>, value: impl Into<String>) -> EnvVar {
-    EnvVar {
-        name: name.into(),
-        value: Some(value.into()),
-        value_from: None,
-    }
-}
-
-fn runtime_mode_name(mode: nanofaas_protocol::RuntimeMode) -> &'static str {
-    match mode {
-        nanofaas_protocol::RuntimeMode::Http => "HTTP",
-        nanofaas_protocol::RuntimeMode::Stdio => "STDIO",
-        nanofaas_protocol::RuntimeMode::File => "FILE",
-    }
 }
 
 fn labels(name: &str) -> BTreeMap<String, String> {

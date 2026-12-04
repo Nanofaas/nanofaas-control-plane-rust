@@ -199,6 +199,13 @@ with one ignored. Clippy passed for its library and tests, and the scoped
 architecture check passed all 28 Linux Cargo dependency profiles. The actual
 catalog and invocation wiring are pending.
 
+The shared runtime environment builder preserves Kubernetes' variable order
+and lets Docker serialize the same values in its existing sorted map. The
+Engine fixture verifies that function-owned variables cannot replace the
+callback, name or invocation timeout, and that an explicit handler timeout
+and one-shot flag reach the runtime. Nine Kubernetes resource-builder tests,
+13 Kubernetes environment update tests and the Engine wire case passed.
+
 ## Shared resource quantity conversion
 
 Commit `4c1235f` separates exact CPU conversion from Kubernetes object

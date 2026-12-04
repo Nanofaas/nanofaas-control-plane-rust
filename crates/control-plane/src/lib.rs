@@ -57,6 +57,9 @@ mod container_names;
 #[cfg(all(test, unix))]
 mod container_cleanup;
 
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+mod container_env;
+
 #[cfg(test)]
 mod container_readiness;
 

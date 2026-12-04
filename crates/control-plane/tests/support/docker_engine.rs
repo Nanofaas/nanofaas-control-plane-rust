@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::container_cleanup::cleanup_owned;
+use crate::container_env::runtime_environment;
 use crate::container_names::ContainerIdentity;
 use crate::docker_engine::{
     DockerEngineClient, DockerEngineError, OwnedReplica, ReplicaAddressing, RunContainerSpec,
@@ -751,6 +752,61 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
         ]
     );
     assert!(requests[1].path.contains("lab%2Fecho"));
+}
+
+#[tokio::test]
+async fn runtime_environment_defaults_and_reserved_values_reach_the_engine() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let client = connect(&server).await;
+    let function = serde_json::from_value(json!({
+        "name": "echo",
+        "image": "example/echo:latest",
+        "timeoutMs": 4100,
+        "runtimeMode": "STDIO",
+        "runtimeCommand": "./handler",
+        "env": {
+            "FUNCTION_NAME": "shadowed",
+            "TIMEOUT_MS": "1",
+            "NANOFAAS_HANDLER_TIMEOUT": "3900",
+            "CALLBACK_URL": "shadowed",
+            "NANOFAAS_ONE_SHOT_PROFILE": "true"
+        }
+    }))
+    .unwrap();
+    let spec = RunContainerSpec {
+        saved_prefix: "nanofaas-echo".into(),
+        name: "nanofaas-echo-r1".into(),
+        image: "example/echo:latest".into(),
+        command: Vec::new(),
+        env: runtime_environment(&function, Some("http://control-plane:8080"))
+            .into_iter()
+            .collect(),
+        labels: BTreeMap::new(),
+        resources: None,
+        bind_host: None,
+        host_port: None,
+        network: Some("nanofaas".into()),
+        cpuset: None,
+        strict_memory: false,
+    };
+    client.run_container(&spec).await.expect("start");
+    let requests = server.requests();
+    let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(body["Env"], json!([
+        "CALLBACK_URL=http://control-plane:8080",
+        "EXECUTION_MODE=STDIO",
+        "FUNCTION_NAME=echo",
+        "NANOFAAS_HANDLER_TIMEOUT=3900",
+        "NANOFAAS_ONE_SHOT_PROFILE=true",
+        "TIMEOUT_MS=4100",
+        "WARM=true",
+        "WATCHDOG_CMD=./handler"
+    ]));
 }
 
 #[tokio::test]
