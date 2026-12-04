@@ -116,9 +116,12 @@ impl FakeDocker {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
-                if serve(stream, Arc::clone(&recorded), Arc::clone(&responses))
-                    .await
-                    .is_err()
+                if let Err(error) =
+                    serve(stream, Arc::clone(&recorded), Arc::clone(&responses)).await
+                    && !matches!(
+                        error.kind(),
+                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                    )
                 {
                     break;
                 }

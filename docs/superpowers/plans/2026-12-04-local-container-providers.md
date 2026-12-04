@@ -330,8 +330,8 @@ from creating a new deployment generation. [Original Java scale probe](../../../
 Select departing replicas by their actual indexes, and fill absent indexes
 within the desired range. Java can leave replicas 1 and 3 after a failed
 rolling update and then try to recreate replica 3 instead of replica 2.
-Rust restart reconciliation already fills the gap without replacing the
-higher replica. The live scale-up path must apply the same rule.
+Rust restart reconciliation and live scale-up fill the gap while preserving
+the higher replica.
 [Java issue #315](https://github.com/Nanofaas/nanofaas/issues/315)
 
 The private Rust scale-down fences and drains one departing replica at a
@@ -341,6 +341,37 @@ When a drain fails, ordinary routing is restored for the surviving replica.
 A failed one-shot departure remains fenced while its slot retains ownership.
 The independent control-plane run passed 997 tests with one ignored, including
 four live shrink cases and a startup recovery with a sparse replica inventory.
+
+The private Docker Engine grow path starts missing indexes in order. Each
+ready replica joins the current generation and its admission pool. A failed
+start leaves the successful prefix serving. Java starts a batch and removes
+the suffix after a failed index. Rust stops launching at the first failure,
+so the final membership agrees while startup timing and transient resource
+use can differ. This checkpoint exercises named networking only.
+
+The provider records each acknowledged Engine ID before awaiting start or
+readiness. The observed state owns unpublished IDs until successful
+publication or confirmed removal. Growth retry and reconciliation both
+attempt exact-ID cleanup before further startup or discovery. Explicit DELETE
+takes ownership of the same IDs. The catalog will serialize lifecycle
+mutations. Provider locks cover state and admission publication and are
+released before Engine and readiness I/O.
+
+Run the local Unix-socket and loopback fixtures with:
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib docker_engine_tests::docker_provider
+```
+
+Fixtures cover a sparse membership, partial readiness, failed cleanup,
+ordinary leases, one-shot idle checks, and cancellation at Engine start
+and readiness. The library suite with `k8s-deployment-provider` passed
+1,006 tests with one ignored. The architecture gate passed five scoped
+source rules and 28 Linux Cargo dependency profiles. A cancelled create
+with no acknowledged Engine ID remains a
+discovery case for the public lifecycle. Real Docker and public route wiring
+remain separate acceptance steps.
 
 ## Private Docker cleanup checkpoint
 

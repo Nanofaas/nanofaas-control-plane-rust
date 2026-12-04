@@ -1479,3 +1479,347 @@ async fn ordinary_scale_down_stops_on_a_busy_departing_replica_without_delete() 
     assert_eq!(deletes, vec!["/v1.44/containers/id-1?force=1"]);
     runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn sparse_scale_up_starts_only_the_missing_middle_index() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    let target = provider.seed_observed_for_test(
+        &spec,
+        vec![
+            (
+                1,
+                "id-1".to_owned(),
+                "http://nanofaas-echo-r1:8080".to_owned(),
+            ),
+            (
+                3,
+                "id-3".to_owned(),
+                "http://nanofaas-echo-r3:8080".to_owned(),
+            ),
+        ],
+    );
+
+    provider
+        .scale_up(&spec, 3, None)
+        .await
+        .expect("only the missing index starts");
+    let creates: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.contains("/containers/create"))
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        creates,
+        vec!["/v1.44/containers/create?name=nanofaas-echo-r2"]
+    );
+    assert_eq!(provider.replica_status(3).ready_replicas, 3);
+    let after = provider
+        .provision(&spec, 3, None)
+        .await
+        .expect("idempotent");
+    assert_eq!(
+        after.deployment_objects.get("invocationTargetInstance"),
+        Some(&target)
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-4"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/health", Reply::Hold);
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    let initial = provider.provision(&spec, 1, None).await.expect("provision");
+    let target = initial
+        .deployment_objects
+        .get("invocationTargetInstance")
+        .cloned()
+        .expect("target");
+    let mut retained = provider.acquire_ordinary().expect("retained admission");
+    assert_eq!(retained.backend(), "id-1");
+    assert!(retained.mark_dispatched());
+
+    let error = provider
+        .scale_up(&spec, 3, None)
+        .await
+        .expect_err("r3 readiness fails");
+    assert!(matches!(error, DockerProviderError::ReadinessFailed(_)));
+    assert_eq!(
+        provider.replica_status(3).ready_replicas,
+        2,
+        "r2 commits, r3 is cleaned"
+    );
+    assert_eq!(
+        provider
+            .provision(&spec, 3, None)
+            .await
+            .expect("idempotent")
+            .deployment_objects
+            .get("invocationTargetInstance"),
+        Some(&target)
+    );
+    let mut next = provider.acquire_ordinary().expect("retained capacity");
+    assert_eq!(next.backend(), "id-1");
+    assert!(next.mark_dispatched());
+    let added = provider.acquire_ordinary().expect("r2 joins capacity");
+    assert_eq!(added.backend(), "id-2");
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(deletes, vec!["/v1.44/containers/id-3?force=1"]);
+
+    provider
+        .scale_up(&spec, 3, None)
+        .await
+        .expect("retry starts the missing r3");
+    assert_eq!(provider.replica_status(3).ready_replicas, 3);
+    drop(added);
+    drop(next);
+    drop(retained);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn scale_up_keeps_failed_cleanup_ids_for_a_later_retry() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"remove failed"}"#),
+        ResponseSpec::json(500, r#"{"message":"remove still failed"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-4"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/health", Reply::Hold);
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    provider.provision(&spec, 1, None).await.expect("provision");
+
+    let error = provider
+        .scale_up(&spec, 3, None)
+        .await
+        .expect_err("cleanup failure");
+    assert!(matches!(
+        error,
+        DockerProviderError::Rollback { residual_ids, .. }
+            if residual_ids == vec!["id-3".to_owned()]
+    ));
+    assert_eq!(provider.replica_status(3).ready_replicas, 2);
+
+    assert!(matches!(
+        provider.reconcile(&spec, 3, None).await,
+        Err(DockerProviderError::Cleanup(failures)) if failures.len() == 1
+    ));
+    assert_eq!(provider.replica_status(3).ready_replicas, 2);
+    assert!(provider.acquire_ordinary().is_some());
+    assert!(
+        fake.requests()
+            .iter()
+            .all(|request| !request.path.starts_with("/v1.44/containers/json"))
+    );
+
+    provider
+        .scale_up(&spec, 3, None)
+        .await
+        .expect("retry cleans the known id and starts r3");
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        deletes,
+        vec![
+            "/v1.44/containers/id-3?force=1",
+            "/v1.44/containers/id-3?force=1",
+            "/v1.44/containers/id-3?force=1"
+        ]
+    );
+    assert_eq!(provider.replica_status(3).ready_replicas, 3);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_shot_scale_up_probes_only_new_replicas() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    }
+    let provider = provider_for(&fake, &runtime, true).await;
+    let spec = provider_spec();
+    let initial = provider.provision(&spec, 1, None).await.expect("provision");
+    let target = initial
+        .deployment_objects
+        .get("invocationTargetInstance")
+        .cloned()
+        .expect("target");
+    let mut busy = provider
+        .acquire_one_shot("exec", 1)
+        .expect("retained one-shot");
+    assert!(busy.mark_dispatched());
+    let probes_before = runtime.requests().len();
+
+    provider
+        .scale_up(&spec, 3, None)
+        .await
+        .expect("two new one-shot replicas start");
+    assert_eq!(provider.replica_status(3).ready_replicas, 3);
+    assert_eq!(
+        runtime.requests().len(),
+        probes_before + 4,
+        "only r2 and r3 receive health and idle probes"
+    );
+    assert_eq!(
+        provider
+            .provision(&spec, 3, None)
+            .await
+            .expect("idempotent")
+            .deployment_objects
+            .get("invocationTargetInstance"),
+        Some(&target)
+    );
+    drop(busy);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn scale_up_cancelled_during_readiness_retries_the_acknowledged_id() {
+    assert_cancelled_scale_up_cleanup(false).await;
+}
+
+#[tokio::test]
+async fn scale_up_cancelled_during_engine_start_retries_the_acknowledged_id() {
+    assert_cancelled_scale_up_cleanup(true).await;
+}
+
+async fn assert_cancelled_scale_up_cleanup(during_start: bool) {
+    let start = if during_start {
+        ResponseSpec::stalled(500, "unfinished start response", Duration::from_secs(1))
+    } else {
+        ResponseSpec::empty(204)
+    };
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"cancelled-id"}"#),
+        start,
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"replacement-id"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    if !during_start {
+        runtime.push("GET", "/health", Reply::Hold);
+    }
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let mut provider = provider_for(&fake, &runtime, false).await;
+    provider.readiness_deadline = Duration::from_secs(5);
+    let spec = provider_spec();
+    provider.provision(&spec, 1, None).await.unwrap();
+
+    tokio::select! {
+        result = provider.scale_up(&spec, 2, None) => panic!("scale-up returned early: {result:?}"),
+        result = timeout(Duration::from_secs(2), async {
+            loop {
+                let reached_barrier = if during_start {
+                    fake.requests().iter().any(|request| {
+                        request.path == "/v1.44/containers/cancelled-id/start"
+                    })
+                } else {
+                    runtime.requests().len() == 2
+                };
+                if reached_barrier {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }) => result.expect("second replica reached the cancellation point"),
+    }
+
+    assert_eq!(provider.replica_status(2).ready_replicas, 1);
+    let mut retained = provider.acquire_ordinary().unwrap();
+    assert_eq!(retained.backend(), "id-1");
+    assert!(retained.mark_dispatched());
+    provider.scale_up(&spec, 2, None).await.unwrap();
+    assert_eq!(provider.replica_status(2).ready_replicas, 2);
+    let next = provider.acquire_ordinary().unwrap();
+    assert_eq!(
+        provider.acquire_ordinary().unwrap().backend(),
+        "replacement-id"
+    );
+    drop(next);
+    let requests = fake.requests();
+    assert_eq!(requests[7].method, "DELETE");
+    assert_eq!(requests[7].path, "/v1.44/containers/cancelled-id?force=1");
+    assert_eq!(requests[8].method, "POST");
+    assert!(requests[8].path.starts_with("/v1.44/images/create?"));
+    drop(retained);
+    runtime.shutdown().await;
+}

@@ -339,6 +339,15 @@ impl DockerEngineClient {
         &self,
         spec: &RunContainerSpec,
     ) -> Result<ContainerHandle, DockerEngineError> {
+        let handle = self.create_container(spec).await?;
+        self.start_container(&handle).await?;
+        Ok(handle)
+    }
+
+    pub(crate) async fn create_container(
+        &self,
+        spec: &RunContainerSpec,
+    ) -> Result<ContainerHandle, DockerEngineError> {
         let replica_index = replica_index(&spec.saved_prefix, &spec.name)
             .ok_or_else(|| DockerEngineError::InvalidContainerName(spec.name.clone()))?;
         let base_url = base_url(spec)?;
@@ -366,9 +375,21 @@ impl DockerEngineClient {
             ));
         }
 
+        Ok(ContainerHandle {
+            id: created.id,
+            name: spec.name.clone(),
+            replica_index,
+            base_url,
+        })
+    }
+
+    pub(crate) async fn start_container(
+        &self,
+        handle: &ContainerHandle,
+    ) -> Result<(), DockerEngineError> {
         let start_path = self.operation_path(&format!(
             "/containers/{}/start",
-            utf8_percent_encode(&created.id, PATH_SEGMENT)
+            utf8_percent_encode(&handle.id, PATH_SEGMENT)
         ));
         // Docker reports 304 when the container was already started.
         let start = match self
@@ -381,17 +402,12 @@ impl DockerEngineClient {
         };
         if let Err(source) = start {
             return Err(DockerEngineError::StartFailed {
-                id: created.id,
+                id: handle.id.clone(),
                 source: Box::new(source),
             });
         }
 
-        Ok(ContainerHandle {
-            id: created.id,
-            name: spec.name.clone(),
-            replica_index,
-            base_url,
-        })
+        Ok(())
     }
 
     /// Lists owned containers including stopped ones. The Engine applies the

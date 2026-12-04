@@ -167,6 +167,9 @@ struct ObservedState {
     /// Committed function timeout; published only with a successful lifecycle
     /// commit. Java falls back to 30 s, distinct from readiness.
     function_timeout: Duration,
+    /// Known unsuccessful startup-cleanup identities. Retried by a later live
+    /// scale-up without fencing healthy retained replicas.
+    cleanup: Vec<OwnedReplica>,
 }
 
 impl Default for ObservedState {
@@ -176,6 +179,7 @@ impl Default for ObservedState {
             phase: ObservedPhase::Vacant,
             pool: None,
             function_timeout: DEFAULT_FUNCTION_TIMEOUT,
+            cleanup: Vec::new(),
         }
     }
 }
@@ -185,7 +189,7 @@ impl ObservedState {
         if let Some(pool) = &self.pool {
             pool.close();
         }
-        std::mem::take(&mut self.replicas)
+        let mut pending: Vec<PendingReplica> = std::mem::take(&mut self.replicas)
             .into_iter()
             .map(|(index, replica)| {
                 if let Some(slot) = &replica.slot {
@@ -202,7 +206,13 @@ impl ObservedState {
                     slot: replica.slot,
                 }
             })
-            .collect()
+            .collect();
+        pending.extend(
+            std::mem::take(&mut self.cleanup)
+                .into_iter()
+                .map(|owned| PendingReplica { owned, slot: None }),
+        );
+        pending
     }
 }
 
@@ -220,6 +230,11 @@ impl OrdinaryLease {
 
     pub(crate) fn mark_dispatched(&mut self) -> bool {
         self.lease.mark_dispatched()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backend(&self) -> &str {
+        self.lease.backend()
     }
 }
 
@@ -450,6 +465,14 @@ impl DockerProvider {
             return Err(DockerProviderError::InvalidSpec(
                 "reconcile refused while removal is pending".to_owned(),
             ));
+        }
+        // Remove acknowledged-but-unpublished startup handles before discovery.
+        // Otherwise discovery could adopt one and a later scale-up would delete
+        // an already routed container.
+        let cleanup_failures = self.retry_startup_cleanup().await;
+        if !cleanup_failures.is_empty() {
+            // Healthy existing routes stay untouched on cleanup failure.
+            return Err(DockerProviderError::Cleanup(cleanup_failures));
         }
         let discovered = self
             .engine
@@ -701,6 +724,207 @@ impl DockerProvider {
             result?;
         }
         Ok(())
+    }
+
+    /// Live scale-up. Starts only indexes missing from the actual observed
+    /// membership, in ascending order, while the invocation target and the
+    /// ordinary pool authority stay unchanged. Successful startup commits a
+    /// contiguous prefix; a failure cleans only the unpublished handle by its
+    /// exact Engine ID and leaves healthy retained replicas serving.
+    pub(crate) async fn scale_up(
+        &self,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+        callback_url: Option<&str>,
+    ) -> Result<(), DockerProviderError> {
+        validate_spec(spec, &self.function)?;
+        validate_desired(desired_replicas)?;
+
+        // Ready is checked before any cleanup I/O.
+        let existing: std::collections::BTreeSet<i32> = {
+            let state = self.state();
+            if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+                return Err(DockerProviderError::InvalidSpec(
+                    "scale-up requires a ready invocation target".to_owned(),
+                ));
+            }
+            state.replicas.keys().copied().collect()
+        };
+
+        let cleanup_failures = self.retry_startup_cleanup().await;
+        if !cleanup_failures.is_empty() {
+            return Err(DockerProviderError::Cleanup(cleanup_failures));
+        }
+
+        // Lazy over the requested range; no eager capacity-length vector.
+        let mut missing = (1..=desired_replicas).filter(|index| !existing.contains(index));
+        let Some(first) = missing.next() else {
+            return Ok(());
+        };
+
+        let image = image(spec)?;
+        self.engine.ensure_image(image).await?;
+        for index in std::iter::once(first).chain(missing) {
+            let handle = self
+                .engine
+                .create_container(&self.run_spec(spec, image, index, callback_url))
+                .await?;
+            // Hold the acknowledged ID from create through start and
+            // readiness. Neither await can leave it outside observed state.
+            self.record_unpublished(&handle);
+            if let Err(error) = self.engine.start_container(&handle).await {
+                return Err(self.fail_scale_up(error.into(), handle).await);
+            }
+            if !self
+                .readiness
+                .wait_ready(
+                    &handle.base_url,
+                    self.readiness_deadline,
+                    self.readiness_poll,
+                )
+                .await
+            {
+                return Err(self
+                    .fail_scale_up(
+                        DockerProviderError::ReadinessFailed(handle.name.clone()),
+                        handle,
+                    )
+                    .await);
+            }
+            let slot = if self.one_shot {
+                let Some(incarnation) = self.readiness.idle_incarnation(&handle.base_url).await
+                else {
+                    return Err(self
+                        .fail_scale_up(
+                            DockerProviderError::AdoptionProofMissing(handle.name.clone()),
+                            handle,
+                        )
+                        .await);
+                };
+                match self.adopt_one_shot(&handle.id, &handle.name, &handle.base_url, &incarnation)
+                {
+                    Ok(slot) => Some(slot),
+                    Err(error) => {
+                        return Err(self.fail_scale_up(error, handle).await);
+                    }
+                }
+            } else {
+                None
+            };
+
+            // Clear the unpublished identity and publish this ready prefix
+            // member atomically under the state lock, before the next await.
+            self.commit_ready_handle(
+                spec,
+                index,
+                ObservedReplica {
+                    id: handle.id,
+                    name: handle.name,
+                    base_url: handle.base_url,
+                    ready: true,
+                    slot,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn record_unpublished(&self, handle: &ContainerHandle) {
+        let mut state = self.state();
+        if !state.cleanup.iter().any(|replica| replica.id == handle.id) {
+            state.cleanup.push(OwnedReplica {
+                id: handle.id.clone(),
+                name: handle.name.clone(),
+                replica_index: handle.replica_index,
+                base_url: None,
+                running: false,
+            });
+        }
+    }
+
+    fn commit_ready_handle(&self, spec: &FunctionSpec, index: i32, replica: ObservedReplica) {
+        let mut state = self.state();
+        state.cleanup.retain(|pending| pending.id != replica.id);
+        state.replicas.insert(index, replica);
+        if let Some(pool) = &state.pool {
+            update_ordinary_membership(pool, spec, ordinary_backends(&state.replicas));
+        }
+    }
+
+    async fn retry_startup_cleanup(&self) -> Vec<CleanupFailure> {
+        let cleanup = { self.state().cleanup.clone() };
+        let mut failures = Vec::new();
+        for owned in cleanup {
+            match self.engine.remove_container(&owned.id).await {
+                Ok(()) => {
+                    self.state()
+                        .cleanup
+                        .retain(|replica| replica.id != owned.id);
+                }
+                Err(error) => failures.push(CleanupFailure {
+                    resource: owned.name,
+                    cause: error.to_string(),
+                }),
+            }
+        }
+        failures
+    }
+
+    async fn fail_scale_up(
+        &self,
+        cause: DockerProviderError,
+        handle: ContainerHandle,
+    ) -> DockerProviderError {
+        match self.engine.remove_container(&handle.id).await {
+            Ok(()) => {
+                self.state()
+                    .cleanup
+                    .retain(|replica| replica.id != handle.id);
+                cause
+            }
+            Err(_) => DockerProviderError::Rollback {
+                cause: Box::new(cause),
+                residual_ids: vec![handle.id],
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_observed_for_test(
+        &self,
+        spec: &FunctionSpec,
+        replicas: Vec<(i32, String, String)>,
+    ) -> String {
+        let target = fresh_target();
+        let mut state = self.state();
+        state.replicas = replicas
+            .into_iter()
+            .map(|(index, id, base_url)| {
+                (
+                    index,
+                    ObservedReplica {
+                        id,
+                        name: format!("{}-r{index}", self.identity.prefix()),
+                        base_url,
+                        ready: true,
+                        slot: None,
+                    },
+                )
+            })
+            .collect();
+        state.phase = ObservedPhase::Ready {
+            invocation_target: target.clone(),
+        };
+        let backends = ordinary_backends(&state.replicas);
+        let per_replica = per_replica_concurrency(spec.concurrency);
+        let pool = ManagedReplicaPool::new();
+        pool.update_backends(backends.clone());
+        let _ = pool.update_limits(
+            pool_global_limit(backends.len(), per_replica),
+            per_replica as usize,
+        );
+        state.pool = Some(Arc::new(pool));
+        target
     }
 
     pub(crate) fn replica_status(&self, desired_replicas: i32) -> ReplicaStatus {
