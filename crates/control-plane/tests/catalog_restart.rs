@@ -67,6 +67,10 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     let second = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 38], 8080))).await;
     let catalog = TempCatalog::new("managed-docker");
     let docker_host = format!("unix://{}", fake.socket().display());
+    let measurement_binary = std::env::var_os("NANOFAAS_MEASURE_DOCKER_BINARY").map(PathBuf::from);
+    let server_binary = measurement_binary
+        .as_deref()
+        .unwrap_or_else(|| Path::new(common::process::BINARY));
     let spawn = || {
         let (api, management) = free_addr_pair();
         let mut args = persistent_args(api, management, &catalog.path);
@@ -75,7 +79,8 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
             "--nanofaas.container-local.network-name=probe-network".to_owned(),
             "--nanofaas.registry.restore-retry-interval=20ms".to_owned(),
         ]);
-        let process = ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]);
+        let process =
+            ServerProcess::spawn_binary(server_binary, &args, &[("DOCKER_HOST", &docker_host)]);
         (process, api, management)
     };
 
@@ -148,6 +153,9 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     );
     let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
     assert_eq!(invoked.status, 200, "{invoked:?}");
+    if measurement_binary.is_some() {
+        measure_managed_dispatch(&process, api, false).await;
+    }
 
     let failed = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
     assert_eq!(failed.status, 409, "{failed:?}");
@@ -211,6 +219,8 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
     const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
     const FUNCTION: &str = "/v1/functions/echo";
     const REPLICAS: &str = "/v1/functions/echo/replicas";
+    let server_binary = std::env::var_os("NANOFAAS_MEASURE_DOCKER_BINARY")
+        .map_or_else(|| PathBuf::from(common::process::BINARY), PathBuf::from);
     let mut runtimes = Vec::new();
     for host in 37..=39 {
         runtimes.push(
@@ -282,7 +292,11 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
                 "--nanofaas.container-local.network-name=probe-network".to_owned(),
             ]);
             (
-                ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]),
+                ServerProcess::spawn_binary(
+                    &server_binary,
+                    &args,
+                    &[("DOCKER_HOST", &docker_host)],
+                ),
                 api,
                 management,
             )
@@ -1198,7 +1212,7 @@ async fn binary_rejects_unusable_selected_kubeconfig_before_binding() {
     assert!(!catalog.path.exists());
 }
 
-#[cfg(all(target_os = "linux", feature = "k8s-deployment-provider"))]
+#[cfg(target_os = "linux")]
 async fn measure_managed_dispatch(process: &ServerProcess, api: SocketAddr, volatile: bool) {
     use tokio::time::{Instant, sleep_until};
 

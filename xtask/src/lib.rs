@@ -20,6 +20,8 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "async-queue",
     "build-metadata",
     "concurrency-control",
+    #[cfg(unix)]
+    "container-deployment-provider",
     "k8s-deployment-provider",
     "sync-queue",
 ];
@@ -907,14 +909,16 @@ mod tests {
     #[test]
     fn provider_packages_remain_forbidden_without_the_provider_module() {
         for package in ["kube", "kube-runtime", "k8s-openapi"] {
-            let stdout = [
-                artifact(package, package, &["lib"], &[], None),
-                server_artifact(&["build-metadata"]),
-            ]
-            .join("\n");
-            let units = parse_artifact_json(&stdout).unwrap();
-            let error = analyze_artifacts(&units, &["build-metadata".to_string()]).unwrap_err();
-            assert!(error.contains(package), "{error}");
+            for module in ["build-metadata", "container-deployment-provider"] {
+                let stdout = [
+                    artifact(package, package, &["lib"], &[], None),
+                    server_artifact(&[module]),
+                ]
+                .join("\n");
+                let units = parse_artifact_json(&stdout).unwrap();
+                let error = analyze_artifacts(&units, &[module.to_string()]).unwrap_err();
+                assert!(error.contains(package), "{error}");
+            }
         }
     }
 

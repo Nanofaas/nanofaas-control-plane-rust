@@ -23,7 +23,16 @@ Docker Engine adapter on Unix for ordinary functions on a named network.
 Select it explicitly at startup. The Engine socket defaults to
 `unix:///var/run/docker.sock` and accepts a local Unix URL in `DOCKER_HOST`.
 The existing versioned module descriptors reject combinations with another
-deployment provider. The preview is available through direct Cargo builds.
+deployment provider. On Unix, `xtask` can build the preview and write its
+artifact manifest from a clean checkout.
+
+```sh
+cargo run --locked --offline -p xtask -- build \
+  --modules container-deployment-provider --profile release \
+  --output artifacts/docker-engine-preview
+```
+
+For a direct development build:
 
 ```sh
 cargo build --locked --offline --no-default-features \
@@ -174,7 +183,10 @@ and the same durable prefix. If discovery fails, the catalog keeps the
 identity and the registry hides the function from admission. This fault
 uses the existing catalog hook.
 
-Run the Docker process regressions in isolated Linux namespaces:
+Run the Docker process regressions in isolated Linux namespaces. To test a
+release artifact and measure sampled RSS and kernel peak with 20 serial calls,
+export `NANOFAAS_MEASURE_DOCKER_BINARY` with its absolute binary path before the
+command. Use `--nocapture` to print the samples.
 
 ```sh
 set -eu

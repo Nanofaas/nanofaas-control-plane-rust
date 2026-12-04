@@ -51,6 +51,22 @@ fn explicit_module_selection_is_validated() {
     assert!(text.contains("buildable now: yes"), "{text}");
 }
 
+#[cfg(unix)]
+#[test]
+fn docker_preview_is_selectable_for_a_unix_build() {
+    let output = xtask(&[
+        "modules",
+        "validate",
+        "--modules",
+        "container-deployment-provider",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "architecturally valid: container-deployment-provider\nbuildable now: yes\n"
+    );
+}
+
 #[test]
 fn selector_errors_exit_nonzero() {
     let cases: &[&[&str]] = &[

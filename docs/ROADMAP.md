@@ -37,14 +37,14 @@ Image validation, inventory e autoscaling rimangono consegne aperte di M4.
 ## Anteprima Docker Engine
 
 Il [profilo Docker per funzioni ordinarie su rete nominata](superpowers/plans/2026-12-04-local-container-providers.md)
-è disponibile con la build Cargo. Le prove locali del binario con Engine
+è disponibile con Cargo e `xtask` su Unix. Le prove locali del binario con Engine
 simulato esercitano registrazione, scaling, dispatch, cancellazione e recupero
 del catalogo. Il PATCH del timeout riprende un aggiornamento parziale anche
 dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https://github.com/Nanofaas/nanofaas/issues/316)
 
 La pubblicazione delle porte host, il flusso one-shot, l'adattatore CLI
-Docker e il provider containerd restano aperti. La composizione tramite
-`xtask` e l'esecuzione con un daemon Docker richiedono ancora verifica.
+Docker e il provider containerd restano aperti. L'esecuzione con un daemon
+Docker richiede ancora verifica.
 
 ## Stato e responsabilità
 
