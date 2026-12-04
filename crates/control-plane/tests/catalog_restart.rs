@@ -439,13 +439,18 @@ async fn binary_docker_holds_a_named_network_one_shot_after_an_early_callback() 
     let runtime = OneShotRuntime::start_at(SocketAddr::from(([127, 0, 0, 37], 8080))).await;
     let catalog = TempCatalog::new("one-shot-docker");
     let docker_host = format!("unix://{}", fake.socket().display());
+    let measurement_binary = std::env::var_os("NANOFAAS_MEASURE_DOCKER_BINARY").map(PathBuf::from);
+    let server_binary = measurement_binary
+        .as_deref()
+        .unwrap_or_else(|| Path::new(common::process::BINARY));
     let (api, management) = free_addr_pair();
     let mut args = persistent_args(api, management, &catalog.path);
     args.extend([
         "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
         "--nanofaas.container-local.network-name=probe-network".to_owned(),
     ]);
-    let process = ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]);
+    let process =
+        ServerProcess::spawn_binary(server_binary, &args, &[("DOCKER_HOST", &docker_host)]);
     wait_until_ready(management).await;
 
     let registered = post_function(
@@ -538,6 +543,16 @@ async fn binary_docker_holds_a_named_network_one_shot_after_an_early_callback() 
 
     let deleted = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
     assert_eq!(deleted.status, 204, "{deleted:?}");
+    if measurement_binary.is_some() {
+        let status_path = PathBuf::from(format!("/proc/{}/status", process.pid()));
+        println!(
+            "{}",
+            json!({
+                "scenario": "docker-one-shot-early-callback",
+                "kernelHwmKiB": memory_kib(&status_path, "VmHWM:")
+            })
+        );
+    }
     let runtime_paths = runtime.paths();
     stop(process).await;
     runtime.shutdown().await;
@@ -1356,20 +1371,23 @@ async fn binary_rejects_unusable_selected_kubeconfig_before_binding() {
 }
 
 #[cfg(target_os = "linux")]
+fn memory_kib(status_path: &Path, field: &str) -> u64 {
+    let status = fs::read_to_string(status_path).unwrap();
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .and_then(|value| value.split_whitespace().next())
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
 async fn measure_managed_dispatch(process: &ServerProcess, api: SocketAddr, volatile: bool) {
     use tokio::time::{Instant, sleep_until};
 
     let status_path = PathBuf::from(format!("/proc/{}/status", process.pid()));
-    let memory_kib = |field: &str| {
-        let status = fs::read_to_string(&status_path).unwrap();
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(field))
-            .and_then(|value| value.split_whitespace().next())
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-    };
+    let memory_kib = |field: &str| memory_kib(&status_path, field);
 
     let interval = Duration::from_millis(100);
     let mut idle_peak = 0;
