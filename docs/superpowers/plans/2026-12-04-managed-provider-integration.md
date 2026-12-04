@@ -265,3 +265,10 @@ Compare the manifest SHA-256 with the binary and confirm that the requested and
 effective module lists both contain exactly `k8s-deployment-provider`. Use the
 binary at that output path as `NANOFAAS_MEASURE_K8S_BINARY` for the process test
 and measurement command above.
+
+The core regression after the provider integration and DELETE fix passed
+1,270 tests with zero failures and three existing ignored tests across 71
+test binaries and doc-test suites. It ran at `c67e308` with
+`cargo test --locked --offline --workspace --no-default-features --jobs 2`
+on the local host. The dedicated provider tests and distribution measurements
+cover the enabled build separately.
