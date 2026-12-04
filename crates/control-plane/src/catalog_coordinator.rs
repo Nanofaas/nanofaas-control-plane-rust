@@ -277,6 +277,26 @@ impl ManagedBackend<'_> {
         }
     }
 
+    async fn update_spec(&self, entry: &CatalogEntry, _rollout: bool) -> Result<(), MutationError> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => provider
+                .update_spec(&entry.spec)
+                .await
+                .map_err(|_| MutationError::Provider),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, callback) => provider
+                .update_spec(
+                    &entry.spec,
+                    entry.deployment_metadata.desired_replicas.unwrap_or(1),
+                    _rollout,
+                    *callback,
+                )
+                .await
+                .map_err(|_| MutationError::Provider),
+        }
+    }
+
     fn recovery_result(
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
@@ -733,20 +753,7 @@ impl CatalogCoordinator {
                     if self.lock_registry().deployment_backend(name)
                         == Some(provider.backend_id()) =>
                 {
-                    return match provider {
-                        #[cfg(any(test, feature = "k8s-deployment-provider"))]
-                        ManagedBackend::Kubernetes(provider) => {
-                            self.run_managed_update(name, request, provider).await
-                        }
-                        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-                        ManagedBackend::Docker(..) => {
-                            let _ = request;
-                            Err(MutationError::Unsupported(
-                                "rolling PATCH is not supported by the container-local provider"
-                                    .to_owned(),
-                            ))
-                        }
-                    };
+                    return self.run_managed_update(name, request, provider).await;
                 }
                 Mutation::Remove { ref name }
                     if self.lock_registry().deployment_backend(name)
@@ -1081,14 +1088,22 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     async fn run_managed_update(
         &self,
         name: &str,
         request: FunctionUpdateRequest,
-        provider: &KubernetesProvider,
+        provider: ManagedBackend<'_>,
     ) -> Result<MutationOutcome, MutationError> {
         let mut candidate = self.lock_registry().clone();
+        let pending = candidate.pending_update(name).unwrap_or(false);
+        let previous_timeout = candidate
+            .recovery_entry(name)
+            .and_then(|entry| entry.spec.timeout_ms);
         let UpdateResult { response, changed } = candidate.update(
             name,
             &request,
@@ -1096,17 +1111,13 @@ impl CatalogCoordinator {
             self.max_lifetime,
             self.max_registry_bytes,
         )?;
-        let pending = candidate.pending_update(name).unwrap_or(false);
-
         let entry = candidate
             .recovery_entry(name)
             .ok_or(MutationError::NotFound)?;
+        provider.validate_profile(&entry.spec)?;
         if !changed {
             if pending {
-                provider
-                    .update_spec(&entry.spec)
-                    .await
-                    .map_err(|_| MutationError::Provider)?;
+                provider.update_spec(&entry, true).await?;
                 self.lock_registry().set_pending_update(name, false);
             }
             return Ok(MutationOutcome::Function(response));
@@ -1140,10 +1151,8 @@ impl CatalogCoordinator {
         if opened {
             self.capacity.notify_capacity_available(name);
         }
-        provider
-            .update_spec(&entry.spec)
-            .await
-            .map_err(|_| MutationError::Provider)?;
+        let rollout = pending || previous_timeout != entry.spec.timeout_ms;
+        provider.update_spec(&entry, rollout).await?;
         self.lock_registry().set_pending_update(name, false);
         Ok(MutationOutcome::Function(response))
     }

@@ -39,6 +39,14 @@ impl ResponseSpec {
         }
     }
 
+    pub(super) fn inspected_timeout(timeout_ms: i32) -> Self {
+        Self::json(
+            200,
+            serde_json::json!({"Config": {"Env": [format!("TIMEOUT_MS={timeout_ms}")]}})
+                .to_string(),
+        )
+    }
+
     pub(super) fn empty(status: u16) -> Self {
         Self::json(status, "")
     }

@@ -206,6 +206,18 @@ struct InspectImageResponse {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct InspectContainerResponse {
+    config: InspectContainerConfig,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct InspectContainerConfig {
+    env: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ContainerSummary {
     #[serde(default, rename = "Id")]
@@ -494,6 +506,41 @@ impl DockerEngineClient {
             });
         }
         Ok(replicas)
+    }
+
+    /// Reads the applied NanoFaaS timeout by immutable Engine ID. Never include
+    /// the inspection body in an error because it may contain credentials.
+    pub(crate) async fn container_timeout_ms(
+        &self,
+        engine_id: &str,
+    ) -> Result<Option<i32>, DockerEngineError> {
+        let path = self.operation_path(&format!(
+            "/containers/{}/json",
+            utf8_percent_encode(engine_id, PATH_SEGMENT)
+        ));
+        let (status, body) = self
+            .send(reqwest::Method::GET, &path, None, MAX_RESPONSE_BYTES)
+            .await?;
+        if status != 200 {
+            return Err(status_error(status, Vec::new()));
+        }
+        let invalid =
+            || DockerEngineError::InvalidSpec("invalid inspected container timeout".into());
+        let config: InspectContainerResponse =
+            serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let mut timeouts = config
+            .config
+            .env
+            .iter()
+            .filter_map(|pair| pair.strip_prefix("TIMEOUT_MS="));
+        let timeout = timeouts.next().ok_or_else(invalid)?;
+        if timeouts.next().is_some() {
+            return Err(invalid());
+        }
+        if timeout == "null" {
+            return Ok(None);
+        }
+        timeout.parse().map(Some).map_err(|_| invalid())
     }
 
     /// Force-removes a container by its immutable Engine ID. An already absent

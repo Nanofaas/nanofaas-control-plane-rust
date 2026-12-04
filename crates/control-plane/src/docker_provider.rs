@@ -160,6 +160,7 @@ struct ObservedReplica {
     name: String,
     base_url: String,
     ready: bool,
+    timeout_ms: Option<i32>,
     /// The physical occupancy owner for a one-shot replica. Occupancy is never
     /// mirrored outside this slot.
     slot: Option<Arc<OneShotReplica>>,
@@ -559,7 +560,10 @@ impl DockerProvider {
                 };
                 incarnation = Some(proof);
             }
-            if !replica.running || replica.replica_index > desired_replicas {
+            let in_range = replica.running && replica.replica_index <= desired_replicas;
+            let timeout_matches = !in_range
+                || self.engine.container_timeout_ms(&replica.id).await? == spec.timeout_ms;
+            if !in_range || !timeout_matches {
                 // A tracked matching Engine ID owns admission and must be
                 // fenced. An untracked excess replica has no provider slot;
                 // its read-only idle proof is sufficient for removal.
@@ -611,6 +615,7 @@ impl DockerProvider {
                     name: replica.name,
                     base_url,
                     ready: true,
+                    timeout_ms: spec.timeout_ms,
                     slot,
                 },
             );
@@ -833,67 +838,140 @@ impl DockerProvider {
         let image = image(spec)?;
         self.engine.ensure_image(image).await?;
         for index in std::iter::once(first).chain(missing) {
-            let handle = self
-                .engine
-                .create_container(&self.run_spec(spec, image, index, callback_url))
+            self.start_live_replica(spec, image, index, callback_url)
                 .await?;
-            // Hold the acknowledged ID from create through start and
-            // readiness. Neither await can leave it outside observed state.
-            self.record_unpublished(&handle);
-            if let Err(error) = self.engine.start_container(&handle).await {
-                return Err(self.fail_scale_up(error.into(), handle).await);
+        }
+        Ok(())
+    }
+
+    /// Install a public PATCH in the existing invocation target. Retry the
+    /// desired specification against observed replicas, even when the catalog
+    /// already saved the same specification on a previous call.
+    pub(crate) async fn update_spec(
+        &self,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+        rollout: bool,
+        callback_url: Option<&str>,
+    ) -> Result<(), DockerProviderError> {
+        validate_spec(spec, &self.function)?;
+        validate_desired(desired_replicas)?;
+        let (current, pool) = {
+            let state = self.state();
+            if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+                return Err(DockerProviderError::InvalidSpec(
+                    "update requires a ready invocation target".to_owned(),
+                ));
             }
-            if !self
-                .readiness
-                .wait_ready(
-                    &handle.base_url,
-                    self.readiness_deadline,
-                    self.readiness_poll,
+            if !rollout {
+                if let Some(pool) = &state.pool {
+                    update_ordinary_membership(pool, spec, ordinary_backends(&state.replicas));
+                }
+                return Ok(());
+            }
+            let current: BTreeMap<_, _> = state
+                .replicas
+                .iter()
+                .map(|(&index, replica)| (index, replica.timeout_ms))
+                .collect();
+            (current, state.pool.clone())
+        };
+
+        let cleanup_failures = self.retry_startup_cleanup().await;
+        if !cleanup_failures.is_empty() {
+            return Err(DockerProviderError::Cleanup(cleanup_failures));
+        }
+
+        let mut outstanding = (1..=desired_replicas)
+            .rev()
+            .filter(|index| current.get(index) != Some(&spec.timeout_ms));
+        if let Some(first) = outstanding.next() {
+            let image = image(spec)?;
+            self.engine.ensure_image(image).await?;
+            for index in std::iter::once(first).chain(outstanding) {
+                if current.contains_key(&index) {
+                    self.drain_and_remove_replica(spec, index, pool.as_deref())
+                        .await?;
+                }
+                self.start_live_replica(spec, image, index, callback_url)
+                    .await?;
+            }
+        }
+
+        let mut state = self.state();
+        state.function_timeout = function_timeout(spec);
+        if let Some(pool) = &state.pool {
+            update_ordinary_membership(pool, spec, ordinary_backends(&state.replicas));
+        }
+        Ok(())
+    }
+
+    async fn start_live_replica(
+        &self,
+        spec: &FunctionSpec,
+        image: &str,
+        index: i32,
+        callback_url: Option<&str>,
+    ) -> Result<(), DockerProviderError> {
+        let handle = self
+            .engine
+            .create_container(&self.run_spec(spec, image, index, callback_url))
+            .await?;
+        // Hold the acknowledged ID from create through start and
+        // readiness. Neither await can leave it outside observed state.
+        self.record_unpublished(&handle);
+        if let Err(error) = self.engine.start_container(&handle).await {
+            return Err(self.fail_scale_up(error.into(), handle).await);
+        }
+        if !self
+            .readiness
+            .wait_ready(
+                &handle.base_url,
+                self.readiness_deadline,
+                self.readiness_poll,
+            )
+            .await
+        {
+            return Err(self
+                .fail_scale_up(
+                    DockerProviderError::ReadinessFailed(handle.name.clone()),
+                    handle,
                 )
-                .await
-            {
+                .await);
+        }
+        let slot = if self.one_shot {
+            let Some(incarnation) = self.readiness.idle_incarnation(&handle.base_url).await else {
                 return Err(self
                     .fail_scale_up(
-                        DockerProviderError::ReadinessFailed(handle.name.clone()),
+                        DockerProviderError::AdoptionProofMissing(handle.name.clone()),
                         handle,
                     )
                     .await);
-            }
-            let slot = if self.one_shot {
-                let Some(incarnation) = self.readiness.idle_incarnation(&handle.base_url).await
-                else {
-                    return Err(self
-                        .fail_scale_up(
-                            DockerProviderError::AdoptionProofMissing(handle.name.clone()),
-                            handle,
-                        )
-                        .await);
-                };
-                match self.adopt_one_shot(&handle.id, &handle.name, &handle.base_url, &incarnation)
-                {
-                    Ok(slot) => Some(slot),
-                    Err(error) => {
-                        return Err(self.fail_scale_up(error, handle).await);
-                    }
-                }
-            } else {
-                None
             };
+            match self.adopt_one_shot(&handle.id, &handle.name, &handle.base_url, &incarnation) {
+                Ok(slot) => Some(slot),
+                Err(error) => {
+                    return Err(self.fail_scale_up(error, handle).await);
+                }
+            }
+        } else {
+            None
+        };
 
-            // Clear the unpublished identity and publish this ready prefix
-            // member atomically under the state lock, before the next await.
-            self.commit_ready_handle(
-                spec,
-                index,
-                ObservedReplica {
-                    id: handle.id,
-                    name: handle.name,
-                    base_url: handle.base_url,
-                    ready: true,
-                    slot,
-                },
-            );
-        }
+        // Clear the unpublished identity and publish this ready prefix
+        // member atomically under the state lock, before the next await.
+        self.commit_ready_handle(
+            spec,
+            index,
+            ObservedReplica {
+                id: handle.id,
+                name: handle.name,
+                base_url: handle.base_url,
+                ready: true,
+                timeout_ms: spec.timeout_ms,
+                slot,
+            },
+        );
         Ok(())
     }
 
@@ -975,6 +1053,7 @@ impl DockerProvider {
                         name: format!("{}-r{index}", self.identity.prefix()),
                         base_url,
                         ready: true,
+                        timeout_ms: spec.timeout_ms,
                         slot: None,
                     },
                 )
@@ -1129,13 +1208,14 @@ impl DockerProvider {
                 }
             }
         }
-        self.await_readiness(&created).await
+        self.await_readiness(spec, &created).await
     }
 
     /// Waits for the whole batch without publishing state. A failure rolls back
     /// every known ID; residual IDs remain non-routable and pending.
     async fn await_readiness(
         &self,
+        spec: &FunctionSpec,
         handles: &[ContainerHandle],
     ) -> Result<Vec<(i32, ObservedReplica)>, DockerProviderError> {
         let mut candidates = Vec::new();
@@ -1183,6 +1263,7 @@ impl DockerProvider {
                     name: handle.name.clone(),
                     base_url: handle.base_url.clone(),
                     ready: true,
+                    timeout_ms: spec.timeout_ms,
                     slot,
                 },
             ));

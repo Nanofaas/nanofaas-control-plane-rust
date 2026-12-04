@@ -295,6 +295,7 @@ async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
         ResponseSpec::empty(204),
         version_response(),
         running_replica("id-b", &expected_prefix),
+        ResponseSpec::inspected_timeout(1000),
     ])
     .await;
     let runtime = Fixture::start().await;
@@ -397,6 +398,7 @@ async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
     let fake = FakeDocker::start(vec![
         version_response(),
         running_replica("legacy-id", legacy_prefix),
+        ResponseSpec::inspected_timeout(1000),
         running_replica("legacy-id", legacy_prefix),
         ResponseSpec::empty(204),
     ])
@@ -421,9 +423,9 @@ async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
     assert_eq!(lifecycle.tracked_count(), 0);
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 4);
-    assert_eq!(requests[3].method, "DELETE");
-    assert_eq!(requests[3].path, "/v1.44/containers/legacy-id?force=1");
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[4].method, "DELETE");
+    assert_eq!(requests[4].path, "/v1.44/containers/legacy-id?force=1");
     runtime.shutdown().await;
 }
 

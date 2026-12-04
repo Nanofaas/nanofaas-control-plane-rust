@@ -748,7 +748,11 @@ impl Registry {
             .pending_scale = false;
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn set_pending_update(&mut self, name: &str, pending: bool) -> bool {
         let Some(function) = self.functions.get_mut(name) else {
             return false;
@@ -757,7 +761,11 @@ impl Registry {
         true
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn pending_update(&self, name: &str) -> Option<bool> {
         self.functions
             .get(name)

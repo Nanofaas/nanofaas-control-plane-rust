@@ -146,10 +146,12 @@ async fn ordinary_recovery_fences_the_previous_lease_before_http_send() {
             200,
             r#"[{"Id":"original","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
         ),
+        ResponseSpec::inspected_timeout(1000),
         ResponseSpec::json(
             200,
             r#"[{"Id":"replacement","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
         ),
+        ResponseSpec::inspected_timeout(1000),
     ])
     .await;
     let runtime = Fixture::start().await;
@@ -391,6 +393,7 @@ async fn reconcile_reuses_the_slot_for_the_same_engine_id_and_incarnation() {
             200,
             r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
         ),
+        ResponseSpec::inspected_timeout(1000),
     ])
     .await;
     let runtime = Fixture::start().await;
@@ -894,6 +897,7 @@ async fn reconcile_adopts_with_idle_proof_and_creates_missing_replica() {
             200,
             r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]}]"#,
         ),
+        ResponseSpec::inspected_timeout(1000),
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
@@ -944,6 +948,8 @@ async fn reconciliation_fills_a_gap_without_replacing_the_higher_replica() {
             ])
             .to_string(),
         ),
+        ResponseSpec::inspected_timeout(1000),
+        ResponseSpec::inspected_timeout(1000),
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
@@ -1106,6 +1112,7 @@ async fn ordinary_reconcile_uses_health_not_idle_proof() {
             200,
             r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]}]"#,
         ),
+        ResponseSpec::inspected_timeout(1000),
     ])
     .await;
     let runtime = Fixture::start().await;
@@ -1137,6 +1144,7 @@ async fn reconcile_removes_excess_running_replicas_highest_first() {
                 {"Id":"id-2","Names":["/nanofaas-echo-r2"],"State":"running","Ports":[]}
             ]"#,
         ),
+        ResponseSpec::inspected_timeout(1000),
         ResponseSpec::empty(204),
     ])
     .await;

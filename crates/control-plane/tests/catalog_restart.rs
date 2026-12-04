@@ -56,6 +56,7 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         version_response(),
         ResponseSpec::json(500, r#"{"message":"simulated startup inventory failure"}"#),
         ResponseSpec::json(200, running.to_string()),
+        ResponseSpec::inspected_timeout(30_000),
         ResponseSpec::json(200, running.to_string()),
         ResponseSpec::json(500, r#"{"message":"simulated removal failure"}"#),
         ResponseSpec::json(200, running.to_string()),
@@ -167,10 +168,11 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     stop(process).await;
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 15, "{requests:?}");
+    assert_eq!(requests.len(), 16, "{requests:?}");
     assert_eq!(requests[9].method, "GET");
     assert!(requests[9].path.starts_with("/v1.44/containers/json?"));
     assert_eq!(requests[10].path, requests[9].path);
+    assert_eq!(requests[11].path, "/v1.44/containers/engine-one/json");
     let creates: Vec<_> = requests
         .iter()
         .filter(|request| request.path.contains("/containers/create?"))
@@ -197,6 +199,205 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     );
     first.shutdown().await;
     second.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the Docker provider build and isolated named-network hosts entries"]
+async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restart() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+
+    const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
+    const FUNCTION: &str = "/v1/functions/echo";
+    const REPLICAS: &str = "/v1/functions/echo/replicas";
+    let mut runtimes = Vec::new();
+    for host in 37..=39 {
+        runtimes.push(
+            Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, host], 8080))).await,
+        );
+    }
+
+    for restart in [false, true] {
+        let pull = || ResponseSpec::json(200, r#"{"status":"Pulled"}"#);
+        let create = |id| ResponseSpec::json(201, json!({"Id":id}).to_string());
+        let done = || ResponseSpec::empty(204);
+        let mut responses = vec![
+            version_response(),
+            pull(),
+            create("initial-1"),
+            done(),
+            pull(),
+            create("initial-2"),
+            done(),
+            create("initial-3"),
+            done(),
+            pull(),
+            done(),
+            create("updated-3"),
+            done(),
+            done(),
+            create("failed-2"),
+            ResponseSpec::empty(500),
+            done(),
+        ];
+        if restart {
+            responses.extend([
+                version_response(),
+                ResponseSpec::json(
+                    200,
+                    json!([
+                        {"Id":"initial-1","Names":[format!("/{PREFIX}-r1")],"State":"running"},
+                        {"Id":"updated-3","Names":[format!("/{PREFIX}-r3")],"State":"running"}
+                    ])
+                    .to_string(),
+                ),
+                ResponseSpec::inspected_timeout(30_000),
+                ResponseSpec::inspected_timeout(40_000),
+                done(),
+                pull(),
+                create("updated-1"),
+                done(),
+                create("updated-2"),
+                done(),
+            ]);
+        } else {
+            responses.extend([
+                pull(),
+                create("updated-2"),
+                done(),
+                done(),
+                create("updated-1"),
+                done(),
+            ]);
+        }
+        let fake = FakeDocker::start(responses).await;
+        let catalog = TempCatalog::new("managed-docker-rolling");
+        let docker_host = format!("unix://{}", fake.socket().display());
+        let spawn = || {
+            let (api, management) = free_addr_pair();
+            let mut args = persistent_args(api, management, &catalog.path);
+            args.extend([
+                "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+                "--nanofaas.container-local.network-name=probe-network".to_owned(),
+            ]);
+            (
+                ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]),
+                api,
+                management,
+            )
+        };
+        let (process, api, management) = spawn();
+        wait_until_ready(management).await;
+        let registered = post_function(api, &json!({
+            "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT","maxRetries":0
+        })).await;
+        assert_eq!(registered.status, 201, "{registered:?}");
+        let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":3}"#).await;
+        assert_eq!(scaled.status, 200, "{scaled:?}");
+
+        let before = fake.requests().len();
+        let concurrency = request(
+            api,
+            "PATCH",
+            FUNCTION,
+            &json_headers(),
+            br#"{"concurrency":2}"#,
+        )
+        .await;
+        assert_eq!(concurrency.status, 200, "{concurrency:?}");
+        assert_eq!(
+            fake.requests().len(),
+            before,
+            "concurrency does not restart containers"
+        );
+
+        let patch = br#"{"timeoutMs":40000}"#;
+        let failed = request(api, "PATCH", FUNCTION, &json_headers(), patch).await;
+        assert_eq!(failed.status, 500, "{failed:?}");
+        let status = request(api, "GET", REPLICAS, &[], &[]).await;
+        assert_eq!(
+            status.json(),
+            json!({"name":"echo","desiredReplicas":3,"readyReplicas":2})
+        );
+        let json_before: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+        let target = &json_before["functions"][0]["deploymentMetadata"]["deploymentObjects"]["invocationTargetInstance"];
+        assert_eq!(json_before["functions"][0]["spec"]["timeoutMs"], 40_000);
+
+        let (process, api) = if restart {
+            stop(process).await;
+            let (process, api, management) = spawn();
+            wait_until_ready(management).await;
+            (process, api)
+        } else {
+            let repaired = request(api, "PATCH", FUNCTION, &json_headers(), patch).await;
+            assert_eq!(repaired.status, 200, "{repaired:?}");
+            let json_after: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+            assert_eq!(
+                &json_after["functions"][0]["deploymentMetadata"]["deploymentObjects"]["invocationTargetInstance"],
+                target
+            );
+            (process, api)
+        };
+
+        let recovered = request(api, "GET", REPLICAS, &[], &[]).await;
+        assert_eq!(recovered.status, 200, "{recovered:?}");
+        assert_eq!(
+            recovered.json(),
+            json!({"name":"echo","desiredReplicas":3,"readyReplicas":3})
+        );
+        let count = fake.requests().len();
+        let repeated = request(api, "PATCH", FUNCTION, &json_headers(), patch).await;
+        assert_eq!(repeated.status, 200, "{repeated:?}");
+        assert_eq!(fake.requests().len(), count);
+        let invoked = request(
+            api,
+            "POST",
+            "/v1/functions/echo:invoke",
+            &json_headers(),
+            br#"{"input":1}"#,
+        )
+        .await;
+        assert_eq!(invoked.status, 200, "{invoked:?}");
+        stop(process).await;
+
+        let requests = fake.requests();
+        let deletes: Vec<_> = requests
+            .iter()
+            .filter(|item| item.method == "DELETE")
+            .map(|item| item.path.as_str())
+            .collect();
+        assert_eq!(
+            deletes,
+            [
+                "/v1.44/containers/initial-3?force=1",
+                "/v1.44/containers/initial-2?force=1",
+                "/v1.44/containers/failed-2?force=1",
+                "/v1.44/containers/initial-1?force=1",
+            ]
+        );
+        let creates: Vec<_> = requests
+            .iter()
+            .skip(before)
+            .filter(|item| item.path.starts_with("/v1.44/containers/create?"))
+            .collect();
+        let order = if restart { [3, 2, 1, 2] } else { [3, 2, 2, 1] };
+        assert_eq!(creates.len(), order.len());
+        for (request, index) in creates.into_iter().zip(order) {
+            assert!(request.path.ends_with(&format!("name={PREFIX}-r{index}")));
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert!(
+                body["Env"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("TIMEOUT_MS=40000"))
+            );
+        }
+    }
+
+    for runtime in runtimes {
+        runtime.shutdown().await;
+    }
 }
 
 struct TempCatalog {

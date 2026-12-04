@@ -34,6 +34,41 @@ async fn connect(server: &FakeDocker) -> DockerEngineClient {
         .expect("negotiate the fake Docker API version")
 }
 
+#[tokio::test]
+async fn container_timeout_inspection_rejects_bad_values_without_exposing_environment() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(
+            200,
+            r#"{"Config":{"Env":["TIMEOUT_MS=null","PRIVATE=do-not-log"]}}"#,
+        ),
+        ResponseSpec::json(
+            200,
+            r#"{"Config":{"Env":["TIMEOUT_MS=1","TIMEOUT_MS=2","PRIVATE=do-not-log"]}}"#,
+        ),
+        ResponseSpec::json(200, r#"{"Config":{"Env":["TIMEOUT_MS=do-not-log"]}}"#),
+        ResponseSpec::json(500, r#"{"message":"PRIVATE=do-not-log"}"#),
+    ])
+    .await;
+    let engine = connect(&fake).await;
+    assert_eq!(
+        engine.container_timeout_ms("legacy-id").await.unwrap(),
+        None
+    );
+    for id in ["duplicate", "malformed"] {
+        let error = engine.container_timeout_ms(id).await.unwrap_err();
+        assert!(matches!(error, DockerEngineError::InvalidSpec(_)));
+        assert!(!format!("{error:?}").contains("do-not-log"));
+    }
+    let status = engine.container_timeout_ms("failed").await.unwrap_err();
+    assert!(matches!(
+        status,
+        DockerEngineError::Status { status: 500, .. }
+    ));
+    assert!(!format!("{status:?}").contains("do-not-log"));
+    assert_eq!(fake.requests()[1].path, "/v1.44/containers/legacy-id/json");
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/local-provider/docker-engine.json"

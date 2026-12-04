@@ -318,6 +318,21 @@ impl DockerLifecycle {
             .await
     }
 
+    pub(crate) async fn update_spec(
+        &self,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+        rollout: bool,
+        callback_url: Option<&str>,
+    ) -> Result<(), DockerProviderError> {
+        let provider = self.existing(function_name(spec)?).ok_or_else(|| {
+            DockerProviderError::InvalidSpec("function has no Docker deployment".to_owned())
+        })?;
+        provider
+            .update_spec(spec, desired_replicas, rollout, callback_url)
+            .await
+    }
+
     pub(crate) fn replica_status(
         &self,
         function: &str,

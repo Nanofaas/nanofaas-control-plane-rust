@@ -33,10 +33,10 @@ target/debug/nanofaas-control-plane \
   --nanofaas.container-local.network-name=nanofaas
 ```
 
-Registration, scaling and deletion share catalog transactions with
+Registration, PATCH, scaling and deletion share catalog transactions with
 Kubernetes. The transactions validate the requested operation before saving
 and preserve exact ownership for recovery and retries. The one-shot receipt
-path, host-port publication, rolling timeout updates and the Docker CLI
+path, host-port publication and the Docker CLI
 adapter remain open. The preview's process checks use a simulated Engine and real
 local HTTP dispatch. Real Docker startup remains a separate acceptance case.
 
@@ -174,7 +174,7 @@ and the same durable prefix. If discovery fails, the catalog keeps the
 identity and the registry hides the function from admission. This fault
 uses the existing catalog hook.
 
-Run the process regression with the Docker profile available on Linux:
+Run the Docker process regressions in isolated Linux namespaces:
 
 ```sh
 set -eu
@@ -183,14 +183,14 @@ trap 'rm -rf "$fixture"' EXIT
 cat /etc/hosts > "$fixture/hosts"
 printf '\n127.0.0.37 nanofaas-echo-092c79e8f80e559e-r1\n' >> "$fixture/hosts"
 printf '127.0.0.38 nanofaas-echo-092c79e8f80e559e-r2\n' >> "$fixture/hosts"
+printf '127.0.0.39 nanofaas-echo-092c79e8f80e559e-r3\n' >> "$fixture/hosts"
 unshare --user --map-root-user --mount --propagation private --net \
   sh -eu -c '
     mount --bind "$1" /etc/hosts
     ip link set lo up
     exec cargo test --locked --offline --no-default-features \
       --features container-deployment-provider -p nanofaas-control-plane \
-      --test catalog_restart -- binary_docker_runs_and_restores_a_named_network_function \
-      --ignored --exact
+      --test catalog_restart -- binary_docker --ignored --test-threads=1
   ' sh "$fixture/hosts"
 ```
 
@@ -491,21 +491,21 @@ and replica 2 fails to start. An identical PATCH returns success with replica
 must keep application pending and reconcile the remaining replicas, including
 after a control-plane restart. [Java issue #316](https://github.com/Nanofaas/nanofaas/issues/316)
 
-Extend the existing managed PATCH transaction. The catalog already owns the
-desired timeout. Docker inspection of the exact Engine ID can read the applied
-`TIMEOUT_MS` on startup, including for previously created containers. Use that
-field alone and keep the full environment out of logs and catalog metadata.
-The provider owns the observed timeout and the existing per-replica drain,
-replacement and readiness sequence. Keep matching replicas, fill missing
-indexes, and drain outdated replicas before replacement. Reuse the same
-per-index drain and removal operation used by scale-down.
+The managed PATCH transaction saves the desired timeout to the existing
+catalog. The Docker provider records one applied timeout per observed replica
+and reuses the scale-down drain and removal for each replacement. Startup
+recovery issues one bounded inspection per retained running container by
+exact Engine ID. It uses `TIMEOUT_MS` from the existing runtime environment
+and drops the other environment fields. A malformed inspection leaves recovery
+pending before deployment mutations. Matching replicas are kept, missing
+indexes are filled and outdated replicas are drained before replacement.
 
-The process fixture should fail the second start once, repeat the same PATCH,
-and verify that replica 3 is preserved and replicas 2 and 1 converge. Repeat
-with a process restart between failure and retry. Also check a control-plane
-only PATCH, clean idempotence, and that healthy admission keeps its existing
-generation. The Java probe uses an in-memory adapter and the Rust process
-fixture must use the existing simulated Engine.
+The process regression fails the second start once and verifies that the same
+PATCH preserves the newly updated replica 3 while updating replicas 2 and 1.
+It also runs the scenario with a process restart between failure and recovery,
+checks a concurrency-only PATCH and a completed idempotent PATCH, and verifies
+that the live retry preserves the invocation target. All Engine operations
+in the fixture are simulated on the local Unix socket.
 
 The multifunction recipe sets `strict-memory: true`. The Docker provider
 keeps that flag and the optional `cpuset` as immutable runtime settings
