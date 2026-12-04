@@ -84,3 +84,34 @@ resources already deleted by an interrupted/partial DELETE. Preserving Java's
 recovery semantics therefore does not mean persisting delete intent or
 resuming DELETE automatically. A durable tombstone would be a separate schema
 and compatibility decision, not an incidental implementation improvement.
+
+## Root review rulings on DeepSeek's ordering proposal
+
+The initial ordering report is not accepted unchanged. Three concrete issues
+must be corrected before implementing the coordinator:
+
+1. **Mixed writers can lose updates.** A managed transaction clones the whole
+   registry under its async serialization lock, awaits provider I/O, then swaps
+   the candidate. A direct volatile EXTERNAL/LOCAL mutation does not hold that
+   async lock and can be overwritten by the later swap. In a provider-enabled
+   profile, all writers sharing that snapshot must use the same transaction
+   owner. Preserve the existing direct volatile path when no provider is
+   installed. An alternative keyed-commit design needs revalidation and is not
+   justified for this increment. Regression schedule: hold managed provisioning,
+   submit a different EXTERNAL registration, release provisioning, and verify
+   both records, generations and capacity survive; include PATCH/DELETE cases.
+2. **Always applying identical PATCH is not equivalent.** It introduces remote
+   writes and failure responses when a healthy no-op previously succeeded.
+   Store only a pending-application marker in the existing record. Set it for
+   a committed update before provider application, clear on success, and reapply
+   identical PATCH only while pending. Test successful no-op with the provider
+   unavailable, and identical retry following a failed provider update.
+3. **A durable removal tombstone is out of this scope.** The approved D23 review
+   explicitly introduces no persistence schema. Restart reconciliation of the
+   existing recovery record, including possible resource recreation, is the
+   behavior to preserve and test. Do not describe a new persistent marker as
+   necessary to complete the agreed D23 behavior.
+
+These are source/design findings, not failures reproduced in the current core:
+managed transaction integration has not yet been implemented. The bounded
+removal-state assignment proceeds; no new public feature is accepted here.
