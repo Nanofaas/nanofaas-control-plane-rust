@@ -166,6 +166,12 @@ connection. The router returns 503, the registered function remains visible,
 and the backend observes zero requests. The local default-profile test passed.
 Feature-enabled binary startup is a separate Task 3 check.
 
+`restart_after_partial_delete_reconciles_the_saved_registration` exercises a
+real catalog write and state restart. The first DELETE removes the Deployment
+but fails to remove the Service. The function is hidden until shutdown, and the
+catalog retains the registration. Startup recreates exactly the missing
+Deployment and makes the function visible again.
+
 ## Task 3 — usable optional feature and release check
 
 Affected files: Cargo manifests/lock as needed, lib.rs, config/startup wiring,

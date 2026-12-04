@@ -1941,3 +1941,73 @@ async fn withdrawn_endpoint_rejects_reserved_invocation_after_http_pool_wait() {
     fixture.shutdown().await;
     backend.shutdown().await;
 }
+
+#[tokio::test]
+async fn restart_after_partial_delete_reconciles_the_saved_registration() {
+    let kube = Fixture::start().await;
+    set_initial_view(&kube, vec![], vec![], None);
+    let initial = spec(Some(1), Some(30_000));
+    provision_replies(&kube, &initial);
+    kube.push("DELETE", HPA_PATH, Reply::Status(200));
+    kube.push("DELETE", SERVICE_PATH, Reply::Status(500));
+    kube.push("DELETE", DEPLOYMENT_PATH, Reply::Status(200));
+
+    let path = managed_catalog_path(&kube, "partial-delete-restart");
+    let config = persistent_managed_config(path.clone());
+    let resolved = resolve(
+        initial.clone(),
+        config.function_defaults,
+        config.max_lifetime,
+    )
+    .unwrap();
+    let state = AppState::new_with_managed_provider(config.clone(), Arc::new(provider(&kube)))
+        .await
+        .unwrap();
+    state.register_function(resolved).await.unwrap();
+    let original = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        state.remove_function(FUNCTION).await,
+        Err(MutationError::Registry(
+            RegistryError::RemovalPending { .. }
+        ))
+    ));
+    assert!(state.get_function(FUNCTION).is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    drop(state);
+
+    let observed_requests = kube.requests().len();
+    set_initial_view(&kube, vec![], vec![], None);
+    kube.push("GET", DEPLOYMENT_PATH, Reply::Status(404));
+    kube.push(
+        "GET",
+        SERVICE_PATH,
+        Reply::Json(200, service_json(&initial)),
+    );
+    kube.push("GET", HPA_PATH, Reply::Status(404));
+    kube.push(
+        "POST",
+        DEPLOYMENT_COLLECTION,
+        Reply::Json(201, deployment_json(&initial, 1, 0, 1, 1)),
+    );
+    let restarted = AppState::new_with_managed_provider(config, Arc::new(provider(&kube)))
+        .await
+        .unwrap();
+    assert!(restarted.get_function(FUNCTION).is_some());
+    let requests = kube.requests();
+    let resource_writes: Vec<_> = requests[observed_requests..]
+        .iter()
+        .filter(|request| matches!(request.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))
+        .map(|request| (request.method.as_str(), request.path()))
+        .collect();
+    assert_eq!(resource_writes, [("POST", DEPLOYMENT_COLLECTION)]);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    kube.shutdown().await;
+}
