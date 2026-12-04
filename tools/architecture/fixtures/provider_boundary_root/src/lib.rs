@@ -16,4 +16,5 @@ mod child_process;
 mod cli_container;
 mod container_cleanup;
 mod container_one_shot;
+mod container_ports;
 mod container_readiness;

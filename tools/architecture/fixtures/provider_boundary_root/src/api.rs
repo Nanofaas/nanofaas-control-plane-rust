@@ -4,3 +4,4 @@ use crate::docker_provider::DockerProvider;
 use crate::cli_command::run;
 use crate::container_cleanup::cleanup;
 use crate::container_one_shot::OneShotReplica;
+use crate::container_ports::HostPortAllocator;

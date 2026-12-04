@@ -16,6 +16,19 @@ credentials in the acceptance matrix. The initial Rust Engine fixture covers
 the default Linux Unix socket for the Engine adapter. A remote daemon and its
 credentials require separate compatibility evidence.
 
+The one-shot recipes select the Engine without setting a named network.
+Their direct runtime URLs use mapped host ports. The private allocator keeps
+the Java bounds of 1,024 recent ports and 100 attempts per allocation. It binds
+to the configured host with port zero to acquire a candidate, then releases
+the probe socket. Share one allocator across deployments when wiring host
+publication. The decision on the publication IP is separate from selecting
+the candidate port. [Pinned Java allocator](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/modules/container-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/containerdeploymentprovider/EphemeralPortAllocator.java)
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib container_ports
+```
+
 The CLI subprocess must drain its output while waiting for exit.
 [Java issue #310](https://github.com/Nanofaas/nanofaas/issues/310) reproduces
 the wait-before-drain failure with a successful child producing 256 KiB.

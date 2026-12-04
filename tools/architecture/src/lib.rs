@@ -229,6 +229,7 @@ fn is_local_provider_impl(path: &str) -> bool {
                 | "container_cleanup"
                 | "container_names"
                 | "container_one_shot"
+                | "container_ports"
                 | "container_readiness"
                 | "docker_engine"
                 | "docker_provider"

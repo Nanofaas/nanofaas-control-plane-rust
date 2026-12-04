@@ -69,6 +69,9 @@ mod container_one_shot;
 mod container_one_shot_tests;
 
 #[cfg(all(test, unix))]
+mod container_ports;
+
+#[cfg(all(test, unix))]
 mod container_cleanup;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
