@@ -1,6 +1,7 @@
 # D28 — Explicit Kubernetes CA validation and trust policy
 
-Status: proposed, awaiting user decision. D26 does not authorize this change.
+Status: approved by the user on 2026-12-04: explicit bundle only, reject invalid
+bundles. Implementation still requires independent acceptance.
 Java invalid-bundle defect: [issue #302](https://github.com/Nanofaas/nanofaas/issues/302).
 
 The independent Java [probe](../../tools/java-oracles/k8s-ca-trust/README.md)

@@ -343,14 +343,35 @@ async fn volatile_catalog_restart() {
 
 #[tokio::test]
 async fn review_unsupported_capacity_environment_is_rejected() {
-    let (api, management) = free_addr_pair();
+    // Hold both listeners for the entire child execution. The child must reject
+    // configuration before binding; an occupied port would otherwise produce a
+    // bind-failure diagnostic instead of the expected configuration rejection.
+    let api_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve API port");
+    let management_listener =
+        std::net::TcpListener::bind("127.0.0.1:0").expect("reserve management port");
+    let api = api_listener.local_addr().expect("reserved API address");
+    let management = management_listener
+        .local_addr()
+        .expect("reserved management address");
+    assert_ne!(api, management, "reserved ports must differ");
+
     let mut process = ServerProcess::spawn(
         &flag_args(api, management),
         &[("NANOFAAS_EXECUTION_STORE_TTL", "1s")],
     );
     let output = process.wait(Duration::from_secs(2)).await;
+
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("NANOFAAS_EXECUTION_STORE_TTL"));
-    assert_port_closed(api).await;
-    assert_port_closed(management).await;
+    let diagnostic = stderr(&output);
+    assert_eq!(
+        diagnostic.trim(),
+        "error: unsupported environment input NANOFAAS_EXECUTION_STORE_TTL: this build reads only the recognized configuration inputs listed by --help",
+        "startup must reject configuration before binding, not report a bind failure"
+    );
+    assert!(!diagnostic.contains("failed to bind listeners"));
+
+    // Keep the reservations until after the child has exited; no post-exit TCP
+    // probe is used because a freed port can be reused by another fixture.
+    drop(api_listener);
+    drop(management_listener);
 }
