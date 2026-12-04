@@ -89,6 +89,171 @@ fn receipt(state: &str, attempt: i32) -> Reply {
 }
 
 #[tokio::test]
+async fn ordinary_admission_rotates_and_uses_the_capped_global_limit() {
+    for (concurrency, fifth_admitted) in [(2, false), (1_073_741_824, true)] {
+        let fake = FakeDocker::start(vec![
+            version_response(),
+            pull_response(),
+            ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+            ResponseSpec::empty(204),
+            ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+            ResponseSpec::empty(204),
+        ])
+        .await;
+        let runtime = Fixture::start().await;
+        for _ in 0..2 {
+            runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        }
+        let provider = provider_for(&fake, &runtime, false).await;
+        let mut spec = provider_spec();
+        spec.concurrency = Some(concurrency);
+        provider.provision(&spec, 2, None).await.unwrap();
+
+        let leases: Vec<_> = (0..4)
+            .map(|_| provider.acquire_ordinary().expect("ordinary admission"))
+            .collect();
+        let endpoints: Vec<_> = leases.iter().map(|lease| lease.endpoint_url()).collect();
+        assert_eq!(
+            endpoints,
+            [
+                "http://nanofaas-echo-r1:8080/invoke",
+                "http://nanofaas-echo-r2:8080/invoke",
+                "http://nanofaas-echo-r1:8080/invoke",
+                "http://nanofaas-echo-r2:8080/invoke",
+            ]
+        );
+        assert_eq!(provider.acquire_ordinary().is_some(), fifth_admitted);
+        assert!(
+            runtime
+                .requests()
+                .iter()
+                .all(|request| request.path() == "/health")
+        );
+        drop(leases);
+        assert!(provider.acquire_ordinary().is_some());
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn ordinary_recovery_fences_the_previous_lease_before_http_send() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"original"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(
+            200,
+            r#"[{"Id":"original","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+        ),
+        ResponseSpec::json(
+            200,
+            r#"[{"Id":"replacement","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+        ),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let provider = provider_for(&fake, &runtime, false).await;
+    let mut spec = provider_spec();
+    spec.concurrency = Some(1);
+    let first = provider.provision(&spec, 1, None).await.unwrap();
+    let mut old = provider.acquire_ordinary().unwrap();
+    let pool = HttpPool::new(PoolConfig {
+        max_connections: 1,
+        pending_max: 1,
+        acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(1),
+    });
+    let mut transport = pool
+        .acquire(&format!("http://{}/invoke", runtime.addr))
+        .await
+        .unwrap();
+    let middle = provider.reconcile(&spec, 1, None).await.unwrap();
+    assert_ne!(first.deployment_objects, middle.deployment_objects);
+
+    let request = Request::post(transport.path_and_query())
+        .header("host", transport.host_header())
+        .body(Bytes::from_static(b"{}"))
+        .unwrap();
+    assert!(matches!(
+        transport
+            .exchange_if(
+                request,
+                || {
+                    old.mark_dispatched()
+                        .then_some(())
+                        .ok_or(PoolError::AdmissionRefused)
+                },
+                |_| async { Ok(()) }
+            )
+            .await,
+        Err(PoolError::AdmissionRefused)
+    ));
+    drop(transport);
+    let mut preceding_replacement = provider.acquire_ordinary().unwrap();
+    let renewed = provider.reconcile(&spec, 1, None).await.unwrap();
+    assert_ne!(middle.deployment_objects, renewed.deployment_objects);
+    assert!(!preceding_replacement.mark_dispatched());
+
+    let mut current = provider.acquire_ordinary().unwrap();
+    assert_eq!(current.endpoint_url(), old.endpoint_url());
+    assert!(current.mark_dispatched());
+    drop(old);
+    drop(preceding_replacement);
+    assert!(provider.acquire_ordinary().is_none());
+    drop(current);
+    assert!(provider.acquire_ordinary().is_some());
+    assert!(
+        runtime
+            .requests()
+            .iter()
+            .all(|request| request.path() == "/health")
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_delete_uses_the_committed_timeout_after_failed_recovery() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"inventory failed"}"#),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let mut spec = provider_spec();
+    spec.timeout_ms = Some(80);
+    provider.provision(&spec, 1, None).await.unwrap();
+    let mut active = provider.acquire_ordinary().unwrap();
+    assert!(active.mark_dispatched());
+
+    spec.timeout_ms = Some(1);
+    assert!(provider.reconcile(&spec, 1, None).await.is_err());
+    let started = Instant::now();
+    timeout(Duration::from_secs(1), provider.deprovision())
+        .await
+        .expect("ordinary DELETE does not wait forever for a busy lease")
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(80));
+    assert!(provider.acquire_ordinary().is_none());
+    assert_eq!(
+        fake.requests().last().unwrap().path,
+        "/v1.44/containers/id-1?force=1"
+    );
+    drop(active);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
     let fake = FakeDocker::start(vec![
         version_response(),

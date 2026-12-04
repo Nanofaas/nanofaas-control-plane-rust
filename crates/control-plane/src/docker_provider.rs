@@ -43,6 +43,9 @@ use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 use crate::docker_engine::{
     DockerEngineClient, DockerEngineError, ReplicaAddressing, RunContainerSpec,
 };
+use crate::managed_replica_pool::{
+    ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
+};
 
 const REPLICA_LABEL: &str = "io.nanofaas.replica";
 const BACKEND_ID: &str = "container-local";
@@ -50,6 +53,8 @@ const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
 const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
 const READINESS_DEADLINE: Duration = Duration::from_secs(20);
 const READINESS_POLL: Duration = Duration::from_millis(250);
+/// Java ordinary teardown fallback when the function timeout is absent.
+const DEFAULT_FUNCTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) enum DockerProviderError {
     Engine(DockerEngineError),
@@ -155,6 +160,13 @@ enum ObservedPhase {
 struct ObservedState {
     replicas: BTreeMap<i32, ObservedReplica>,
     phase: ObservedPhase,
+    /// Derived ordinary admission membership. One-shot functions never
+    /// allocate a pool. A pool is retained across removal and explicitly
+    /// closed before Engine mutation.
+    pool: Option<Arc<ManagedReplicaPool>>,
+    /// Committed function timeout; published only with a successful lifecycle
+    /// commit. Java falls back to 30 s, distinct from readiness.
+    function_timeout: Duration,
 }
 
 impl Default for ObservedState {
@@ -162,12 +174,17 @@ impl Default for ObservedState {
         Self {
             replicas: BTreeMap::new(),
             phase: ObservedPhase::Vacant,
+            pool: None,
+            function_timeout: DEFAULT_FUNCTION_TIMEOUT,
         }
     }
 }
 
 impl ObservedState {
     fn take_for_removal(&mut self) -> Vec<PendingReplica> {
+        if let Some(pool) = &self.pool {
+            pool.close();
+        }
         std::mem::take(&mut self.replicas)
             .into_iter()
             .map(|(index, replica)| {
@@ -186,6 +203,23 @@ impl ObservedState {
                 }
             })
             .collect()
+    }
+}
+
+/// Concrete ordinary admission lease plus the URL resolved from the same
+/// observed Engine ID under the provider lock.
+pub(crate) struct OrdinaryLease {
+    lease: ManagedReplicaLease,
+    endpoint_url: String,
+}
+
+impl OrdinaryLease {
+    pub(crate) fn endpoint_url(&self) -> &str {
+        &self.endpoint_url
+    }
+
+    pub(crate) fn mark_dispatched(&mut self) -> bool {
+        self.lease.mark_dispatched()
     }
 }
 
@@ -258,6 +292,46 @@ impl DockerProvider {
         )
         .map(Arc::new)
         .ok_or_else(|| DockerProviderError::AdoptionProofMissing(name.to_owned()))
+    }
+
+    fn build_ordinary_pool(
+        &self,
+        spec: &FunctionSpec,
+        backends: Vec<String>,
+    ) -> Option<Arc<ManagedReplicaPool>> {
+        if self.one_shot {
+            return None;
+        }
+        let per_replica = per_replica_concurrency(spec.concurrency);
+        let live = backends.len();
+        let pool = ManagedReplicaPool::new();
+        pool.update_backends(backends);
+        let _ = pool.update_limits(pool_global_limit(live, per_replica), per_replica as usize);
+        Some(Arc::new(pool))
+    }
+
+    /// Ordinary admission selects an immutable Engine ID from the derived
+    /// pool and resolves its observed URL under the provider lock. A retired
+    /// ID cannot resolve to a replacement at the same endpoint URL.
+    pub(crate) fn acquire_ordinary(&self) -> Option<OrdinaryLease> {
+        if self.one_shot {
+            return None;
+        }
+        let state = self.state();
+        if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+            return None;
+        }
+        let lease = state.pool.as_ref()?.acquire()?;
+        let backend = lease.backend().to_owned();
+        let endpoint_url = state
+            .replicas
+            .values()
+            .find(|replica| replica.ready && replica.slot.is_none() && replica.id == backend)
+            .map(|replica| format!("{}/invoke", replica.base_url.trim_end_matches('/')))?;
+        Some(OrdinaryLease {
+            lease,
+            endpoint_url,
+        })
     }
 
     /// Serializes the function-wide ownership check and the reservation under
@@ -355,18 +429,12 @@ impl DockerProvider {
             return Ok(self.result(spec, &target));
         }
 
-        let candidates = self
+        let candidates: BTreeMap<i32, ObservedReplica> = self
             .create_replicas(spec, callback_url, 1..=desired_replicas)
-            .await?;
-        let target = fresh_target();
-        {
-            let mut state = self.state();
-            state.replicas = candidates.into_iter().collect();
-            state.phase = ObservedPhase::Ready {
-                invocation_target: target.clone(),
-            };
-        }
-        Ok(self.result(spec, &target))
+            .await?
+            .into_iter()
+            .collect();
+        Ok(self.publish_ready(spec, candidates))
     }
 
     /// Restart reconcile. Discovery and every proof complete before mutation.
@@ -473,19 +541,29 @@ impl DockerProvider {
         }
 
         remove.sort_by_key(|(replica, _)| std::cmp::Reverse(replica.replica_index));
+        let removal_pool = self.state().pool.clone();
         for (replica, slot) in &remove {
             if let Some(tracked) = self.state().replicas.get_mut(&replica.replica_index) {
                 tracked.ready = false;
             }
             if let Some(slot) = slot {
                 slot.begin_drain();
+            } else if let Some(pool) = &removal_pool {
+                // Ordinary removal fences the derived admission slot before
+                // any Engine mutation.
+                pool.begin_drain(&replica.id);
             }
         }
         let deadline = Instant::now() + self.readiness_deadline;
         for (replica, slot) in &remove {
-            if let Some(slot) = slot
-                && !slot.wait_drained(&self.readiness, deadline).await
-            {
+            let drained = match slot {
+                Some(slot) => slot.wait_drained(&self.readiness, deadline).await,
+                None => match &removal_pool {
+                    Some(pool) => pool.wait_drained(&replica.id, deadline).await,
+                    None => true,
+                },
+            };
+            if !drained {
                 return Err(DockerProviderError::DrainPending(replica.name.clone()));
             }
         }
@@ -502,10 +580,22 @@ impl DockerProvider {
         let started = self.create_replicas(spec, callback_url, missing).await?;
         candidates.extend(started);
 
-        // Restart success allocates one fresh target.
+        Ok(self.publish_ready(spec, candidates))
+    }
+
+    fn publish_ready(
+        &self,
+        spec: &FunctionSpec,
+        candidates: BTreeMap<i32, ObservedReplica>,
+    ) -> ProvisionResult {
+        let pool = self.build_ordinary_pool(spec, ordinary_backends(&candidates));
         let target = fresh_target();
         {
             let mut state = self.state();
+            // Same Engine ID and URL can belong to a fresh invocation target.
+            if let Some(previous) = state.pool.take() {
+                previous.close();
+            }
             for (index, previous) in &state.replicas {
                 if let Some(slot) = &previous.slot
                     && !candidates
@@ -520,8 +610,10 @@ impl DockerProvider {
             state.phase = ObservedPhase::Ready {
                 invocation_target: target.clone(),
             };
+            state.pool = pool;
+            state.function_timeout = function_timeout(spec);
         }
-        Ok(self.result(spec, &target))
+        self.result(spec, &target)
     }
 
     pub(crate) fn replica_status(&self, desired_replicas: i32) -> ReplicaStatus {
@@ -542,9 +634,9 @@ impl DockerProvider {
     /// contract: known immutable IDs are still attempted and failures remain
     /// pending. A successful cleanup resets the phase to vacant.
     pub(crate) async fn deprovision(&self) -> Result<(), DockerProviderError> {
-        let pending: Vec<PendingReplica> = {
+        let (pending, ordinary_pool, function_timeout) = {
             let mut state = self.state();
-            match &state.phase {
+            let pending = match &state.phase {
                 ObservedPhase::RemovalPending(survivors) => survivors.clone(),
                 ObservedPhase::Ready { .. } | ObservedPhase::Vacant => {
                     let pending = state.take_for_removal();
@@ -553,17 +645,28 @@ impl DockerProvider {
                     state.phase = ObservedPhase::RemovalPending(pending.clone());
                     pending
                 }
-            }
+            };
+            (pending, state.pool.clone(), state.function_timeout)
         };
 
-        let deadline = Instant::now() + self.readiness_deadline;
-        for replica in &pending {
-            if let Some(slot) = &replica.slot
-                && !slot.wait_drained(&self.readiness, deadline).await
-            {
-                return Err(DockerProviderError::DrainPending(
-                    replica.owned.name.clone(),
-                ));
+        if let Some(pool) = ordinary_pool {
+            let deadline = Instant::now() + function_timeout;
+            for replica in &pending {
+                if !pool.wait_drained(&replica.owned.id, deadline).await {
+                    // Java DELETE proceeds after the committed function timeout.
+                    break;
+                }
+            }
+        } else {
+            let deadline = Instant::now() + self.readiness_deadline;
+            for replica in &pending {
+                if let Some(slot) = &replica.slot
+                    && !slot.wait_drained(&self.readiness, deadline).await
+                {
+                    return Err(DockerProviderError::DrainPending(
+                        replica.owned.name.clone(),
+                    ));
+                }
             }
         }
 
@@ -604,6 +707,7 @@ impl DockerProvider {
             // Cleanup-only survivors are keyed by immutable ID in the phase;
             // never invent ready state or index-keyed replacements.
             state.phase = if failures.is_empty() {
+                state.pool = None;
                 ObservedPhase::Vacant
             } else {
                 ObservedPhase::RemovalPending(survivors)
@@ -786,6 +890,21 @@ impl DockerProvider {
             ]),
         }
     }
+}
+
+fn ordinary_backends(replicas: &BTreeMap<i32, ObservedReplica>) -> Vec<String> {
+    replicas
+        .values()
+        .filter(|replica| replica.ready && replica.slot.is_none())
+        .map(|replica| replica.id.clone())
+        .collect()
+}
+
+fn function_timeout(spec: &FunctionSpec) -> Duration {
+    spec.timeout_ms
+        .filter(|millis| *millis > 0)
+        .map(|millis| Duration::from_millis(millis as u64))
+        .unwrap_or(DEFAULT_FUNCTION_TIMEOUT)
 }
 
 fn fresh_target() -> String {

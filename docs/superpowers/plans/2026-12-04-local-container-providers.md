@@ -291,9 +291,12 @@ shared Rust drain helper bounds polling by the caller's absolute deadline.
 [Pinned Java removal](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
 
 The same probe reproduced the signed limit overflow in the local provider.
-Reuse the accepted D27 calculation for both providers. The Rust suite tests
-the exact overflow boundary and the arithmetic move leaves existing Kubernetes
-admission behavior intact. Local wiring is being integrated.
+Both Rust providers use the accepted D27 calculation. The private Docker
+fixture checks four round-robin reservations and the first value that overflows
+the Java multiplication. It drives the HTTP pre-send hook after recovery
+with the same Engine ID and checks a subsequent replacement at the same DNS
+address. The committed ordinary timeout remains in effect when recovery fails.
+The independent control-plane library run passed 992 tests with one ignored.
 [Java issue #314](https://github.com/Nanofaas/nanofaas/issues/314)
 
 ```sh
