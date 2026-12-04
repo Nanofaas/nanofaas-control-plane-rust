@@ -287,7 +287,14 @@ ordinary invocations before explicit DELETE and then attempts removal even
 when they have not finished. Its scale-down uses the readiness timeout and
 leaves containers in place if the drain fails. As with the one-shot wait, the
 shared Rust drain helper bounds polling by the caller's absolute deadline.
-[Pinned Java removal and scale-down](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
+[Original Java admission and removal probe](../../../tools/java-oracles/container-ordinary-lifecycle/README.md) ·
+[Pinned Java removal](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
+
+The same probe reproduced the signed limit overflow in the local provider.
+Reuse the accepted D27 calculation for both providers. The Rust suite tests
+the exact overflow boundary and the arithmetic move leaves existing Kubernetes
+admission behavior intact. Local wiring is being integrated.
+[Java issue #314](https://github.com/Nanofaas/nanofaas/issues/314)
 
 ```sh
 cargo test --locked --offline --no-default-features \

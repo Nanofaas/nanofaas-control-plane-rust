@@ -17,7 +17,9 @@ use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
 };
 use crate::kubernetes_resources::KubernetesResourceBuilder;
-use crate::managed_replica_pool::{ManagedReplicaLease, ManagedReplicaPool};
+use crate::managed_replica_pool::{
+    ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
+};
 use kube::runtime::watcher;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use std::collections::{BTreeMap, HashMap};
@@ -25,21 +27,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) const BACKEND_ID: &str = "k8s";
-const DEFAULT_CONCURRENCY: i32 = 4;
-
-/// Approved D27 correction: compute the product without signed overflow,
-/// cap it to `i32::MAX`, and retain the minimum of one. Endpoint count is
-/// bounded before multiplication so `usize::MAX` is safe; per-Pod limits and
-/// public input validation are unchanged.
-pub(crate) fn pool_global_limit(backends: usize, per_pod: i32) -> usize {
-    let count = backends.min(i32::MAX as usize) as u64;
-    let per_pod = per_pod.max(1) as u64;
-    count.saturating_mul(per_pod).min(i32::MAX as u64).max(1) as usize
-}
-
-fn per_pod_concurrency(spec: &FunctionSpec) -> i32 {
-    spec.concurrency.unwrap_or(DEFAULT_CONCURRENCY).max(1)
-}
 
 fn service_name(function_name: &str) -> String {
     format!("fn-{function_name}")
@@ -336,7 +323,7 @@ impl KubernetesProvider {
         pods.settings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .per_pod = per_pod_concurrency(spec);
+            .per_pod = per_replica_concurrency(spec.concurrency);
         // Apply the local limits before the environment HTTP call; a failed
         // update leaves the new limits in place for a retry.
         self.state.refresh(&service);
@@ -485,7 +472,7 @@ impl KubernetesProvider {
 
     fn follow(&self, spec: &FunctionSpec) {
         let service = service_for_spec(spec);
-        let per_pod = per_pod_concurrency(spec);
+        let per_pod = per_replica_concurrency(spec.concurrency);
         let pods = {
             let mut functions = self.state.functions();
             match functions.get(&service) {

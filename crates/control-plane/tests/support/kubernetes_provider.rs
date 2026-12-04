@@ -22,12 +22,10 @@ use serde_json::{Value, json};
 
 use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
-use crate::kubernetes_provider::{
-    BACKEND_ID, KubernetesProvider, ProviderError, pool_global_limit,
-};
+use crate::kubernetes_provider::{BACKEND_ID, KubernetesProvider, ProviderError};
 use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_resources::KubernetesResourceBuilder;
-use crate::managed_replica_pool::ManagedReplicaLease;
+use crate::managed_replica_pool::{ManagedReplicaLease, pool_global_limit};
 
 const NAMESPACE: &str = "probe";
 const FUNCTION: &str = "echo";

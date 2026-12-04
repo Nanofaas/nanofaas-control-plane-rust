@@ -12,6 +12,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) const DEFAULT_LIMIT: usize = 4;
 
+pub(crate) fn per_replica_concurrency(configured: Option<i32>) -> i32 {
+    configured.unwrap_or(DEFAULT_LIMIT as i32).max(1)
+}
+
+/// Approved D27 correction. Cap the product to the signed Java range and
+/// keep a positive pool limit even when there are no ready replicas.
+pub(crate) fn pool_global_limit(backends: usize, per_replica: i32) -> usize {
+    let count = backends.min(i32::MAX as usize) as u64;
+    let per_replica = per_replica.max(1) as u64;
+    count
+        .saturating_mul(per_replica)
+        .min(i32::MAX as u64)
+        .max(1) as usize
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PoolLimitError;
 
