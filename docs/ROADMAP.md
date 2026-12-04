@@ -590,3 +590,12 @@ un solo valore cumulativo per funzione con target RPS, scarta il confronto
 tra generazioni e produce una sola osservazione per il calcolo. La prova
 locale esercita la capacità reale e il cambio di generazione. Il ciclo
 periodico e l’applicazione delle modifiche al provider restano da integrare.
+
+### Offload one-shot
+
+La conversione del carico per il solver usa il quanto decimale e
+l’arrotondamento HALF_UP della baseline Java. Le tracce Oracle richiedono
+un carico esattamente sulla griglia. Il residuo con segno e la domanda di
+servizio scalata sono verificati sui bit del risultato Java. Il convertitore
+è disponibile nei test fino al collegamento con il costruttore dell’epoca.
+[Oracolo Java e verifiche](../tools/java-oracles/one-shot-flow-units/README.md)

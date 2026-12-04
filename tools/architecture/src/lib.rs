@@ -105,7 +105,7 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         id: RuleId::NumericLeafBoundary,
-        summary: "forecast_model, holt and scaling_decision may only reference their named internal helpers",
+        summary: "flow_units, forecast_model, holt and scaling_decision may only reference their named internal helpers",
     },
 ];
 
@@ -200,9 +200,10 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, &["capacity", "concurrency_control"])
         }
-        RuleId::NumericLeafBoundary => {
-            is_named_application_module(path, &["forecast_model", "holt", "scaling_decision"])
-        }
+        RuleId::NumericLeafBoundary => is_named_application_module(
+            path,
+            &["flow_units", "forecast_model", "holt", "scaling_decision"],
+        ),
     }
 }
 

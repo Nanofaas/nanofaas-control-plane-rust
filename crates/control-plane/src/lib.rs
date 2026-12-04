@@ -84,6 +84,9 @@ mod forecasting;
 mod forecasting_wasm;
 
 #[cfg(test)]
+mod flow_units;
+
+#[cfg(test)]
 mod scaling_decision;
 
 #[cfg(test)]
