@@ -191,6 +191,13 @@ releasing occupancy. A replacement gets a distinct slot, even if it reuses
 the old address. The provider schedules observations and supplies the
 confirmed Engine ID when removing a slot.
 
+A managed error result can use the lease to ask whether the handler started.
+Only a matching receipt for a sent request supplies that proof. ACTIVE can
+confirm handler start while retaining occupancy. RELEASED can free the slot
+even when the handler never started. Public dispatch still needs to carry the
+proof through its error path and preserve the original answer when the proof
+times out. [Pinned Java dispatch](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java#L65-L82)
+
 ```sh
 cargo test --locked --offline --no-default-features \
   -p nanofaas-control-plane --lib container_one_shot_tests

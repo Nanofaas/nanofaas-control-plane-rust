@@ -30,6 +30,27 @@ impl Slot {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
+
+    async fn observe(&self, probe: &ReadinessProbe, dispatch: &Dispatch) -> Option<ExecutionProof> {
+        let attempt = dispatch.attempt.to_string();
+        probe
+            .observe_execution(
+                &self.base_url,
+                &dispatch.execution_id,
+                Some(&attempt),
+                &self.incarnation,
+            )
+            .await
+    }
+
+    fn release(&self, dispatch: &Arc<Dispatch>) -> bool {
+        let mut state = self.lock();
+        if matches!(&state.phase, Phase::Sent(current) if Arc::ptr_eq(current, dispatch)) {
+            state.phase = Phase::Idle;
+            return true;
+        }
+        false
+    }
 }
 
 /// One physical runtime, independent of the lifetime of an HTTP attempt.
@@ -73,6 +94,7 @@ impl OneShotReplica {
         Some(OneShotLease {
             slot: Arc::clone(&self.0),
             dispatch,
+            dispatched: false,
         })
     }
 
@@ -94,24 +116,10 @@ impl OneShotReplica {
             Phase::Sent(dispatch) => Arc::clone(dispatch),
             _ => return false,
         };
-        let attempt = dispatch.attempt.to_string();
-        let proof = probe
-            .observe_execution(
-                &self.0.base_url,
-                &dispatch.execution_id,
-                Some(&attempt),
-                &self.0.incarnation,
-            )
-            .await;
-        if !matches!(proof, Some(ExecutionProof::Released { .. })) {
-            return false;
-        }
-        let mut state = self.0.lock();
-        if matches!(&state.phase, Phase::Sent(current) if Arc::ptr_eq(current, &dispatch)) {
-            state.phase = Phase::Idle;
-            return true;
-        }
-        false
+        matches!(
+            self.0.observe(probe, &dispatch).await,
+            Some(ExecutionProof::Released { .. })
+        ) && self.0.release(&dispatch)
     }
 
     pub(crate) fn begin_drain(&self) {
@@ -165,6 +173,7 @@ impl Drop for OneShotReplica {
 pub(crate) struct OneShotLease {
     slot: Arc<Slot>,
     dispatch: Arc<Dispatch>,
+    dispatched: bool,
 }
 
 impl OneShotLease {
@@ -180,7 +189,24 @@ impl OneShotLease {
             return false;
         }
         state.phase = Phase::Sent(Arc::clone(&self.dispatch));
+        self.dispatched = true;
         true
+    }
+
+    /// Proof for this request, which a managed caller can use after an error
+    /// reply. Matching ACTIVE proves work started without freeing capacity.
+    pub(crate) async fn execution_evidence(&self, probe: &ReadinessProbe) -> bool {
+        if !self.dispatched {
+            return false;
+        }
+        match self.slot.observe(probe, &self.dispatch).await {
+            Some(ExecutionProof::Active { handler_started }) => handler_started,
+            Some(ExecutionProof::Released { handler_started }) => {
+                self.slot.release(&self.dispatch);
+                handler_started
+            }
+            None => false,
+        }
     }
 }
 

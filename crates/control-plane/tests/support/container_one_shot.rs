@@ -237,6 +237,50 @@ async fn drain_deadline_bounds_the_receipt_probe_and_keeps_the_slot_fenced() {
 }
 
 #[tokio::test]
+async fn execution_evidence_requires_a_sent_lease_and_a_matching_receipt() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    runtime.push("GET", EXECUTION_PATH, receipt("ACTIVE", "r1", 2));
+    runtime.push("GET", EXECUTION_PATH, receipt("ACTIVE", "r1", 1));
+    runtime.push(
+        "GET",
+        EXECUTION_PATH,
+        Reply::Json(
+            200,
+            json!({
+                "state": "RELEASED",
+                "incarnation": "r1",
+                "executionId": "exec",
+                "dispatchAttempt": 1,
+                "handlerStarted": false,
+                "occupancySeconds": 0.0
+            }),
+        ),
+    );
+    let probe = ReadinessProbe::new().unwrap();
+    let replica = adopt(&runtime, &probe, "engine-1").await;
+    let mut lease = replica.acquire("exec", 1).unwrap();
+
+    assert!(!lease.execution_evidence(&probe).await);
+    assert_eq!(runtime.requests().len(), 1);
+    assert!(lease.mark_dispatched());
+
+    assert!(!lease.execution_evidence(&probe).await);
+    assert!(replica.owns_execution("exec"));
+    assert!(lease.execution_evidence(&probe).await);
+    assert!(replica.owns_execution("exec"));
+
+    assert!(!lease.execution_evidence(&probe).await);
+    assert!(!replica.owns_execution("exec"));
+    assert!(replica.acquire("other", 1).is_some());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn late_duplicate_observation_preserves_the_next_reservation() {
     let runtime = Fixture::start().await;
     runtime.push(
