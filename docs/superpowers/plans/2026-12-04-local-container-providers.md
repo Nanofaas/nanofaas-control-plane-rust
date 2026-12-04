@@ -23,6 +23,10 @@ Pin the same output case in the Rust suite. Treat hitting the output limit as
 a failure so that truncated discovery cannot be interpreted as absent
 containers. Keep the two-minute command deadline from the Java provider and
 exercise cancellation with the established child reaping contract.
+The [CLI fixture](../../../tests/fixtures/local-provider/docker-cli.json)
+pins the original argument vectors for launch, ownership discovery and the
+absence check after failed removal. Its publication argument records Java's
+behavior pending the host binding decision.
 
 Java shares lifecycle logic across its Docker and containerd adapters in
 `platform/libs/container-deployment-runtime`. The adapter operates on

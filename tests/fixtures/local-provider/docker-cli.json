@@ -1,0 +1,64 @@
+{
+  "javaCommit": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "javaTest": "platform/modules/container-deployment-provider/src/test/java/it/unimib/datai/nanofaas/modules/containerdeploymentprovider/CliContainerRuntimeAdapterTest.java",
+  "cases": [
+    {
+      "javaCase": "runContainer_buildsDockerCompatibleCommand",
+      "input": {
+        "executable": "podman",
+        "name": "nanofaas-echo-r1",
+        "bindHost": "127.0.0.1",
+        "hostPort": 18080,
+        "image": "img:latest",
+        "command": ["java", "-jar", "app.jar"],
+        "env": {"FUNCTION_NAME": "echo", "WARM": "true"},
+        "resources": {
+          "requests": {"cpu": 0.25, "memoryMiB": 256},
+          "limits": {"cpu": 1, "memoryMiB": 512}
+        }
+      },
+      "javaArgv": [
+        "podman", "run", "-d", "--name", "nanofaas-echo-r1", "-p", "18080:8080",
+        "--cpu-shares", "256", "--cpus", "1",
+        "--memory-reservation", "256m", "--memory", "512m",
+        "-e", "FUNCTION_NAME=echo", "-e", "WARM=true", "img:latest",
+        "java", "-jar", "app.jar"
+      ],
+      "expected": {"replicaIndex": 1, "baseUrl": "http://127.0.0.1:18080"}
+    },
+    {
+      "javaCase": "unsuccessfulRemovalIsIdempotentOnlyAfterSuccessfulAbsenceCheck",
+      "input": {"name": "gone"},
+      "javaArgv": [
+        ["docker", "rm", "-f", "gone"],
+        ["docker", "ps", "-a", "--format", "{{.Names}}"]
+      ],
+      "cases": [
+        {
+          "remove": {"exit": 1, "output": "No such container: gone"},
+          "inventory": {"exit": 1, "output": "daemon unavailable"},
+          "cleanupComplete": false
+        },
+        {
+          "remove": {"exit": 1, "output": "No such container: gone"},
+          "inventory": {"exit": 0, "output": "unrelated\n"},
+          "cleanupComplete": true
+        }
+      ]
+    },
+    {
+      "javaCase": "listManagedContainers_returnsRunningAndStoppedOwnedReplicasWithIndexAndHostPort",
+      "input": {"function": "echo", "bindHost": "127.0.0.1"},
+      "javaArgv": [
+        ["docker", "ps", "-a", "--filter", "label=io.nanofaas.managed=true",
+          "--filter", "label=io.nanofaas.function=echo", "--format", "{{.Names}}\t{{.State}}"],
+        ["docker", "port", "nanofaas-echo-r1", "8080/tcp"]
+      ],
+      "outputs": ["nanofaas-echo-r1\trunning\nnanofaas-echo-r2\texited\n", "0.0.0.0:31001"],
+      "expected": [
+        {"name": "nanofaas-echo-r1", "replicaIndex": 1, "running": true, "baseUrl": "http://127.0.0.1:31001"},
+        {"name": "nanofaas-echo-r2", "replicaIndex": 2, "running": false, "baseUrl": null}
+      ]
+    }
+  ]
+}
