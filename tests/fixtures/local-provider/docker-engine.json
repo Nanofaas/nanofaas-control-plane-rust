@@ -1,0 +1,156 @@
+{
+  "javaCommit": "8a681ff4a83badd28f8350f68f227737e8cb5ce8",
+  "javaTest": "platform/modules/container-deployment-provider/src/test/java/it/unimib/datai/nanofaas/modules/containerdeploymentprovider/DockerJavaContainerRuntimeAdapterTest.java",
+  "cases": [
+    {
+      "javaCase": "runContainer_createsAndStartsDockerContainer",
+      "input": {
+        "name": "nanofaas-echo-r1",
+        "image": "example/echo:latest",
+        "command": [
+          "java",
+          "-jar",
+          "app.jar"
+        ],
+        "env": {
+          "WARM": "true",
+          "FUNCTION_NAME": "echo"
+        },
+        "resources": {
+          "requests": {
+            "cpu": 0.25,
+            "memoryMiB": 256
+          },
+          "limits": {
+            "cpu": 1,
+            "memoryMiB": 512
+          }
+        },
+        "bindHost": "127.0.0.1",
+        "hostPort": 18080
+      },
+      "expected": {
+        "env": [
+          "FUNCTION_NAME=echo",
+          "WARM=true"
+        ],
+        "cpuShares": 256,
+        "nanoCPUs": 1000000000,
+        "memoryReservationBytes": 268435456,
+        "memoryLimitBytes": 536870912,
+        "baseUrl": "http://127.0.0.1:18080",
+        "replicaIndex": 1
+      }
+    },
+    {
+      "javaCase": "runContainer_onDockerNetworkDoesNotPublishAHostPort",
+      "input": {
+        "name": "nanofaas-echo-r1",
+        "image": "example/echo:latest",
+        "network": "nanofaas"
+      },
+      "expected": {
+        "publishHostPort": false,
+        "baseUrl": "http://nanofaas-echo-r1:8080"
+      }
+    },
+    {
+      "javaCase": "runContainer_passesOwnershipLabelsToDocker",
+      "input": {
+        "labels": {
+          "io.nanofaas.managed": "true",
+          "io.nanofaas.function": "echo",
+          "io.nanofaas.replica": "1"
+        }
+      },
+      "expected": {
+        "preserveLabels": true
+      }
+    },
+    {
+      "javaCase": "listManagedContainers_returnsRunningAndStoppedOwnedReplicasWithIndexAndHostPort",
+      "input": {
+        "function": "echo",
+        "containers": [
+          {
+            "Names": [
+              "/nanofaas-echo-r1"
+            ],
+            "State": "running",
+            "Ports": [
+              {
+                "Type": "tcp",
+                "PrivatePort": 8080,
+                "PublicPort": 31001
+              }
+            ]
+          },
+          {
+            "Names": [
+              "/nanofaas-echo-r2"
+            ],
+            "State": "exited",
+            "Ports": []
+          }
+        ]
+      },
+      "expected": {
+        "includeStopped": true,
+        "labelFilters": {
+          "io.nanofaas.managed": "true",
+          "io.nanofaas.function": "echo"
+        },
+        "replicas": [
+          {
+            "name": "nanofaas-echo-r1",
+            "replicaIndex": 1,
+            "baseUrl": "http://127.0.0.1:31001",
+            "running": true
+          },
+          {
+            "name": "nanofaas-echo-r2",
+            "replicaIndex": 2,
+            "baseUrl": null,
+            "running": false
+          }
+        ]
+      }
+    },
+    {
+      "javaCase": "nameConflictNeverDeletesExistingContainer",
+      "input": {
+        "name": "foreign-r1",
+        "createStatus": 409
+      },
+      "expected": {
+        "removeExisting": false,
+        "conflict": true
+      }
+    },
+    {
+      "javaCase": "removeContainer_ignoresAnAlreadyAbsentContainer",
+      "input": {
+        "name": "missing",
+        "deleteStatus": 404
+      },
+      "expected": {
+        "force": true,
+        "success": true
+      }
+    },
+    {
+      "javaCase": "immutableLocalImageUsesExactInspectionWithoutRegistryPull",
+      "input": {
+        "image": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matchingId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "differentId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "expected": {
+        "inspect": true,
+        "pull": false,
+        "matchingIdAccepted": true,
+        "differentIdAccepted": false
+      }
+    }
+  ]
+}
