@@ -359,6 +359,74 @@ async fn delete_retries_the_same_identity_and_releases_only_confirmed_removals()
 }
 
 #[tokio::test]
+async fn scaling_one_function_leaves_the_other_function_and_target_unchanged() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a1"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b1"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-a2"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let lifecycle = manager(&fake, &runtime).await;
+    let function_a = spec("echo-a", false);
+    let function_b = spec("echo-b", false);
+    let before_a = lifecycle.provision(&function_a, 1, None).await.unwrap();
+    let before_b = lifecycle.provision(&function_b, 1, None).await.unwrap();
+
+    assert!(
+        lifecycle
+            .set_replicas(&spec("absent", false), 2, None)
+            .await
+            .is_err()
+    );
+    assert!(lifecycle.replica_status("absent", 2).is_none());
+    assert_eq!(lifecycle.tracked_count(), 2);
+    lifecycle.set_replicas(&function_a, 2, None).await.unwrap();
+    let status_a = lifecycle.replica_status("echo-a", 3).unwrap();
+    assert_eq!((status_a.desired_replicas, status_a.ready_replicas), (3, 2));
+    assert_eq!(
+        lifecycle
+            .replica_status("echo-b", 1)
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+
+    lifecycle.set_replicas(&function_a, 1, None).await.unwrap();
+    assert_eq!(
+        lifecycle
+            .replica_status("echo-a", 1)
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+    assert_eq!(
+        lifecycle.provision(&function_a, 1, None).await.unwrap(),
+        before_a
+    );
+    assert_eq!(
+        lifecycle.provision(&function_b, 1, None).await.unwrap(),
+        before_b
+    );
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 11);
+    assert_eq!(requests[10].method, "DELETE");
+    assert_eq!(requests[10].path, "/v1.44/containers/id-a2?force=1");
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn safe_failed_registration_releases_vacant_but_rollback_residue_is_retained() {
     let fake = FakeDocker::start(vec![
         version_response(),

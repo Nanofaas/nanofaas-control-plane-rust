@@ -80,6 +80,46 @@ and no socket at `/var/run/docker.sock`, `/run/containerd/containerd.sock` or
 `/run/podman/podman.sock`. Local protocol fixtures can verify the control
 plane and transport. Real container startup remains a separate check.
 
+### Local named-network process fixture
+
+The binary can exercise a named-network replica using ordinary system
+resolution and TCP. On this Linux host a private mount namespace can expose
+a temporary hosts file to the test process and its children. The outer
+hosts file retains its checksum. A private network namespace supplies the
+test's loopback interface and port 8080. Bind the fixture to
+`127.0.0.37:8080` and run the binary in the same namespaces. Docker and
+the control plane keep their existing address contracts. The probe requires
+Linux user namespaces and the `unshare`, `mount`, `ip` and Python tools.
+
+```sh
+set -eu
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+before=$(sha256sum /etc/hosts)
+cat /etc/hosts > "$fixture/hosts"
+printf '\n127.0.0.37 nanofaas-probe-r1\n' >> "$fixture/hosts"
+unshare --user --map-root-user --mount --propagation private --net \
+  sh -eu -c '
+    mount --bind "$1" /etc/hosts
+    ip link set lo up
+    python3 - <<\PY
+import socket
+
+with socket.socket() as listener:
+    listener.bind(("127.0.0.37", 8080))
+    listener.listen()
+    with socket.create_connection(("nanofaas-probe-r1", 8080), timeout=1):
+        connection, _ = listener.accept()
+        connection.close()
+PY
+  ' sh "$fixture/hosts"
+test "$before" = "$(sha256sum /etc/hosts)"
+```
+
+The probe passed locally. It establishes how a real binary test can route to
+a fixture through a Docker-style hostname on this host. It checks TCP
+reachability and leaves the application lifecycle test for binary wiring.
+
 ## Runtime lifecycle cases from the pinned Java commit
 
 The Docker Engine adapter contract is in
@@ -347,6 +387,14 @@ When a drain fails, ordinary routing is restored for the surviving replica.
 A failed one-shot departure remains fenced while its slot retains ownership.
 The independent control-plane run passed 997 tests with one ignored, including
 four live shrink cases and a startup recovery with a sparse replica inventory.
+
+The multi-function Docker entry point applies both halves of a scale to the
+selected function. It removes excess indexes before filling gaps, so an
+observed count alone cannot hide a missing index. It reads ready replicas
+from the provider and takes the desired count from the caller's catalog
+snapshot. The local fixture grows and shrinks one of two functions, checks
+that neither invocation target changes, and verifies that the only Engine
+DELETE is for the departing replica. The filtered suite passed 84 Docker tests.
 
 The private Docker Engine grow path starts missing indexes in order. Each
 ready replica joins the current generation and its admission pool. A failed

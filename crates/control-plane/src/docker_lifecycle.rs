@@ -15,7 +15,7 @@ use nanofaas_protocol::FunctionSpec;
 use crate::container_names::{container_prefix, validate_namespace};
 use crate::container_one_shot::enabled_for;
 use crate::container_readiness::ReadinessProbe;
-use crate::deployment_result::ProvisionResult;
+use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 use crate::docker_engine::DockerEngineClient;
 use crate::docker_provider::{BACKEND_ID, DockerProvider, DockerProviderError};
 use crate::java_text::java_is_blank;
@@ -156,6 +156,45 @@ impl DockerLifecycle {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Scale the existing deployment, even when its observed indexes have
+    /// gaps. The catalog supplies the desired count and serializes mutations.
+    pub(crate) async fn set_replicas(
+        &self,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+        callback_url: Option<&str>,
+    ) -> Result<(), DockerProviderError> {
+        let provider = self.existing(function_name(spec)?).ok_or_else(|| {
+            DockerProviderError::InvalidSpec("function has no Docker deployment".to_owned())
+        })?;
+        if provider.is_one_shot() != enabled_for(spec) {
+            return Err(DockerProviderError::InvalidSpec(
+                "function one-shot profile does not match the deployment".to_owned(),
+            ));
+        }
+        provider.scale_down(spec, desired_replicas).await?;
+        provider
+            .scale_up(spec, desired_replicas, callback_url)
+            .await
+    }
+
+    pub(crate) fn replica_status(
+        &self,
+        function: &str,
+        desired_replicas: i32,
+    ) -> Option<ReplicaStatus> {
+        self.existing(function)
+            .map(|provider| provider.replica_status(desired_replicas))
+    }
+
+    fn existing(&self, function: &str) -> Option<Arc<DockerProvider>> {
+        self.providers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(function)
+            .cloned()
     }
 
     fn release(&self, function: &str, provider: &Arc<DockerProvider>) {
