@@ -15,6 +15,12 @@ old limit while preserving outstanding reservations. Keep the optional
 composition and startup flag explicit. Attach additional namespaces when a
 ported module provides one and has integration evidence.
 
+The invocation owner now reads the six execution, input-byte and waiter limits
+under the same lock as its counters. The test lowers all three global limits
+while reservations are held, verifies that they remain live and checks the
+refusal and reopening of admission as the reservations drain. The runtime-config
+transaction will use this owner for limit updates.
+
 Acceptance starts with feature and flag absence, GET/validate, both scheduler
 directions with pending work, stale revision, a failed switch, and a fresh
 process restart. After wiring the admission settings, add shrinking a limit

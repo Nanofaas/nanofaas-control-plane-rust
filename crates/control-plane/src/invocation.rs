@@ -990,6 +990,7 @@ fn outcome_retention(readable: bool, config: &Config) -> Duration {
 
 #[derive(Debug)]
 struct InvocationInner {
+    limits: InvocationLimits,
     live: HashMap<String, LiveExecution>,
     outcomes: HashMap<String, RetainedOutcome>,
     outcome_order: VecDeque<String>,
@@ -1013,6 +1014,7 @@ struct InvocationInner {
 impl InvocationInner {
     fn new(config: &Config) -> Self {
         Self {
+            limits: InvocationLimits::from(config),
             live: HashMap::new(),
             outcomes: HashMap::new(),
             outcome_order: VecDeque::new(),
@@ -1027,6 +1029,31 @@ impl InvocationInner {
             retry_jobs: 0,
             idempotency: IdempotencyStore::new(config.max_lifetime, config.ttl, config.max_keys)
                 .expect("idempotency limits must be validated before construction"),
+        }
+    }
+}
+
+/// Limits read under the same lock as their reservations. Replacing the
+/// values leaves all existing owners and usage counters intact.
+#[derive(Debug, Clone, Copy)]
+struct InvocationLimits {
+    executions_global: usize,
+    executions_per_function: usize,
+    input_bytes_global: usize,
+    input_bytes_per_function: usize,
+    waiters_global: usize,
+    waiters_per_function: usize,
+}
+
+impl From<&Config> for InvocationLimits {
+    fn from(config: &Config) -> Self {
+        Self {
+            executions_global: config.executions_global,
+            executions_per_function: config.executions_per_function,
+            input_bytes_global: config.input_bytes_global,
+            input_bytes_per_function: config.input_bytes_per_function,
+            waiters_global: config.waiters_global,
+            waiters_per_function: config.waiters_per_function,
         }
     }
 }
@@ -1363,7 +1390,8 @@ impl InvocationShared {
         }
         let global = inner.waiters_global;
         let per_function = inner.waiters_by_name.get(name).copied().unwrap_or(0);
-        if global >= self.config.waiters_global || per_function >= self.config.waiters_per_function
+        if global >= inner.limits.waiters_global
+            || per_function >= inner.limits.waiters_per_function
         {
             return Err(AdmissionError::Waiter);
         }
@@ -1495,15 +1523,16 @@ impl InvocationShared {
         }
         let executions_global = inner.executions_global;
         let executions_for_function = inner.executions_by_name.get(name).copied().unwrap_or(0);
-        if executions_global >= self.config.executions_global
-            || executions_for_function >= self.config.executions_per_function
+        if executions_global >= inner.limits.executions_global
+            || executions_for_function >= inner.limits.executions_per_function
         {
             return Err(AdmissionError::Execution);
         }
         let input_global = inner.input_bytes_global;
         let input_for_function = inner.input_bytes_by_name.get(name).copied().unwrap_or(0);
-        if input_global.saturating_add(input_bytes) > self.config.input_bytes_global
-            || input_for_function.saturating_add(input_bytes) > self.config.input_bytes_per_function
+        if input_global.saturating_add(input_bytes) > inner.limits.input_bytes_global
+            || input_for_function.saturating_add(input_bytes)
+                > inner.limits.input_bytes_per_function
         {
             return Err(AdmissionError::Input);
         }
@@ -5611,6 +5640,58 @@ mod tests {
         );
         assert!(!forwarded.contains_key("x-hop-data"));
         assert!(!forwarded.contains_key("connection"));
+    }
+
+    #[tokio::test]
+    async fn replacing_admission_limits_preserves_existing_reservations() {
+        let shared = InvocationShared::new(Config::default()).expect("client");
+        let first = shared.admit_execution("first", 1, 7).unwrap();
+        let second = shared.admit_execution("second", 1, 7).unwrap();
+        let waiter_first = shared.reserve_waiter("first").unwrap();
+        let waiter_second = shared.reserve_waiter("second").unwrap();
+
+        shared.lock_inner().limits = InvocationLimits {
+            executions_global: 1,
+            executions_per_function: 1,
+            input_bytes_global: 5,
+            input_bytes_per_function: 5,
+            waiters_global: 1,
+            waiters_per_function: 1,
+        };
+
+        let snapshot = shared.snapshot();
+        assert_eq!(snapshot.executions_global, 2);
+        assert_eq!(snapshot.input_bytes_global, 14);
+        assert_eq!(snapshot.waiters_global, 2);
+        assert!(matches!(
+            shared.admit_execution("third", 1, 1),
+            Err(AdmissionError::Execution)
+        ));
+        assert!(matches!(
+            shared.reserve_waiter("third"),
+            Err(AdmissionError::Waiter)
+        ));
+
+        drop(first);
+        drop(waiter_first);
+        assert!(matches!(
+            shared.admit_execution("third", 1, 1),
+            Err(AdmissionError::Execution)
+        ));
+        assert!(matches!(
+            shared.reserve_waiter("third"),
+            Err(AdmissionError::Waiter)
+        ));
+        shared.lock_inner().limits.executions_global = 2;
+        assert!(matches!(
+            shared.admit_execution("third", 1, 1),
+            Err(AdmissionError::Input)
+        ));
+
+        drop(second);
+        drop(waiter_second);
+        assert!(shared.admit_execution("third", 1, 5).is_ok());
+        assert!(shared.reserve_waiter("third").is_ok());
     }
 
     /// A callback selects the outcome and keeps the live record; the transport
