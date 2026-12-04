@@ -68,6 +68,20 @@ Initial certificate update uses existing base64 encoding for AuthInfo data;
 refresh never replaces native TLS transport. Basic precedence stays Java-like,
 including initial exec side effects where selected.
 
+Initial empty exec token clears the source inline fallback and produces no
+bearer; it must not activate a previously ignored provider. During refresh,
+the same empty result retains the already-active bearer, generation and
+timestamp and does not replay the 401, matching the accepted client policy.
+Certificate-only refresh with no inline token also yields Empty for header
+publication, while the initial TLS snapshot remains unchanged. Successful
+nonempty reload may publish even when token bytes are unchanged. Test these
+distinctions explicitly rather than flattening every empty outcome into a new
+error or credential publication.
+
+The management fail-safe must cancel the child owner and release the existing
+refresh lock without partial publication; a later request must make progress.
+Do not introduce a separate timeout, credential cache or global dispatch limit.
+
 - [ ] Add failing initial execution-count, fallback/empty-token, ignored-provider
   temporal-precedence, Basic+exec and certificate-only local mTLS tests.
 - [ ] Implement initial resolution and async credential-only reload, reusing
