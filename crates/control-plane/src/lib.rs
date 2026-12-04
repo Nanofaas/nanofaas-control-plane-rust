@@ -71,6 +71,9 @@ mod forecast_observations;
 #[cfg(test)]
 mod scaling_decision;
 
+#[cfg(test)]
+mod scaling_observation;
+
 #[cfg(any(test, feature = "concurrency-control"))]
 mod holt;
 

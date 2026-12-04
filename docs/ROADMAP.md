@@ -568,3 +568,9 @@ senza consumare due volte il delta del contatore. Il caso è riprodotto
 con il resolver e il calcolatore Java originali.
 [Bug Java #321](https://github.com/Nanofaas/nanofaas/issues/321) ·
 [Riproduzione locale](../tools/java-oracles/autoscaler-duplicate-rps/README.md)
+
+Il campionatore usa i conteggi della capacità e della coda. Conserva
+un solo valore cumulativo per funzione con target RPS, scarta il confronto
+tra generazioni e produce una sola osservazione per il calcolo. La prova
+locale esercita la capacità reale e il cambio di generazione. Il ciclo
+periodico e l’applicazione delle modifiche al provider restano da integrare.

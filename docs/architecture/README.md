@@ -23,6 +23,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `concurrency_governor` | Schedule observations and apply controller decisions → registry, queue, capacity and policy | One cancellable governor task samples the existing owners |
 | `holt`, `forecast_model` | Holt update and native trend forecasts over complete windows | Value calculations without clocks, locks or generation ownership. SOJOURN keeps its own state and weights |
 | `scaling_decision` | Pure autoscaler metric ratio and replica bounds | Caller owns observations and replica snapshots. The calculation owns no state or task |
+| `scaling_observation` | Convert one capacity snapshot and one queue count to scaler inputs | The scaler retains one dispatch sample per observed function. Capacity and queue keep ownership of counters |
 | `forecast_observations` | Finalize aligned arrival windows and preserve generation identity | One mutable series per observed generation with detached inputs for the model. The caller supplies clock and lifecycle snapshots |
 | `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
 | `docker_lifecycle` | Docker provider facade for managed lifecycle and admission | One shared Engine client and per-function provider handles. The catalog owns durable desired state |
