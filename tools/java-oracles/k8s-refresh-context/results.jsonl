@@ -1,0 +1,3 @@
+{"case":"current-context-change","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"missing-cluster-refresh","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
+{"case":"unreadable-tls-files-refresh","errorCode":null,"exception":null,"presentedCredentials":["first","first","rotated"]}
