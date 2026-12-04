@@ -198,6 +198,15 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
     }
 }
 
+/// The single deliberate managed-lifecycle edge. Only the two owners that
+/// compose or serialize provider lifecycle may reference the concrete provider;
+/// every other runtime-to-kubernetes edge remains forbidden.
+fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
+    matches!(file_stem(source), "state" | "catalog_coordinator")
+        && file_stem(target) == "kubernetes_provider"
+        && matches!(kind, ImportKind::Use | ImportKind::PathReference)
+}
+
 /// One source-visible dependency that violates a selected rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
@@ -376,6 +385,8 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
             if !source_matches(rule, reference.source())
                 || !target_matches(rule, target)
                 || kind_allowed(rule, reference.source(), reference.kind())
+                || (rule == RuleId::RuntimeToKubernetes
+                    && managed_provider_edge_allowed(reference.source(), target, reference.kind()))
             {
                 continue;
             }

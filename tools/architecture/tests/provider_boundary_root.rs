@@ -1,0 +1,72 @@
+//! Independent positive/negative fixture for managed lifecycle integration.
+use architecture_checks::{RuleId, evaluate};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+#[test]
+fn orchestration_provider_edges_do_not_open_provider_internals_or_reverse_edges() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/provider_boundary_root");
+    let result = evaluate(&root, &RuleId::ALL).expect("extract root boundary fixture");
+    assert!(result.fatal.is_empty(), "{:?}", result.fatal);
+    let edges = |rule| -> BTreeSet<(String, String)> {
+        result
+            .rules
+            .iter()
+            .find(|r| r.rule == rule)
+            .unwrap()
+            .violations
+            .iter()
+            .map(|v| (v.source.clone(), v.target.clone()))
+            .collect()
+    };
+    let expected = BTreeSet::from([
+        ("src/state.rs".into(), "src/kubernetes_client.rs".into()),
+        (
+            "src/catalog_coordinator.rs".into(),
+            "src/kubernetes_resource_manager.rs".into(),
+        ),
+        ("src/api.rs".into(), "src/kubernetes_provider.rs".into()),
+        (
+            "src/registry.rs".into(),
+            "src/kubernetes_provider.rs".into(),
+        ),
+        ("src/catalog.rs".into(), "src/kubernetes_provider.rs".into()),
+        (
+            "src/http_pool.rs".into(),
+            "src/kubernetes_provider.rs".into(),
+        ),
+    ]);
+    assert_eq!(
+        edges(RuleId::RuntimeToKubernetes),
+        expected,
+        "only state/coordinator -> provider may be exempted; details remain confined"
+    );
+    assert!(
+        edges(RuleId::KubernetesToApplication)
+            .contains(&("src/kubernetes_provider.rs".into(), "src/state.rs".into()))
+    );
+    assert!(
+        edges(RuleId::CatalogToOrchestration)
+            .contains(&("src/catalog.rs".into(), "src/kubernetes_provider.rs".into()))
+    );
+    assert!(edges(RuleId::HttpPoolToApplication).contains(&(
+        "src/http_pool.rs".into(),
+        "src/kubernetes_provider.rs".into()
+    )));
+    assert!(
+        !result.passed(),
+        "deliberate forbidden edges must fail the gate"
+    );
+}
+
+#[test]
+fn allowed_owner_cannot_reexport_provider_types_to_bypass_the_boundary() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/provider_reexport_root");
+    let result = evaluate(&root, &[RuleId::RuntimeToKubernetes]).unwrap();
+    assert!(result.fatal.is_empty(), "{:?}", result.fatal);
+    assert!(
+        !result.passed(),
+        "state re-export must not hide api -> provider; diagnostics: {:?}",
+        result.diagnostics
+    );
+}
