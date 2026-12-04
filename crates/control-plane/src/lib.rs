@@ -87,6 +87,9 @@ mod docker_engine;
 #[path = "../tests/support/docker_engine.rs"]
 mod docker_engine_tests;
 
+#[cfg(all(test, unix))]
+mod docker_provider;
+
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resources;
 

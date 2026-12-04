@@ -47,7 +47,13 @@ struct ExecutionStatus {
     occupancy_seconds: Value,
 }
 
-pub(crate) struct ReadinessProbe(Client);
+pub(crate) struct ReadinessProbe {
+    client: Client,
+    /// Test-only loopback rewrite. Production probes always use the observed
+    /// replica URL.
+    #[cfg(all(test, unix))]
+    loopback_port: Option<u16>,
+}
 
 impl ReadinessProbe {
     pub(crate) fn new() -> Result<Self, reqwest::Error> {
@@ -56,7 +62,32 @@ impl ReadinessProbe {
             .redirect(Policy::none())
             .timeout(Duration::from_secs(2))
             .build()
-            .map(Self)
+            .map(|client| Self {
+                client,
+                #[cfg(all(test, unix))]
+                loopback_port: None,
+            })
+    }
+
+    /// Test seam: named-network replica URLs are rewritten to the loopback
+    /// readiness fixture. No production address authority is added.
+    #[cfg(all(test, unix))]
+    pub(crate) fn loopback(port: u16) -> Result<Self, reqwest::Error> {
+        let mut probe = Self::new()?;
+        probe.loopback_port = Some(port);
+        Ok(probe)
+    }
+
+    fn endpoint(&self, base_url: &str, path: &str) -> Option<Url> {
+        let url = Url::parse(base_url).ok()?.join(path).ok()?;
+        #[cfg(all(test, unix))]
+        if let Some(port) = self.loopback_port {
+            let mut url = url;
+            url.set_host(Some("127.0.0.1")).ok()?;
+            url.set_port(Some(port)).ok()?;
+            return Some(url);
+        }
+        Some(url)
     }
 
     pub(crate) async fn wait_ready(
@@ -65,7 +96,7 @@ impl ReadinessProbe {
         deadline: Duration,
         poll_interval: Duration,
     ) -> bool {
-        let Ok(url) = Url::parse(base_url).and_then(|base| base.join("/health")) else {
+        let Some(url) = self.endpoint(base_url, "/health") else {
             return false;
         };
         let pause = poll_interval.max(Duration::from_millis(1));
@@ -84,7 +115,7 @@ impl ReadinessProbe {
     /// One-shot recovery is permitted only with positive evidence from the
     /// runtime. A transport or decoding error never grants an incarnation.
     pub(crate) async fn idle_incarnation(&self, base_url: &str) -> Option<String> {
-        let endpoint = Url::parse(base_url).ok()?.join("/runtime/status").ok()?;
+        let endpoint = self.endpoint(base_url, "/runtime/status")?;
         let status: RuntimeStatus = self.read_observation(endpoint).await?;
         if status.schema_version != 1
             || status.max_concurrent_handlers != 1
@@ -110,10 +141,7 @@ impl ReadinessProbe {
             return None;
         }
         let encoded = utf8_percent_encode(execution_id, EXECUTION_PATH_SEGMENT);
-        let endpoint = Url::parse(base_url)
-            .ok()?
-            .join(&format!("/runtime/executions/{encoded}"))
-            .ok()?;
+        let endpoint = self.endpoint(base_url, &format!("/runtime/executions/{encoded}"))?;
         let status: ExecutionStatus = self.read_observation(endpoint).await?;
         let attempt_matches = match &status.dispatch_attempt {
             Value::Null => dispatch_attempt.is_none(),
@@ -143,7 +171,7 @@ impl ReadinessProbe {
     }
 
     async fn read_observation<T: DeserializeOwned>(&self, endpoint: Url) -> Option<T> {
-        let mut response = self.0.get(endpoint).send().await.ok()?;
+        let mut response = self.client.get(endpoint).send().await.ok()?;
         if response.status() != StatusCode::OK
             || response
                 .content_length()
@@ -162,7 +190,7 @@ impl ReadinessProbe {
     }
 
     async fn is_ready(&self, url: &Url) -> bool {
-        let Ok(mut response) = self.0.get(url.clone()).send().await else {
+        let Ok(mut response) = self.client.get(url.clone()).send().await else {
             return false;
         };
         if !response.status().is_success() {

@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[path = "docker_provider.rs"]
+mod docker_provider;
+
 use crate::container_cleanup::cleanup_owned;
 use crate::container_env::runtime_environment;
 use crate::container_names::{ContainerIdentity, OwnedReplica};

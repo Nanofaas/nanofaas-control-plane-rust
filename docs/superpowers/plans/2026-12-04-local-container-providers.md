@@ -214,6 +214,37 @@ owns observed identities and routing eligibility. Runtime and readiness I/O
 run without holding the observed-state lock. Run these cases before using the
 private lifecycle through the public catalog. [Pinned Java lifecycle](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java)
 
+### Docker Engine lifecycle on a named network
+
+The Unix test module drives provision, restart reconciliation and DELETE
+against the fake Engine and a loopback runtime. Image pull and create share
+one batch path. A batch publishes after all readiness probes succeed. A
+failed start can supply the acknowledged ID for rollback. During DELETE,
+observed readiness closes and cleanup takes ownership under the same lock.
+That lock is released before runtime I/O. Failed cleanup preserves immutable
+IDs even when a replacement has the same replica index as a tracked container.
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib docker_provider
+```
+
+The independent review ran 18 lifecycle cases in the control-plane library
+suite with Kubernetes enabled. The full suite reported 980 passed and one
+ignored. The source architecture rules and all 28 Linux Cargo profiles
+passed. The review added a retry that preserves two failed removals at the
+same replica index when the next inventory read fails.
+
+The fixture rewrites named-network runtime URLs to loopback in test builds.
+The Engine socket is simulated and the catalog route is not wired at this
+checkpoint. For the next increment, connect ready one-shot replicas to the
+existing physical slots, so the accepted idle observation establishes the slot
+incarnation in the same adoption path. Verify that pending deletion cannot
+reopen admission, that a cancelled HTTP exchange retains occupancy, and that
+the exact release receipt reopens the slot. The existing HTTP pre-send hook
+is the dispatch fence. Keep live scaling, ordinary dispatch and real-runtime
+verification in the public-provider acceptance criteria above.
+
 ## Private Docker cleanup checkpoint
 
 The Engine cleanup worker requires a catalog identity validated against the
