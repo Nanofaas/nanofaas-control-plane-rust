@@ -120,6 +120,13 @@ The probe passed locally. It establishes how a real binary test can route to
 a fixture through a Docker-style hostname on this host. It checks TCP
 reachability and leaves the application lifecycle test for binary wiring.
 
+The process regression `binary_docker_runs_and_restores_a_named_network_function`
+uses the same Unix Engine fixture as the adapter tests. It checks registration,
+dispatch to both replicas after growth, exact-ID scale-down, process restart
+with the saved deployment prefix, and persistent deletion. Ordinary runs
+skip the test because it requires isolated namespaces. The full process
+run is pending the public Docker profile.
+
 ## Runtime lifecycle cases from the pinned Java commit
 
 The Docker Engine adapter contract is in

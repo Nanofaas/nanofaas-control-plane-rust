@@ -7,6 +7,13 @@
 
 mod common;
 
+// Shared with the Engine adapter tests so both suites exercise the same HTTP
+// transport fixture. This test uses only successful, bounded replies.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "support/docker_engine_fixture.rs"]
+mod docker_engine_fixture;
+
 use common::process::{
     ServerProcess, assert_port_closed, free_addr, free_addr_pair, persistent_args, wait_until_ready,
 };
@@ -20,6 +27,146 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the Docker provider build and isolated named-network hosts entries"]
+async fn binary_docker_runs_and_restores_a_named_network_function() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+
+    const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
+    const REPLICAS: &str = "/v1/functions/echo/replicas";
+    const INVOKE: &str = "/v1/functions/echo:invoke";
+    let running = json!([{
+        "Id": "engine-one",
+        "Names": [format!("/{PREFIX}-r1")],
+        "State": "running",
+        "Ports": []
+    }]);
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+        ResponseSpec::json(201, r#"{"Id":"engine-one"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+        ResponseSpec::json(201, r#"{"Id":"engine-two"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        version_response(),
+        ResponseSpec::json(200, running.to_string()),
+        ResponseSpec::json(200, running.to_string()),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let first = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 37], 8080))).await;
+    let second = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 38], 8080))).await;
+    let catalog = TempCatalog::new("managed-docker");
+    let docker_host = format!("unix://{}", fake.socket().display());
+    let spawn = || {
+        let (api, management) = free_addr_pair();
+        let mut args = persistent_args(api, management, &catalog.path);
+        args.extend([
+            "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+            "--nanofaas.container-local.network-name=probe-network".to_owned(),
+        ]);
+        let process = ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]);
+        (process, api, management)
+    };
+
+    let (process, api, management) = spawn();
+    wait_until_ready(management).await;
+    let registered = post_function(
+        api,
+        &json!({"name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT","maxRetries":0}),
+    )
+    .await;
+    assert_eq!(registered.status, 201, "{registered:?}");
+    assert_eq!(registered.json()["deploymentBackend"], "container-local");
+    let mut before_restore = None;
+    for (count, invoke_count) in [(2, 2), (1, 1)] {
+        let body = serde_json::to_vec(&json!({"replicas":count})).unwrap();
+        let scaled = request(api, "PUT", REPLICAS, &json_headers(), &body).await;
+        assert_eq!(scaled.status, 200, "{scaled:?}");
+        let status = request(api, "GET", REPLICAS, &[], &[]).await;
+        assert_eq!(status.status, 200, "{status:?}");
+        assert_eq!(
+            status.json(),
+            json!({"name":"echo","desiredReplicas":count,"readyReplicas":count})
+        );
+        for _ in 0..invoke_count {
+            let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
+            assert_eq!(invoked.status, 200, "{invoked:?}");
+        }
+        let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+        let metadata = &stored["functions"][0]["deploymentMetadata"];
+        assert_eq!(metadata["desiredReplicas"], count);
+        assert_eq!(metadata["deploymentObjects"]["containerNamePrefix"], PREFIX);
+        let target = metadata["deploymentObjects"]["invocationTargetInstance"]
+            .as_str()
+            .expect("catalog stores the invocation target");
+        if let Some(previous) = &before_restore {
+            assert_eq!(
+                target, previous,
+                "live scaling preserves the invocation target"
+            );
+        }
+        before_restore = Some(target.to_owned());
+    }
+    assert!(first.paths().iter().any(|path| path == "/invoke"));
+    assert!(second.paths().iter().any(|path| path == "/invoke"));
+    stop(process).await;
+
+    let (process, api, management) = spawn();
+    wait_until_ready(management).await;
+    let restored = request(api, "GET", REPLICAS, &[], &[]).await;
+    assert_eq!(restored.status, 200, "{restored:?}");
+    assert_eq!(
+        restored.json(),
+        json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
+    );
+    let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_ne!(
+        stored["functions"][0]["deploymentMetadata"]["deploymentObjects"]["invocationTargetInstance"],
+        before_restore.unwrap()
+    );
+    let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
+    assert_eq!(invoked.status, 200, "{invoked:?}");
+
+    let deleted = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(deleted.status, 204, "{deleted:?}");
+    let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(stored["functions"], json!([]));
+    stop(process).await;
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 12, "{requests:?}");
+    let creates: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path.contains("/containers/create?"))
+        .collect();
+    assert_eq!(creates.len(), 2);
+    for (index, request) in (1..=2).zip(creates) {
+        assert!(request.path.ends_with(&format!("name={PREFIX}-r{index}")));
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["HostConfig"]["NetworkMode"], "probe-network");
+        assert_eq!(body["Labels"]["io.nanofaas.function"], "echo");
+    }
+    let deletes: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path.as_str())
+        .collect();
+    assert_eq!(
+        deletes,
+        [
+            "/v1.44/containers/engine-two?force=1",
+            "/v1.44/containers/engine-one?force=1",
+        ]
+    );
+    first.shutdown().await;
+    second.shutdown().await;
+}
 
 struct TempCatalog {
     path: PathBuf,
@@ -568,7 +715,7 @@ async fn managed_recovery_restore_preserves_existing_exact_registry_budget() {
     );
 }
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(any(feature = "k8s-deployment-provider", target_os = "linux"))]
 #[path = "support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 #[cfg(feature = "k8s-deployment-provider")]
