@@ -157,8 +157,14 @@ without a second backend request. The test selects the shared sync queue when
 that feature is enabled. `queued_callback_holds_replica_until_backend_response`
 checks the async queue separately: an actual callback makes its output readable
 while the backend still holds the HTTP response, and the per-pod reservation
-becomes available only after that response. Endpoint withdrawal with the
-function generation still active and feature-enabled binary startup remain open.
+becomes available only after that response.
+
+`withdrawn_endpoint_rejects_reserved_invocation_after_http_pool_wait` delivers
+an EndpointSlice deletion while an invocation waits for the only HTTP connection.
+The provider reports zero reachable replicas before the test releases that
+connection. The router returns 503, the registered function remains visible,
+and the backend observes zero requests. The local default-profile test passed.
+Feature-enabled binary startup is a separate Task 3 check.
 
 ## Task 3 — usable optional feature and release check
 

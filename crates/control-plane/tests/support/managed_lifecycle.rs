@@ -1839,3 +1839,105 @@ async fn timed_restore_retry_recovers_survivor_without_recreating_deleted_functi
     std::fs::remove_file(path).unwrap();
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn withdrawn_endpoint_rejects_reserved_invocation_after_http_pool_wait() {
+    use crate::http_pool_fixture::{Fixture as Backend, Mode};
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let [_, a, b, c] = std::process::id().to_be_bytes();
+    let backend =
+        Backend::start_at(Mode::Normal, SocketAddr::from(([127, a ^ 128, b, c], 8080))).await;
+    let fixture = Fixture::start().await;
+    let address = backend.addr.ip().to_string();
+    let slice = slice_json(
+        "echo-pod",
+        RESOURCE_NAME,
+        vec![endpoint(&[&address], Some(true))],
+        "1",
+    );
+    let gate = Arc::new(Gate::new(2));
+    set_initial_view(&fixture, vec![slice.clone()], vec![], None);
+    fixture.push_contains(
+        "GET",
+        "watch=true",
+        Reply::WatchGatedEvent {
+            event: watch_event("DELETED", slice),
+            gate: Arc::clone(&gate),
+            hold: Some(Arc::new(AtomicUsize::new(0))),
+        },
+    );
+    let mut initial = spec(Some(1), Some(30_000));
+    initial.max_retries = Some(0);
+    provision_replies(&fixture, &initial);
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&initial, 1, 1, 1, 1)),
+    );
+    let config = Config {
+        experimental_in_memory: true,
+        #[cfg(feature = "sync-queue")]
+        admission_profile: crate::config::AdmissionProfile::SyncQueue,
+        http_pool_max_connections: 1,
+        ..Config::default()
+    };
+    let resolved = resolve(initial, config.function_defaults, config.max_lifetime).unwrap();
+    let provider = Arc::new(provider(&fixture));
+    let state = AppState::new_with_managed_provider(config, Arc::clone(&provider))
+        .await
+        .unwrap();
+    state.register_function(resolved).await.unwrap();
+    assert_eq!(
+        provider
+            .replica_status(FUNCTION)
+            .await
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+    let pool = state.invocation().pool();
+    let held = pool.acquire(&backend.url("/invoke")).await.unwrap();
+    let request = Request::post("/v1/functions/echo:invoke")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"input":1}"#))
+        .unwrap();
+    let waiting = tokio::spawn(crate::api::router(state.clone()).oneshot(request));
+    wait_until(Duration::from_secs(2), || pool.pending(held.key()) == 1).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        gate.arrive_and_wait().await;
+        while provider
+            .replica_status(FUNCTION)
+            .await
+            .unwrap()
+            .ready_replicas
+            != 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("withdrawal reached the live provider");
+    drop(held);
+    let refused = tokio::time::timeout(Duration::from_secs(3), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 503);
+    let bytes = axum::body::to_bytes(refused.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["message"],
+        "Managed target no longer admissible"
+    );
+    assert!(backend.paths().is_empty());
+    assert!(state.get_function(FUNCTION).is_some());
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    fixture.shutdown().await;
+    backend.shutdown().await;
+}
