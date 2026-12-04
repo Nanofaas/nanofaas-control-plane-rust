@@ -47,6 +47,7 @@ struct ExecutionStatus {
     occupancy_seconds: Value,
 }
 
+#[derive(Clone)]
 pub(crate) struct ReadinessProbe {
     client: Client,
     /// Test-only loopback rewrite. Production probes always use the observed

@@ -87,6 +87,9 @@ mod cpu_quantity;
 mod docker_engine;
 
 #[cfg(all(test, unix))]
+mod docker_lifecycle;
+
+#[cfg(all(test, unix))]
 #[path = "../tests/support/docker_engine.rs"]
 mod docker_engine_tests;
 

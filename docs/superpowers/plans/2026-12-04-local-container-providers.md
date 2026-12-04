@@ -390,6 +390,29 @@ remain separate acceptance steps.
 
 ## Private Docker cleanup checkpoint
 
+The private multi-function Docker entry point shares an Engine client and a
+readiness client across functions. Its map owns only the live per-function
+handles, and releases a handle after confirmed deletion or a failed fresh
+provision that has returned to vacant state. The per-function provider owns
+observations and residual Engine IDs. The catalog will continue to own the
+desired function spec and replica count and to serialize lifecycle
+mutations. The map lock is released before Engine or readiness I/O.
+
+Fresh registration derives the prefix from the function name and configured
+namespace. Restore and delete require the catalog prefix. Local protocol
+fixtures cover two functions, one-shot admission selection, retry by exact
+ID after a partial deletion, legacy and current catalog names after restart,
+and zero provider requests for blank or foreign prefixes. The library
+suite with Kubernetes enabled passed 1,014 tests with one ignored. The
+architecture gate passed five scoped source rules and 28 dependency
+profiles. Public composition, route wiring and an actual Docker run remain
+separate acceptance steps.
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib docker_lifecycle
+```
+
 The Engine cleanup worker requires a catalog identity validated against the
 current function and namespace. This closes the dispatch to the wrong
 namespace reproduced with the original Java provider and a fake adapter.

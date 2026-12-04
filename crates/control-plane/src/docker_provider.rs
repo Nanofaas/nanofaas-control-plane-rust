@@ -48,7 +48,7 @@ use crate::managed_replica_pool::{
 };
 
 const REPLICA_LABEL: &str = "io.nanofaas.replica";
-const BACKEND_ID: &str = "container-local";
+pub(crate) const BACKEND_ID: &str = "container-local";
 const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
 const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
 const READINESS_DEADLINE: Duration = Duration::from_secs(20);
@@ -293,6 +293,21 @@ impl DockerProvider {
         self.cpuset = cpuset.filter(|value| !crate::java_text::java_is_blank(value));
         self.strict_memory = strict_memory;
         self
+    }
+
+    pub(crate) fn saved_prefix(&self) -> &str {
+        self.identity.prefix()
+    }
+
+    pub(crate) fn is_one_shot(&self) -> bool {
+        self.one_shot
+    }
+
+    /// Only a vacant provider without outstanding cleanup can be forgotten
+    /// after a failed registration.
+    pub(crate) fn is_vacant(&self) -> bool {
+        let state = self.state();
+        matches!(state.phase, ObservedPhase::Vacant) && state.cleanup.is_empty()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ObservedState> {

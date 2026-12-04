@@ -277,7 +277,7 @@ struct PortBinding {
     host_port: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct DockerEngineClient {
     client: reqwest::Client,
     api_prefix: String,

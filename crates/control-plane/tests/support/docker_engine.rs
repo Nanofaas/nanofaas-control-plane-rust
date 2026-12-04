@@ -14,6 +14,9 @@ use std::time::Duration;
 #[path = "docker_provider.rs"]
 mod docker_provider;
 
+#[path = "docker_lifecycle.rs"]
+mod docker_lifecycle;
+
 use crate::container_cleanup::cleanup_owned;
 use crate::container_env::runtime_environment;
 use crate::container_names::{ContainerIdentity, OwnedReplica};

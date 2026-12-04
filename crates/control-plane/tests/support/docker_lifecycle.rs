@@ -1,0 +1,413 @@
+use super::{FakeDocker, ResponseSpec, version_response};
+use crate::container_names::container_prefix;
+use crate::container_readiness::ReadinessProbe;
+use crate::docker_engine::DockerEngineClient;
+use crate::docker_lifecycle::DockerLifecycle;
+use crate::docker_provider::DockerProviderError;
+use crate::kubernetes_http_fixture::{Fixture, Reply};
+use nanofaas_protocol::FunctionSpec;
+use serde_json::{Value, json};
+
+fn spec(function: &str, one_shot: bool) -> FunctionSpec {
+    serde_json::from_value(json!({
+        "name": function,
+        "image": "img:latest",
+        "command": ["java", "-jar", "app.jar"],
+        "env": {"NANOFAAS_ONE_SHOT_PROFILE": if one_shot { "true" } else { "false" }},
+        "resources": {
+            "requests": {"cpu": 0.25, "memoryMiB": 256},
+            "limits": {"cpu": 1, "memoryMiB": 512}
+        },
+        "timeoutMs": 1000,
+        "executionMode": "DEPLOYMENT"
+    }))
+    .expect("function spec")
+}
+
+async fn manager(fake: &FakeDocker, runtime: &Fixture) -> DockerLifecycle {
+    let engine = DockerEngineClient::connect(fake.socket())
+        .await
+        .expect("connect Engine");
+    let readiness = ReadinessProbe::loopback(runtime.addr.port()).expect("readiness");
+    DockerLifecycle::new(
+        engine,
+        "nanofaas",
+        None,
+        readiness,
+        Some("0-1".to_owned()),
+        true,
+    )
+    .expect("lifecycle manager")
+}
+
+fn pull_response() -> ResponseSpec {
+    ResponseSpec::json(200, r#"{"status":"Pulled"}"#)
+}
+
+fn create_response(id: &str) -> ResponseSpec {
+    ResponseSpec::json(201, format!(r#"{{"Id":"{id}"}}"#))
+}
+
+fn running_replica(id: &str, prefix: &str) -> ResponseSpec {
+    ResponseSpec::json(
+        200,
+        json!([{"Id": id, "Names": [format!("{prefix}-r1")], "State": "running", "Ports": []}])
+            .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn two_functions_share_one_engine_and_keep_immutable_constraints() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(
+            200,
+            json!({
+                "schemaVersion": 1,
+                "maxConcurrentHandlers": 1,
+                "activeHandlers": 0,
+                "physicalReleaseProof": true,
+                "incarnation": "process-b"
+            }),
+        ),
+    );
+    let lifecycle = manager(&fake, &runtime).await;
+    let ordinary = spec("echo-a", false);
+    let one_shot = spec("echo-b", true);
+    let prefix_b = lifecycle.prefix_for("echo-b");
+
+    lifecycle
+        .provision(&ordinary, 1, None)
+        .await
+        .expect("ordinary provision");
+    let result_b = lifecycle
+        .provision(&one_shot, 1, None)
+        .await
+        .expect("one-shot provision");
+    assert_eq!(lifecycle.backend_id(), "container-local");
+    assert_eq!(lifecycle.tracked_count(), 2);
+    let before = fake.requests().len();
+    assert!(lifecycle.provision(&ordinary, -1, None).await.is_err());
+    assert_eq!(
+        lifecycle.tracked_count(),
+        2,
+        "rejected mutation retains live owners"
+    );
+    assert_eq!(fake.requests().len(), before);
+    assert_eq!(
+        result_b
+            .deployment_objects
+            .get("containerNamePrefix")
+            .map(String::as_str),
+        Some(prefix_b.as_str())
+    );
+
+    let requests = fake.requests();
+    let creates: Vec<Value> = requests
+        .iter()
+        .filter(|request| request.path.starts_with("/v1.44/containers/create?"))
+        .map(|request| serde_json::from_slice(&request.body).expect("create body"))
+        .collect();
+    assert_eq!(creates.len(), 2);
+    assert_eq!(creates[0]["Labels"]["io.nanofaas.function"], "echo-a");
+    assert_eq!(creates[1]["Labels"]["io.nanofaas.function"], "echo-b");
+    for create in creates {
+        assert_eq!(create["HostConfig"]["CpusetCpus"], "0-1");
+        assert_eq!(create["HostConfig"]["Memory"], 536_870_912i64);
+        assert_eq!(create["HostConfig"]["MemorySwap"], 536_870_912i64);
+    }
+    assert_eq!(
+        runtime
+            .requests()
+            .iter()
+            .filter(|request| request.path() == "/runtime/status")
+            .count(),
+        1,
+        "only the NANOFAAS_ONE_SHOT_PROFILE=true function gets an idle proof"
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
+    let expected_prefix = container_prefix("echo-b", None);
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        version_response(),
+        running_replica("id-b", &expected_prefix),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(
+            200,
+            json!({
+                "schemaVersion": 1,
+                "maxConcurrentHandlers": 1,
+                "activeHandlers": 0,
+                "physicalReleaseProof": true,
+                "incarnation": "process-b"
+            }),
+        ),
+    );
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(
+            200,
+            json!({
+                "schemaVersion": 1,
+                "maxConcurrentHandlers": 1,
+                "activeHandlers": 0,
+                "physicalReleaseProof": true,
+                "incarnation": "process-b"
+            }),
+        ),
+    );
+    let one_shot = spec("echo-b", true);
+    let (prefix, original_target) = {
+        let first = manager(&fake, &runtime).await;
+        let result = first
+            .provision(&one_shot, 1, None)
+            .await
+            .expect("initial one-shot provision");
+        (
+            result.deployment_objects["containerNamePrefix"].clone(),
+            result.deployment_objects["invocationTargetInstance"].clone(),
+        )
+    };
+    assert_eq!(prefix, expected_prefix);
+
+    let recovered = manager(&fake, &runtime).await;
+    let result = recovered
+        .reconcile(&one_shot, 1, None, &prefix)
+        .await
+        .expect("recover from persisted identity");
+    assert_eq!(
+        result
+            .deployment_objects
+            .get("containerNamePrefix")
+            .map(String::as_str),
+        Some(prefix.as_str())
+    );
+    assert_ne!(
+        result.deployment_objects["invocationTargetInstance"],
+        original_target
+    );
+    assert_eq!(recovered.tracked_count(), 1);
+    assert_eq!(
+        fake.requests()
+            .iter()
+            .filter(|request| request.path.contains("/containers/create"))
+            .count(),
+        1,
+        "recovery adopts the persisted container instead of creating a replacement"
+    );
+
+    let before = fake.requests().len();
+    let other_prefix = container_prefix("echo-a", None);
+    for wrong_prefix in ["", " ", other_prefix.as_str()] {
+        assert!(matches!(
+            recovered.reconcile(&one_shot, 1, None, wrong_prefix).await,
+            Err(DockerProviderError::Identity(_))
+        ));
+        assert!(matches!(
+            recovered.deprovision(&one_shot, wrong_prefix).await,
+            Err(DockerProviderError::Identity(_))
+        ));
+    }
+    let mut missing_name = one_shot.clone();
+    missing_name.name = None;
+    assert!(matches!(
+        recovered.deprovision(&missing_name, &prefix).await,
+        Err(DockerProviderError::InvalidSpec(_))
+    ));
+    assert_eq!(recovered.tracked_count(), 1);
+    assert_eq!(fake.requests().len(), before, "identity check precedes I/O");
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
+    let legacy_prefix = "nanofaas-echo";
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        running_replica("legacy-id", legacy_prefix),
+        running_replica("legacy-id", legacy_prefix),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let lifecycle = manager(&fake, &runtime).await;
+    let function = spec("echo", false);
+
+    let result = lifecycle
+        .reconcile(&function, 1, None, legacy_prefix)
+        .await
+        .unwrap();
+    assert_eq!(
+        result.deployment_objects["containerNamePrefix"],
+        legacy_prefix
+    );
+    lifecycle
+        .deprovision(&function, legacy_prefix)
+        .await
+        .unwrap();
+    assert_eq!(lifecycle.tracked_count(), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].method, "DELETE");
+    assert_eq!(requests[3].path, "/v1.44/containers/legacy-id?force=1");
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_retries_the_same_identity_and_releases_only_confirmed_removals() {
+    let prefix_a = container_prefix("echo-a", None);
+    let prefix_b = container_prefix("echo-b", None);
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        running_replica("id-a", &prefix_a),
+        ResponseSpec::json(500, r#"{"message":"remove failed"}"#),
+        running_replica("id-a", &prefix_a),
+        ResponseSpec::empty(204),
+        running_replica("id-b", &prefix_b),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    let lifecycle = manager(&fake, &runtime).await;
+    let spec_a = spec("echo-a", false);
+    let spec_b = spec("echo-b", false);
+    lifecycle
+        .provision(&spec_a, 1, None)
+        .await
+        .expect("provision a");
+    lifecycle
+        .provision(&spec_b, 1, None)
+        .await
+        .expect("provision b");
+
+    let error = lifecycle
+        .deprovision(&spec_a, &prefix_a)
+        .await
+        .expect_err("first delete fails");
+    assert!(matches!(error, DockerProviderError::Cleanup(_)));
+    assert_eq!(
+        lifecycle.tracked_count(),
+        2,
+        "a retryable cleanup keeps the function handle"
+    );
+
+    lifecycle
+        .deprovision(&spec_a, &prefix_a)
+        .await
+        .expect("retry removes the same persisted identity");
+    assert_eq!(lifecycle.tracked_count(), 1);
+    lifecycle
+        .deprovision(&spec_b, &prefix_b)
+        .await
+        .expect("delete b");
+    assert_eq!(lifecycle.tracked_count(), 0);
+
+    let deletes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        deletes,
+        vec![
+            "/v1.44/containers/id-a?force=1",
+            "/v1.44/containers/id-a?force=1",
+            "/v1.44/containers/id-b?force=1",
+        ]
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn safe_failed_registration_releases_vacant_but_rollback_residue_is_retained() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-safe"),
+        ResponseSpec::json(500, r#"{"message":"start failed"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-residual"),
+        ResponseSpec::json(500, r#"{"message":"start failed"}"#),
+        ResponseSpec::json(500, r#"{"message":"remove failed"}"#),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    let lifecycle = manager(&fake, &runtime).await;
+    let spec_a = spec("echo-a", false);
+    let spec_b = spec("echo-b", false);
+
+    lifecycle
+        .provision(&spec_a, 1, None)
+        .await
+        .expect_err("start failure without cleanup ownership");
+    assert_eq!(
+        lifecycle.tracked_count(),
+        0,
+        "a vacant failed registration leaves no function-map entry"
+    );
+
+    let error = lifecycle
+        .provision(&spec_b, 1, None)
+        .await
+        .expect_err("failed rollback keeps residual ownership");
+    assert!(matches!(
+        error,
+        DockerProviderError::Rollback { residual_ids, .. }
+            if residual_ids == vec!["id-residual".to_owned()]
+    ));
+    assert_eq!(
+        lifecycle.tracked_count(),
+        1,
+        "uncertain rollback retains its handle for retry"
+    );
+
+    lifecycle
+        .deprovision(&spec_b, &lifecycle.prefix_for("echo-b"))
+        .await
+        .expect("retry cleans the residual identity");
+    assert_eq!(lifecycle.tracked_count(), 0);
+    runtime.shutdown().await;
+}
