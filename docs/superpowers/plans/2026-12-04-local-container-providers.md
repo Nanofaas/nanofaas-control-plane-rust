@@ -7,6 +7,23 @@ These recipes establish Docker Engine as a product entry point for the Rust
 port. They also depend on offload, forecasting and P2P modules, so the complete
 recipe remains an integration acceptance case for M5/M6.
 
+The Java P19 report records a real Docker registration returning 201 with
+`docker-java`. The invocation in that historical Native Image smoke returned
+500. The current Rust checks use a simulated socket. Java defaults to the
+`docker` CLI adapter, and its image registry documentation includes a
+private-registry workflow for that adapter. Keep CLI selection and registry
+credentials in the acceptance matrix. The initial Rust Engine fixture covers
+the default Linux Unix socket for the Engine adapter. A remote daemon and its
+credentials require separate compatibility evidence.
+
+The CLI subprocess must drain its output while waiting for exit.
+[Java issue #310](https://github.com/Nanofaas/nanofaas/issues/310) reproduces
+the wait-before-drain failure with a successful child producing 256 KiB.
+Pin the same output case in the Rust suite. Treat hitting the output limit as
+a failure so that truncated discovery cannot be interpreted as absent
+containers. Keep the two-minute command deadline from the Java provider and
+exercise cancellation with the established child reaping contract.
+
 Java shares lifecycle logic across its Docker and containerd adapters in
 `platform/libs/container-deployment-runtime`. The adapter operates on
 concrete functions and replicas through pull, run, remove and list. The runtime
@@ -147,3 +164,21 @@ These are the behaviors exercised by Java's `ReplicaEpochFenceTest` and
 lease contracts agree. Verify the one-shot path independently before accepting
 the end-to-end recipes. Track ordinary warm replicas and one-shot recovery in
 the same release checklist.
+
+## Shared resource quantity conversion
+
+Commit `4c1235f` separates exact CPU conversion from Kubernetes object
+formatting so the Docker adapter can use the same millicore calculation.
+The existing catalog validator still checks the submitted decimal scale.
+Kubernetes preserves its whole-core and millicore formatting, while the
+Docker transport owns its shares and NanoCPU conversions. There is no
+dependency edge between the providers.
+
+`cargo test --locked --offline --no-default-features --features
+k8s-deployment-provider -p nanofaas-control-plane --lib kubernetes_resource`
+passed 50 tests, including the pinned resource builder rows and added decimal
+exponent cases. The feature's library passed Clippy with warnings denied.
+`sh scripts/check_architecture.sh` passed the source checks and all 28
+normal/build dependency profiles on Linux x86_64.
+The library test suite with default features disabled passed 873 tests and
+reported one ignored test.
