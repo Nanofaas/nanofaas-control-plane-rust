@@ -164,6 +164,7 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
         },
         generation: 1,
         input: DispatchInput::External(Bytes::from_static(br#"{"input":0}"#)),
+        idempotency_header: None,
         trace_id: None,
         started_at: SystemTime::now(),
         kind: InvocationKind::Sync,

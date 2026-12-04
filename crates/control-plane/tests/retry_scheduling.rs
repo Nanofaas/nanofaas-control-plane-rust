@@ -390,7 +390,10 @@ async fn default_max_retries_produces_four_attempts_with_preserved_identity() {
             addr,
             "fn",
             &raw,
-            &[("X-Trace-Id".to_string(), "retry-trace".to_string())],
+            &[
+                ("X-Trace-Id".to_string(), "retry-trace".to_string()),
+                ("Idempotency-Key".to_string(), "retry-key".to_string()),
+            ],
         )
         .await
     });
@@ -427,6 +430,10 @@ async fn default_max_retries_produces_four_attempts_with_preserved_identity() {
             "attempt header must increase"
         );
         assert_eq!(request.header("x-trace-id"), Some("retry-trace"));
+        assert_eq!(
+            request.header("idempotency-key"),
+            (index == 0).then_some("retry-key")
+        );
         assert_eq!(
             request.body,
             requests[0].body,

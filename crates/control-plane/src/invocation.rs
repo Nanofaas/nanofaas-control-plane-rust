@@ -3363,6 +3363,7 @@ pub struct ExecutionContext {
     pub dispatch: DispatchSpec,
     pub generation: u64,
     pub input: DispatchInput,
+    pub idempotency_header: Option<HeaderValue>,
     pub trace_id: Option<String>,
     pub started_at: SystemTime,
     /// Which public door admitted the execution. It decides the archived
@@ -3818,6 +3819,7 @@ fn spawn_queued_attempt(
         attempt,
         spec: context.dispatch.clone(),
         input: context.input.clone(),
+        idempotency_header: context.idempotency_header.clone(),
         trace_id: context.trace_id.clone(),
     };
     let shared = Arc::clone(shared);
@@ -3873,6 +3875,7 @@ fn spawn_attempt(
         attempt,
         spec: context.dispatch.clone(),
         input: context.input.clone(),
+        idempotency_header: context.idempotency_header.clone(),
         trace_id: context.trace_id.clone(),
     };
     let shared = Arc::clone(shared);
@@ -4119,6 +4122,7 @@ struct AttemptContext {
     attempt: i32,
     spec: DispatchSpec,
     input: DispatchInput,
+    idempotency_header: Option<HeaderValue>,
     trace_id: Option<String>,
 }
 
@@ -4191,6 +4195,7 @@ async fn dispatch_attempt(
         attempt,
         spec,
         input,
+        idempotency_header,
         trace_id,
     } = context;
     let DispatchInput::External(body) = input else {
@@ -4224,6 +4229,12 @@ async fn dispatch_attempt(
         .header("x-execution-id", execution_id.as_str())
         .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
+    // Java clears the client key when constructing an internal retry task.
+    if attempt == 1
+        && let Some(key) = idempotency_header
+    {
+        builder = builder.header("idempotency-key", key);
+    }
     if let Some(trace_id) = trace_id
         && let Some(value) = header_value(&trace_id)
     {

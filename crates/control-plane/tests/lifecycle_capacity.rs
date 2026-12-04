@@ -408,6 +408,7 @@ async fn s3_body_headers_overwritten_and_every_connection_nomination_stripped() 
         ("Connection".to_string(), "X-Hop-Data".to_string()),
         ("X-Hop-Data".to_string(), "secret".to_string()),
         ("X-Tenant".to_string(), "acme".to_string()),
+        ("Idempotency-Key".to_string(), "tenant-42".to_string()),
         ("Connection".to_string(), "X-Second-Hop".to_string()),
         ("X-Second-Hop".to_string(), "two".to_string()),
         ("X-Execution-Id".to_string(), "caller-forged-id".to_string()),
@@ -458,6 +459,7 @@ async fn s3_body_headers_overwritten_and_every_connection_nomination_stripped() 
     assert_eq!(captured.header_values("x-execution-id"), vec![actual_id]);
     assert_eq!(captured.header("x-dispatch-attempt"), Some("1"));
     assert_eq!(captured.header_values("x-dispatch-attempt"), vec!["1"]);
+    assert_eq!(captured.header_values("idempotency-key"), vec!["tenant-42"]);
     assert!(captured.header("x-hop-data").is_none());
     assert!(captured.header("x-second-hop").is_none());
 

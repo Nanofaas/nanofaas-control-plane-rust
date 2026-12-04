@@ -337,6 +337,11 @@ async fn keyed_async_live_replay_is_202_without_duplicate_dispatch_and_settled_r
     let id = execution_id(&first);
     assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
 
+    assert_eq!(
+        upstream.requests()[0].header("idempotency-key"),
+        Some("same")
+    );
+
     let live = enqueue(&server, "replay", Some("same"), &[], br#"{"input":2}"#).await;
     assert_eq!(live.status, 202, "{}", live.text());
     assert_eq!(execution_id(&live), id);
