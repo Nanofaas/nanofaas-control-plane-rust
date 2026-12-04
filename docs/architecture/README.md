@@ -24,8 +24,8 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 
 Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
-root may declare/re-export private provider modules; that does not authorize
-runtime calls. During the current private milestone, production runtime modules
+root may declare private provider modules; re-exporting provider details is
+forbidden because it hides the origin of downstream references from the parser. During the current private milestone, production runtime modules
 must not reference `kubernetes_*`. Public integration must deliberately update
 this rule and its fixtures; do not broaden an exclusion to make it pass.
 
@@ -80,7 +80,9 @@ Every DeepSeek assignment and Codex review records:
 Passing tests alone cannot accept fragile ownership or inappropriate dependencies.
 Precise checked rules block acceptance. Complexity and coverage start as advisory
 observations, not arbitrary score gates. Do not describe parser-based analysis as
-whole-program architecture verification. SDKs remain unchanged; execution remains
+whole-program architecture verification. When a change introduces or modifies
+macros/build-generated code across a boundary, review the expansion or run the
+semantic probe; a source-rule pass does not waive that review. SDKs remain unchanged; execution remains
 local and edge footprint must be measured independently of developer-tool cost.
 
 ## Local / CI entry point

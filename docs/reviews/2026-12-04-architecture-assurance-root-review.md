@@ -67,3 +67,5 @@ code require separate analysis/review. Only the current host dependency graph
 was resolved. Manual ownership/locks/lifecycle review remains mandatory. Existing
 cycles are named debt, not a global acyclicity claim. No remote application-test
 workflow, VM, deployment or SDK change was introduced.
+
+Follow-up: [source-rule v2](2026-12-04-architecture-reexport-guard.md) closes a demonstrated provider re-export bypass; the suite now has 15 source-fixture tests. The original v1 evidence above remains a dated record, not a claim that the bypass was detected then.

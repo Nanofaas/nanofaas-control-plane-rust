@@ -1,6 +1,6 @@
 //! Source-boundary architecture checks for the NanoFaaS Rust port.
 //!
-//! Version 1 operates on archunit's source-visible dependency extraction:
+//! Version 2 operates on archunit's source-visible dependency extraction:
 //! `use`, `pub use`, `mod`, qualified paths and macro path references. It is
 //! deliberately not a type or call graph, and it does not parse Rust itself.
 //!
@@ -18,12 +18,12 @@ use archunit::{
     locate_project_from,
 };
 
-/// The precise source-boundary rules in version 1.
+/// The precise source-boundary rules in version 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleId {
     /// Non-provider runtime modules must not reference `kubernetes_*`
-    /// implementation modules. `lib.rs` may only declare them with `mod` or
-    /// re-export them with `pub use`.
+    /// implementation modules. `lib.rs` may declare them with `mod`, but may
+    /// never re-export provider details with `pub use`.
     RuntimeToKubernetes,
     /// `kubernetes_*` implementation modules must not reference the application
     /// `api`, `state`, `catalog_coordinator`, `invocation`, `queue` or
@@ -186,13 +186,12 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
     }
 }
 
-/// `lib.rs` may structurally declare or re-export provider modules. Any other
+/// `lib.rs` may structurally declare provider modules. Re-exports hide their
+/// origin from downstream reference extraction and are forbidden. Any other
 /// syntax from any runtime module is forbidden.
 fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
     match rule {
-        RuleId::RuntimeToKubernetes => {
-            file_stem(source) == "lib" && matches!(kind, ImportKind::Mod | ImportKind::PubUse)
-        }
+        RuleId::RuntimeToKubernetes => file_stem(source) == "lib" && kind == ImportKind::Mod,
         RuleId::KubernetesToApplication
         | RuleId::CatalogToOrchestration
         | RuleId::HttpPoolToApplication => false,

@@ -82,7 +82,7 @@ fn print_json(evaluation: &architecture_checks::Evaluation) {
     });
 
     let report = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "root": evaluation.root.display().to_string(),
         "rules": rules,
         "diagnostics": diagnostics,

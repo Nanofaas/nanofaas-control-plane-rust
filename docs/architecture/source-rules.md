@@ -1,6 +1,6 @@
-# Source-boundary rules (version 1)
+# Source-boundary rules (version 2)
 
-Status: version 1, adopted 2026-12-04 for the bounded architecture-assurance
+Status: version 2, adopted 2026-12-04 for the bounded architecture-assurance
 rollout. This document owns the source-rule contract; the executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -23,7 +23,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 
 | Rule | Source | Forbidden internal target |
 | --- | --- | --- |
-| `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod` and `pub use`; every other syntax kind is a violation. |
+| `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
 | `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
@@ -63,9 +63,10 @@ The checker fails on:
 
 Every other diagnostic is surfaced with a total and per-kind count, and up to
 20 samples. The report sets `other_diagnostics_unverified` and never claims
-that those references are clean. The current repository baseline is 3954
-`unknown-reference` diagnostics (mostly `Self` and method/type paths), no fatal
-diagnostics, and no rule violations. Selectors match 37 runtime modules, 7
+that those references are clean. The initial repository baseline was 3954
+`unknown-reference` diagnostics; the A1 bootstrap review reports 3969 (mostly
+`Self` and method/type paths), no fatal diagnostics, and no rule violations.
+Counts are observations, not a threshold. See the [v2 correction](../reviews/2026-12-04-architecture-reexport-guard.md). Selectors match 37 runtime modules, 7
 `kubernetes_*` modules, 1 catalog storage module and 1 HTTP-pool transport
 module; CLI, protocol and `xtask` sources are outside these component rules.
 
@@ -78,6 +79,10 @@ Known extraction limits:
 - Macro body tokens are not parsed. A dependency that appears only inside a
   `macro_rules!` body is not detected; the fixture asserts this known gap rather
   than pretending it is covered.
+- Re-export consumers may resolve to the re-exporting file rather than the
+  implementation. Version 2 forbids provider `pub use` in the composition root,
+  closing this demonstrated bypass without a custom resolver. No such re-export
+  exists in current product code.
 - Generated code is outside extraction.
 - The rules are file-level import/path checks, not type or call-graph checks.
 
@@ -89,7 +94,8 @@ repository check.
 
 | Fixture | Expected result |
 | --- | --- |
-| `clean` | All four rules pass; `lib.rs` `mod` and `pub use` are allowed. |
+| `clean` | All four rules pass; `lib.rs` `mod` declarations are allowed. |
+| `reexport_bypass` | Provider re-export in `lib.rs` is forbidden, preventing a downstream `crate::Client` reference from hiding its implementation origin. |
 | `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
 | `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |
 | `qualified_path` | One `runtime-to-kubernetes` path-reference violation. |
@@ -106,7 +112,7 @@ repository check.
 
 ## Exceptions and non-goals
 
-There are no exceptions to the four version-1 rules. The advisory
+There are no exceptions to the four version-2 rules. The advisory
 capacity↔invocation and capacity↔concurrency_control module cycles are not
 enforced here; they are tracked in the architecture review and are not a global
 cycle ban. Source-refresh, public provider/catalog/D23 integration, and D28

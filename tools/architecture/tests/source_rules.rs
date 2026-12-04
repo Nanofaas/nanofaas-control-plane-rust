@@ -84,7 +84,7 @@ fn qualified_path_is_reported() {
 }
 
 #[test]
-fn lib_use_is_reported_while_mod_and_pub_use_are_allowed() {
+fn lib_use_is_reported_while_mod_is_allowed() {
     let evaluation = evaluate_fixture("lib_use_forbidden", &[RuleId::RuntimeToKubernetes]);
     let violations = &report(&evaluation, RuleId::RuntimeToKubernetes).violations;
 
@@ -100,7 +100,7 @@ fn lib_use_is_reported_while_mod_and_pub_use_are_allowed() {
             .iter()
             .flat_map(|report| report.violations.iter())
             .all(|violation| violation.source != "src/lib.rs"),
-        "lib.rs mod/pub-use declarations must be allowed"
+        "lib.rs mod declarations must be allowed"
     );
 }
 
@@ -287,4 +287,18 @@ fn application_boundary_violations_are_reported() {
     assert_eq!(http_pool.violations.len(), 1, "{:?}", http_pool.violations);
     assert_eq!(http_pool.violations[0].source, "src/http_pool.rs");
     assert_eq!(http_pool.violations[0].target, "src/invocation.rs");
+}
+
+#[test]
+fn provider_reexport_cannot_hide_a_runtime_dependency() {
+    let evaluation = evaluate_fixture("reexport_bypass", &RuleId::ALL);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    assert!(
+        !evaluation.passed(),
+        "provider re-export hid the runtime dependency"
+    );
+    let violations = &report(&evaluation, RuleId::RuntimeToKubernetes).violations;
+    assert!(violations.iter().any(|v| v.source == "src/lib.rs"
+        && v.target == "src/kubernetes_client.rs"
+        && v.kind == ImportKind::PubUse));
 }
