@@ -1,6 +1,7 @@
 mod client;
 mod config;
 mod input;
+mod runtime_config;
 mod spec;
 
 use client::{ClientError, ControlPlaneClient};
@@ -15,6 +16,7 @@ Commands:
   fn       Manage registered functions.
   invoke   Invoke a function synchronously.
   exec     Inspect executions.
+  control-plane  Administer control-plane runtime configuration.
 
 Options:
   --config <path>    Config file (default: ~/.config/nanofaas/config.yaml).
@@ -86,6 +88,19 @@ Prints the execution status JSON.
 --watch, --interval and --timeout are not available until M5.
 ";
 
+const HELP_CONTROL_PLANE: &str = "\
+Usage: nanofaas control-plane config <get|validate|patch> [<args>]
+";
+const HELP_CONFIG_GET: &str = "\
+Usage: nanofaas control-plane config get [<namespace>]
+";
+const HELP_CONFIG_VALIDATE: &str = "\
+Usage: nanofaas control-plane config validate <namespace> -f <values.yaml>
+";
+const HELP_CONFIG_PATCH: &str = "\
+Usage: nanofaas control-plane config patch <namespace> -f <values.yaml>
+";
+
 #[derive(Debug)]
 enum CliError {
     Usage(String),
@@ -103,6 +118,11 @@ enum State {
     Invoke,
     Exec,
     ExecGet,
+    ControlPlane,
+    RuntimeConfig,
+    RuntimeConfigGet,
+    RuntimeConfigValidate,
+    RuntimeConfigPatch,
 }
 
 #[derive(Debug)]
@@ -134,6 +154,7 @@ enum Command {
     ExecGet {
         execution_id: String,
     },
+    RuntimeConfig(runtime_config::Command),
 }
 
 fn main() -> ExitCode {
@@ -247,6 +268,9 @@ fn run() -> Result<i32, CliError> {
             println!("{}", text.trim());
             Ok(0)
         }),
+        Command::RuntimeConfig(command) => {
+            run_http(&globals, |client| runtime_config::run(client, command))
+        }
     }
 }
 
@@ -298,6 +322,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "fn" => state = State::Fn,
                     "invoke" => state = State::Invoke,
                     "exec" => state = State::Exec,
+                    "control-plane" => state = State::ControlPlane,
                     _ => {
                         return Err(CliError::Usage(format!("Unknown command: '{argument}'")));
                     }
@@ -340,7 +365,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
                 return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
             }
-            State::FnGet | State::FnDelete => {
+            State::FnGet | State::FnDelete | State::RuntimeConfigGet => {
                 if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 }
@@ -413,6 +438,36 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
             }
+            State::ControlPlane | State::RuntimeConfig => {
+                if argument.starts_with('-') {
+                    return Err(unknown_option(argument));
+                }
+                state = match (state, argument.as_str()) {
+                    (State::ControlPlane, "config") => State::RuntimeConfig,
+                    (State::RuntimeConfig, "get") => State::RuntimeConfigGet,
+                    (State::RuntimeConfig, "validate") => State::RuntimeConfigValidate,
+                    (State::RuntimeConfig, "patch") => State::RuntimeConfigPatch,
+                    _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
+                };
+            }
+            State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
+                if argument == "-f" || argument == "--file" {
+                    file = Some(PathBuf::from(take_value(args, &mut index, argument)?));
+                    continue;
+                }
+                if let Some(value) = argument
+                    .strip_prefix("--file=")
+                    .or_else(|| argument.strip_prefix("-f="))
+                {
+                    file = Some(PathBuf::from(value));
+                } else if argument.starts_with('-') {
+                    return Err(unknown_option(argument));
+                } else if name.is_none() {
+                    name = Some(argument.clone());
+                } else {
+                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                }
+            }
         }
 
         index += 1;
@@ -420,7 +475,9 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
 
     match state {
         State::Root => Err(CliError::Usage("Missing required command".to_string())),
-        State::Fn | State::Exec => Err(CliError::Usage("Missing required subcommand".to_string())),
+        State::Fn | State::Exec | State::ControlPlane | State::RuntimeConfig => {
+            Err(CliError::Usage("Missing required subcommand".to_string()))
+        }
         State::FnApply => {
             let Some(file) = file else {
                 return Err(CliError::Usage(
@@ -491,6 +548,26 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 command: Command::ExecGet { execution_id },
             })
         }
+        State::RuntimeConfigGet => Ok(Parsed {
+            globals,
+            command: Command::RuntimeConfig(runtime_config::Command::Get(name)),
+        }),
+        State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
+            let namespace = name.ok_or_else(|| {
+                CliError::Usage("Missing required parameter: '<namespace>'".to_string())
+            })?;
+            let file = file
+                .ok_or_else(|| CliError::Usage("Missing required option: '--file'".to_string()))?;
+            let command = if matches!(state, State::RuntimeConfigValidate) {
+                runtime_config::Command::Validate { namespace, file }
+            } else {
+                runtime_config::Command::Patch { namespace, file }
+            };
+            Ok(Parsed {
+                globals,
+                command: Command::RuntimeConfig(command),
+            })
+        }
     }
 }
 
@@ -558,5 +635,9 @@ fn help_for(state: State) -> &'static str {
         State::Invoke => HELP_INVOKE,
         State::Exec => HELP_EXEC,
         State::ExecGet => HELP_EXEC_GET,
+        State::ControlPlane | State::RuntimeConfig => HELP_CONTROL_PLANE,
+        State::RuntimeConfigGet => HELP_CONFIG_GET,
+        State::RuntimeConfigValidate => HELP_CONFIG_VALIDATE,
+        State::RuntimeConfigPatch => HELP_CONFIG_PATCH,
     }
 }

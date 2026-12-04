@@ -504,6 +504,8 @@ ammissione e cambio dello scheduler nelle build con code. Nella verifica
 locale, 1.060 test di libreria e quattro prove HTTP passano con entrambe le
 code, con un test di libreria ignorato. Passano anche le quattro prove HTTP
 del profilo senza code. La correzione del [bug Java #318](https://github.com/Nanofaas/nanofaas/issues/318)
-restituisce 422 per valori nulli senza avanzare la revisione. Restano aperti
-i comandi admin della CLI e le prove HTTP del cambio con lavoro pendente o
-rifiuto del motore. [Contratto e riproduzione](superpowers/plans/2026-12-04-runtime-config.md)
+restituisce 422 per valori nulli senza avanzare la revisione. I comandi CLI
+`control-plane config get/validate/patch` sono verificati anche contro il
+server Rust locale. Restano aperte le prove HTTP del cambio con lavoro
+pendente o rifiuto del motore.
+[Contratto e riproduzione](superpowers/plans/2026-12-04-runtime-config.md)

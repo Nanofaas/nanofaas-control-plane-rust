@@ -43,6 +43,8 @@ cargo test --locked -p nanofaas-control-plane --no-default-features \
   --features runtime-config,async-queue,sync-queue --lib --test runtime_config
 cargo test --locked -p nanofaas-control-plane --no-default-features \
   --features runtime-config --test runtime_config
+cargo test --locked -p nanofaas-cli --test cli_contract \
+  runtime_config_cli_discovers_capability_and_reads_only_missing_revision
 cargo run --locked -p nanofaas-control-plane --no-default-features \
   --features runtime-config,async-queue,sync-queue -- \
   --nanofaas.admin.runtime-config.enabled=true --dump-config
@@ -57,4 +59,16 @@ le route sono abilitate. Il core esclude il modulo e la sua OpenAPI.
 Il test di saturazione interno verifica due transazioni ammesse e il commit
 dopo la cancellazione del chiamante. Restano da verificare tramite HTTP lo
 switch durante lavoro pendente e il rifiuto interno del motore, oltre ai
-comandi admin della CLI.
+test di processo che esercitano questi due casi.
+
+La CLI espone `control-plane config get [namespace]`,
+`control-plane config validate <namespace> -f <file>` e
+`control-plane config patch <namespace> -f <file>`. Il file accetta una
+mappa di valori oppure un oggetto con `expectedRevision` e `values`.
+Se manca la revisione, `patch` la legge dallo snapshot corrente. I tre
+comandi usano il client HTTP esistente con il suo limite sui corpi e
+controllano la disponibilità delle operazioni dal documento OpenAPI.
+La suite CLI ha avuto 69 test passati e due ignorati. Una prova con entrambi
+gli eseguibili Rust su loopback ha verificato lettura, validazione, cambio
+dello scheduler, gestione della revisione obsoleta e rifiuto di un valore
+nullo senza modifica dello snapshot.

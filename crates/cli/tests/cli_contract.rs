@@ -30,6 +30,100 @@ endpointUrl: http://127.0.0.1:1/echo
 maxRetries: 0
 ";
 
+const ADMIN_SPEC: &str = "\
+paths:
+  /v1/admin/runtime-config:
+    get: {}
+  /v1/admin/runtime-config/{namespace}:
+    patch: {}
+  /v1/admin/runtime-config/{namespace}/validate:
+    post: {}
+";
+
+#[test]
+fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
+    let temp = TempDir::new();
+    let values = temp.write("values.yaml", "strategy: shared-queue\n");
+    let explicit = temp.write(
+        "revision.yaml",
+        "expectedRevision: 7\nvalues:\n  strategy: per-function\n",
+    );
+    let spec = || FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec());
+    let server = FakeServer::start(vec![
+        spec(),
+        FakeResponse::json(200, json!({"revision":4})),
+        FakeResponse::json(200, json!({"revision":5})),
+        spec(),
+        FakeResponse::json(409, json!({"currentRevision":9})),
+        spec(),
+        FakeResponse::json(200, json!({"valid":true})),
+    ]);
+    let endpoint = format!("http://{}", server.addr);
+    let run = |operation, file: &Path| {
+        run_cli(
+            &[
+                "--endpoint",
+                &endpoint,
+                "control-plane",
+                "config",
+                operation,
+                "scheduler",
+                "-f",
+                file.to_str().unwrap(),
+            ],
+            &[],
+            None,
+            temp.path(),
+        )
+    };
+
+    let updated = run("patch", &values);
+    assert!(updated.status.success(), "{}", updated.stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&updated.stdout).unwrap(),
+        json!({"revision":5})
+    );
+    let stale = run("patch", &explicit);
+    assert_eq!(stale.status.code(), Some(70));
+    assert!(
+        stale.stderr.contains("current revision is 9"),
+        "{}",
+        stale.stderr
+    );
+    let validated = run("validate", &values);
+    assert!(validated.status.success(), "{}", validated.stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&validated.stdout).unwrap(),
+        json!({"valid":true})
+    );
+
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| (request.method.as_str(), request.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/openapi.yaml"),
+            ("GET", "/v1/admin/runtime-config"),
+            ("PATCH", "/v1/admin/runtime-config/scheduler"),
+            ("GET", "/openapi.yaml"),
+            ("PATCH", "/v1/admin/runtime-config/scheduler"),
+            ("GET", "/openapi.yaml"),
+            ("POST", "/v1/admin/runtime-config/scheduler/validate"),
+        ]
+    );
+    assert_eq!(
+        requests[2].json(),
+        json!({"expectedRevision":4,"values":{"strategy":"shared-queue"}})
+    );
+    assert_eq!(
+        requests[4].json(),
+        json!({"expectedRevision":7,"values":{"strategy":"per-function"}})
+    );
+    assert_eq!(requests[6].json(), json!({"strategy":"shared-queue"}));
+}
+
 // ---------------------------------------------------------------------------
 // Real TCP fake control plane
 // ---------------------------------------------------------------------------
