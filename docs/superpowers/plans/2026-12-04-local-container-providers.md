@@ -36,7 +36,7 @@ target/debug/nanofaas-control-plane \
 Registration, scaling and deletion share catalog transactions with
 Kubernetes. The transactions validate the requested operation before saving
 and preserve exact ownership for recovery and retries. The one-shot receipt
-path, host-port publication, rolling environment updates and the Docker CLI
+path, host-port publication, rolling timeout updates and the Docker CLI
 adapter remain open. The preview's process checks use a simulated Engine and real
 local HTTP dispatch. Real Docker startup remains a separate acceptance case.
 
@@ -477,13 +477,13 @@ the suffix after a failed index. Rust stops launching at the first failure,
 so the final membership agrees while startup timing and transient resource
 use can differ. This checkpoint exercises named networking only.
 
-### Rolling environment updates and retries
+### Rolling timeout updates and retries
 
-The public `PATCH /v1/functions/{name}` uses the managed provider to apply
-changes to a registered function. The Java local provider compares the effective
-launch environment before replacing replicas in descending index order. Keep
-that rule for updates that affect the control plane alone, and update ordinary
-pool limits and the committed timeout without replacing containers.
+The public `PATCH /v1/functions/{name}` accepts `timeoutMs`, `concurrency`,
+`maxRetries` and `concurrencyControl`. Of those fields, only `timeoutMs`
+changes the launch environment through `TIMEOUT_MS`. The Java local provider
+compares the effective launch environment and rolls replicas in descending
+index order. Concurrency changes can update ordinary pool limits in place.
 
 The Java probe also shows an independent failure after replica 3 is replaced
 and replica 2 fails to start. An identical PATCH returns success with replica
@@ -491,16 +491,14 @@ and replica 2 fails to start. An identical PATCH returns success with replica
 must keep application pending and reconcile the remaining replicas, including
 after a control-plane restart. [Java issue #316](https://github.com/Nanofaas/nanofaas/issues/316)
 
-Extend the existing managed PATCH transaction. The catalog owns the desired
-specification and a durable way to identify its effective launch configuration.
-The Docker provider owns the applied configuration of exact Engine IDs and
-the per-replica drain, replacement and readiness sequence. Startup recovery
-must compare observed and desired configuration for retained replicas before
-adoption. A matching replica is kept, a missing index is filled, and an
-outdated replica is drained before replacement. An opaque Docker label could
-carry a catalog-issued revision without exposing environment values. Any such
-revision must survive restart, leave the public metadata contract intact, and
-allow existing catalog records to be recovered with their existing semantics.
+Extend the existing managed PATCH transaction. The catalog already owns the
+desired timeout. Docker inspection of the exact Engine ID can read the applied
+`TIMEOUT_MS` on startup, including for previously created containers. Use that
+field alone and keep the full environment out of logs and catalog metadata.
+The provider owns the observed timeout and the existing per-replica drain,
+replacement and readiness sequence. Keep matching replicas, fill missing
+indexes, and drain outdated replicas before replacement. Reuse the same
+per-index drain and removal operation used by scale-down.
 
 The process fixture should fail the second start once, repeat the same PATCH,
 and verify that replica 3 is preserved and replicas 2 and 1 converge. Repeat

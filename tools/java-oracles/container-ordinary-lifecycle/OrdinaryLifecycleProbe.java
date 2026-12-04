@@ -3,6 +3,7 @@ package it.unimib.datai.nanofaas.containerdeployment;
 import it.unimib.datai.nanofaas.common.model.FunctionSpec;
 import it.unimib.datai.nanofaas.controlplane.deployment.ManagedInvocationTarget;
 import it.unimib.datai.nanofaas.controlplane.deployment.ProvisionResult;
+import it.unimib.datai.nanofaas.controlplane.registry.FunctionUpdateRequest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -137,10 +138,8 @@ public final class OrdinaryLifecycleProbe {
         var adapter = new FakeRuntime(3, true);
         try (var factory = new ManagedReplicaPoolFactory(); var provider = provider(adapter, factory)) {
             provider.reconcile(spec, 3, savedPrefix());
-            var updated = JsonMapper.shared().readValue("""
-                    {"name":"echo","image":"echo:latest","executionMode":"DEPLOYMENT",
-                     "timeoutMs":20,"concurrency":2,"env":{"MODE":"new"}}
-                    """, FunctionSpec.class);
+            var patch = JsonMapper.shared().readValue("{\"timeoutMs\":40}", FunctionUpdateRequest.class);
+            var updated = patch.applyTo(spec);
             adapter.failStart = 2;
             try {
                 provider.updateSpec(updated);
@@ -153,7 +152,9 @@ public final class OrdinaryLifecycleProbe {
             require(adapter.started.equals(List.of(3, 2)), "identical PATCH retry unexpectedly attempted a launch");
             require(provider.getReplicaStatus("echo").readyReplicas() == 2,
                     "identical PATCH retry unexpectedly repaired the gap");
-            System.out.println("identicalPatchRetry=returnedSuccess noNewLaunches ready=2 oldReplica1Unchanged=true");
+            require(adapter.removed.equals(List.of(PREFIX + "-r3", PREFIX + "-r2")),
+                    "replica 1 should still run with its original timeout");
+            System.out.println("identicalTimeoutPatchRetry=returnedSuccess noNewLaunches ready=2 oldReplica1Unchanged=true");
             try {
                 provider.setReplicas("echo", 3);
                 throw new AssertionError("expected Java to retry at an occupied index");
