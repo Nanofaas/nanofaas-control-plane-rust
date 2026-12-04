@@ -1,6 +1,6 @@
 # D26 — Selected kubeconfig context validation
 
-Status: proposed, awaiting user decision. No public behavior change implemented.
+Status: approved by the user on 2026-12-04. Bootstrap implementation and independent acceptance remain open.
 
 ## Evidence
 
@@ -17,7 +17,7 @@ the second. The native Rust parser instead rejects both configurations with
 precedence match. This is a compatibility difference, not a Java bug claim;
 Java also supports configuration overrides outside this fixture.
 
-## Proposal
+## Approved decision
 
 Use native Rust validation: fail explicitly when a selected nonempty kubeconfig
 has no current context or selects a nonexistent context. Do not silently use

@@ -410,3 +410,9 @@ M4: accettato il [recupero dei watch EndpointSlice vuoti](reviews/2026-12-03-kub
 M4: accettate le [deadline del client di gestione Kubernetes](reviews/2026-12-03-kubernetes-management-timeouts.md):955 test core passati/1 ignorato, timeout degli header distinto dal limite comprendente il replay401, corpi fuori deadline, cancellazione e retry watch preservati. Bootstrap, provider pubblico e D23 restano aperti; SDK invariati.
 
 D27 proposta, in attesa: overflow del limite globale del pool Kubernetes, riprodotto in quattro casi con le classi Java originali; [issue #301](https://github.com/Nanofaas/nanofaas/issues/301), [proposta](reviews/2026-12-03-kubernetes-pool-limit-overflow.md). Nessuna correzione Rust assunta senza decisione.
+
+### 2026-12-04 — decisioni di compatibilità
+
+D25 approvata: notificare vecchio e nuovo servizio dopo il cambio di etichetta EndpointSlice, una sola volta se identici. D26 approvata: errore esplicito per contesto mancante/inesistente nel kubeconfig non vuoto selezionato; fallback al service account per file assenti/vuoti. Implementazione e verifica separate dall’approvazione. D27 resta in attesa.
+
+D27 approvata il 2026-12-04: prodotto senza overflow e tetto i32::MAX per il limite globale del pool; invariati limiti per Pod, SDK e validazione degli input. Non rimangono decisioni D25–D27 pendenti; implementazioni ancora da accettare.
