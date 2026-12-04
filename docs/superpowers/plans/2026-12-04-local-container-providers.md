@@ -165,6 +165,12 @@ physical slot and decide when to release it.
 
 ## Dispatch acceptance for the one-shot recipes
 
+The Java local provider selects one-shot admission only when the function
+environment contains the exact marker `NANOFAAS_ONE_SHOT_PROFILE=true`.
+Registration and catalog recovery must use the same predicate on the
+resolved function spec. A function's HTTP, STDIO or FILE runtime mode does
+not select admission. [Pinned Java predicate](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L712-L714)
+
 The current Kubernetes lease releases its slot when the HTTP dispatch future
 ends. In a one-shot runtime, HTTP cancellation can leave the handler active.
 The local provider must keep the physical slot occupied until a matching
@@ -390,6 +396,10 @@ namespace reproduced with the original Java provider and a fake adapter.
 The eventual catalog entry point must perform that check before detaching the
 record. [Java issue #311](https://github.com/Nanofaas/nanofaas/issues/311)
 · [Reproduction](../../../tools/java-oracles/container-delete-namespace/README.md)
+
+The identity constructor also enforces Java's configured namespace format
+`[a-z0-9][a-z0-9-]{0,62}`, even if an invalid namespace and saved prefix
+agree. Bootstrap should reuse the same validator.
 
 The worker discovers containers using the deployment label, checks exact
 names and rejects duplicate indexes or daemon IDs before accepting an

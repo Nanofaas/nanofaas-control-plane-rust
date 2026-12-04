@@ -1,4 +1,4 @@
-use crate::container_one_shot::OneShotReplica;
+use crate::container_one_shot::{OneShotReplica, enabled_for};
 use crate::container_readiness::ReadinessProbe;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError};
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
@@ -9,6 +9,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const EXECUTION_PATH: &str = "/runtime/executions/exec";
+
+#[test]
+fn profile_selection_depends_on_the_exact_marker_in_any_runtime_mode() {
+    for mode in [Value::Null, json!("HTTP"), json!("STDIO"), json!("FILE")] {
+        for (env, expected) in [
+            (Value::Null, false),
+            (json!({}), false),
+            (json!({"NANOFAAS_ONE_SHOT_PROFILE": "TRUE"}), false),
+            (json!({"NANOFAAS_ONE_SHOT_PROFILE": "true "}), false),
+            (json!({"NANOFAAS_ONE_SHOT_PROFILE": "true"}), true),
+        ] {
+            let spec = serde_json::from_value(json!({"runtimeMode": mode, "env": env})).unwrap();
+            assert_eq!(enabled_for(&spec), expected, "{spec:?}");
+        }
+    }
+}
 
 fn runtime_status(incarnation: &str, active_handlers: i32) -> Value {
     json!({

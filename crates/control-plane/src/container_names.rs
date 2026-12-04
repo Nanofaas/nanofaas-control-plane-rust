@@ -47,6 +47,9 @@ impl ContainerIdentity {
         namespace: Option<&str>,
         saved_prefix: &str,
     ) -> Result<Self, &'static str> {
+        if let Some(namespace) = namespace {
+            validate_namespace(namespace)?;
+        }
         if !matches_saved_prefix(function, namespace, saved_prefix) {
             return Err("persisted container prefix does not match the function and namespace");
         }
@@ -66,6 +69,22 @@ impl ContainerIdentity {
 
     pub(crate) fn prefix(&self) -> &str {
         &self.prefix
+    }
+}
+
+/// Java local provider namespace format. Absence is represented by `None`;
+/// an explicitly configured empty namespace is invalid.
+#[cfg(unix)]
+pub(crate) fn validate_namespace(namespace: &str) -> Result<(), &'static str> {
+    let bytes = namespace.as_bytes();
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    if bytes.len() <= 63
+        && bytes.first().copied().is_some_and(alphanumeric)
+        && bytes.iter().all(|&byte| alphanumeric(byte) || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err("invalid local container namespace")
     }
 }
 
@@ -165,6 +184,27 @@ mod tests {
         assert!(!matches_saved_prefix("echo", Some("lab"), "nanofaas-echo"));
         assert!(!matches_saved_prefix("Echo", Some("lab"), &current));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_prefix_does_not_authorize_an_invalid_configured_namespace() {
+        for namespace in ["", "-edge", "Edge", "edge_a", "edge/a", "edge ", "èdge"] {
+            let prefix = container_prefix("echo", Some(namespace));
+            let error = ContainerIdentity::for_saved("echo", Some(namespace), &prefix).err();
+            assert_eq!(
+                error,
+                Some("invalid local container namespace"),
+                "{namespace:?}"
+            );
+        }
+        let accepted = format!("0{}", "-".repeat(62));
+        let prefix = container_prefix("echo", Some(&accepted));
+        assert!(ContainerIdentity::for_saved("echo", Some(&accepted), &prefix).is_ok());
+        let too_long = format!("{accepted}0");
+        let prefix = container_prefix("echo", Some(&too_long));
+        assert!(ContainerIdentity::for_saved("echo", Some(&too_long), &prefix).is_err());
+    }
+
     #[test]
     fn recovered_replica_names_require_the_exact_prefix_and_canonical_index() {
         let saved = "lab-nanofaas-echo";

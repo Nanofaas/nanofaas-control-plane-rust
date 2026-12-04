@@ -1,7 +1,15 @@
 use crate::container_readiness::{ExecutionProof, ReadinessProbe};
+use nanofaas_protocol::FunctionSpec;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout_at};
+
+pub(crate) fn enabled_for(spec: &FunctionSpec) -> bool {
+    spec.env
+        .as_ref()
+        .and_then(|env| env.get("NANOFAAS_ONE_SHOT_PROFILE"))
+        .is_some_and(|value| value == "true")
+}
 
 struct Dispatch {
     execution_id: String,
