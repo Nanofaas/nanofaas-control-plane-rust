@@ -70,3 +70,15 @@ NanoFaaS one-shot recipes use the Docker Engine entry point documented above.
 Their lifecycle also requires physical execution probes and admission epochs
 before retaining or adopting a container. Track that separately from ordinary
 warm replica readiness in the lifecycle increment.
+
+The private `container_names` module now covers this prefix contract. The
+10 expected name pairs were generated in JDK 25 from the pinned Java
+normalization, truncation and SHA-256 expressions. Rust tests compare both
+forms and check namespace scoping for saved prefixes. This prerequisite is
+compiled for tests. The core normal/build graph still contains 110 packages
+and the SHA-256 implementation is already locked through Rustls.
+
+```bash
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib container_names
+```
