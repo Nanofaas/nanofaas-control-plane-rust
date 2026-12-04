@@ -512,6 +512,45 @@ async fn named_network_provision_publishes_after_the_whole_batch() {
 }
 
 #[tokio::test]
+async fn runtime_constraints_are_kept_when_the_provider_grows() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..2 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    }
+    let provider = provider_for(&fake, &runtime, false)
+        .await
+        .with_runtime_constraints(Some("0-1".to_owned()), true);
+    let spec = provider_spec();
+    provider.provision(&spec, 1, None).await.unwrap();
+    provider.scale_up(&spec, 2, None).await.unwrap();
+
+    let requests = fake.requests();
+    let creates: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path.starts_with("/v1.44/containers/create?"))
+        .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap())
+        .collect();
+    assert_eq!(creates.len(), 2);
+    for create in creates {
+        let host = &create["HostConfig"];
+        assert_eq!(host["CpusetCpus"], "0-1");
+        assert_eq!(host["Memory"], 536_870_912i64);
+        assert_eq!(host["MemorySwap"], 536_870_912i64);
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn provision_is_idempotent_after_publication() {
     let fake = FakeDocker::start(vec![
         version_response(),

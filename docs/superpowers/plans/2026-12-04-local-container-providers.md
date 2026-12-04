@@ -349,6 +349,15 @@ the suffix after a failed index. Rust stops launching at the first failure,
 so the final membership agrees while startup timing and transient resource
 use can differ. This checkpoint exercises named networking only.
 
+The multifunction recipe sets `strict-memory: true`. The Docker provider
+keeps that flag and the optional `cpuset` as immutable runtime settings
+and passes them through the same launch path on provision and grow. The
+Engine fixture checks that a 512 MiB limit sets both `Memory` and
+`MemorySwap` to 536,870,912 bytes on both replicas, along with
+`CpusetCpus`. The 37 Docker provider tests passed against local protocol
+fixtures. The public configuration still needs to supply these settings
+when constructing the provider.
+
 The provider records each acknowledged Engine ID before awaiting start or
 readiness. The observed state owns unpublished IDs until successful
 publication or confirmed removal. Growth retry and reconciliation both

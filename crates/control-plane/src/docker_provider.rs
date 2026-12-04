@@ -245,6 +245,8 @@ pub(crate) struct DockerProvider {
     network: String,
     readiness: ReadinessProbe,
     one_shot: bool,
+    cpuset: Option<String>,
+    strict_memory: bool,
     pub(crate) readiness_deadline: Duration,
     pub(crate) readiness_poll: Duration,
     state: Mutex<ObservedState>,
@@ -275,10 +277,22 @@ impl DockerProvider {
             network,
             readiness,
             one_shot,
+            cpuset: None,
+            strict_memory: false,
             readiness_deadline: READINESS_DEADLINE,
             readiness_poll: READINESS_POLL,
             state: Mutex::new(ObservedState::default()),
         })
+    }
+
+    pub(crate) fn with_runtime_constraints(
+        mut self,
+        cpuset: Option<String>,
+        strict_memory: bool,
+    ) -> Self {
+        self.cpuset = cpuset.filter(|value| !crate::java_text::java_is_blank(value));
+        self.strict_memory = strict_memory;
+        self
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ObservedState> {
@@ -1178,8 +1192,8 @@ impl DockerProvider {
             bind_host: None,
             host_port: None,
             network: Some(self.network.clone()),
-            cpuset: None,
-            strict_memory: false,
+            cpuset: self.cpuset.clone(),
+            strict_memory: self.strict_memory,
         }
     }
 
