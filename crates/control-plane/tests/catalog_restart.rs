@@ -564,3 +564,201 @@ async fn managed_recovery_restore_preserves_existing_exact_registry_budget() {
         "restore must preserve recovery data"
     );
 }
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[path = "support/http_pool_fixture.rs"]
+mod http_pool_fixture;
+#[cfg(feature = "k8s-deployment-provider")]
+#[path = "support/kubernetes_http_fixture.rs"]
+mod kubernetes_http_fixture;
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[tokio::test]
+async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+    use kubernetes_http_fixture::{Fixture as Kube, Reply};
+
+    const DEPLOYMENTS: &str = "/apis/apps/v1/namespaces/probe/deployments";
+    const SERVICES: &str = "/api/v1/namespaces/probe/services";
+    const HPA: &str = "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-echo";
+    const REPLICAS: &str = "/v1/functions/echo/replicas";
+
+    let [_, a, b, c] = std::process::id().to_be_bytes();
+    let runtime = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, a, b, c], 8080))).await;
+    for volatile in [false, true] {
+        let kube = Kube::start().await;
+        let catalog = TempCatalog::new("managed-kubeconfig");
+        let kubeconfig = catalog.directory().join("kubeconfig.json");
+        fs::write(&kubeconfig, json!({
+            "apiVersion":"v1", "kind":"Config",
+            "current-context":"local",
+            "clusters":[{"name":"local","cluster":{"server":format!("http://{}",kube.addr)}}],
+            "contexts":[{"name":"local","context":{"cluster":"local","user":"local","namespace":"client-context"}}],
+            "users":[{"name":"local","user":{"token":"loopback-fixture"}}]
+        }).to_string()).unwrap();
+
+        let deployment = format!("{DEPLOYMENTS}/fn-echo");
+        let service = format!("{SERVICES}/fn-echo");
+        let scale = format!("{deployment}/scale");
+        let metadata = json!({"name":"fn-echo","namespace":"probe","generation":1});
+        let deployment_object = json!({
+            "apiVersion":"apps/v1","kind":"Deployment","metadata":metadata,
+            "spec":{"replicas":1,"selector":{},"template":{"spec":{
+                "containers":[{"name":"function","image":"nanofaas/echo:1"}]
+            }}},
+            "status":{"readyReplicas":1,"observedGeneration":1}
+        });
+        let service_object = json!({
+            "apiVersion":"v1","kind":"Service","metadata":metadata,"spec":{"clusterIP":"None"}
+        });
+        kube.push("GET", &deployment, Reply::Status(404));
+        kube.push("GET", &service, Reply::Status(404));
+        kube.set_method_reply(
+            "GET",
+            &deployment,
+            Reply::Json(200, deployment_object.clone()),
+        );
+        kube.set_method_reply("GET", &service, Reply::Json(200, service_object.clone()));
+        kube.push(
+            "POST",
+            DEPLOYMENTS,
+            Reply::Json(201, deployment_object.clone()),
+        );
+        kube.push(
+            "PATCH",
+            &deployment,
+            Reply::Json(200, deployment_object.clone()),
+        );
+        kube.push("POST", SERVICES, Reply::Json(201, service_object));
+        kube.set_method_reply("DELETE", HPA, Reply::Status(200));
+        kube.push("DELETE", &service, Reply::Status(500));
+        kube.set_method_reply("DELETE", &service, Reply::Status(200));
+        kube.set_method_reply("DELETE", &deployment, Reply::Status(200));
+        for (method, count) in [("GET", 1), ("PUT", 2)] {
+            kube.push(
+                method,
+                &scale,
+                Reply::Json(
+                    200,
+                    json!({
+                        "apiVersion":"autoscaling/v1","kind":"Scale","metadata":metadata,
+                        "spec":{"replicas":count},"status":{"replicas":count}
+                    }),
+                ),
+            );
+        }
+        kube.set_contains("GET", "endpointslices?&labelSelector", Reply::Json(200, json!({
+            "apiVersion":"discovery.k8s.io/v1","kind":"EndpointSliceList",
+            "metadata":{"resourceVersion":"1"},
+            "items":[{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSlice",
+                "metadata":{"name":"echo","namespace":"probe","resourceVersion":"1",
+                    "labels":{"kubernetes.io/service-name":"fn-echo"}},
+                "addressType":"IPv4","ports":[],
+                "endpoints":[{"addresses":[runtime.addr.ip().to_string()],"conditions":{"ready":true}}]
+            }]
+        })));
+        kube.set_contains(
+            "GET",
+            "watch=true",
+            Reply::Watch {
+                events: vec![],
+                hold: Some(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+            },
+        );
+
+        let (api, management) = free_addr_pair();
+        let mut args = persistent_args(api, management, &catalog.path);
+        if volatile {
+            args.push("--experimental-in-memory".to_string());
+        }
+        let envs = [
+            ("KUBECONFIG", kubeconfig.to_str().unwrap()),
+            ("NANOFAAS_K8S_NAMESPACE", "probe"),
+        ];
+        let mut process = ServerProcess::spawn(&args, &envs);
+        wait_until_ready(management).await;
+        let added = post_function(
+            api,
+            &json!({
+                "name":"echo","image":"nanofaas/echo:1","executionMode":"DEPLOYMENT","maxRetries":0
+            }),
+        )
+        .await;
+        assert_eq!(added.status, 201, "{added:?}");
+        let status = request(api, "GET", REPLICAS, &[], b"").await;
+        assert_eq!(status.status, 200, "{status:?}");
+        assert_eq!(
+            status.json(),
+            json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
+        );
+
+        let before = runtime.paths().len();
+        let invocation = request(
+            api,
+            "POST",
+            "/v1/functions/echo:invoke",
+            &json_headers(),
+            br#"{"input":1}"#,
+        )
+        .await;
+        assert_eq!(invocation.status, 200, "{invocation:?}");
+        assert_eq!(&runtime.paths()[before..], ["/invoke"]);
+        let patched = patch_function(api, "echo", &json!({"timeoutMs": 45000})).await;
+        assert_eq!(patched.status, 200, "{patched:?}");
+        assert_eq!(patched.json()["timeoutMs"], 45000);
+        let requests = kube.requests();
+        let patch = requests
+            .iter()
+            .find(|r| r.method == "PATCH" && r.path() == deployment)
+            .expect("patch reached the managed Deployment")
+            .json();
+        assert_eq!(patch[0]["path"], "/spec/template/spec/containers/0/env");
+        assert!(
+            patch[0]["value"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|env| env["name"] == "TIMEOUT_MS" && env["value"] == "45000")
+        );
+        let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":2}"#).await;
+        assert_eq!(scaled.status, 200, "{scaled:?}");
+        assert_eq!(scaled.json(), json!({"name":"echo","replicas":2}));
+        assert_eq!(catalog.path.exists(), !volatile);
+        if !volatile {
+            let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+            assert_eq!(
+                saved["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+                2
+            );
+        }
+        if !volatile {
+            stop(process).await;
+            let mut scaled_deployment = deployment_object;
+            scaled_deployment["spec"]["replicas"] = json!(2);
+            kube.set_method_reply("GET", &deployment, Reply::Json(200, scaled_deployment));
+            kube.set_method_reply("GET", HPA, Reply::Status(404));
+            process = ServerProcess::spawn(&args, &envs);
+            wait_until_ready(management).await;
+            let restored = request(api, "GET", REPLICAS, &[], b"").await;
+            assert_eq!(restored.status, 200, "{restored:?}");
+            assert_eq!(restored.json()["desiredReplicas"], 2);
+        }
+        let partial = request(api, "DELETE", "/v1/functions/echo", &[], b"").await;
+        assert_eq!(partial.status, 409, "{partial:?}");
+        assert_eq!(partial.json()["error"], "FUNCTION_REMOVAL_PENDING");
+
+        let removed = request(api, "DELETE", "/v1/functions/echo", &[], b"").await;
+        assert_eq!(removed.status, 204, "{removed:?}");
+        assert!(
+            kube.requests().iter().any(|r| r.method == "PUT"
+                && r.path() == scale
+                && r.json()["spec"]["replicas"] == 2)
+        );
+        assert!(kube.requests().iter().any(|r| r.method == "POST"
+            && r.path() == DEPLOYMENTS
+            && r.authorization.as_deref() == Some("Bearer loopback-fixture")));
+        stop(process).await;
+        kube.shutdown().await;
+    }
+    runtime.shutdown().await;
+}
