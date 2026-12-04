@@ -1,7 +1,7 @@
 # Kubernetes credential source refresh implementation plan
 
 Status: Java precedence investigation independently verified; credential-only
-extraction is the next bounded assignment. Facade integration is not yet accepted.
+extraction assigned to DeepSeek at xhigh. Facade integration is not yet accepted.
 DeepSeek implements bounded assignments at xhigh; Codex independently reviews.
 
 **Goal:** Re-evaluate kubeconfig/service-account token sources on HTTP 401,

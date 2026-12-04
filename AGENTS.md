@@ -6,6 +6,10 @@ Read `README.md`, `docs/ROADMAP.md` and the design linked there before changing 
 
 - Port the control plane, all 13 modules and CLI. Existing SDKs must remain unchanged.
 - Treat the sibling Java repository as read-only reference, pinned to the baseline in the design. Do not overwrite upstream work or change its CI.
+- The active goal is completion of the full port. For demonstrated Java bugs,
+  the user authorizes opening an upstream issue and implementing the corrected
+  behavior in Rust; document evidence and the deviation without another routine
+  approval. Other material scope/compatibility choices still require a decision.
 - Codex owns architecture, milestone acceptance and independent review. DeepSeek via the user-specified Claude launcher implements bounded assignments, with explicit `--effort xhigh`.
 - The user has explicitly requested continuous execution and delegated routine decisions. Do not stop after planning or between milestones to request routine approval; continue with the next authorized task. Ask only for a material scope/compatibility change or a genuinely missing authorization.
 - Do not infer completion from an agent report. Inspect changes and run the relevant checks.
