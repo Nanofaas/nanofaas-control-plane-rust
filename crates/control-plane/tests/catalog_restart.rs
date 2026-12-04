@@ -56,6 +56,8 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         version_response(),
         ResponseSpec::json(200, running.to_string()),
         ResponseSpec::json(200, running.to_string()),
+        ResponseSpec::json(500, r#"{"message":"simulated removal failure"}"#),
+        ResponseSpec::json(200, running.to_string()),
         ResponseSpec::empty(204),
     ])
     .await;
@@ -133,6 +135,18 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
     assert_eq!(invoked.status, 200, "{invoked:?}");
 
+    let failed = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(failed.status, 409, "{failed:?}");
+    assert_eq!(failed.json()["error"], "FUNCTION_REMOVAL_PENDING");
+    let blocked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
+    assert_eq!(blocked.status, 409, "{blocked:?}");
+    assert_eq!(blocked.json()["error"], "FUNCTION_REMOVAL_PENDING");
+    let pending: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(
+        pending["functions"][0]["deploymentMetadata"]["deploymentObjects"]["containerNamePrefix"],
+        PREFIX
+    );
+
     let deleted = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
     assert_eq!(deleted.status, 204, "{deleted:?}");
     let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
@@ -140,7 +154,7 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     stop(process).await;
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 12, "{requests:?}");
+    assert_eq!(requests.len(), 14, "{requests:?}");
     let creates: Vec<_> = requests
         .iter()
         .filter(|request| request.path.contains("/containers/create?"))
@@ -161,6 +175,7 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         deletes,
         [
             "/v1.44/containers/engine-two?force=1",
+            "/v1.44/containers/engine-one?force=1",
             "/v1.44/containers/engine-one?force=1",
         ]
     );

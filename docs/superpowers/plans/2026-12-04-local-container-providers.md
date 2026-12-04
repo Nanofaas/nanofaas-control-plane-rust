@@ -123,9 +123,15 @@ reachability and leaves the application lifecycle test for binary wiring.
 The process regression `binary_docker_runs_and_restores_a_named_network_function`
 uses the same Unix Engine fixture as the adapter tests. It checks registration,
 dispatch to both replicas after growth, exact-ID scale-down, process restart
-with the saved deployment prefix, and persistent deletion. Ordinary runs
-skip the test because it requires isolated namespaces. The full process
-run is pending the public Docker profile.
+with the saved deployment prefix, and persistent deletion. An injected
+Engine error during DELETE must return `409 FUNCTION_REMOVAL_PENDING`, keep
+the catalog identity, and block invocation until a retry deletes the same ID.
+Ordinary runs skip the test because it requires isolated namespaces.
+
+A preliminary binary passed this scenario with a simulated Engine in a
+local review checkout. That checkout included compile fixes to the
+provider-specific gates. The acceptance run still needs the reviewed
+integration commit and the regression suites for both providers.
 
 Run the process regression with the Docker profile available on Linux:
 
