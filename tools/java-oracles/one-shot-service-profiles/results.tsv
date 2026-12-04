@@ -1,0 +1,17 @@
+initial	ok	1	sha256:1e312b4da225159a647c6d47705a492480f016c6e8018dc19a503018e6ac4003	1358
+revision_before_hash	conflict
+wrong_hash	invalid
+profile_id_mismatch	invalid
+sample_count_missing	invalid
+unknown_key	invalid
+sample_count_coercion	invalid
+occupancy	invalid
+duplicate_colocation	invalid
+colocation_limit	invalid
+java_blank	invalid
+nonbreaking_space	ok	2	sha256:41798533ddf0d2a51ebe1bd86c19e156ab9018c17929cd4cb69f21127d014734	1356
+overflow_double	invalid
+number_length	invalid
+environment_array	invalid
+replace_after_invalid	ok	3	sha256:1e312b4da225159a647c6d47705a492480f016c6e8018dc19a503018e6ac4003	1358
+number_length_boundary	ok	4	sha256:a8544caf49621b6dc0ef3ce0100159ca79fb7cf5111085a5e1d5046cf94edef7	1423

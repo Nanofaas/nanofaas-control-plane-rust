@@ -599,3 +599,14 @@ un carico esattamente sulla griglia. Il residuo con segno e la domanda di
 servizio scalata sono verificati sui bit del risultato Java. Il convertitore
 è disponibile nei test fino al collegamento con il costruttore dell’epoca.
 [Oracolo Java e verifiche](../tools/java-oracles/one-shot-flow-units/README.md)
+
+Lo store dei profili di calibrazione verifica il contenuto originale,
+la revisione attesa, il formato e la compatibilità con l’epoca. Mantiene
+fino a 128 profili e contabilizza al massimo 32 MiB di upload correnti.
+Gli snapshot già acquisiti rimangono validi durante una sostituzione.
+Lo store è compilato nei test. La route amministrativa e la costruzione
+dell’epoca restano da collegare.
+[Confronto con Java](../tools/java-oracles/one-shot-service-profiles/README.md)
+Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
+co-location applicato dall’upload. Il limite dichiarato nello schema Java
+era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

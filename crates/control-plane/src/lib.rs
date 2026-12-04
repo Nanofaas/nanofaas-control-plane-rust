@@ -87,6 +87,9 @@ mod forecasting_wasm;
 mod flow_units;
 
 #[cfg(test)]
+mod service_profiles;
+
+#[cfg(test)]
 mod scaling_decision;
 
 #[cfg(test)]
