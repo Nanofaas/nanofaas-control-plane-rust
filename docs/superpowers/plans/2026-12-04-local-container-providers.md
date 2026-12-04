@@ -120,3 +120,30 @@ The loopback test covers stale receipts, invalid occupancy, a valid ACTIVE
 observation, a valid release and URL encoding of the execution ID. All four
 `container_readiness` tests passed. The managed pool will still own the
 physical slot and decide when to release it.
+
+## Dispatch acceptance for the one-shot recipes
+
+The current Kubernetes lease releases its slot when the HTTP dispatch future
+ends. In a one-shot runtime, HTTP cancellation can leave the handler active.
+The local provider must keep the physical slot occupied until a matching
+release observation arrives or the specific container is confirmed removed.
+The catalog coordinator continues to own durable mutation ordering, and the
+invocation path keeps ownership of the logical result. A failed runtime probe
+grants no eligibility to adopt or reopen a replica.
+
+Drive the following checks through the local provider with a fake Engine
+socket and a loopback runtime:
+
+1. A callback or timed-out HTTP attempt ends the logical call while the
+   runtime reports ACTIVE. A second dispatch cannot claim that replica.
+2. A RELEASED observation with a different attempt or incarnation leaves
+   the slot occupied. A matching observation reopens it once.
+3. Scale-down closes admission before touching the Engine. Replacing a
+   container at the same name or address does not let the retired lease
+   reopen the replacement. Correlate Engine identity and runtime incarnation.
+
+These are the behaviors exercised by Java's `ReplicaEpochFenceTest` and
+`AcceptedDispatchTransitionTest`. Reuse the current admission path where the
+lease contracts agree. Verify the one-shot path independently before accepting
+the end-to-end recipes. Track ordinary warm replicas and one-shot recovery in
+the same release checklist.
