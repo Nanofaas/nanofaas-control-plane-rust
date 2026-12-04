@@ -7,6 +7,8 @@ pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+mod child_process;
 pub mod config;
 mod generation;
 pub(crate) mod idempotency;

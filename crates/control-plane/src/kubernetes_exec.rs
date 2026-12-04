@@ -22,12 +22,12 @@ use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use crate::child_process::ChildProcess;
 use kube::config::ExecConfig;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
-use tokio::runtime::Handle;
+use tokio::process::Command;
 
 /// Result of one exec invocation. No state persists after the call.
 pub(crate) enum ExecUpdate {
@@ -109,59 +109,6 @@ fn resolve_command(command: &str) -> Option<PathBuf> {
     None
 }
 
-/// One concrete child owner. Normal completion consumes the child inline; Drop
-/// is the cancellation/error path: synchronously start the kill, then spawn a
-/// single task on the captured runtime handle to await and reap only this
-/// child. This is not a global reaper, queue, worker or retry framework.
-/// `kill_on_drop(true)` remains the fallback if the runtime cannot run the
-/// cleanup task (for example, runtime shutdown).
-struct ExecChild {
-    child: Option<Child>,
-    runtime: Handle,
-}
-
-impl ExecChild {
-    fn spawn(mut command: Command) -> io::Result<Self> {
-        let child = command.spawn()?;
-        Ok(Self {
-            child: Some(child),
-            runtime: Handle::current(),
-        })
-    }
-
-    async fn wait_with_output(mut self) -> io::Result<std::process::Output> {
-        let child = self.child.as_mut().expect("owned child");
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        let wait = child.wait();
-        let read = async move {
-            let mut bytes = Vec::new();
-            stdout.read_to_end(&mut bytes).await?;
-            Ok::<_, io::Error>(bytes)
-        };
-        let (status, stdout) = tokio::try_join!(wait, read)?;
-        // The child exited normally; drop it without scheduling cleanup.
-        self.child.take();
-        Ok(std::process::Output {
-            status,
-            stdout,
-            stderr: Vec::new(),
-        })
-    }
-}
-
-impl Drop for ExecChild {
-    fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        let _ = child.start_kill();
-        let runtime = self.runtime.clone();
-        runtime.spawn(async move {
-            let _ = child.wait().await;
-        });
-    }
-}
-
 /// Java accepts a complete leading JSON value followed by trailing text.
 /// serde-saphyr rejects that trailing text, so locate the leading JSON value
 /// with a streaming serde_json deserializer (no `Value` tree) and parse only
@@ -207,10 +154,9 @@ pub(crate) async fn execute(exec: &ExecConfig) -> Result<ExecUpdate, ExecError> 
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .stderr(Stdio::null());
 
-    let child = match ExecChild::spawn(command) {
+    let mut child = match ChildProcess::spawn(command) {
         Ok(child) => child,
         Err(error) => match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
@@ -219,13 +165,13 @@ pub(crate) async fn execute(exec: &ExecConfig) -> Result<ExecUpdate, ExecError> 
             kind => return Err(ExecError::Spawn(kind)),
         },
     };
-    let output = match child.wait_with_output().await {
-        Ok(output) => output,
-        Err(error) => return Err(ExecError::Wait(error.kind())),
-    };
+    let mut stdout = child.child().stdout.take().expect("piped stdout");
+    let mut bytes = Vec::new();
+    tokio::try_join!(child.wait(), stdout.read_to_end(&mut bytes))
+        .map_err(|error| ExecError::Wait(error.kind()))?;
 
     // Nonzero exit does not discard valid structured stdout.
-    let Ok(stdout) = std::str::from_utf8(&output.stdout) else {
+    let Ok(stdout) = std::str::from_utf8(&bytes) else {
         return Ok(ExecUpdate::Unchanged);
     };
     let Some(credential) = parse_credential(stdout) else {

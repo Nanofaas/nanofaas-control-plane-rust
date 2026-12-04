@@ -22,6 +22,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |
 | `cpu_quantity` | Exact conversion of a wire CPU quantity to millicores | Shared value calculation; each provider owns its output format and runtime-specific limits |
+| `child_process` | Start, wait for and reap an owned subprocess | One concrete owner per child. Callers own pipe capture, parsing and deadlines |
 
 Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
@@ -61,7 +62,7 @@ triple is not evidence about every cross-compilation target.
 - Credential refresh must preserve the initial endpoint/TLS identity snapshot
   when only credentials change, and coalesce concurrent refresh publication.
   Source parsing must consume a single byte snapshot before refresh is enabled.
-- Exec authentication has one temporary child owner in the private executor;
+- Exec authentication has one temporary child owner through `child_process`;
   bootstrap owns command rebasing and auth selection, and the shared client
   owns credential publication. Cancellation must drop/kill the child without a
   detached blocking task. Select the auth branch before applying an exec result,
