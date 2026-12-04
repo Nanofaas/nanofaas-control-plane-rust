@@ -149,6 +149,11 @@ public final class OrdinaryLifecycleProbe {
                 require(expected.getMessage().equals("fixture start failure"), "unexpected update failure");
             }
             adapter.failStart = 0;
+            provider.updateSpec(updated);
+            require(adapter.started.equals(List.of(3, 2)), "identical PATCH retry unexpectedly attempted a launch");
+            require(provider.getReplicaStatus("echo").readyReplicas() == 2,
+                    "identical PATCH retry unexpectedly repaired the gap");
+            System.out.println("identicalPatchRetry=returnedSuccess noNewLaunches ready=2 oldReplica1Unchanged=true");
             try {
                 provider.setReplicas("echo", 3);
                 throw new AssertionError("expected Java to retry at an occupied index");

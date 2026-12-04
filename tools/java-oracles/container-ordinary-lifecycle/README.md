@@ -24,6 +24,11 @@ provider is asked to return to three replicas, it uses the replica count and
 tries to create the already occupied index 3. The missing index 2 remains.
 [Java issue #315](https://github.com/Nanofaas/nanofaas/issues/315)
 
+Retrying the identical environment update also leaves replicas 1 and 3. The
+provider returns success without a new launch because it saved the desired
+specification before replacing the replicas. Replica 1 still has the old
+environment. [Java issue #316](https://github.com/Nanofaas/nanofaas/issues/316)
+
 At a configured concurrency of 1,073,741,824 with two replicas, the
 Java provider admits only one dispatch because the signed product overflows.
 The Rust pool's shared limit calculation caps the product at `i32::MAX`.
@@ -54,6 +59,7 @@ order=[http://replica-1:8080, http://replica-2:8080, http://replica-1:8080, http
 busyScaleDown=refusedWithoutRemoval busyDelete=removedAfterDrainBudget
 scaleDown=removed3Then2 retainedBusyReplica=admitted sameGeneration=true
 partialScaleUp=retained1And2 removed3And4 sameGeneration=true
+identicalPatchRetry=returnedSuccess noNewLaunches ready=2 oldReplica1Unchanged=true
 failedRollingUpdate=missing2 scaleRetry=conflictAt3 survivors=[1, 3]
 overflow replicas=2 perReplica=1073741824 admitted=1 second=refused
 ```

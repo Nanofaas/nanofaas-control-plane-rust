@@ -477,6 +477,38 @@ the suffix after a failed index. Rust stops launching at the first failure,
 so the final membership agrees while startup timing and transient resource
 use can differ. This checkpoint exercises named networking only.
 
+### Rolling environment updates and retries
+
+The public `PATCH /v1/functions/{name}` uses the managed provider to apply
+changes to a registered function. The Java local provider compares the effective
+launch environment before replacing replicas in descending index order. Keep
+that rule for updates that affect the control plane alone, and update ordinary
+pool limits and the committed timeout without replacing containers.
+
+The Java probe also shows an independent failure after replica 3 is replaced
+and replica 2 fails to start. An identical PATCH returns success with replica
+2 missing and replica 1 still running the old environment. The Rust update
+must keep application pending and reconcile the remaining replicas, including
+after a control-plane restart. [Java issue #316](https://github.com/Nanofaas/nanofaas/issues/316)
+
+Extend the existing managed PATCH transaction. The catalog owns the desired
+specification and a durable way to identify its effective launch configuration.
+The Docker provider owns the applied configuration of exact Engine IDs and
+the per-replica drain, replacement and readiness sequence. Startup recovery
+must compare observed and desired configuration for retained replicas before
+adoption. A matching replica is kept, a missing index is filled, and an
+outdated replica is drained before replacement. An opaque Docker label could
+carry a catalog-issued revision without exposing environment values. Any such
+revision must survive restart, leave the public metadata contract intact, and
+allow existing catalog records to be recovered with their existing semantics.
+
+The process fixture should fail the second start once, repeat the same PATCH,
+and verify that replica 3 is preserved and replicas 2 and 1 converge. Repeat
+with a process restart between failure and retry. Also check a control-plane
+only PATCH, clean idempotence, and that healthy admission keeps its existing
+generation. The Java probe uses an in-memory adapter and the Rust process
+fixture must use the existing simulated Engine.
+
 The multifunction recipe sets `strict-memory: true`. The Docker provider
 keeps that flag and the optional `cpuset` as immutable runtime settings
 and passes them through the same launch path on provision and grow. The
