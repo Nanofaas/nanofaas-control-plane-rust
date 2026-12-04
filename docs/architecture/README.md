@@ -95,6 +95,6 @@ sh scripts/check_architecture.sh
 
 This invokes the same versioned commands in either environment, requires no
 `.local` files, and fails on a tool/extraction error. The first controls are independently accepted in the linked root review;
-bootstrap blocker closure remains tracked in the rollout plan.
+the bootstrap blocker is closed in the [independent review](../reviews/2026-12-04-bootstrap-single-snapshot-root-review.md).
 Optional deeper probes and their installation commands are in the tool evaluation.
 No remote application-test workflow is enabled by adding this entry point.

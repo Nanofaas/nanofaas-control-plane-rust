@@ -1,11 +1,13 @@
 //! Test-only Kubernetes bootstrap source selection.
 //!
-//! Builds an explicit native kube `Config` from caller-supplied paths. It
-//! reuses `Kubeconfig::read_from` / `Kubeconfig::merge` /
-//! `Config::from_custom_kubeconfig`; it does not run environment discovery,
-//! own a client, or implement credential refresh. The selected context name is
-//! returned from the same merge so a later refresh task can preserve Java's
-//! original-context behavior.
+//! Builds an explicit native kube `Config` from caller-supplied paths. Each
+//! selected kubeconfig is read once into an owned byte snapshot, decoded and
+//! parsed with native `Kubeconfig::from_yaml` (multi-document first-wins), then
+//! rebased with the same relative-path rules as `Kubeconfig::read_from`.
+//! `Kubeconfig::merge` and `Config::from_custom_kubeconfig` remain native. It
+//! does not run environment discovery, own a client, or implement credential
+//! refresh. The selected context name is returned from the same merge so a
+//! later refresh task can preserve Java's original-context behavior.
 //!
 //! D28 (approved 2026-12-04): a supplied CA bundle is the only trust source;
 //! empty or malformed bundles fail during load. With no supplied bundle, native
@@ -278,32 +280,134 @@ fn select_kubeconfig_file(path: &Path) -> Result<Option<Kubeconfig>, BootstrapEr
     if bytes.is_empty() {
         return Ok(None);
     }
-    // Minimal whitespace-only classification for UTF-8 text. Encoding errors
-    // are delegated to `Kubeconfig::read_from`, which returns `ReadConfig`
-    // instead of selecting a later file or the service account. Native
-    // `read_path` would panic on an odd-length UTF-16 BOM, so guard only that
-    // malformed shape before delegating.
-    if let Ok(text) = std::str::from_utf8(&bytes)
-        && !text.is_empty()
-        && java_is_blank(text)
-    {
-        return Err(BootstrapError::WhitespaceOnlyKubeconfig(path.to_path_buf()));
-    }
-    if has_odd_length_utf16_bom(&bytes) {
-        return Err(BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(
-            io::Error::new(io::ErrorKind::InvalidData, "odd-length UTF-16 BOM"),
-            path.to_path_buf(),
-        )));
-    }
-    Kubeconfig::read_from(path)
-        .map(Some)
-        .map_err(BootstrapError::Kubeconfig)
+    parse_kubeconfig_snapshot(&bytes, path).map(Some)
 }
 
-fn has_odd_length_utf16_bom(bytes: &[u8]) -> bool {
-    bytes.len() >= 2
-        && matches!((bytes[0], bytes[1]), (0xFF, 0xFE) | (0xFE, 0xFF))
-        && !(bytes.len() - 2).is_multiple_of(2)
+/// Parses one already-captured kubeconfig byte snapshot. No path is reopened,
+/// so a concurrent replacement cannot change the parsed bytes. Relative file
+/// references are rebased against `source_path` exactly like native
+/// `Kubeconfig::read_from`; YAML parsing and multi-document first-wins merging
+/// remain native `Kubeconfig::from_yaml`.
+pub(crate) fn parse_kubeconfig_snapshot(
+    bytes: &[u8],
+    source_path: &Path,
+) -> Result<Kubeconfig, BootstrapError> {
+    let text = decode_kubeconfig_bytes(bytes, source_path)?;
+    // Preserve the existing selection rule: only plain UTF-8 whitespace is
+    // classified as an invalid selected file. BOM-prefixed empty input follows
+    // native `read_from` and yields an empty kubeconfig.
+    if !has_unicode_bom(bytes) && java_is_blank(&text) {
+        return Err(BootstrapError::WhitespaceOnlyKubeconfig(
+            source_path.to_path_buf(),
+        ));
+    }
+    let mut config = Kubeconfig::from_yaml(&text).map_err(BootstrapError::Kubeconfig)?;
+    rebase_relative_paths(&mut config, source_path);
+    Ok(config)
+}
+
+/// Decodes the same UTF-8/UTF-16 forms native `read_path` accepts, but rejects
+/// odd UTF-16 lengths and invalid code units as path-bearing errors instead of
+/// panicking.
+fn decode_kubeconfig_bytes(bytes: &[u8], path: &Path) -> Result<String, BootstrapError> {
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => decode_utf16(rest, true, path),
+        [0xFE, 0xFF, rest @ ..] => decode_utf16(rest, false, path),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec())
+            .map_err(|_| read_config_error(path, "Invalid UTF-8 BOM")),
+        _ => {
+            String::from_utf8(bytes.to_vec()).map_err(|_| read_config_error(path, "Invalid UTF-8"))
+        }
+    }
+}
+
+fn decode_utf16(rest: &[u8], little_endian: bool, path: &Path) -> Result<String, BootstrapError> {
+    if !rest.len().is_multiple_of(2) {
+        return Err(read_config_error(path, "odd-length UTF-16 BOM data"));
+    }
+    let units = rest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| {
+            if little_endian {
+                u16::from_le_bytes(*chunk)
+            } else {
+                u16::from_be_bytes(*chunk)
+            }
+        })
+        .collect::<Vec<_>>();
+    String::from_utf16(&units).map_err(|_| {
+        read_config_error(
+            path,
+            if little_endian {
+                "Invalid UTF-16 LE"
+            } else {
+                "Invalid UTF-16 BE"
+            },
+        )
+    })
+}
+
+fn read_config_error(path: &Path, message: &str) -> BootstrapError {
+    BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(
+        io::Error::new(io::ErrorKind::InvalidData, message),
+        path.to_path_buf(),
+    ))
+}
+
+fn has_unicode_bom(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] | [0xEF, 0xBB, 0xBF, ..]
+    )
+}
+
+/// Mirrors native `Kubeconfig::read_from` path rebasing after parsing the
+/// captured bytes. Bare exec commands (no separator) and absolute paths remain
+/// untouched.
+fn rebase_relative_paths(config: &mut Kubeconfig, source_path: &Path) {
+    let Some(dir) = source_path.parent() else {
+        return;
+    };
+    for named in &mut config.clusters {
+        if let Some(cluster) = &mut named.cluster {
+            rebase_field(&mut cluster.certificate_authority, dir);
+        }
+    }
+    for named in &mut config.auth_infos {
+        if let Some(auth_info) = &mut named.auth_info {
+            rebase_field(&mut auth_info.client_certificate, dir);
+            rebase_field(&mut auth_info.client_key, dir);
+            rebase_field(&mut auth_info.token_file, dir);
+            if let Some(exec) = &mut auth_info.exec {
+                let replacement = exec
+                    .command
+                    .as_deref()
+                    .filter(|command| command.contains(std::path::MAIN_SEPARATOR))
+                    .and_then(|command| to_absolute(dir, command));
+                if let Some(absolute) = replacement {
+                    exec.command = Some(absolute);
+                }
+            }
+        }
+    }
+}
+
+fn rebase_field(field: &mut Option<String>, dir: &Path) {
+    let replacement = field.as_deref().and_then(|path| to_absolute(dir, path));
+    if let Some(absolute) = replacement {
+        *field = Some(absolute);
+    }
+}
+
+fn to_absolute(dir: &Path, file: &str) -> Option<String> {
+    let path = Path::new(file);
+    if path.is_relative() {
+        dir.join(path).to_str().map(str::to_owned)
+    } else {
+        None
+    }
 }
 
 fn service_account_endpoint(

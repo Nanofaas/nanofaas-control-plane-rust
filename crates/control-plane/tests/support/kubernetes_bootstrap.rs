@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::kubernetes_bootstrap::{
     BootstrapError, BootstrapSources, CaBundleError, ServiceAccountCaError, load,
-    resolve_provider_namespace,
+    parse_kubeconfig_snapshot, resolve_provider_namespace,
 };
 use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_http_fixture::{Fixture, Reply};
@@ -1285,9 +1285,9 @@ async fn service_account_ca_is_a_load_time_snapshot() {
     let _ = handle.await;
 }
 
-// The two strict SA-CA rejection cases below encode the proposed
-// explicit-CA-only/fail-invalid correction, frozen pending D28. They are not
-// claimed to match Java, whose explicit CA augments the default trust store.
+// The two strict SA-CA rejection cases below encode the approved D28
+// explicit-CA-only/fail-invalid policy. They are not claimed to match Java,
+// whose explicit CA augments the default trust store.
 #[tokio::test]
 async fn empty_service_account_ca_fails_before_http() {
     let fixture = Fixture::start().await;
@@ -1391,4 +1391,261 @@ async fn unreadable_service_account_ca_is_a_typed_read_error() {
     }
     assert!(fixture.requests().is_empty());
     fixture.shutdown().await;
+}
+
+fn utf16_bytes(text: &str, little_endian: bool) -> Vec<u8> {
+    let mut bytes = if little_endian {
+        vec![0xFF, 0xFE]
+    } else {
+        vec![0xFE, 0xFF]
+    };
+    for unit in text.encode_utf16() {
+        let encoded = if little_endian {
+            unit.to_le_bytes()
+        } else {
+            unit.to_be_bytes()
+        };
+        bytes.extend_from_slice(&encoded);
+    }
+    bytes
+}
+
+fn relative_reference_config() -> &'static str {
+    "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: https://127.0.0.1:1/\n    certificate-authority: ca.crt\nusers:\n- name: u-a\n  user:\n    tokenFile: token\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\ncurrent-context: ctx-a\n"
+}
+
+#[test]
+fn captured_snapshot_keeps_relative_paths_after_source_replacement() {
+    let dir = TempDir::new();
+    let token = dir.write("token", "synthetic-relative");
+    let ca = dir.write("ca.crt", TLS_TEST_CERT_PEM);
+    let config = dir.write("config", relative_reference_config());
+    let captured = fs::read(&config).expect("capture kubeconfig bytes");
+
+    dir.write(
+        "config",
+        &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"),
+    );
+
+    let parsed =
+        parse_kubeconfig_snapshot(&captured, &config).expect("captured snapshot still parses");
+    assert_eq!(parsed.current_context.as_deref(), Some("ctx-a"));
+    let auth = parsed.auth_infos[0]
+        .auth_info
+        .as_ref()
+        .expect("auth info exists");
+    assert_eq!(auth.token_file.as_deref(), token.to_str());
+    let cluster = parsed.clusters[0].cluster.as_ref().expect("cluster exists");
+    assert_eq!(cluster.certificate_authority.as_deref(), ca.to_str());
+}
+
+#[test]
+fn captured_snapshot_survives_odd_length_utf16_replacement() {
+    let dir = TempDir::new();
+    let config = dir.write(
+        "config",
+        &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"),
+    );
+    let captured = fs::read(&config).expect("capture valid kubeconfig bytes");
+
+    // This is the original panic interleaving: a second read of the path would
+    // see an odd-length UTF-16 BOM and native `read_path` would index past the
+    // final chunk. The captured snapshot must remain the original document.
+    dir.write_bytes("config", &[0xFF, 0xFE, 0x41]);
+
+    let parsed =
+        parse_kubeconfig_snapshot(&captured, &config).expect("captured snapshot still parses");
+    assert_eq!(parsed.current_context.as_deref(), Some("ctx-a"));
+    let cluster = parsed.clusters[0].cluster.as_ref().expect("cluster exists");
+    assert_eq!(cluster.server.as_deref(), Some("http://127.0.0.1:1/"));
+}
+
+#[test]
+fn captured_snapshot_parses_after_source_removal() {
+    let dir = TempDir::new();
+    let token = dir.write("token", "synthetic-relative");
+    let ca = dir.write("ca.crt", TLS_TEST_CERT_PEM);
+    let config = dir.write("config", relative_reference_config());
+    let captured = fs::read(&config).expect("capture kubeconfig bytes");
+
+    fs::remove_file(&config).expect("remove kubeconfig source");
+
+    let parsed = parse_kubeconfig_snapshot(&captured, &config).expect("captured snapshot parses");
+    assert_eq!(parsed.current_context.as_deref(), Some("ctx-a"));
+    let auth = parsed.auth_infos[0]
+        .auth_info
+        .as_ref()
+        .expect("auth info exists");
+    assert_eq!(auth.token_file.as_deref(), token.to_str());
+    let cluster = parsed.clusters[0].cluster.as_ref().expect("cluster exists");
+    assert_eq!(cluster.certificate_authority.as_deref(), ca.to_str());
+}
+
+#[test]
+fn captured_snapshot_accepts_utf8_and_utf16_encodings() {
+    let dir = TempDir::new();
+    let path = dir.path().join("config");
+    let text = document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a");
+    let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom.extend_from_slice(text.as_bytes());
+
+    for (label, bytes) in [
+        ("utf-8", text.as_bytes().to_vec()),
+        ("utf-8-bom", utf8_bom),
+        ("utf-16-le", utf16_bytes(&text, true)),
+        ("utf-16-be", utf16_bytes(&text, false)),
+    ] {
+        let parsed = parse_kubeconfig_snapshot(&bytes, &path)
+            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_eq!(parsed.current_context.as_deref(), Some("ctx-a"), "{label}");
+        let cluster = parsed.clusters[0].cluster.as_ref().expect("cluster exists");
+        assert_eq!(
+            cluster.server.as_deref(),
+            Some("http://127.0.0.1:1/"),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn malformed_encoding_snapshots_are_path_bearing_errors() {
+    let dir = TempDir::new();
+    let path = dir.path().join("config");
+
+    for (label, bytes) in [
+        ("invalid-utf8", vec![0xC3, 0x28]),
+        ("invalid-utf8-bom", vec![0xEF, 0xBB, 0xBF, 0xC3, 0x28]),
+        ("odd-utf16-le", vec![0xFF, 0xFE, 0x41]),
+        ("odd-utf16-be", vec![0xFE, 0xFF, 0x41]),
+        ("invalid-utf16-le", vec![0xFF, 0xFE, 0x00, 0xD8]),
+    ] {
+        let error =
+            parse_kubeconfig_snapshot(&bytes, &path).expect_err("malformed encoding is rejected");
+        match error {
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, failed)) => {
+                assert_eq!(failed.as_path(), path.as_path(), "{label}");
+            }
+            other => panic!("{label}: expected ReadConfig, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn whitespace_and_bom_only_snapshots_preserve_selection_rules() {
+    let dir = TempDir::new();
+    let path = dir.path().join("config");
+
+    let error =
+        parse_kubeconfig_snapshot(b" \n\t", &path).expect_err("plain UTF-8 whitespace fails");
+    match error {
+        BootstrapError::WhitespaceOnlyKubeconfig(failed) => assert_eq!(failed, path),
+        other => panic!("expected whitespace-only classification, got {other:?}"),
+    }
+
+    let parsed =
+        parse_kubeconfig_snapshot(&[0xEF, 0xBB, 0xBF], &path).expect("BOM-only snapshot parses");
+    assert_eq!(parsed.current_context, None);
+}
+
+#[test]
+fn snapshot_rebases_relative_paths_and_leaves_bare_and_absolute_paths() {
+    let dir = TempDir::new();
+    let path = dir.path().join("config");
+    let text = "apiVersion: v1\nkind: Config\nclusters:\n- name: c-rel\n  cluster:\n    server: https://127.0.0.1:1/\n    certificate-authority: ca.crt\n- name: c-abs\n  cluster:\n    server: https://127.0.0.1:2/\n    certificate-authority: /abs/ca.crt\nusers:\n- name: u-rel\n  user:\n    client-certificate: client.crt\n    client-key: client.key\n    tokenFile: token\n    exec:\n      command: bin/plugin\n      apiVersion: client.authentication.k8s.io/v1beta1\n- name: u-abs\n  user:\n    tokenFile: /abs/token\n    exec:\n      command: aws\n      apiVersion: client.authentication.k8s.io/v1beta1\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-rel\n    user: u-rel\ncurrent-context: ctx-a\n";
+
+    let parsed = parse_kubeconfig_snapshot(text.as_bytes(), &path).expect("snapshot parses");
+
+    let relative_cluster = parsed
+        .clusters
+        .iter()
+        .find(|named| named.name == "c-rel")
+        .and_then(|named| named.cluster.as_ref())
+        .expect("relative cluster exists");
+    assert_eq!(
+        relative_cluster.certificate_authority.as_deref(),
+        dir.path().join("ca.crt").to_str()
+    );
+
+    let absolute_cluster = parsed
+        .clusters
+        .iter()
+        .find(|named| named.name == "c-abs")
+        .and_then(|named| named.cluster.as_ref())
+        .expect("absolute cluster exists");
+    assert_eq!(
+        absolute_cluster.certificate_authority.as_deref(),
+        Some("/abs/ca.crt")
+    );
+
+    let relative_auth = parsed
+        .auth_infos
+        .iter()
+        .find(|named| named.name == "u-rel")
+        .and_then(|named| named.auth_info.as_ref())
+        .expect("relative auth info exists");
+    assert_eq!(
+        relative_auth.client_certificate.as_deref(),
+        dir.path().join("client.crt").to_str()
+    );
+    assert_eq!(
+        relative_auth.client_key.as_deref(),
+        dir.path().join("client.key").to_str()
+    );
+    assert_eq!(
+        relative_auth.token_file.as_deref(),
+        dir.path().join("token").to_str()
+    );
+    assert_eq!(
+        relative_auth
+            .exec
+            .as_ref()
+            .expect("relative exec exists")
+            .command
+            .as_deref(),
+        dir.path().join("bin/plugin").to_str()
+    );
+
+    let absolute_auth = parsed
+        .auth_infos
+        .iter()
+        .find(|named| named.name == "u-abs")
+        .and_then(|named| named.auth_info.as_ref())
+        .expect("absolute auth info exists");
+    assert_eq!(absolute_auth.token_file.as_deref(), Some("/abs/token"));
+    assert_eq!(
+        absolute_auth
+            .exec
+            .as_ref()
+            .expect("absolute exec exists")
+            .command
+            .as_deref(),
+        Some("aws")
+    );
+}
+
+#[test]
+fn snapshot_keeps_first_document_values_across_multi_document_yaml() {
+    let dir = TempDir::new();
+    let path = dir.path().join("config");
+    let text = "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: https://first/\nusers:\n- name: u-a\n  user:\n    token: first\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\ncurrent-context: ctx-a\n---\napiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: https://second/\n- name: c-b\n  cluster:\n    server: https://extra/\ncurrent-context: ctx-b\n";
+
+    let parsed =
+        parse_kubeconfig_snapshot(text.as_bytes(), &path).expect("multi-document snapshot parses");
+
+    assert_eq!(parsed.current_context.as_deref(), Some("ctx-a"));
+    assert_eq!(parsed.clusters.len(), 2);
+    let first = parsed
+        .clusters
+        .iter()
+        .find(|named| named.name == "c-a")
+        .and_then(|named| named.cluster.as_ref())
+        .expect("first cluster exists");
+    assert_eq!(first.server.as_deref(), Some("https://first/"));
+    let extra = parsed
+        .clusters
+        .iter()
+        .find(|named| named.name == "c-b")
+        .and_then(|named| named.cluster.as_ref())
+        .expect("second-document cluster exists");
+    assert_eq!(extra.server.as_deref(), Some("https://extra/"));
 }

@@ -5,7 +5,7 @@ foundations. Not an exhaustive audit of CLI, every optional module or real clust
 
 | ID | Priority / status | Evidence and consequence | Action / removal condition |
 |---|---|---|---|
-| A1 | P0 before credential refresh/public bootstrap | Bootstrap validates bytes then native loader reopens the file; concurrent odd UTF-16 replacement can panic | Parse one snapshot, preserve relative path semantics, regress invalid/rotated sources before dependent work |
+| A1 | Closed | Bootstrap validated bytes then reopened the file; concurrent odd UTF-16 replacement could panic | One captured byte snapshot with native YAML parsing and preserved path rebasing; eight deterministic tests and independent full suite, see bootstrap root review |
 | A2 | P1 structural debt | `capacity` imports `invocation::InvocationKind`, while invocation uses capacity | Move shared value to the lower-level owner and preserve existing re-export; separate behavior-preserving commit |
 | A3 | P1 structural debt | Capacity uses controller policy; controller module also contains governor that uses capacity | Separate pure calculations from governor orchestration when this boundary is next changed; no new crate/trait required |
 | A4 | P2 documented derived-state invariant | Provider settings and pool contain per-pod limits | Keep serialized publication; consolidate only if it removes ownership complexity without stale updates |

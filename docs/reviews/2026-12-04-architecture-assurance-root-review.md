@@ -69,3 +69,5 @@ cycles are named debt, not a global acyclicity claim. No remote application-test
 workflow, VM, deployment or SDK change was introduced.
 
 Follow-up: [source-rule v2](2026-12-04-architecture-reexport-guard.md) closes a demonstrated provider re-export bypass; the suite now has 15 source-fixture tests. The original v1 evidence above remains a dated record, not a claim that the bypass was detected then.
+
+A1 subsequently closed and private bootstrap accepted: [independent review](2026-12-04-bootstrap-single-snapshot-root-review.md). Credential source-refresh preparation has resumed under the new contract.

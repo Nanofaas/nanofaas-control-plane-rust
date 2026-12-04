@@ -25,3 +25,5 @@ the source-checker assignment is frozen. Only bootstrap and its support tests.
 5. Run focused bootstrap and Kubernetes tests, fmt/clippy and architecture rules.
    Report state ownership, new complexity, new dependencies (expected none),
    actual test scope, and remaining limitations. Freeze for independent review.
+
+Completed and independently accepted: [root review](../../reviews/2026-12-04-bootstrap-single-snapshot-root-review.md). Eight new tests; 1,039 total passed, one ignored. No public provider enablement.

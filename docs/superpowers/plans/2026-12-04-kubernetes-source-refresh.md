@@ -11,8 +11,8 @@ publishing a sensitive Authorization HeaderValue in existing Current; the
 facade applies it per attempt. Reuse bootstrap selection, not another parser or
 client owner. Verify this simpler path before implementing config reconstruction.
 **Tech stack:** Existing kube, Tokio and HTTP facade; no new dependencies.
-**Spec:** ../specs/2026-12-01-rust-port-design.md and approved D26. D28 trust policy is approved; its private implementation still awaits
-acceptance after the single-snapshot bootstrap blocker is closed.
+**Spec:** ../specs/2026-12-01-rust-port-design.md and approved D26. D28 trust policy and private bootstrap are accepted; the single-snapshot
+blocker is closed (see the 2026-12-04 bootstrap root review).
 
 ## Constraints and evidence
 
