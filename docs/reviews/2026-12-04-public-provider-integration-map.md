@@ -63,3 +63,24 @@ catalog failure-injection tests and SDK contracts alongside the new path.
 Measure the enabled artifact separately from the core; passing correctness
 checks does not establish its edge footprint. Architecture rules must cover
 both feature profiles, with deliberate dependency violations.
+
+## Independently checked restart ordering
+
+Baseline FunctionCatalogRestorer.run sorts recovery records, reconciles each
+managed record against its exact backend, desired replicas and deployment
+identifiers, and retains per-function failures as hidden recovery records.
+replaceAllAfterRestore saves the full replacement catalog before publication;
+listener failures or that final save failure prevent readiness. Successful
+functions become available without waiting for failed functions to recover.
+
+Only failed startup reconciles start retry scheduling, and retries stop once
+none remain. Each retry rechecks its restore-pending marker under the operation
+lock, so DELETE or a partial-removal state must prevent stale restoration.
+These are requirements for the upcoming integration, not implemented Rust
+behavior established by the current private tests.
+
+The removal marker is volatile. On restart, reconciliation may recreate
+resources already deleted by an interrupted/partial DELETE. Preserving Java's
+recovery semantics therefore does not mean persisting delete intent or
+resuming DELETE automatically. A durable tombstone would be a separate schema
+and compatibility decision, not an incidental implementation improvement.
