@@ -228,3 +228,13 @@ cargo test --locked --no-default-features --features k8s-deployment-provider \
 The [core release baseline](../../testing/m4-core-release-baseline.md) reports
 7,550,040 executable bytes and a 5,910,528-byte peak RSS in the short local test.
 The provider-enabled release footprint remains open.
+
+Two local SDK probes passed against the debug binary with
+`k8s-deployment-provider` compiled and a loopback kubeconfig. They run EXTERNAL
+functions to exercise SDK wire compatibility. Rust passed handler HTTP statuses
+200, 404 and 500. Python passed the same statuses with a retry, an attempt-2
+callback, and a keyed replay with no extra physical dispatch. The probe scripts
+are `scripts/check_sdk_rust_local.py` and `scripts/check_sdk_python_local.py`
+(the latter with `--callbacks --retries --idempotency`). This was an
+incremental-build snapshot with binary SHA-256
+`f892871e50eeb14b0027ba1c235c2084dcfd3c2a8e7790a24d58a8dcfdae04c2`.
