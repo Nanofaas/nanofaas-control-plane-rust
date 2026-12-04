@@ -66,6 +66,9 @@ rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 # Already locked through kube; direct dev dependency for ExposeSecret in the
 # private bootstrap credential extractor. Not a new resolved package.
 secrecy = "=0.10.3"
+# Already resolved through kube-client; direct dev dependency for YAML/JSON
+# ExecCredential parsing in the private executor. Not a new resolved package.
+serde-saphyr = "=2.2.0"
 # Typed Kubernetes resource models for the test-only builder foundation.
 # Kept out of the normal core graph until provider lifecycle integration exists.
 k8s-openapi = { version = "=0.29.0", features = ["v1_33"] }
@@ -84,7 +87,7 @@ libc = "0.2"
 # Test-only multi-thread flavor for the public lifecycle/race tests. The
 # production binary keeps the current-thread runtime from the workspace feature
 # set.
-tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "process"] }
 # Existing integration fixtures and response-buffer tests use Reqwest; the
 # production core no longer does.
 reqwest.workspace = true

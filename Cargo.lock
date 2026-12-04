@@ -1221,6 +1221,7 @@ dependencies = [
  "reqwest",
  "secrecy",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "tokio",
  "tokio-rustls",

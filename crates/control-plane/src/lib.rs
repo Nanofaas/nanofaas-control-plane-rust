@@ -74,6 +74,9 @@ mod kubernetes_environment_update_tests;
 mod kubernetes_client;
 
 #[cfg(test)]
+mod kubernetes_exec;
+
+#[cfg(test)]
 #[path = "../tests/support/kubernetes_watch_pacing.rs"]
 mod kubernetes_watch_pacing_tests;
 

@@ -1,5 +1,8 @@
 # Kubernetes exec credential implementation plan
 
+Status: Task 1 independently accepted; Task 2 authorized next. See
+../../reviews/2026-12-04-kubernetes-exec-root-review.md for checks and limits.
+
 **Goal:** Add corrected exec authentication to the private Kubernetes source facade.
 **Architecture:** A concrete private executor owns one child and returns an update.
 Bootstrap owns source selection and command rebasing. SharedTokenClient remains
