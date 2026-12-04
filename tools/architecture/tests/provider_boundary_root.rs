@@ -96,10 +96,12 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/api.rs", "src/container_cleanup.rs"),
             ("src/api.rs", "src/container_one_shot.rs"),
             ("src/api.rs", "src/docker_engine.rs"),
+            ("src/api.rs", "src/docker_provider.rs"),
             ("src/cli_command.rs", "src/state.rs"),
             ("src/cli_container.rs", "src/state.rs"),
             ("src/kubernetes_client.rs", "src/container_names.rs"),
             ("src/docker_engine.rs", "src/registry.rs"),
+            ("src/docker_provider.rs", "src/state.rs"),
         ])
     );
     assert!(!result.passed());

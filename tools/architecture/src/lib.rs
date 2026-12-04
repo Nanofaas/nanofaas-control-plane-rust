@@ -231,6 +231,7 @@ fn is_local_provider_impl(path: &str) -> bool {
                 | "container_one_shot"
                 | "container_readiness"
                 | "docker_engine"
+                | "docker_provider"
         )
 }
 
