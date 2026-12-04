@@ -54,6 +54,9 @@ compile_error!("concurrency-control requires async-queue or sync-queue");
 #[cfg(test)]
 mod container_names;
 
+#[cfg(all(test, unix))]
+mod container_cleanup;
+
 #[cfg(test)]
 mod container_readiness;
 

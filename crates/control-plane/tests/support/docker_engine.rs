@@ -7,10 +7,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use crate::container_cleanup::cleanup_owned;
+use crate::container_names::ContainerIdentity;
 use crate::docker_engine::{
     DockerEngineClient, DockerEngineError, OwnedReplica, ReplicaAddressing, RunContainerSpec,
 };
@@ -687,6 +689,121 @@ async fn start_failure_leaves_container_discoverable() {
         replicas[0].base_url.as_deref(),
         Some("http://127.0.0.1:31001")
     );
+}
+
+#[tokio::test]
+async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(
+            200,
+            json!([
+                {"Id":"id-1","Names":["/lab-nanofaas-echo-r1"],"State":"running"},
+                {"Id":"id-3","Names":["/lab-nanofaas-echo-r3"],"State":"exited"},
+                {"Id":"id-2","Names":["/lab-nanofaas-echo-r2"],"State":"running"}
+            ])
+            .to_string(),
+        ),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"removal denied"}"#),
+        ResponseSpec::empty(204),
+        version_response(),
+        ResponseSpec::json(
+            200,
+            r#"[{"Id":"id-2","Names":["/lab-nanofaas-echo-r2"],"State":"exited"}]"#,
+        ),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let client = connect(&server).await;
+    let identity = ContainerIdentity::for_saved("echo", Some("lab"), "lab-nanofaas-echo")
+        .expect("legacy identity in the current namespace");
+    let mut tracked = Vec::new();
+    let failures = cleanup_owned(&client, &identity, &host_context(), &mut tracked).await;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].resource, "lab-nanofaas-echo-r2");
+    assert_eq!(tracked.len(), 1);
+    assert_eq!(tracked[0].id, "id-2");
+
+    // A restarted provider has no in-memory state but has the same catalog identity.
+    let client = connect(&server).await;
+    let mut restarted = Vec::new();
+    assert!(
+        cleanup_owned(&client, &identity, &host_context(), &mut restarted)
+            .await
+            .is_empty()
+    );
+    assert!(restarted.is_empty());
+
+    let requests = server.requests();
+    let removal_paths: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path.as_str())
+        .collect();
+    assert_eq!(
+        removal_paths,
+        [
+            "/v1.44/containers/id-3?force=1",
+            "/v1.44/containers/id-2?force=1",
+            "/v1.44/containers/id-1?force=1",
+            "/v1.44/containers/id-2?force=1",
+        ]
+    );
+    assert!(requests[1].path.contains("lab%2Fecho"));
+}
+
+#[tokio::test]
+async fn lifecycle_cleanup_keeps_discovery_failure_even_after_tracked_removal() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(500, r#"{"message":"daemon busy"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let client = connect(&server).await;
+    let identity = ContainerIdentity::for_saved("echo", None, "nanofaas-echo").unwrap();
+    let mut tracked = vec![OwnedReplica {
+        id: "id-1".into(),
+        name: "nanofaas-echo-r1".into(),
+        replica_index: 1,
+        running: true,
+        base_url: None,
+    }];
+    let failures = cleanup_owned(&client, &identity, &host_context(), &mut tracked).await;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        failures[0].resource,
+        "managed containers of 'echo' (could not be listed)"
+    );
+    assert!(failures[0].cause.to_string().contains("daemon busy"));
+    assert!(tracked.is_empty());
+    assert_eq!(server.requests()[2].path, "/v1.44/containers/id-1?force=1");
+}
+
+#[tokio::test]
+async fn lifecycle_cleanup_refuses_ambiguous_inventory_before_mutation() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(
+            200,
+            json!([
+                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"},
+                {"Id":"id-2","Names":["/nanofaas-echo-r1"],"State":"running"}
+            ])
+            .to_string(),
+        ),
+    ])
+    .await;
+    let client = connect(&server).await;
+    assert!(ContainerIdentity::for_saved("echo", Some("lab"), "nanofaas-echo").is_err());
+    let identity = ContainerIdentity::for_saved("echo", None, "nanofaas-echo").unwrap();
+    let mut tracked = Vec::new();
+    let failures = cleanup_owned(&client, &identity, &host_context(), &mut tracked).await;
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].cause.to_string().contains("duplicate replica"));
+    assert_eq!(server.requests().len(), 2);
+    assert!(tracked.is_empty());
 }
 
 #[tokio::test]

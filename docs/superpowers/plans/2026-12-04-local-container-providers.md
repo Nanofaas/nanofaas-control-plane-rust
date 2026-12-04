@@ -169,6 +169,36 @@ lease contracts agree. Verify the one-shot path independently before accepting
 the end-to-end recipes. Track ordinary warm replicas and one-shot recovery in
 the same release checklist.
 
+## Private Docker cleanup checkpoint
+
+The Engine cleanup worker requires a catalog identity validated against the
+current function and namespace. This closes the dispatch to the wrong
+namespace reproduced with the original Java provider and a fake adapter.
+The eventual catalog entry point must perform that check before detaching the
+record. [Java issue #311](https://github.com/Nanofaas/nanofaas/issues/311)
+· [Reproduction](../../../tools/java-oracles/container-delete-namespace/README.md)
+
+The worker discovers containers using the deployment label, checks exact
+names and rejects duplicate indexes or daemon IDs before accepting an
+inventory. It attempts all tracked removals in descending replica order by
+immutable Engine ID. Failed removals stay tracked, and discovery failure
+remains an incomplete result even after the known containers are gone.
+A retry after restart rediscovers the survivors. The caller owns the list,
+admission fencing, drain and serialized catalog commit. Cleanup has no new
+lock, task or persistent state.
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib lifecycle_cleanup
+```
+
+Three local socket fixtures cover partial removal and restart, discovery
+failure with tracked replicas, and duplicate discovery with a foreign
+catalog identity check. The control-plane library suite passed 922 tests
+with one ignored. Clippy passed for its library and tests, and the scoped
+architecture check passed all 28 Linux Cargo dependency profiles. The actual
+catalog and invocation wiring are pending.
+
 ## Shared resource quantity conversion
 
 Commit `4c1235f` separates exact CPU conversion from Kubernetes object

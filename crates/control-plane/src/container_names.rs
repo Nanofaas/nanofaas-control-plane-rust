@@ -5,6 +5,43 @@
 use aws_lc_rs::digest::{SHA256, digest};
 use std::fmt::Write;
 
+/// Catalog identity tied to the selected backend namespace. The original
+/// function name scopes labels even when different names normalize alike.
+#[cfg(unix)]
+pub(crate) struct ContainerIdentity {
+    label: String,
+    prefix: String,
+}
+
+#[cfg(unix)]
+impl ContainerIdentity {
+    pub(crate) fn for_saved(
+        function: &str,
+        namespace: Option<&str>,
+        saved_prefix: &str,
+    ) -> Result<Self, &'static str> {
+        if !matches_saved_prefix(function, namespace, saved_prefix) {
+            return Err("persisted container prefix does not match the function and namespace");
+        }
+        let label = match namespace {
+            Some(namespace) => format!("{namespace}/{function}"),
+            None => function.to_owned(),
+        };
+        Ok(Self {
+            label,
+            prefix: saved_prefix.to_owned(),
+        })
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub(crate) fn prefix(&self) -> &str {
+        &self.prefix
+    }
+}
+
 pub(crate) fn container_prefix(function: &str, namespace: Option<&str>) -> String {
     let slug = normalized_slug(function);
     // The slug is ASCII. Keep Java's truncation even if byte 44 is a dash.
