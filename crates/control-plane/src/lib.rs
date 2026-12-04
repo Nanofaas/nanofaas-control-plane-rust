@@ -51,6 +51,9 @@ mod container_names;
 mod container_readiness;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+mod cpu_quantity;
+
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resources;
 
 #[cfg(test)]

@@ -606,6 +606,9 @@ fn cpu_quantities_are_exact_and_precision_errors_are_typed() {
     assert_eq!(cpu("2.000").expect("exact"), "2");
     assert_eq!(cpu("0.5").expect("exact"), "500m");
     assert_eq!(cpu("1E+3").expect("exact"), "1000");
+    assert_eq!(cpu("1000E-3").expect("exact"), "1");
+    assert_eq!(cpu("12.5E-2").expect("exact"), "125m");
+    assert_eq!(cpu("-0.1250").expect("exact"), "-125m");
     assert_eq!(cpu("0.000").expect("exact"), "0");
     assert_eq!(cpu("-1").expect("exact"), "-1");
     // The API/catalog CPU validator accepts at most 9 integer digits and a

@@ -21,6 +21,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `concurrency_control` | Pure controller calculations and governor orchestration (existing coupling recorded below) | Capacity owns live controller state; governor schedules observations, not a competing copy |
 | `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |
+| `cpu_quantity` | Exact conversion of a wire CPU quantity to millicores | Shared value calculation; each provider owns its output format and runtime-specific limits |
 
 Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
@@ -97,6 +98,13 @@ Every DeepSeek assignment and Codex review records:
 3. New complexity/dependencies and their concrete justification.
 4. Exact commands, feature/target/test scope, negative fixtures and limitations.
 5. Remaining findings, priority and removal condition for any exception.
+
+For provider work, name the NanoFaaS route, configuration, recipe or lifecycle
+invariant that requires the operation. Record separately whether the evidence is
+a checked-in scenario, a protocol fixture or a real-runtime run. Use the client
+library's defaults wherever they satisfy the demonstrated contract. Reproduce
+a client-specific behavior only when the review can identify its observable
+effect on that contract.
 
 Passing tests alone cannot accept fragile ownership or inappropriate dependencies.
 Precise checked rules block acceptance. Complexity and coverage start as advisory

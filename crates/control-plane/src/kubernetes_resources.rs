@@ -3,6 +3,7 @@
 //! This module is compiled for the private test suite and the optional
 //! `k8s-deployment-provider` feature. It exposes no public capability.
 
+use crate::cpu_quantity::{CpuQuantityError, millicores};
 use crate::java_text::java_is_blank;
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec};
 use k8s_openapi::api::autoscaling::v2::{
@@ -34,10 +35,6 @@ const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
 const APP_LABEL: &str = "nanofaas";
 const FUNCTION_LABEL: &str = "function";
 const SCALE_TO_ZERO_STABILIZATION_SECONDS: i32 = 30;
-// Existing API/catalog CPU validation (`resolve::cpu_fits_digits`) accepts at
-// most nine integer digits and scale <= 3.
-const CPU_MAX_INTEGRAL_DIGITS: i64 = 9;
-const CPU_MAX_MILLI_DIGITS: i64 = CPU_MAX_INTEGRAL_DIGITS + 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BuildError {
@@ -339,8 +336,7 @@ fn add_quantity(
         return Ok(());
     };
     if let Some(cpu) = &quantity.cpu {
-        let cpu = cpu.to_string();
-        map.insert("cpu".to_string(), Quantity(kubernetes_cpu(&cpu)?));
+        map.insert("cpu".to_string(), Quantity(kubernetes_cpu(cpu)?));
     }
     if let Some(memory) = quantity.memory_mib {
         map.insert("memory".to_string(), Quantity(format!("{memory}Mi")));
@@ -348,97 +344,15 @@ fn add_quantity(
     Ok(())
 }
 
-/// Java `BigDecimal.stripTrailingZeros` followed by either `toPlainString` for
-/// integral scales or `movePointRight(3).toBigIntegerExact()` for millicores.
-/// This operates on the exact decimal lexeme; it never goes through `f64`.
-fn kubernetes_cpu(value: &str) -> Result<String, BuildError> {
-    let (negative, unsigned) = match value.as_bytes().first() {
-        Some(b'-') => (true, &value[1..]),
-        Some(b'+') => (false, &value[1..]),
-        _ => (false, value),
-    };
-    let (mantissa, exponent_text) = match unsigned.find(['e', 'E']) {
-        Some(index) => (&unsigned[..index], &unsigned[index + 1..]),
-        None => (unsigned, "0"),
-    };
-    let exponent_text = exponent_text.strip_prefix('+').unwrap_or(exponent_text);
-    // Java `BigDecimal` parses the exponent as an `int` and rejects overflow.
-    let exponent: i64 = exponent_text
-        .parse::<i32>()
-        .map(i64::from)
-        .map_err(|_| BuildError::CpuQuantity)?;
-    let (integer, fraction) = match mantissa.split_once('.') {
-        Some((integer, fraction)) => (integer, fraction),
-        None => (mantissa, ""),
-    };
-    if integer.is_empty() && fraction.is_empty() {
-        return Err(BuildError::CpuQuantity);
-    }
-    if !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(BuildError::CpuQuantity);
-    }
-    let mut digits = String::with_capacity(integer.len() + fraction.len());
-    digits.push_str(integer);
-    digits.push_str(fraction);
-    let fraction_len = i64::try_from(fraction.len()).map_err(|_| BuildError::CpuQuantity)?;
-    let mut exponent = exponent
-        .checked_sub(fraction_len)
-        .ok_or(BuildError::CpuQuantity)?;
-    let leading_trimmed = digits.trim_start_matches('0');
-    if leading_trimmed.is_empty() {
-        return Ok("0".to_string());
-    }
-    let trimmed = leading_trimmed.trim_end_matches('0');
-    let trailing_zeros = i64::try_from(leading_trimmed.len() - trimmed.len())
-        .map_err(|_| BuildError::CpuQuantity)?;
-    exponent = exponent
-        .checked_add(trailing_zeros)
-        .ok_or(BuildError::CpuQuantity)?;
-    let sign = if negative { "-" } else { "" };
-    if exponent >= 0 {
-        // The API/catalog validator accepts at most nine integer digits. This
-        // raw-domain guard rejects oversized expansion before allocating; it is
-        // not a re-run of full spec validation.
-        let digit_count = i64::try_from(trimmed.len())
-            .map_err(|_| BuildError::CpuQuantity)?
-            .checked_add(exponent)
-            .ok_or(BuildError::CpuQuantity)?;
-        if digit_count > CPU_MAX_INTEGRAL_DIGITS {
-            return Err(BuildError::CpuQuantity);
-        }
-        let zeros = usize::try_from(exponent).map_err(|_| BuildError::CpuQuantity)?;
-        let mut output = String::with_capacity(sign.len() + trimmed.len() + zeros);
-        output.push_str(sign);
-        output.push_str(trimmed);
-        for _ in 0..zeros {
-            output.push('0');
-        }
-        Ok(output)
+fn kubernetes_cpu(value: &serde_json::Number) -> Result<String, BuildError> {
+    let millicores = millicores(value).map_err(|error| match error {
+        CpuQuantityError::Precision => BuildError::CpuPrecision,
+        CpuQuantityError::Range => BuildError::CpuQuantity,
+    })?;
+    if millicores % 1000 == 0 {
+        Ok((millicores / 1000).to_string())
     } else {
-        let millis_exponent = exponent.checked_add(3).ok_or(BuildError::CpuQuantity)?;
-        if millis_exponent < 0 {
-            return Err(BuildError::CpuPrecision);
-        }
-        // Scale <= 3 plus at most nine integer digits bounds the exact
-        // millicore expansion to twelve digits.
-        let digit_count = i64::try_from(trimmed.len())
-            .map_err(|_| BuildError::CpuQuantity)?
-            .checked_add(millis_exponent)
-            .ok_or(BuildError::CpuQuantity)?;
-        if digit_count > CPU_MAX_MILLI_DIGITS {
-            return Err(BuildError::CpuQuantity);
-        }
-        let zeros = usize::try_from(millis_exponent).map_err(|_| BuildError::CpuQuantity)?;
-        let mut output = String::with_capacity(sign.len() + trimmed.len() + zeros + 1);
-        output.push_str(sign);
-        output.push_str(trimmed);
-        for _ in 0..zeros {
-            output.push('0');
-        }
-        output.push('m');
-        Ok(output)
+        Ok(format!("{millicores}m"))
     }
 }
 
