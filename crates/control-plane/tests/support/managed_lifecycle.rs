@@ -325,12 +325,12 @@ async fn router_invokes_discovered_replica_over_http() {
     let mut initial = spec(Some(1), Some(30_000));
     initial.max_retries = Some(0);
     provision_replies(&fixture, &initial);
+    let catalog_path = managed_catalog_path(&fixture, "replica-api");
     let config = Config {
-        experimental_in_memory: true,
         #[cfg(feature = "sync-queue")]
         admission_profile: crate::config::AdmissionProfile::SyncQueue,
         http_pool_max_connections: 1,
-        ..Config::default()
+        ..persistent_managed_config(catalog_path.clone())
     };
     let provider = Arc::new(provider(&fixture));
     let state = AppState::new_with_managed_provider(config, Arc::clone(&provider))
@@ -350,6 +350,73 @@ async fn router_invokes_discovered_replica_over_http() {
             .status()
             .as_u16(),
         201
+    );
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&initial, 2, 2, 1, 1)),
+    );
+    let response = router
+        .clone()
+        .oneshot(
+            Request::get("/v1/functions/echo/replicas")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let status = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&status).unwrap(),
+        serde_json::json!({"name":"echo", "desiredReplicas":2, "readyReplicas":1})
+    );
+    fixture.set_method_reply("GET", SCALE_PATH, Reply::Json(200, scale_json(2)));
+    fixture.push("PUT", SCALE_PATH, Reply::Status(500));
+    fixture.push("PUT", SCALE_PATH, Reply::Json(200, scale_json(3)));
+    let original_catalog = std::fs::read(&catalog_path).unwrap();
+    state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterFileSync);
+    for expected in [503, 500, 200, 200] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::put("/v1/functions/echo/replicas")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"replicas":3}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+        if expected == 503 {
+            assert_eq!(std::fs::read(&catalog_path).unwrap(), original_catalog);
+            assert!(!fixture.requests().iter().any(|r| r.path() == SCALE_PATH));
+            continue;
+        }
+        let saved: Value = serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
+        assert_eq!(
+            saved["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+            3
+        );
+        if expected == 200 {
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                serde_json::json!({"name":"echo","replicas":3})
+            );
+        }
+    }
+    assert_eq!(
+        fixture
+            .requests()
+            .iter()
+            .filter(|r| r.method == "PUT" && r.path() == SCALE_PATH)
+            .count(),
+        2
     );
     let request = || {
         Request::post("/v1/functions/echo:invoke")
@@ -436,6 +503,7 @@ async fn router_invokes_discovered_replica_over_http() {
     state.join_shutdown().await.unwrap();
     fixture.shutdown().await;
     backend.shutdown().await;
+    std::fs::remove_file(catalog_path).unwrap();
 }
 
 fn managed_catalog_path(fixture: &Fixture, label: &str) -> std::path::PathBuf {

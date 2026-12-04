@@ -77,6 +77,17 @@ pub fn router(state: AppState) -> Router {
         "/modules/build-metadata",
         get(crate::build_metadata::describe),
     );
+    #[cfg(test)]
+    let router = if state.has_managed_provider() {
+        router.route(
+            "/v1/functions/{name}/replicas",
+            get(get_replica_status)
+                .put(set_replicas)
+                .layer(DefaultBodyLimit::max(body_limit)),
+        )
+    } else {
+        router
+    };
     let router = router.with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on
@@ -207,6 +218,66 @@ async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -
     match state.get_function(&name) {
         Some(response) => (StatusCode::OK, Json(response)).into_response(),
         None => not_found(),
+    }
+}
+
+#[cfg(test)]
+async fn get_replica_status(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    match state.replica_counts(&name).await {
+        Ok((desired, ready)) => Json(serde_json::json!({
+            "name": name,
+            "desiredReplicas": desired,
+            "readyReplicas": ready
+        }))
+        .into_response(),
+        Err(error) => mutation_error_response(error),
+    }
+}
+
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+struct ReplicaRequest {
+    replicas: Option<i32>,
+}
+
+#[cfg(test)]
+async fn set_replicas(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    payload: Result<Json<ReplicaRequest>, JsonRejection>,
+) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    let Json(request) = match payload {
+        Ok(request) => request,
+        Err(rejection) => return rejection_response(rejection),
+    };
+    let replicas = match request.replicas {
+        Some(n) if n >= 0 => n,
+        value => {
+            let detail = if value.is_some() {
+                "replicas: must be greater than or equal to 0"
+            } else {
+                "replicas: must not be null"
+            };
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ValidationError {
+                    error: "VALIDATION_ERROR".into(),
+                    message: "Request validation failed".into(),
+                    details: vec![detail.into()],
+                }),
+            )
+                .into_response();
+        }
+    };
+    match state.scale_function(&name, replicas).await {
+        Ok(()) => Json(serde_json::json!({"name": name, "replicas": replicas})).into_response(),
+        Err(error) => mutation_error_response(error),
     }
 }
 

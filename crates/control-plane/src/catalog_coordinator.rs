@@ -88,6 +88,11 @@ enum Mutation {
         request: FunctionUpdateRequest,
     },
     #[cfg(test)]
+    Scale {
+        name: String,
+        replicas: i32,
+    },
+    #[cfg(test)]
     RetryRestore {
         name: String,
         generation: u64,
@@ -223,6 +228,20 @@ impl CatalogCoordinator {
                 unreachable!("an update mutation cannot remove a function")
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn scale(
+        self: &Arc<Self>,
+        name: &str,
+        replicas: i32,
+    ) -> Result<(), MutationError> {
+        self.submit(Mutation::Scale {
+            name: name.into(),
+            replicas,
+        })
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn remove(
@@ -380,6 +399,42 @@ impl CatalogCoordinator {
             return Err(MutationError::commit_uncertain());
         }
         #[cfg(test)]
+        if let Mutation::Scale { name, replicas } = &mutation {
+            let provider = self
+                .managed_provider
+                .as_ref()
+                .ok_or(MutationError::Provider)?;
+            let (response, changed, snapshot) = {
+                let registry = self.lock_registry();
+                let record = registry.replica_target(name)?;
+                let response = record.response.clone();
+                let changed = record.entry.deployment_metadata.desired_replicas != Some(*replicas);
+                if !changed && !record.pending_scale {
+                    return Ok(MutationOutcome::Function(response));
+                }
+                let snapshot =
+                    (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
+                (response, changed, snapshot)
+            };
+            if let Some(mut entries) = snapshot {
+                let entry = entries
+                    .iter_mut()
+                    .find(|entry| entry.spec.name.as_deref() == Some(name))
+                    .expect("validated function in catalog snapshot");
+                entry.deployment_metadata.desired_replicas = Some(*replicas);
+                self.save_optional(entries).await?;
+            }
+            if changed {
+                self.lock_registry().stage_scale(name, *replicas);
+            }
+            provider
+                .set_replicas(name, *replicas)
+                .await
+                .map_err(|_| MutationError::Provider)?;
+            self.lock_registry().complete_scale(name);
+            return Ok(MutationOutcome::Function(response));
+        }
+        #[cfg(test)]
         if let Mutation::RetryRestore { name, generation } = &mutation {
             return self.retry_restore(name, *generation).await;
         }
@@ -410,7 +465,9 @@ impl CatalogCoordinator {
         // it after the durable and visible commit.
         let removal_name = match &mutation {
             #[cfg(test)]
-            Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
+            Mutation::Scale { .. } | Mutation::RetryRestore { .. } => {
+                unreachable!("handled under the serial lock")
+            }
             Mutation::Remove { name } => Some(name.clone()),
             Mutation::Register(_) | Mutation::Update { .. } => None,
         };
@@ -442,7 +499,9 @@ impl CatalogCoordinator {
                     }
                 }
                 #[cfg(test)]
-                Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
+                Mutation::Scale { .. } | Mutation::RetryRestore { .. } => {
+                    unreachable!("handled under the serial lock")
+                }
                 Mutation::Remove { name } => match candidate.remove(&name)? {
                     Some(response) => Planned::Removed(response),
                     None => Planned::NotFound,

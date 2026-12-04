@@ -547,6 +547,36 @@ impl AppState {
         self.with_registry(|registry| registry.get(name))
     }
 
+    #[cfg(test)]
+    pub(crate) async fn replica_counts(&self, name: &str) -> Result<(i32, i32), MutationError> {
+        self.with_registry(|registry| registry.replica_target(name).map(|_| ()))?;
+        let provider = self
+            .inner
+            .invocation
+            .managed_provider
+            .as_ref()
+            .ok_or(MutationError::Provider)?;
+        let status = provider
+            .replica_status(name)
+            .await
+            .map_err(|_| MutationError::Provider)?;
+        Ok((status.desired_replicas, status.ready_replicas))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn scale_function(
+        &self,
+        name: &str,
+        replicas: i32,
+    ) -> Result<(), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .scale(name, replicas)
+            .await
+    }
+
     pub(crate) fn list_functions(&self) -> Vec<FunctionResponse> {
         self.with_registry(|registry| registry.list())
     }

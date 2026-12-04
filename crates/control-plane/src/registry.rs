@@ -114,6 +114,8 @@ pub(crate) struct RegisteredFunction {
     /// identical PATCH while the provider application remains pending.
     #[cfg(test)]
     pub(crate) pending_update: bool,
+    #[cfg(test)]
+    pub(crate) pending_scale: bool,
 }
 
 impl RegisteredFunction {
@@ -354,6 +356,8 @@ impl Registry {
                     generation,
                     #[cfg(test)]
                     pending_update: false,
+                    #[cfg(test)]
+                    pending_scale: false,
                 },
             );
             registry.bytes = total_bytes;
@@ -475,6 +479,8 @@ impl Registry {
                 unavailable: None,
                 #[cfg(test)]
                 pending_update: false,
+                #[cfg(test)]
+                pending_scale: false,
             },
         );
         self.bytes = total_bytes;
@@ -511,6 +517,7 @@ impl Registry {
                 generation,
                 unavailable: None,
                 pending_update: false,
+                pending_scale: false,
             },
         );
         self.bytes = total_bytes;
@@ -548,6 +555,7 @@ impl Registry {
                 generation,
                 unavailable: Some(marker),
                 pending_update: false,
+                pending_scale: false,
             },
         );
         self.bytes = self.bytes.saturating_add(entry_bytes);
@@ -582,9 +590,56 @@ impl Registry {
         function.generation = generation;
         function.unavailable = unavailable;
         function.pending_update = false;
+        function.pending_scale = false;
         self.bytes = self.bytes.saturating_add(function.bytes);
         self.functions.insert(name, function);
         Ok(generation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replica_target(&self, name: &str) -> Result<&RegisteredFunction, RegistryError> {
+        let record = self.functions.get(name).ok_or(RegistryError::NotFound)?;
+        match &record.unavailable {
+            Some(Unavailable::Application { reason, .. }) => {
+                return Err(RegistryError::Pending {
+                    name: name.into(),
+                    reason: reason.clone(),
+                });
+            }
+            Some(Unavailable::RemovalPending {
+                remaining_resources,
+            }) => {
+                return Err(RegistryError::RemovalPending {
+                    name: name.into(),
+                    remaining_resources: remaining_resources.clone(),
+                });
+            }
+            None => {}
+        }
+        if record.response.effective_execution_mode != ExecutionMode::Deployment {
+            return Err(RegistryError::InvalidUpdate {
+                message: format!("Function '{name}' is not in DEPLOYMENT mode"),
+            });
+        }
+        Ok(record)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_scale(&mut self, name: &str, replicas: i32) {
+        let record = self
+            .functions
+            .get_mut(name)
+            .expect("validated managed target");
+        record.entry.deployment_metadata.desired_replicas = Some(replicas);
+        record.pending_scale = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_scale(&mut self, name: &str) {
+        self.functions
+            .get_mut(name)
+            .expect("serialized managed target")
+            .pending_scale = false;
     }
 
     #[cfg(test)]
@@ -719,6 +774,8 @@ impl Registry {
                 unavailable: None,
                 #[cfg(test)]
                 pending_update: false,
+                #[cfg(test)]
+                pending_scale: existing.pending_scale,
             },
         );
         self.bytes = total_bytes;

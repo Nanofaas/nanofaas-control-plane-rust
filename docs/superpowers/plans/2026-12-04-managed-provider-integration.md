@@ -186,3 +186,15 @@ Task 3 acceptance is not completion of M4: container/containerd providers and
 other module requirements remain in the full roadmap. Image-validation and
 inventory behavior must also be tracked explicitly rather than assumed covered
 by Kubernetes lifecycle tests.
+
+### Replica API integration evidence
+
+The Java CLI calls GET and PUT on `/v1/functions/{name}/replicas` in
+`clients/cli/.../http/ControlPlaneClient.java`. The direct-dispatch experiment
+uses both operations in `docs/experiments/p1-direct-dispatch-2026-11-05/native-smoke.py`.
+The corresponding Rust router test is reproducible with
+`cargo test --locked -p nanofaas-control-plane --lib router_invokes_discovered_replica_over_http`.
+It injects the provider and uses a durable catalog. It reads a live replica
+count, exercises precommit failure, provider failure, successful retry and
+already-applied retry, then invokes a discovered endpoint and deletes the function.
+The binary and release checks above are separate acceptance items.
