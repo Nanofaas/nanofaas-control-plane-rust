@@ -170,6 +170,9 @@ socket and a loopback runtime:
 3. Scale-down closes admission before touching the Engine. Replacing a
    container at the same name or address does not let the retired lease
    reopen the replacement. Correlate Engine identity and runtime incarnation.
+4. An execution with an existing physical reservation cannot retry on a
+   different replica before the original reservation is released. An unrelated
+   execution can still use the idle replica.
 
 These are the behaviors exercised by Java's `ReplicaEpochFenceTest` and
 `AcceptedDispatchTransitionTest`. Reuse the current admission path where the
@@ -199,6 +202,13 @@ polling and waiters during transitions, remain part of the one-shot acceptance.
 The transport fixture also cancels a real loopback exchange after the runtime
 receives the request, using the existing pre-send admission hook. A later
 matching receipt releases the slot.
+
+The private drain wait uses one absolute deadline for the receipt probes and
+the intervals between them. The original Java wait can report success after
+its budget expires. The Rust fixture stalls a matching response past the
+deadline, keeps admission closed and requires a separate wait to observe the
+release. [Java issue #313](https://github.com/Nanofaas/nanofaas/issues/313) ·
+[Reproduction](../../../tools/java-oracles/container-drain-deadline/README.md)
 
 ### Lifecycle acceptance before public wiring
 

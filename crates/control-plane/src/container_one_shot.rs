@@ -1,5 +1,7 @@
 use crate::container_readiness::{ExecutionProof, ReadinessProbe};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::time::{Instant, sleep, timeout_at};
 
 struct Dispatch {
     execution_id: String,
@@ -102,6 +104,25 @@ impl OneShotReplica {
     pub(crate) fn is_drained(&self) -> bool {
         let state = self.0.lock();
         state.draining && matches!(state.phase, Phase::Idle)
+    }
+
+    /// The caller fences admission with `begin_drain` and supplies the same
+    /// absolute deadline to each replica in the drain operation.
+    pub(crate) async fn wait_drained(&self, probe: &ReadinessProbe, deadline: Instant) -> bool {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let drained = timeout_at(deadline, async {
+            while !self.is_drained() {
+                if !self.observe_release(probe).await {
+                    sleep(Duration::from_millis(50)).await;
+                }
+            }
+        })
+        .await;
+        // Tokio can poll a ready response before the deadline timer when both
+        // are ready. A receipt can advance the slot but cannot extend the drain.
+        drained.is_ok() && Instant::now() < deadline
     }
 
     /// Call only after the runtime confirms removal or absence of this ID.

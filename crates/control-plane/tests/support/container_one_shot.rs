@@ -128,6 +128,107 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
 }
 
 #[tokio::test]
+async fn draining_after_transport_acquisition_refuses_send_without_invoking_runtime() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    let probe = ReadinessProbe::new().unwrap();
+    let replica = adopt(&runtime, &probe, "engine-1").await;
+    let mut lease = replica.acquire().unwrap();
+    let pool = HttpPool::new(PoolConfig {
+        max_connections: 1,
+        pending_max: 1,
+        acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(1),
+    });
+    let mut transport = pool.acquire(&lease.endpoint_url()).await.unwrap();
+    let request = Request::post(transport.path_and_query())
+        .header("host", transport.host_header())
+        .header("x-execution-id", "exec")
+        .header("x-dispatch-attempt", "1")
+        .body(Bytes::from_static(b"{}"))
+        .unwrap();
+
+    replica.begin_drain();
+    let result = transport
+        .exchange_if(
+            request,
+            || {
+                if lease.mark_dispatched("exec", 1) {
+                    Ok(())
+                } else {
+                    Err(PoolError::AdmissionRefused)
+                }
+            },
+            |_| async { Ok(()) },
+        )
+        .await;
+    assert!(matches!(result, Err(PoolError::AdmissionRefused)));
+    assert!(!replica.is_drained());
+    drop(transport);
+    drop(lease);
+    assert!(replica.is_drained());
+    assert!(replica.acquire().is_none());
+    assert!(
+        runtime
+            .requests()
+            .iter()
+            .all(|request| request.path() != "/invoke")
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn drain_deadline_bounds_the_receipt_probe_and_keeps_the_slot_fenced() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    let Reply::Json(code, value) = receipt("RELEASED", "r1", 1) else {
+        unreachable!("receipt fixture returns JSON");
+    };
+    runtime.push(
+        "GET",
+        EXECUTION_PATH,
+        Reply::DelayedResponse {
+            code,
+            value,
+            delay: Duration::from_millis(600),
+        },
+    );
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 1));
+
+    let probe = ReadinessProbe::new().unwrap();
+    let replica = adopt(&runtime, &probe, "engine-1").await;
+    let mut lease = replica.acquire().unwrap();
+    assert!(lease.mark_dispatched("exec", 1));
+    drop(lease);
+    replica.begin_drain();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+    let first = tokio::time::timeout(
+        Duration::from_millis(350),
+        replica.wait_drained(&probe, deadline),
+    )
+    .await
+    .expect("the drain budget bounds a slow receipt response");
+    assert!(!first);
+    assert!(!replica.is_drained());
+    assert!(replica.acquire().is_none());
+
+    let retry_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    assert!(replica.wait_drained(&probe, retry_deadline).await);
+    assert!(replica.is_drained());
+    assert!(replica.acquire().is_none());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn late_duplicate_observation_preserves_the_next_reservation() {
     let runtime = Fixture::start().await;
     runtime.push(
