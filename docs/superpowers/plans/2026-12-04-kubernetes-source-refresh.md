@@ -1,6 +1,7 @@
 # Kubernetes credential source refresh implementation plan
 
-Status: draft for root review of DeepSeek's analysis; not dispatched for code.
+Status: Java precedence investigation independently verified; credential-only
+extraction is the next bounded assignment. Facade integration is not yet accepted.
 DeepSeek implements bounded assignments at xhigh; Codex independently reviews.
 
 **Goal:** Re-evaluate kubeconfig/service-account token sources on HTTP 401,
@@ -10,7 +11,10 @@ mutex. For source-backed bearer auth, prefer retaining its native transport and
 publishing a sensitive Authorization HeaderValue in existing Current; the
 facade applies it per attempt. Reuse bootstrap selection, not another parser or
 client owner. Verify this simpler path before implementing config reconstruction.
-**Tech stack:** Existing kube, Tokio and HTTP facade; no new dependencies.
+**Tech stack:** Existing kube, Tokio and HTTP facade. No new resolved package is
+needed; promoting the already-locked secrecy 0.10.3 to a direct dev dependency
+for `ExposeSecret` is authorized if required. This avoids serializing credentials
+through JSON and does not change the normal core graph.
 **Spec:** ../specs/2026-12-01-rust-port-design.md and approved D26. D28 trust policy and private bootstrap are accepted; the single-snapshot
 blocker is closed (see the 2026-12-04 bootstrap root review).
 
@@ -93,3 +97,37 @@ Authorization without recreating TLS configuration or connection pools. Verify
 extra-header precedence and initial empty/no-token behavior rather than assuming
 all paths are equivalent. This is a candidate simplification, not a verified
 implementation or a new compatibility exception.
+
+## Root architecture review before implementation
+
+- Deliver credential-only source extraction first, then the facade's 401
+  publication/replay integration, with independent review between increments.
+- Prefer replacing `State.config` plus `refresh_enabled` with a concrete
+  `RefreshSource` enum (disabled, legacy token-file Config, bootstrap sources).
+  Do not retain an unused Config and add a competing optional refresh owner.
+  Active Authorization belongs only to Current; retain original selected context
+  in the owned sources.context rather than duplicating it in another field.
+- A new constructor should take explicit BootstrapSources, not arbitrary Config
+  overrides. Native source loading yields an empty extra-header list. Existing
+  explicit Config constructors retain their accepted behavior; do not silently
+  declare custom Authorization headers unsupported as a new compatibility policy.
+- Native `HeaderMap::extend` for `(HeaderName, HeaderValue)` appends values; it
+  does not replace them. The generic extra-header configuration gate stays open.
+- Native ConfigLoader is private. Share snapshot/merge logic and mirror only
+  necessary selection of already-parsed data; do not create another parser.
+- Java Basic eligibility requires nonempty username/password, while native kube
+  checks presence. Eligible non-Basic source clients must clear unused Basic
+  fields as well as native token/token_file to avoid a second auth layer.
+- **Compatibility investigation verified:** the five-case original-Java oracle
+  confirms inline token over auth-provider, exec may replace inline token,
+  Basic over auth-provider, and ignored kubeconfig tokenFile. See
+  tools/java-oracles/k8s-credential-precedence and the independent review
+  docs/reviews/2026-12-04-kubernetes-credential-precedence-root-review.md.
+  Preserve these observations rather than native kube's different precedence.
+  These are initial-request observations, not proof of plugin refresh behavior.
+  Plugin paths remain a public-integration gate; a bounded private extractor
+  must identify unsupported paths explicitly, never select another credential
+  silently. Existing explicit-Config constructors remain unchanged.
+- Java's key-algorithm detection reads referenced key material but catches I/O
+  failures. Retaining native transport avoids rereading TLS identity; verify
+  observable error behavior instead of claiming Java performs no key reads.

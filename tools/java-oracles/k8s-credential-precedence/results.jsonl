@@ -1,0 +1,5 @@
+{"authorization":["Bearer synthetic-inline"],"case":"inline-token-only","exception":null}
+{"authorization":["none"],"case":"token-file-only","exception":null}
+{"authorization":["Bearer synthetic-inline"],"case":"inline-token-plus-auth-provider","exception":null}
+{"authorization":["Bearer synthetic-exec"],"case":"inline-token-plus-exec","exception":null}
+{"authorization":["Basic c3ludGhldGljLXVzZXI6c3ludGhldGljLXBhc3M="],"case":"basic-plus-auth-provider","exception":null}
