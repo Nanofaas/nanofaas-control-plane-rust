@@ -42,6 +42,9 @@ simulato esercitano registrazione, scaling, dispatch, cancellazione e recupero
 del catalogo. Il PATCH del timeout riprende un aggiornamento parziale anche
 dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https://github.com/Nanofaas/nanofaas/issues/316)
 
+La release misurata pesa 9,11 MiB. Il picco RSS del control plane è stato
+8,97 MiB nelle 20 invocazioni seriali della prova locale. [Misura e riproduzione](testing/m4-docker-release-preview.md)
+
 La pubblicazione delle porte host, il flusso one-shot, l'adattatore CLI
 Docker e il provider containerd restano aperti. L'esecuzione con un daemon
 Docker richiede ancora verifica.
