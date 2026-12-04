@@ -71,12 +71,22 @@ def declarations(data, policy):
     return errors
 
 
-def feature_matrix(policy):
+def feature_matrix(policy, descriptors):
     names = policy["known_features"]
+    conflicts = {}
+    for name in names:
+        descriptor = descriptors / name / "module.properties"
+        lines = [line.removeprefix("conflicts=") for line in descriptor.read_text().splitlines()
+                 if line.startswith("conflicts=")]
+        if len(lines) != 1:
+            raise RuntimeError(f"{descriptor} must declare exactly one conflicts field")
+        conflicts[name] = set(lines[0].split(",")) - {""}
     for size in range(len(names) + 1):
         for selected in itertools.combinations(names, size):
-            if all(key not in selected or set(selected) & set(required)
-                   for key, required in policy["requires_any"].items()):
+            enabled = set(selected)
+            if (all(not (enabled & conflicts[name]) for name in selected)
+                    and all(key not in enabled or enabled & set(required)
+                            for key, required in policy["requires_any"].items())):
                 yield selected
 
 
@@ -88,7 +98,7 @@ def host_target():
 def check(root, policy, target):
     errors = declarations(metadata(root), policy)
     profiles = []
-    for features in feature_matrix(policy):
+    for features in feature_matrix(policy, root / "tests/composition/descriptors"):
         packages = normal_packages(root, policy["core_package"], target, features)
         banned = forbidden(packages, policy, features)
         profiles.append({"features": list(features), "package_count": len(packages), "forbidden": banned})
@@ -139,6 +149,17 @@ class ViolationFixtures(unittest.TestCase):
         self.assertEqual(
             forbidden(mixed, policy, ("k8s-deployment-provider",)), ["bollard"]
         )
+
+    def test_composition_descriptors_exclude_conflicting_provider_profiles(self):
+        policy = json.loads(POLICY.read_text())
+        docker = "container-deployment-provider"
+        kubernetes = "k8s-deployment-provider"
+        policy["known_features"].append(docker)
+        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertIn((docker,), profiles)
+        self.assertIn((kubernetes,), profiles)
+        self.assertFalse(any({docker, kubernetes} <= set(profile) for profile in profiles))
+        self.assertEqual(forbidden(["kube", "docker-api"], policy, (docker,)), ["docker-api", "kube"])
 
     def test_inventory_and_default_module_violations(self):
         policy = json.loads(POLICY.read_text())

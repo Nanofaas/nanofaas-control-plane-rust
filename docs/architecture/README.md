@@ -46,6 +46,12 @@ not dev dependencies: kube/k8s-openapi must remain absent. New features require 
 explicit inventory update and review of their legal combinations. Checking a host
 triple is not evidence about every cross-compilation target.
 
+The dependency matrix reads conflicts from the same versioned module
+descriptors used by composition. Its fixture enables the two provider names
+in a synthetic feature inventory and checks that both individual profiles are
+present and their combination is excluded. The Cargo manifests and compile
+guards still determine which artifacts the project can actually build.
+
 ## Ownership, locks and lifecycle (manual acceptance plus targeted tests)
 
 - Capacity entries have one mutex. Listener callbacks run after releasing it.
