@@ -5,9 +5,11 @@
 //! replays the request once. Two refresh sources are supported: the existing
 //! explicit token-file `Config` path, and a private bootstrap-source path that
 //! reloads only kubeconfig/service-account credentials while retaining the
-//! original native transport, endpoint and TLS snapshot. It does not implement
-//! exec/OIDC plugins, proactive refresh or a public capability. It does
-//! implement a test-only watch-only clean-EOF pacing adapter in the facade.
+//! original native transport, endpoint and TLS snapshot. Bootstrap sources also
+//! refresh proactively when the last successful publication is strictly older
+//! than one minute. It does not implement exec/OIDC plugins or a public
+//! capability. It does implement a test-only watch-only clean-EOF pacing
+//! adapter in the facade.
 //!
 //! Fixed/non-refresh authentication uses the native client directly unless the
 //! management policy or explicit `for_watch` path selects the facade, in which
@@ -37,7 +39,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::Notify;
 use tower::service_fn;
 
@@ -53,6 +55,11 @@ const STALE_WATCH_THRESHOLD: Duration = Duration::from_secs(2);
 
 /// Fabric8's default management request timeout (`Config.DEFAULT_REQUEST_TIMEOUT`).
 const MANAGEMENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Fabric8 `TokenRefreshInterceptor.REFRESH_INTERVAL_MINUTE`: proactive source
+/// refresh is due only when the last successful publication is strictly older
+/// than one minute.
+const PROACTIVE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Fabric8 caps the per-action fail-safe margin at five seconds:
 /// fail-safe = request timeout + min(request timeout, 5 s).
@@ -446,6 +453,9 @@ struct Current {
     /// and is the only active credential state; native token/token_file auth is
     /// cleared for these clients.
     authorization: Option<HeaderValue>,
+    /// Wall-clock time of the last successful nonempty credential publication.
+    /// Used only by Bootstrap proactive refresh.
+    last_refresh: SystemTime,
 }
 
 /// The single concrete refresh owner for a facade client.
@@ -662,6 +672,7 @@ impl SharedTokenClient {
                 generation: 1,
                 native_client: inner,
                 authorization: None,
+                last_refresh: SystemTime::now(),
             }),
             refresh: tokio::sync::Mutex::new(()),
             observer,
@@ -732,6 +743,7 @@ impl SharedTokenClient {
                 generation: 1,
                 native_client: inner,
                 authorization: initial_authorization,
+                last_refresh: SystemTime::now(),
             }),
             refresh: tokio::sync::Mutex::new(()),
             observer,
@@ -807,6 +819,13 @@ impl State {
             .clone()
     }
 
+    /// Proactive refresh is scoped to bootstrap sources; legacy token-file,
+    /// Basic and stateless native clients keep their existing behavior.
+    fn bootstrap_refresh_due(&self, current: &Current) -> bool {
+        matches!(&self.refresh_source, RefreshSource::Bootstrap(_))
+            && proactive_due(current.last_refresh, SystemTime::now())
+    }
+
     async fn execute(
         &self,
         request: hyper::Request<Body>,
@@ -832,8 +851,13 @@ impl State {
         header_timeout: Option<Duration>,
     ) -> Result<hyper::Response<Body>, ManagementAttemptError> {
         let (parts, body) = request.into_parts();
+        let mut current = self.snapshot();
+        if self.bootstrap_refresh_due(&current)
+            && let Some(refreshed) = self.refresh(current.generation).await?
+        {
+            current = refreshed;
+        }
         let replay_body = body.try_clone();
-        let current = self.snapshot();
         let mut parts = parts;
         apply_authorization(&mut parts, current.authorization.as_ref());
 
@@ -1008,6 +1032,7 @@ impl State {
             current.generation = new_generation;
             current.native_client = native_client;
             current.authorization = authorization;
+            current.last_refresh = SystemTime::now();
             current.clone()
         };
 
@@ -1027,6 +1052,13 @@ fn apply_authorization(
     }
 }
 
+/// Java uses wall-clock `Instant.now()`; `SystemTime` preserves the same
+/// backwards/forward clock semantics. Exactly 60 seconds is not due.
+fn proactive_due(last_refresh: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last_refresh)
+        .is_ok_and(|age| age > PROACTIVE_REFRESH_INTERVAL)
+}
+
 /// Mirrors kube's `Auth::try_from` precedence: auth-provider first, then
 /// Basic when both username and password are set, then inline token, then
 /// token_file. Only an effective token_file selects the refresh adapter.
@@ -1037,3 +1069,7 @@ fn effective_token_file(config: &Config) -> bool {
         && !(auth.username.is_some() && auth.password.is_some())
         && auth.auth_provider.is_none()
 }
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_source_facade.rs"]
+mod kubernetes_source_facade_tests;

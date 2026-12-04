@@ -445,3 +445,5 @@ D29: [nessuna credenziale exec nei log](reviews/2026-12-04-exec-credential-loggi
 Difetto Java riprodotto e segnalato nella [issue #303](https://github.com/Nanofaas/nanofaas/issues/303).
 La correzione Rust rientra nell'autorizzazione permanente sui bug dimostrati;
 sarà verificata nell'integrazione exec, ancora da implementare. Nessuna modifica SDK.
+
+Accettato il [refresh preventivo delle sorgenti](reviews/2026-12-04-kubernetes-proactive-refresh-root-review.md): soglia stretta oltre 60 secondi sull'orologio di sistema, stesso stato e stessa pubblicazione del refresh 401, nessun task periodico. Verifica indipendente: 1.087 test passati/uno ignorato, fmt/Clippy e gate architetturali superati, SDK invariati. Integrazione exec/OIDC e provider pubblico ancora aperti.

@@ -1,7 +1,7 @@
 # Kubernetes proactive source refresh implementation plan
 
-Status: root independently reviewed original semantics and dispatched
-implementation to the persistent DeepSeek session at xhigh.
+Status: independently accepted. See
+../../reviews/2026-12-04-kubernetes-proactive-refresh-root-review.md.
 
 **Goal:** Refresh source-backed credentials before sending a request when the
 last successful refresh is more than 60 seconds old, preserving Java behavior.
@@ -48,23 +48,23 @@ Keep bootstrap and dependencies untouched unless a concrete blocker is reported.
 - [x] Root reviewed original source and shared-client code and settled wall-clock
   initialization/test-seam constraints without expanding the public API. Review
   DeepSeek's concise rationale alongside the implementation.
-- [ ] Add and run failing behavioral tests before implementation: an expired
+- [x] Add and run failing behavioral tests before implementation: an expired
   client must send the rotated token on its first request, without waiting for401;
   malformed expired source must cause zero HTTP requests. Record actual failures.
-- [ ] Add the timestamp to Current; refresh before the initial send only for a
+- [x] Add the timestamp to Current; refresh before the initial send only for a
   Bootstrap source whose timestamp is due. Reuse refresh(generation), retaining
   the old snapshot on an empty result. Update time only at successful publication.
-- [ ] Verify fresh source ignores rotation, expired reload resets age, same-token
+- [x] Verify fresh source ignores rotation, expired reload resets age, same-token
   success also resets age, and empty/error reload remains due for a later repair.
-- [ ] Verify 401 success resets age after a proactive empty reload. Use an existing
+- [x] Verify 401 success resets age after a proactive empty reload. Use an existing
   response gate to rotate the file between the initial send and the 401 response;
   the next request must not reload a newly malformed file. No production hook.
-- [ ] Verify pure due predicate at 60s, 60s+1ns, younger time and backwards time;
+- [x] Verify pure due predicate at 60s, 60s+1ns, younger time and backwards time;
   verify Basic bypass, concurrent successful publication, noncloneable body and
   watch pre-send behavior. Reuse fixtures rather than building another server.
-- [ ] Run focused tests plus existing source/management/watch tests, fmt and
+- [x] Run focused tests plus existing source/management/watch tests, fmt and
   all-target Clippy. Freeze source and report exact outcomes/limitations.
-- [ ] Root reviews ownership, error propagation, timestamp publication and actual
+- [x] Root reviews ownership, error propagation, timestamp publication and actual
   test discriminators; run full core suite and architecture gate independently,
   verify SDK hashes, then version acceptance and continue plugin/config integration.
 

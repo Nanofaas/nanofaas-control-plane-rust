@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::BodyExt;
 use k8s_openapi::api::apps::v1::Deployment;
@@ -216,6 +216,31 @@ fn assert_single_authorization(requests: &[crate::kubernetes_http_fixture::Recor
     }
 }
 
+/// Child-module seam: seed the private wall-clock timestamp without adding a
+/// production setter or clock abstraction.
+fn seed_last_refresh(client: &SharedTokenClient, age: Duration) {
+    let state = client
+        .state
+        .as_ref()
+        .expect("source-backed facade has a state");
+    let mut current = state
+        .current
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    current.last_refresh = SystemTime::now() - age;
+}
+
+async fn wait_for_request_count(fixture: &Fixture, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while fixture.requests().len() < expected {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "request not observed within the fixture deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn inline_token_rotation_replays_once_and_observes_generation() {
     let fixture = Fixture::start().await;
@@ -269,6 +294,707 @@ async fn inline_token_rotation_replays_once_and_observes_generation() {
     assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
     assert_eq!(requests[1].authorization.as_deref(), Some("Bearer token2"));
     assert_single_authorization(&requests);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_source_sends_rotated_token_on_first_request() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, deployment_json())),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("rotate inline token");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("expired source refreshes before the first send");
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+    let requests = fixture.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "no 401-driven second request: {requests:#?}"
+    );
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token2"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_expired_source_sends_zero_requests() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    // A valid Deployment response ensures the negative control cannot fail
+    // merely because the default fixture body does not decode as a Deployment.
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(&config_path, "apiVersion: v1\nkind: Config\nusers: [")
+        .expect("malformed kubeconfig");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    let error = api
+        .get(RESOURCE_NAME)
+        .await
+        .expect_err("expired malformed source fails before send");
+    expect_service_error(&error);
+    assert_eq!(fixture.requests().len(), 0, "no HTTP request is sent");
+    assert_eq!(client.generation(), 1);
+    assert!(published.lock().unwrap().is_empty());
+    fixture.shutdown().await;
+}
+
+#[test]
+fn proactive_due_is_strictly_greater_than_60_seconds() {
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    assert!(!super::proactive_due(base, base + Duration::from_secs(60)));
+    assert!(super::proactive_due(
+        base,
+        base + Duration::from_secs(60) + Duration::from_nanos(1)
+    ));
+    assert!(!super::proactive_due(base, base + Duration::from_secs(59)));
+    assert!(!super::proactive_due(base, base - Duration::from_secs(1)));
+}
+
+#[tokio::test]
+async fn fresh_source_ignores_rotation() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token1".to_string()));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, deployment_json())),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(30));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("rotate inline token");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("fresh source keeps the current token");
+    assert_eq!(client.generation(), 1);
+    assert!(published.lock().unwrap().is_empty());
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn same_token_success_resets_age_without_reading_malformed_source() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token1".to_string()));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, deployment_json())),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("same-token proactive refresh");
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+
+    std::fs::write(&config_path, "apiVersion: v1\nkind: Config\nusers: [")
+        .expect("malformed kubeconfig");
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("same-token success reset the timestamp");
+    assert_eq!(client.generation(), 2);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer token1")),
+        "{requests:#?}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_proactive_reload_keeps_age_due_for_later_repair() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token1".to_string()));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted: Arc::clone(&accepted),
+            authorized: Box::new(Reply::Json(200, deployment_json())),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", None)],
+        ),
+    )
+    .expect("empty source");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("empty proactive reload keeps the old token");
+    assert_eq!(client.generation(), 1);
+    assert!(published.lock().unwrap().is_empty());
+
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("later token");
+    *accepted.lock().unwrap() = "Bearer token2".to_string();
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("empty reload did not reset the timestamp");
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
+    assert_eq!(requests[1].authorization.as_deref(), Some("Bearer token2"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn error_proactive_reload_keeps_age_due_for_later_repair() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(&config_path, "apiVersion: v1\nkind: Config\nusers: [")
+        .expect("malformed kubeconfig");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    let error = api
+        .get(RESOURCE_NAME)
+        .await
+        .expect_err("malformed proactive reload fails before send");
+    expect_service_error(&error);
+    assert_eq!(fixture.requests().len(), 0);
+    assert_eq!(client.generation(), 1);
+    assert!(published.lock().unwrap().is_empty());
+
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("repair kubeconfig");
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, deployment_json())),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("error reload did not reset the timestamp");
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token2"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_basic_source_does_not_reload() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig_with_user(
+            &format!("http://{}", fixture.addr),
+            "    username: user\n    password: pass\n",
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(401));
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("Basic source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(&config_path, "apiVersion: v1\nkind: Config\nusers: [")
+        .expect("malformed kubeconfig");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    let error = api
+        .get(RESOURCE_NAME)
+        .await
+        .expect_err("Basic bypasses proactive reload");
+    expect_api_error(&error, 401);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Basic dXNlcjpwYXNz")
+    );
+    assert_eq!(client.generation(), 1);
+    assert!(published.lock().unwrap().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_expired_requests_publish_one_proactive_generation() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    let gate = Arc::new(Gate::new(2));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Authorization {
+                accepted,
+                authorized: Box::new(Reply::Json(200, deployment_json())),
+                unauthorized: Box::new(Reply::Status(401)),
+            }),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("rotate inline token");
+    let api1 = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+    let api2 = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+
+    let (first, second) = tokio::join!(api1.get(RESOURCE_NAME), api2.get(RESOURCE_NAME));
+    first.expect("first proactive request");
+    second.expect("second proactive request");
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer token2")),
+        "{requests:#?}"
+    );
+    assert_single_authorization(&requests);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn noncloneable_body_still_receives_proactive_refresh() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let payload = deployment_json();
+    let bytes = payload.to_string().into_bytes();
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, payload));
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(30));
+
+    let source = client
+        .client()
+        .send(get_request(DEPLOYMENT_PATH))
+        .await
+        .expect("noncloneable source response");
+    assert!(source.body().try_clone().is_none());
+
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("rotate inline token");
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    fixture.set_method_reply(
+        "POST",
+        POST_PATH,
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, serde_json::json!({"ok": true}))),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let response = client
+        .client()
+        .send(
+            hyper::Request::post(POST_PATH)
+                .header(hyper::header::CONTENT_LENGTH, bytes.len())
+                .body(source.into_body())
+                .expect("POST"),
+        )
+        .await
+        .expect("proactive noncloneable request");
+    assert_eq!(response.status(), hyper::StatusCode::OK);
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
+    assert_eq!(requests[1].authorization.as_deref(), Some("Bearer token2"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn watch_handshake_uses_proactively_refreshed_token() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    fixture.push_contains(
+        "GET",
+        "watch=true",
+        Reply::Authorization {
+            accepted,
+            authorized: Box::new(Reply::Json(200, serde_json::json!({}))),
+            unauthorized: Box::new(Reply::Status(401)),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("rotate inline token");
+
+    let response = client
+        .client()
+        .send(get_request(&format!("{DEPLOYMENT_PATH}?watch=true")))
+        .await
+        .expect("watch handshake");
+    assert_eq!(response.status(), hyper::StatusCode::OK);
+    drop(response);
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token2"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn successful_401_resets_age_after_a_proactive_empty_reload() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    let config_path = dir.write(
+        "config",
+        &kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token1"))],
+        ),
+    );
+    let sources = sources(
+        config_path.clone(),
+        dir.write("sa-token", "sa-token"),
+        dir.write("sa-ca", TLS_TEST_CERT_PEM),
+    );
+    let accepted = Arc::new(Mutex::new("Bearer token2".to_string()));
+    let gate = Arc::new(Gate::new(2));
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Authorization {
+                accepted,
+                authorized: Box::new(Reply::Json(200, deployment_json())),
+                unauthorized: Box::new(Reply::Status(401)),
+            }),
+        },
+    );
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let client = SharedTokenClient::from_bootstrap_with_observer(sources, observer(&published))
+        .await
+        .expect("source-backed facade");
+    seed_last_refresh(&client, Duration::from_secs(61));
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", None)],
+        ),
+    )
+    .expect("empty source keeps the old header and timestamp");
+
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+    let request = tokio::spawn(async move { api.get(RESOURCE_NAME).await });
+    wait_for_request_count(&fixture, 1).await;
+
+    // Rotate while the initial request is held at the gate; the 401 refresh
+    // must publish and reset the timestamp.
+    std::fs::write(
+        &config_path,
+        kubeconfig(
+            &format!("http://{}", fixture.addr),
+            "ctx",
+            &[("ctx", "u")],
+            &[("u", Some("token2"))],
+        ),
+    )
+    .expect("rotate after the initial send");
+    gate.arrive_and_wait().await;
+    request
+        .await
+        .expect("request task")
+        .expect("401 refresh replays with the rotated token");
+    assert_eq!(client.generation(), 2);
+    assert_eq!(*published.lock().unwrap(), vec![2]);
+
+    // A fresh timestamp means the malformed source is not read by a later
+    // proactive check; the refreshed token is used directly.
+    std::fs::write(&config_path, "apiVersion: v1\nkind: Config\nusers: [")
+        .expect("malformed kubeconfig");
+    let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
+    api.get(RESOURCE_NAME)
+        .await
+        .expect("401 success reset the timestamp");
+    assert_eq!(client.generation(), 2);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 3, "{requests:#?}");
+    assert_eq!(requests[0].authorization.as_deref(), Some("Bearer token1"));
+    assert_eq!(requests[1].authorization.as_deref(), Some("Bearer token2"));
+    assert_eq!(requests[2].authorization.as_deref(), Some("Bearer token2"));
     fixture.shutdown().await;
 }
 
