@@ -1,0 +1,5 @@
+{"addsFixtureRoot":true,"case":"valid-ca","factoryConstructed":true,"includesDefaultRoots":true}
+{"case":"loaded-ca-snapshot","unchangedAfterFileRewrite":true}
+{"addsFixtureRoot":false,"case":"empty-ca","factoryConstructed":true,"includesDefaultRoots":true}
+{"addsFixtureRoot":false,"case":"garbage-ca","factoryConstructed":true,"includesDefaultRoots":true}
+{"addsFixtureRoot":false,"case":"invalid-der-ca","factoryConstructed":true,"includesDefaultRoots":true}

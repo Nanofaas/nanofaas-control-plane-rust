@@ -36,8 +36,11 @@ k8s-auth-source-refresh (4 cases) establish boundaries. D26 was approved on
   prevent building the Java default endpoint https://kubernetes.default.svc/.
   Both supplied service host/port override this fallback URL. Preserve IPv6
   host joining using existing URI utilities; do not concatenate unbracketed IPv6.
-- No insecure trust-all default. Reuse native CA file verification machinery;
-  malformed supplied CA fails when constructing the real client. Keep native
+- No insecure trust-all default. Load the selected CA bundle once using the existing rustls-pki-types PEM
+  reader and kube Config.root_cert; malformed supplied CA must fail before any
+  request. Keep root_cert_file unset: kube5.2 ReloadingVerifier silently reloads
+  trust roots every60s, whereas original Fabric8 HttpClientUtils.createHttpClient
+  obtains SSLUtils.trustManagers once. Token refresh must not change TLS roots. Keep native
   kubeconfig certificate/key/token/basic/exec/auth-provider data intact; do not
   claim auth-provider refresh modes are implemented by this source loader.
 - Client context namespace is distinct from provider resource namespace.
@@ -78,3 +81,8 @@ Environment/property precedence beyond explicit source inputs, proactive token
 refresh, source re-evaluation on401 (including inline kubeconfig token), retained
 endpoint identity, optional auth-provider features, public provider/catalog/D23,
 generation-fenced dispatch and provider footprint are not claimed complete.
+
+Root source-review correction2026-12-04: the initial suggestion to reuse
+root_cert_file would enable unsolicited native CA reload. Use static root_cert
+with existing public CertificateDer/PemObject parsing instead; no new dependency
+or custom parser. Only the static snapshot preserves Java behavior. Root replay subsequently found a separate trust-policy difference and invalid-CA handling defect; D28 is pending, see ../../reviews/2026-12-04-kubernetes-ca-trust.md. Do not accept the draft CA policy before that decision.

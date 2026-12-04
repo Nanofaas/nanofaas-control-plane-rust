@@ -420,3 +420,5 @@ D27 approvata il 2026-12-04: prodotto senza overflow e tetto i32::MAX per il lim
 ### 2026-12-04 — composizione privata Kubernetes accettata
 
 977 test core passati/1 ignorato, dipendenze normali e SDK262 invariati. [Revisione](reviews/2026-12-04-kubernetes-private-provider.md). D25 e D27 implementate e verificate; D26 approvata guida il [prossimo bootstrap](superpowers/plans/2026-12-04-kubernetes-bootstrap-sources.md). Nessuna feature pubblica Kubernetes ancora abilitata.
+
+D28 proposta: policy delle CA esplicite e rifiuto dei bundle invalidi, [prova e scelta](reviews/2026-12-04-kubernetes-ca-trust.md); difetto Java [#302](https://github.com/Nanofaas/nanofaas/issues/302). Bootstrap D26 in revisione, non ancora accettato.
