@@ -1,0 +1,85 @@
+# Kubernetes exec credential implementation plan
+
+**Goal:** Add corrected exec authentication to the private Kubernetes source facade.
+**Architecture:** A concrete private executor owns one child and returns an update.
+Bootstrap owns source selection and command rebasing. SharedTokenClient remains
+the sole owner of active credentials, generation, timestamp and refresh locking.
+**Tech stack:** Existing Tokio with process feature, kube AuthInfo, serde and
+already-resolved serde-saphyr 2.2.0; dev/test dependencies while provider is gated.
+**Spec:** ../../architecture/README.md and
+../../reviews/2026-12-04-exec-outcomes-root-review.md.
+DeepSeek implements bounded tasks at xhigh; root independently reviews and commits.
+
+## Constraints and review focus
+
+No SDK/Java edits, VM, public provider claim, new crate/trait/cache/task framework.
+Keep normal core dependency graph Kubernetes-free. No arbitrary output cap or
+new timeout policy: document trusted local command output as unbounded, without
+claiming a complete memory bound. No raw stdout/stderr/credential parser errors
+in diagnostics. Preserve native transport across credential-only reload.
+
+Review cancellation while a child runs; missing executable fallback; empty-token
+precedence when an ignored auth-provider exists; certificate-only initial mTLS;
+and concurrent refresh publication. These have explicit tests below.
+
+## Task 1 — private concrete executor
+
+Files: create `crates/control-plane/src/kubernetes_exec.rs`, child tests under
+`crates/control-plane/tests/support/kubernetes_exec.rs`; minimal cfg(test) wiring
+in lib.rs and dev dependency feature changes in Cargo.toml/Cargo.lock only.
+Do not integrate bootstrap or client until root reviews this increment.
+
+Interface: `execute(exec: &kube::config::ExecConfig)` asynchronously returns
+`Result<ExecUpdate, ExecError>`. Use concrete Unchanged, Token and Certificate
+variants; secrets and Debug/error formatting must be redacted. Keep types private
+to the provider. No state persists after the call.
+
+- [ ] Write and run failing tests for JSON/YAML token, empty/absent token,
+  certificate-only, token+certificate, mismatch/missing apiVersion, malformed
+  output, valid nonzero output, missing/nonexecutable command.
+- [ ] Add failing corrected-behavior tests: literal dollar substitution argument
+  arrives unchanged; stderr before/after stdout cannot corrupt credentials.
+- [ ] Implement using Tokio Command spawn + wait_with_output, stdin null,
+  stdout piped, stderr null, kill_on_drop true. Do not use Command.output(),
+  which overrides stderr to piped; no spawn_blocking. Resolve parent-PATH before
+  applying exec.env. Reuse already rebased relative command. NotFound and
+  PermissionDenied mean Unchanged; other I/O errors are redacted typed errors.
+- [ ] Parse JSON/YAML with serde-saphyr; compare configured/returned apiVersion
+  including both absent; ignore expiration; Some token wins even empty;
+  otherwise require nonempty cert and key. Invalid/no-op output is Unchanged.
+- [ ] Prove current-thread progress and cancellation/reaping of the direct child,
+  with no detached worker. Capture diagnostics with a synthetic secret and a
+  deliberate leak positive control so the assertion cannot pass vacuously.
+- [ ] Run focused tests, fmt and core Clippy; report dependency delta, ownership,
+  exact test scope and limitations. Root reviews before integration/commit.
+
+## Task 2 — source integration (root gate after Task 1)
+
+Files: kubernetes_bootstrap.rs, kubernetes_client.rs, their support tests.
+Make credential-only loading async without a second source parser. Select the
+plugin branch from original AuthInfo once: empty inline plus provider chooses
+provider; otherwise ignored provider is cleared before exec mutates token.
+Apply update to local AuthInfo and clear exec before building native Client.
+Initial certificate update uses existing base64 encoding for AuthInfo data;
+refresh never replaces native TLS transport. Basic precedence stays Java-like,
+including initial exec side effects where selected.
+
+- [ ] Add failing initial execution-count, fallback/empty-token, ignored-provider
+  temporal-precedence, Basic+exec and certificate-only local mTLS tests.
+- [ ] Implement initial resolution and async credential-only reload, reusing
+  shared source selection and the existing generation/refresh publication site.
+  Drop full merged source data before awaiting where straightforward. No std
+  mutex held across await; retain one existing async refresh owner.
+- [ ] Add source401/proactive rotation and coalescing tests, cancellation with no
+  partial publication, transport retention and subsequent request progress.
+- [ ] Run full locked/offline no-default core suite, fmt, Clippy, architecture
+  profiles + violation fixtures and SDK hash verification. Root independently
+  reviews/tests and records acceptance; public provider/OIDC remain pending.
+
+Commands use normal Cargo and versioned scripts (toolchain activation is local
+setup only): `cargo test -p nanofaas-control-plane --locked --offline
+--no-default-features`, `cargo fmt --all -- --check`,
+`cargo clippy -p nanofaas-control-plane --locked --offline --no-default-features
+--all-targets -- -D warnings`, `sh scripts/check_architecture.sh target/exec-arch`.
+Architecture extraction limitations and unknown references must be reported;
+passing source rules is not proof of locks, macros or every runtime path.

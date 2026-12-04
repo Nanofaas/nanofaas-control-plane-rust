@@ -54,6 +54,12 @@ triple is not evidence about every cross-compilation target.
 - Credential refresh must preserve the initial endpoint/TLS identity snapshot
   when only credentials change, and coalesce concurrent refresh publication.
   Source parsing must consume a single byte snapshot before refresh is enabled.
+- Exec authentication has one temporary child owner in the private executor;
+  bootstrap owns command rebasing and auth selection, and the shared client
+  owns credential publication. Cancellation must drop/kill the child without a
+  detached blocking task. Select the auth branch before applying an exec result,
+  so an empty token cannot activate a previously ignored provider. This is a
+  manual/lifecycle test obligation, not an import-graph guarantee.
 - Management retries have one policy owner in the client facade. Constructors
   using that facade must disable native transport retries; credential replay
   remains bounded separately. Verify actual requests on an exhausted retry
