@@ -105,7 +105,7 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         id: RuleId::NumericLeafBoundary,
-        summary: "flow_units, forecast_model, holt and scaling_decision may only reference their named internal helpers",
+        summary: "flow_units, forecast_model, holt, offload_solver and scaling_decision may only reference their named internal helpers",
     },
 ];
 
@@ -202,7 +202,13 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         }
         RuleId::NumericLeafBoundary => is_named_application_module(
             path,
-            &["flow_units", "forecast_model", "holt", "scaling_decision"],
+            &[
+                "flow_units",
+                "forecast_model",
+                "holt",
+                "offload_solver",
+                "scaling_decision",
+            ],
         ),
     }
 }
@@ -281,7 +287,7 @@ fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
     source == target
         || matches!(
             (file_stem(source), file_stem(target)),
-            ("forecast_model", "holt") | ("scaling_decision", "java_text")
+            ("forecast_model", "holt") | ("offload_solver" | "scaling_decision", "java_text")
         )
 }
 

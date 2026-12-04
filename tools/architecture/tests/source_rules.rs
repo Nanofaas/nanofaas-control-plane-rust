@@ -341,6 +341,7 @@ fn numeric_leaves_reject_orchestration_edges_even_under_cfg_test() {
         [
             ("src/flow_units.rs", "src/capacity.rs"),
             ("src/forecast_model.rs", "src/concurrency_governor.rs"),
+            ("src/offload_solver.rs", "src/capacity.rs"),
             ("src/scaling_decision.rs", "src/capacity.rs"),
         ]
     );

@@ -87,6 +87,9 @@ mod forecasting_wasm;
 mod flow_units;
 
 #[cfg(test)]
+mod offload_solver;
+
+#[cfg(test)]
 mod service_profiles;
 
 #[cfg(test)]

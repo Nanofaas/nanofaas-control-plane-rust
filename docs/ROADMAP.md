@@ -616,3 +616,10 @@ esatta delle righe, calcolata dalle durate in nanosecondi. Accetta anche le
 tracce esatte che Java rifiuta dopo l’arrotondamento della media e continua
 a rifiutare i carichi fuori griglia. La prova collega lo store e il
 convertitore nei test. [Bug Java #323 e riproduzione](../tools/java-oracles/one-shot-oracle-grid/README.md)
+
+Il solver locale LSP e LSPr_x conserva l’ordine delle scelte a parità di
+costo. Verifica prima i limiti di memoria e lavoro e scarta ogni risultato
+parziale alla scadenza. La stessa suite di 80 casi è eseguita sul solver
+Java e sul port Rust. Il solver è compilato nei test, in attesa del
+collegamento all’input e al ciclo dell’epoca.
+[Contributo DeepSeek, revisione e prove](../tools/java-oracles/one-shot-solver/README.md)
