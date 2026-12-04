@@ -242,6 +242,41 @@ impl Default for SyncQueueConfig {
     }
 }
 
+#[cfg(feature = "container-deployment-provider")]
+pub(crate) const DEFAULT_CONTAINER_READINESS_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(feature = "container-deployment-provider")]
+pub(crate) const DEFAULT_CONTAINER_READINESS_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Java `nanofaas.container-local` settings used by the local Docker provider.
+#[cfg(feature = "container-deployment-provider")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ContainerLocalConfig {
+    pub runtime_adapter: String,
+    pub network_name: Option<String>,
+    pub namespace: Option<String>,
+    pub callback_url: Option<String>,
+    pub cpuset: Option<String>,
+    pub strict_memory: bool,
+    pub readiness_timeout: Duration,
+    pub readiness_poll_interval: Duration,
+}
+
+#[cfg(feature = "container-deployment-provider")]
+impl Default for ContainerLocalConfig {
+    fn default() -> Self {
+        Self {
+            runtime_adapter: "docker".to_owned(),
+            network_name: None,
+            namespace: None,
+            callback_url: None,
+            cpuset: None,
+            strict_memory: false,
+            readiness_timeout: DEFAULT_CONTAINER_READINESS_TIMEOUT,
+            readiness_poll_interval: DEFAULT_CONTAINER_READINESS_POLL_INTERVAL,
+        }
+    }
+}
+
 /// Experimental control-plane configuration.
 ///
 /// The registry limits are internal provisional bounds for the M1 slice, not
@@ -376,6 +411,8 @@ pub struct Config {
     /// start.
     #[cfg(feature = "k8s-deployment-provider")]
     pub restore_retry_interval: Duration,
+    #[cfg(feature = "container-deployment-provider")]
+    pub container_local: ContainerLocalConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -462,6 +499,8 @@ impl Default for Config {
             k8s_callback_url: DEFAULT_K8S_CALLBACK_URL.to_string(),
             #[cfg(feature = "k8s-deployment-provider")]
             restore_retry_interval: DEFAULT_RESTORE_RETRY_INTERVAL,
+            #[cfg(feature = "container-deployment-provider")]
+            container_local: ContainerLocalConfig::default(),
         }
     }
 }

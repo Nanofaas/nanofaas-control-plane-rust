@@ -9,22 +9,55 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+#[cfg(feature = "container-deployment-provider")]
+use std::{ffi::OsStr, path::PathBuf};
 
 use nanofaas_protocol::FunctionSpec;
 
-use crate::container_names::{container_prefix, validate_namespace};
-use crate::container_one_shot::enabled_for;
+#[cfg(feature = "container-deployment-provider")]
+use crate::config::ContainerLocalConfig;
+use crate::container_names::{ContainerIdentity, container_prefix, validate_namespace};
+use crate::container_one_shot::{OneShotLease, enabled_for};
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 use crate::docker_engine::DockerEngineClient;
-use crate::docker_provider::{BACKEND_ID, DockerProvider, DockerProviderError};
+use crate::docker_provider::{BACKEND_ID, DockerProvider, DockerProviderError, OrdinaryLease};
 use crate::java_text::java_is_blank;
+
+/// Facade-owned durable keys and error type. Consumers of the lifecycle do not
+/// import provider internals; they use these concrete lifecycle-level values.
+pub(crate) const DEPLOYMENT_PREFIX_KEY: &str = crate::docker_provider::DEPLOYMENT_PREFIX_KEY;
+pub(crate) type DockerLifecycleError = DockerProviderError;
+
+pub(crate) enum DockerLease {
+    Ordinary(OrdinaryLease),
+    OneShot(OneShotLease),
+}
+
+impl DockerLease {
+    pub(crate) fn endpoint_url(&self) -> String {
+        match self {
+            Self::Ordinary(lease) => lease.endpoint_url().to_owned(),
+            Self::OneShot(lease) => lease.endpoint_url(),
+        }
+    }
+
+    pub(crate) fn mark_dispatched(&mut self) -> bool {
+        match self {
+            Self::Ordinary(lease) => lease.mark_dispatched(),
+            Self::OneShot(lease) => lease.mark_dispatched(),
+        }
+    }
+}
 
 pub(crate) struct DockerLifecycle {
     engine: DockerEngineClient,
     network: String,
     namespace: Option<String>,
     readiness: ReadinessProbe,
+    readiness_deadline: Duration,
+    readiness_poll: Duration,
     cpuset: Option<String>,
     strict_memory: bool,
     providers: Mutex<BTreeMap<String, Arc<DockerProvider>>>,
@@ -53,14 +86,100 @@ impl DockerLifecycle {
             network,
             namespace: namespace.map(str::to_owned),
             readiness,
+            readiness_deadline: Duration::from_secs(20),
+            readiness_poll: Duration::from_millis(250),
             cpuset,
             strict_memory,
             providers: Mutex::new(BTreeMap::new()),
         })
     }
 
+    #[cfg(feature = "container-deployment-provider")]
+    pub(crate) async fn from_config(
+        settings: &ContainerLocalConfig,
+        docker_host: Option<&OsStr>,
+    ) -> Result<Self, DockerProviderError> {
+        if settings.runtime_adapter != "docker-java" {
+            return Err(DockerProviderError::InvalidSpec(
+                "container-local runtime adapter must be docker-java".to_owned(),
+            ));
+        }
+        let network = settings
+            .network_name
+            .as_deref()
+            .filter(|network| !java_is_blank(network))
+            .ok_or_else(|| {
+                DockerProviderError::InvalidSpec(
+                    "container-local named network must be configured".to_owned(),
+                )
+            })?;
+        if let Some(namespace) = settings.namespace.as_deref() {
+            validate_namespace(namespace).map_err(DockerProviderError::Identity)?;
+        }
+        let now = std::time::Instant::now();
+        for (property, value) in [
+            ("readiness-timeout", settings.readiness_timeout),
+            ("readiness-poll-interval", settings.readiness_poll_interval),
+        ] {
+            if value.is_zero() || now.checked_add(value).is_none() {
+                return Err(DockerProviderError::InvalidSpec(format!(
+                    "container-local {property} must be a positive representable duration"
+                )));
+            }
+        }
+        let readiness = ReadinessProbe::new()
+            .map_err(|error| DockerProviderError::InvalidSpec(error.to_string()))?;
+        let engine = DockerEngineClient::connect(engine_socket_path(docker_host)?).await?;
+        let mut lifecycle = Self::new(
+            engine,
+            network,
+            settings.namespace.as_deref(),
+            readiness,
+            settings.cpuset.clone(),
+            settings.strict_memory,
+        )?;
+        lifecycle.readiness_deadline = settings.readiness_timeout;
+        lifecycle.readiness_poll = settings.readiness_poll_interval;
+        Ok(lifecycle)
+    }
+
     pub(crate) fn backend_id(&self) -> &'static str {
         BACKEND_ID
+    }
+
+    /// Temporary public compatibility gate: the current one-shot dispatch marks
+    /// a send but has no bounded physical receipt observation that releases the
+    /// execution lease. Refuse the profile at the public registration/recovery
+    /// entry before Engine I/O so the function cannot appear supported while
+    /// occupancy is retained indefinitely. Internal provider tests can still
+    /// exercise one-shot primitives directly.
+    pub(crate) fn ensure_supported_profile(
+        &self,
+        spec: &FunctionSpec,
+    ) -> Result<(), DockerLifecycleError> {
+        if enabled_for(spec) {
+            return Err(DockerProviderError::InvalidSpec(
+                "one-shot container profile is not supported: physical receipt observation is missing"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn acquire(
+        &self,
+        function: &str,
+        execution_id: &str,
+        attempt: i32,
+    ) -> Option<DockerLease> {
+        let provider = self.existing(function)?;
+        if provider.is_one_shot() {
+            provider
+                .acquire_one_shot(execution_id, attempt)
+                .map(DockerLease::OneShot)
+        } else {
+            provider.acquire_ordinary().map(DockerLease::Ordinary)
+        }
     }
 
     pub(crate) fn prefix_for(&self, function: &str) -> String {
@@ -88,18 +207,19 @@ impl DockerLifecycle {
             }
             return Ok(Arc::clone(existing));
         }
-        let provider = Arc::new(
-            DockerProvider::new(
-                self.engine.clone(),
-                function,
-                self.namespace.as_deref(),
-                saved_prefix,
-                self.network.clone(),
-                self.readiness.clone(),
-                one_shot,
-            )?
-            .with_runtime_constraints(self.cpuset.clone(), self.strict_memory),
-        );
+        let mut provider = DockerProvider::new(
+            self.engine.clone(),
+            function,
+            self.namespace.as_deref(),
+            saved_prefix,
+            self.network.clone(),
+            self.readiness.clone(),
+            one_shot,
+        )?
+        .with_runtime_constraints(self.cpuset.clone(), self.strict_memory);
+        provider.readiness_deadline = self.readiness_deadline;
+        provider.readiness_poll = self.readiness_poll;
+        let provider = Arc::new(provider);
         providers.insert(function.to_owned(), Arc::clone(&provider));
         Ok(provider)
     }
@@ -140,6 +260,24 @@ impl DockerLifecycle {
         provider
             .reconcile(spec, desired_replicas, callback_url)
             .await
+    }
+
+    /// Validate that the persisted prefix belongs to this function and the
+    /// configured namespace before any detach or Engine mutation. A prefix from
+    /// another function, namespace or a blank value is not owned by this
+    /// lifecycle and must not be deleted.
+    pub(crate) fn validate_deprovision_target(
+        &self,
+        spec: &FunctionSpec,
+        saved_prefix: &str,
+    ) -> Result<(), DockerLifecycleError> {
+        ContainerIdentity::for_saved(
+            function_name(spec)?,
+            self.namespace.as_deref(),
+            saved_prefix,
+        )
+        .map(|_| ())
+        .map_err(DockerProviderError::Identity)
     }
 
     pub(crate) async fn deprovision(
@@ -217,6 +355,33 @@ impl DockerLifecycle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .len()
     }
+}
+
+/// DOCKER_HOST is the Engine bootstrap, not a provider configuration alias.
+/// Only an absolute `unix://` path is accepted; non-Unicode values are errors.
+#[cfg(feature = "container-deployment-provider")]
+fn engine_socket_path(docker_host: Option<&OsStr>) -> Result<PathBuf, DockerProviderError> {
+    let Some(host) = docker_host else {
+        return Ok(PathBuf::from("/var/run/docker.sock"));
+    };
+    let host = host.to_str().ok_or_else(|| {
+        DockerProviderError::InvalidSpec("DOCKER_HOST must be valid Unicode".to_owned())
+    })?;
+    let path = host
+        .strip_prefix("unix://")
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| {
+            DockerProviderError::InvalidSpec(
+                "DOCKER_HOST must be unix://<absolute socket path>".to_owned(),
+            )
+        })?;
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err(DockerProviderError::InvalidSpec(
+            "DOCKER_HOST Unix socket path must be absolute".to_owned(),
+        ));
+    }
+    Ok(path)
 }
 
 fn function_name(spec: &FunctionSpec) -> Result<&str, DockerProviderError> {

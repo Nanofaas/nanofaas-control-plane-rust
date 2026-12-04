@@ -20,7 +20,11 @@ mod cli_container;
 #[path = "../tests/support/cli_container.rs"]
 mod cli_container_tests;
 pub mod config;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 mod deployment_result;
 mod generation;
 pub(crate) mod idempotency;
@@ -58,10 +62,22 @@ mod concurrency_control;
 ))]
 compile_error!("concurrency-control requires async-queue or sync-queue");
 
-#[cfg(test)]
+#[cfg(all(
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+compile_error!("managed deployment providers are mutually exclusive");
+
+#[cfg(all(feature = "container-deployment-provider", not(unix)))]
+compile_error!("container-deployment-provider requires a Unix Engine socket");
+
+#[cfg(any(
+    all(test, unix),
+    all(feature = "container-deployment-provider", unix)
+))]
 mod container_names;
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "container-deployment-provider", unix)))]
 mod container_one_shot;
 
 #[cfg(test)]
@@ -71,29 +87,49 @@ mod container_one_shot_tests;
 #[cfg(all(test, unix))]
 mod container_ports;
 
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(feature = "container-deployment-provider", unix)
+))]
 mod container_cleanup;
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 mod container_env;
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "container-deployment-provider", unix)))]
 mod container_readiness;
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 mod cpu_quantity;
 
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(feature = "container-deployment-provider", unix)
+))]
 mod docker_engine;
 
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(feature = "container-deployment-provider", unix)
+))]
 mod docker_lifecycle;
 
 #[cfg(all(test, unix))]
 #[path = "../tests/support/docker_engine.rs"]
 mod docker_engine_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(feature = "container-deployment-provider", unix)
+))]
 mod docker_provider;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
@@ -146,7 +182,11 @@ mod kubernetes_provider;
 #[path = "../tests/support/kubernetes_provider.rs"]
 mod kubernetes_provider_tests;
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 mod managed_replica_pool;
 
 #[cfg(test)]

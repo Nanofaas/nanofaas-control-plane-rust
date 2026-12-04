@@ -66,6 +66,7 @@ impl Slot {
 pub(crate) struct OneShotReplica(Arc<Slot>);
 
 impl OneShotReplica {
+    #[cfg(test)]
     pub(crate) async fn adopt(
         probe: &ReadinessProbe,
         engine_id: String,
@@ -142,6 +143,7 @@ impl OneShotReplica {
 
     /// An execution-specific observer may reach the slot after it has already
     /// been reused. Match the attempt while taking the dispatch snapshot.
+    #[cfg(test)]
     pub(crate) async fn observe_release_for(
         &self,
         probe: &ReadinessProbe,
@@ -242,6 +244,7 @@ impl OneShotLease {
 
     /// Proof for this request, which a managed caller can use after an error
     /// reply. Matching ACTIVE proves work started without freeing capacity.
+    #[cfg(test)]
     pub(crate) async fn execution_evidence(&self, probe: &ReadinessProbe) -> bool {
         if !self.dispatched {
             return false;

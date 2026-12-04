@@ -24,12 +24,20 @@ pub fn retained_bytes(response: &FunctionResponse) -> usize {
 }
 
 /// Diagnostic cap for resources reported by a partial deprovision.
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 const MAX_REPORTED_RESOURCES: usize = 64;
 
 /// Approximate retained-marker overhead, matching the registry's existing
 /// serialized-response-plus-fixed-overhead accounting.
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 const UNAVAILABLE_OVERHEAD_BYTES: usize = 32;
 
 /// A durable record whose provider-side application could not be verified, or
@@ -44,7 +52,11 @@ pub(crate) enum Unavailable {
     /// A partial DELETE left provider resources that only a later DELETE may
     /// forget after successful cleanup.
     #[cfg_attr(
-        not(any(test, feature = "k8s-deployment-provider")),
+        not(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )),
         expect(
             dead_code,
             reason = "the managed removal transaction constructs this variant only with the provider feature"
@@ -61,7 +73,11 @@ impl Unavailable {
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn removal_pending(resources: impl IntoIterator<Item = String>) -> Self {
         Self::RemovalPending {
             remaining_resources: resources
@@ -72,7 +88,11 @@ impl Unavailable {
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     fn removal_pending_bytes(&self) -> usize {
         match self {
             Self::RemovalPending {
@@ -112,9 +132,17 @@ pub(crate) struct RegisteredFunction {
     /// Volatile marker: the durable spec was committed but the managed provider
     /// has not acknowledged it. Never serialized; used only to reapply an
     /// identical PATCH while the provider application remains pending.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) pending_update: bool,
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) pending_scale: bool,
 }
 
@@ -354,9 +382,17 @@ impl Registry {
                     response,
                     bytes: entry_bytes,
                     generation,
-                    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                    #[cfg(any(
+                        test,
+                        feature = "k8s-deployment-provider",
+                        feature = "container-deployment-provider"
+                    ))]
                     pending_update: false,
-                    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                    #[cfg(any(
+                        test,
+                        feature = "k8s-deployment-provider",
+                        feature = "container-deployment-provider"
+                    ))]
                     pending_scale: false,
                 },
             );
@@ -477,9 +513,17 @@ impl Registry {
                 bytes: entry_bytes,
                 generation,
                 unavailable: None,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_update: false,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_scale: false,
             },
         );
@@ -489,7 +533,11 @@ impl Registry {
 
     /// Replaces a reserved candidate entry with authoritative provider metadata
     /// while preserving its preallocated generation and visible identity.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn replace_entry(
         &mut self,
         name: &str,
@@ -516,9 +564,17 @@ impl Registry {
                 bytes: entry_bytes,
                 generation,
                 unavailable: None,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_update: false,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_scale: false,
             },
         );
@@ -529,7 +585,11 @@ impl Registry {
     /// Retains a recovery record after a partial register rollback. This is a
     /// recovery handle, not a dispatchable function; it must not be dropped for
     /// byte pressure.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn insert_unavailable_recovery(
         &mut self,
         entry: CatalogEntry,
@@ -556,9 +616,17 @@ impl Registry {
                 bytes: entry_bytes,
                 generation,
                 unavailable: Some(marker),
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_update: false,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_scale: false,
             },
         );
@@ -568,7 +636,11 @@ impl Registry {
 
     /// Hides and removes a record for an owned DELETE transaction. The caller
     /// retains the returned recovery entry and must restore or persist it.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn detach(&mut self, name: &str) -> Option<RegisteredFunction> {
         let function = self.functions.remove(name)?;
         self.bytes = self.bytes.saturating_sub(function.bytes);
@@ -578,7 +650,11 @@ impl Registry {
     /// Restores a detached record with a fresh generation. Reusing the retired
     /// generation could alias draining capacity state and let an old permit
     /// debit the restored record.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn restore_detached(
         &mut self,
         mut function: RegisteredFunction,
@@ -593,11 +669,19 @@ impl Registry {
         function.bytes = retained_bytes(&function.response).saturating_add(marker_bytes);
         function.generation = generation;
         function.unavailable = unavailable;
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         {
             function.pending_update = false;
         }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         {
             function.pending_scale = false;
         }
@@ -606,7 +690,11 @@ impl Registry {
         Ok(generation)
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn replica_target(&self, name: &str) -> Result<&RegisteredFunction, RegistryError> {
         let record = self.functions.get(name).ok_or(RegistryError::NotFound)?;
         match &record.unavailable {
@@ -634,7 +722,11 @@ impl Registry {
         Ok(record)
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn stage_scale(&mut self, name: &str, replicas: i32) {
         let record = self
             .functions
@@ -644,7 +736,11 @@ impl Registry {
         record.pending_scale = true;
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn complete_scale(&mut self, name: &str) {
         self.functions
             .get_mut(name)
@@ -668,7 +764,11 @@ impl Registry {
             .map(|function| function.pending_update)
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn recovery_names_for(&self, backend: &str) -> Vec<String> {
         self.functions
             .iter()
@@ -695,14 +795,22 @@ impl Registry {
         .then(|| record.entry.clone())
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn mark_restore_failed(&mut self, name: &str, reason: String) {
         if let Some(record) = self.functions.get_mut(name) {
             record.unavailable = Some(Unavailable::application(reason, true));
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn deployment_backend(&self, name: &str) -> Option<&str> {
         self.functions
             .get(name)?
@@ -712,7 +820,11 @@ impl Registry {
             .as_deref()
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     pub(crate) fn recovery_entry(&self, name: &str) -> Option<CatalogEntry> {
         self.functions
             .get(name)
@@ -782,9 +894,17 @@ impl Registry {
                 bytes: entry_bytes,
                 generation,
                 unavailable: None,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_update: false,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                ))]
                 pending_scale: existing.pending_scale,
             },
         );

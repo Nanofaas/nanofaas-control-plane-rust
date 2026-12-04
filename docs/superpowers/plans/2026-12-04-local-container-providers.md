@@ -16,6 +16,31 @@ credentials in the acceptance matrix. The initial Rust Engine fixture covers
 the default Linux Unix socket for the Engine adapter. A remote daemon and its
 credentials require separate compatibility evidence.
 
+## Ordinary Docker Engine preview
+
+The `container-deployment-provider` Cargo feature currently supports the
+Docker Engine adapter on Unix for ordinary functions on a named network.
+Select it explicitly at startup. The Engine socket defaults to
+`unix:///var/run/docker.sock` and accepts a local Unix URL in `DOCKER_HOST`.
+The existing versioned module descriptors reject combinations with another
+deployment provider. The preview is available through direct Cargo builds.
+
+```sh
+cargo build --locked --offline --no-default-features \
+  --features container-deployment-provider -p nanofaas-control-plane
+target/debug/nanofaas-control-plane \
+  --nanofaas.container-local.runtime-adapter=docker-java \
+  --nanofaas.container-local.network-name=nanofaas
+```
+
+Registration, scaling and deletion share catalog transactions with
+Kubernetes. The transactions validate the requested operation before saving
+and preserve exact ownership for recovery and retries. The one-shot receipt
+path, host-port publication, rolling environment updates, the Docker CLI
+adapter and automatic retry of unavailable Docker records after startup
+remain open. The preview's process checks use a simulated Engine and real
+local HTTP dispatch. Real Docker startup remains a separate acceptance case.
+
 The one-shot recipes select the Engine without setting a named network.
 Their direct runtime URLs use mapped host ports. The private allocator keeps
 the Java bounds of 1,024 recent ports and 100 attempts per allocation. It binds
@@ -128,19 +153,19 @@ Engine error during DELETE must return `409 FUNCTION_REMOVAL_PENDING`, keep
 the catalog identity, and block invocation until a retry deletes the same ID.
 Ordinary runs skip the test because it requires isolated namespaces.
 
-A preliminary binary passed this scenario with a simulated Engine in a
-local review checkout. That checkout included compile fixes to the
-provider-specific gates. A subsequent run passed directly in the
-integration worktree with the Docker feature and the versioned process
-command. Its library suite passed 1,017 tests with one ignored.
+The versioned process command passed with the Docker feature after sharing
+the catalog transactions. The Docker and Kubernetes library suites passed
+1,017 and 1,015 tests respectively, with one ignored in each. Both binary
+process regressions passed with local protocol fixtures. Clippy passed for
+core and both providers. The architecture checks passed five scoped source
+rules and 42 dependency profiles.
 
 The same integration worktree verifies a catalog failure after file sync
 and before rename, after Docker has confirmed DELETE. If reconciliation
 recreates the container, the function returns with a new invocation target
 and the same durable prefix. If discovery fails, the catalog keeps the
 identity and the registry hides the function from admission. This fault
-uses the existing catalog hook. Final acceptance still needs the reviewed
-integration commit and the regression suites for both providers.
+uses the existing catalog hook.
 
 Run the process regression with the Docker profile available on Linux:
 

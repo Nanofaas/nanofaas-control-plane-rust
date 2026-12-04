@@ -250,7 +250,11 @@ pub(crate) enum PoolError {
     TlsHandshakeTimeout,
     InvalidMaintenanceInterval,
     Closed,
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     AdmissionRefused,
     PendingLimit,
     Timeout,
@@ -275,7 +279,11 @@ impl fmt::Display for PoolError {
                 formatter.write_str("maintenance interval must be positive")
             }
             Self::Closed => formatter.write_str("connection pool is closed"),
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
             Self::AdmissionRefused => formatter.write_str("request admission refused"),
             Self::PendingLimit => formatter.write_str("pending acquire queue is full"),
             Self::Timeout => formatter.write_str("pending acquire timed out"),

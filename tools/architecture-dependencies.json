@@ -10,11 +10,13 @@
     "async-queue",
     "build-metadata",
     "concurrency-control",
+    "container-deployment-provider",
     "k8s-deployment-provider",
     "sync-queue"
   ],
   "requires_any": {"concurrency-control": ["async-queue", "sync-queue"]},
   "provider_packages": {
+    "container-deployment-provider": ["reqwest"],
     "k8s-deployment-provider": [
       "kube",
       "kube-client",
@@ -31,6 +33,7 @@
     "kube-client",
     "kube-core",
     "kube-runtime",
-    "k8s-openapi"
+    "k8s-openapi",
+    "reqwest"
   ]
 }

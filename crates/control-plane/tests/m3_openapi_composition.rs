@@ -23,7 +23,10 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
     let replicas = document["paths"].get("/v1/functions/{name}/replicas");
     let register_responses = &document["paths"]["/v1/functions"]["post"]["responses"];
 
-    if cfg!(feature = "k8s-deployment-provider") {
+    if cfg!(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )) {
         let replicas = replicas.expect("provider profile includes replica operations");
         assert_eq!(replicas["get"]["operationId"], "getFunctionReplicaStatus");
         assert_eq!(replicas["put"]["operationId"], "setFunctionReplicas");

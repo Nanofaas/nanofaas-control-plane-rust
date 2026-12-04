@@ -105,6 +105,7 @@ pub(crate) enum DockerEngineError {
     InvalidSpec(String),
     InvalidEngineId(String),
     InvalidApiVersion(String),
+    #[cfg(test)]
     UnexpectedPing(String),
     PullFailed(String),
 }
@@ -143,6 +144,7 @@ impl fmt::Display for DockerEngineError {
             Self::InvalidApiVersion(version) => {
                 write!(formatter, "unsupported Docker API version {version}")
             }
+            #[cfg(test)]
             Self::UnexpectedPing(body) => write!(formatter, "unexpected ping response {body}"),
             Self::PullFailed(message) => write!(formatter, "image pull failed: {message}"),
         }
@@ -187,6 +189,7 @@ pub(crate) struct RunContainerSpec {
 /// before producing a URL; named-network mode uses container DNS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplicaAddressing {
+    #[cfg(test)]
     Host { bind_host: Option<String> },
     Network { name: String },
 }
@@ -211,10 +214,12 @@ struct ContainerSummary {
     names: Vec<String>,
     #[serde(rename = "State")]
     state: String,
+    #[cfg(test)]
     #[serde(default, rename = "Ports")]
     ports: Vec<PublishedPort>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct PublishedPort {
     #[serde(rename = "PrivatePort")]
@@ -319,6 +324,7 @@ impl DockerEngineClient {
         format!("{}{suffix}", self.api_prefix)
     }
 
+    #[cfg(test)]
     pub(crate) async fn ping(&self) -> Result<(), DockerEngineError> {
         let (status, body) = self
             .send(reqwest::Method::GET, "/_ping", None, MAX_RESPONSE_BYTES)
@@ -455,6 +461,7 @@ impl DockerEngineClient {
             let running = summary.state == "running";
             let base_url = if running {
                 match addressing {
+                    #[cfg(test)]
                     ReplicaAddressing::Host { bind_host } => summary
                         .ports
                         .iter()

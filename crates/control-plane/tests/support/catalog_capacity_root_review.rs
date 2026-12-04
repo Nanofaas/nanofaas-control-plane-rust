@@ -28,6 +28,10 @@ async fn capacity_notification_releases_the_catalog_transaction_lock() {
     let coordinator = CatalogCoordinator::new(
         Some(Catalog::new(scratch.0.join("functions.json"))),
         None,
+        #[cfg(unix)]
+        None,
+        #[cfg(unix)]
+        None,
         CatalogLimits {
             max_functions: 8,
             max_bytes: 1024 * 1024,

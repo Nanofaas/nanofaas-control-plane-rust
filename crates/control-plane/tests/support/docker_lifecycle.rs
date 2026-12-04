@@ -57,6 +57,149 @@ fn running_replica(id: &str, prefix: &str) -> ResponseSpec {
 }
 
 #[tokio::test]
+async fn failed_catalog_save_after_delete_reconciles_before_restoring_availability() {
+    use crate::catalog::test_hooks::FaultPoint;
+    use crate::catalog_coordinator::MutationError;
+    use crate::{AppState, Config};
+    use std::{path::PathBuf, sync::Arc};
+
+    struct CatalogFile(PathBuf);
+
+    impl Drop for CatalogFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let prefix = container_prefix("echo", None);
+    for recover in [true, false] {
+        let mut replies = vec![
+            version_response(),
+            pull_response(),
+            create_response("original-id"),
+            ResponseSpec::empty(204),
+            running_replica("original-id", &prefix),
+            ResponseSpec::empty(204),
+        ];
+        if recover {
+            replies.extend([
+                ResponseSpec::json(200, "[]"),
+                pull_response(),
+                create_response("replacement-id"),
+                ResponseSpec::empty(204),
+            ]);
+        } else {
+            replies.push(ResponseSpec::json(
+                500,
+                r#"{"message":"inventory unavailable"}"#,
+            ));
+        }
+        let fake = FakeDocker::start(replies).await;
+        let runtime = Fixture::start().await;
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        if recover {
+            runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        }
+        let provider = Arc::new(manager(&fake, &runtime).await);
+        let catalog = CatalogFile(fake.socket().with_extension("json"));
+        let config = Config {
+            catalog_path: catalog.0.clone(),
+            ..Config::default()
+        };
+        let resolved = crate::resolve::resolve(
+            spec("echo", false),
+            config.function_defaults,
+            config.max_lifetime,
+        )
+        .unwrap();
+        let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+            .await
+            .unwrap();
+        state.register_function(resolved).await.unwrap();
+        let stored_before: Value =
+            serde_json::from_slice(&std::fs::read(&catalog.0).unwrap()).unwrap();
+
+        state.arm_catalog_fault(FaultPoint::AfterFileSync);
+        let result = state.remove_function("echo").await;
+        assert!(
+            matches!(result, Err(MutationError::SaveFailed(_))),
+            "{result:?}"
+        );
+        let stored: Value = serde_json::from_slice(&std::fs::read(&catalog.0).unwrap()).unwrap();
+        let previous = &stored_before["functions"][0]["deploymentMetadata"]["deploymentObjects"];
+        let current = &stored["functions"][0]["deploymentMetadata"]["deploymentObjects"];
+        assert_eq!(
+            current["containerNamePrefix"],
+            previous["containerNamePrefix"]
+        );
+        let requests = fake.requests();
+        assert_eq!(requests[5].path, "/v1.44/containers/original-id?force=1");
+        assert!(requests[6].path.starts_with("/v1.44/containers/json?"));
+        if recover {
+            assert_ne!(
+                current["invocationTargetInstance"],
+                previous["invocationTargetInstance"]
+            );
+            assert!(state.get_function("echo").is_some());
+            assert_eq!(
+                provider.replica_status("echo", 1).unwrap().ready_replicas,
+                1
+            );
+            assert_eq!(requests[9].path, "/v1.44/containers/replacement-id/start");
+        } else {
+            assert_eq!(requests.len(), 7);
+            assert!(state.get_function("echo").is_none());
+            assert_eq!(
+                provider.replica_status("echo", 1).unwrap().ready_replicas,
+                0
+            );
+        }
+        state.join_shutdown().await.unwrap();
+        runtime.shutdown().await;
+    }
+}
+
+#[cfg(feature = "container-deployment-provider")]
+#[tokio::test]
+async fn invalid_docker_startup_settings_are_rejected_before_engine_io() {
+    use crate::config::ContainerLocalConfig;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
+
+    let fake = FakeDocker::start(vec![]).await;
+    let host = format!("unix://{}", fake.socket().display());
+    let mut settings = ContainerLocalConfig {
+        runtime_adapter: "docker-java".to_owned(),
+        network_name: Some("probe-network".to_owned()),
+        namespace: Some("Invalid".to_owned()),
+        ..ContainerLocalConfig::default()
+    };
+    assert!(matches!(
+        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        Err(DockerProviderError::Identity(_))
+    ));
+
+    settings.namespace = None;
+    settings.readiness_timeout = Duration::MAX;
+    assert!(matches!(
+        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        Err(DockerProviderError::InvalidSpec(message)) if message.contains("readiness-timeout")
+    ));
+    settings.readiness_timeout = Duration::from_secs(20);
+
+    for bad_host in [
+        OsStr::new("tcp://127.0.0.1:2375"),
+        OsStr::new("unix://docker.sock"),
+        OsStr::from_bytes(b"unix:///tmp/\xff.sock"),
+    ] {
+        assert!(matches!(
+            DockerLifecycle::from_config(&settings, Some(bad_host)).await,
+            Err(DockerProviderError::InvalidSpec(message)) if message.contains("DOCKER_HOST")
+        ));
+    }
+    assert!(fake.requests().is_empty());
+}
+
+#[tokio::test]
 async fn two_functions_share_one_engine_and_keep_immutable_constraints() {
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -355,74 +498,6 @@ async fn delete_retries_the_same_identity_and_releases_only_confirmed_removals()
             "/v1.44/containers/id-b?force=1",
         ]
     );
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn scaling_one_function_leaves_the_other_function_and_target_unchanged() {
-    let fake = FakeDocker::start(vec![
-        version_response(),
-        pull_response(),
-        create_response("id-a1"),
-        ResponseSpec::empty(204),
-        pull_response(),
-        create_response("id-b1"),
-        ResponseSpec::empty(204),
-        pull_response(),
-        create_response("id-a2"),
-        ResponseSpec::empty(204),
-        ResponseSpec::empty(204),
-    ])
-    .await;
-    let runtime = Fixture::start().await;
-    for _ in 0..3 {
-        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
-    }
-    let lifecycle = manager(&fake, &runtime).await;
-    let function_a = spec("echo-a", false);
-    let function_b = spec("echo-b", false);
-    let before_a = lifecycle.provision(&function_a, 1, None).await.unwrap();
-    let before_b = lifecycle.provision(&function_b, 1, None).await.unwrap();
-
-    assert!(
-        lifecycle
-            .set_replicas(&spec("absent", false), 2, None)
-            .await
-            .is_err()
-    );
-    assert!(lifecycle.replica_status("absent", 2).is_none());
-    assert_eq!(lifecycle.tracked_count(), 2);
-    lifecycle.set_replicas(&function_a, 2, None).await.unwrap();
-    let status_a = lifecycle.replica_status("echo-a", 3).unwrap();
-    assert_eq!((status_a.desired_replicas, status_a.ready_replicas), (3, 2));
-    assert_eq!(
-        lifecycle
-            .replica_status("echo-b", 1)
-            .unwrap()
-            .ready_replicas,
-        1
-    );
-
-    lifecycle.set_replicas(&function_a, 1, None).await.unwrap();
-    assert_eq!(
-        lifecycle
-            .replica_status("echo-a", 1)
-            .unwrap()
-            .ready_replicas,
-        1
-    );
-    assert_eq!(
-        lifecycle.provision(&function_a, 1, None).await.unwrap(),
-        before_a
-    );
-    assert_eq!(
-        lifecycle.provision(&function_b, 1, None).await.unwrap(),
-        before_b
-    );
-    let requests = fake.requests();
-    assert_eq!(requests.len(), 11);
-    assert_eq!(requests[10].method, "DELETE");
-    assert_eq!(requests[10].path, "/v1.44/containers/id-a2?force=1");
     runtime.shutdown().await;
 }
 

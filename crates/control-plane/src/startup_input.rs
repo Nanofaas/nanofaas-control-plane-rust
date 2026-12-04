@@ -30,7 +30,11 @@ use crate::config::{
     DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET, DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
     default_concurrency_control_total_budget,
 };
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(any(
+    feature = "async-queue",
+    feature = "sync-queue",
+    feature = "container-deployment-provider"
+))]
 use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
 use std::collections::BTreeSet;
@@ -266,6 +270,45 @@ const PROVIDER_INPUTS: &[(&str, &str)] = &[
 #[cfg(not(feature = "k8s-deployment-provider"))]
 const PROVIDER_INPUTS: &[(&str, &str)] = &[];
 
+#[cfg(feature = "container-deployment-provider")]
+const CONTAINER_INPUTS: &[(&str, &str)] = &[
+    (
+        "nanofaas.container-local.runtime-adapter",
+        "NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER",
+    ),
+    (
+        "nanofaas.container-local.network-name",
+        "NANOFAAS_CONTAINERLOCAL_NETWORKNAME",
+    ),
+    (
+        "nanofaas.container-local.namespace",
+        "NANOFAAS_CONTAINERLOCAL_NAMESPACE",
+    ),
+    (
+        "nanofaas.container-local.callback-url",
+        "NANOFAAS_CONTAINERLOCAL_CALLBACKURL",
+    ),
+    (
+        "nanofaas.container-local.cpuset",
+        "NANOFAAS_CONTAINERLOCAL_CPUSET",
+    ),
+    (
+        "nanofaas.container-local.strict-memory",
+        "NANOFAAS_CONTAINERLOCAL_STRICTMEMORY",
+    ),
+    (
+        "nanofaas.container-local.readiness-timeout",
+        "NANOFAAS_CONTAINERLOCAL_READINESSTIMEOUT",
+    ),
+    (
+        "nanofaas.container-local.readiness-poll-interval",
+        "NANOFAAS_CONTAINERLOCAL_READINESSPOLLINTERVAL",
+    ),
+];
+
+#[cfg(not(feature = "container-deployment-provider"))]
+const CONTAINER_INPUTS: &[(&str, &str)] = &[];
+
 fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
     SUPPORTED_INPUTS
         .iter()
@@ -274,6 +317,7 @@ fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain(SYNC_INPUTS.iter().copied())
         .chain(CONTROLLER_INPUTS.iter().copied())
         .chain(PROVIDER_INPUTS.iter().copied())
+        .chain(CONTAINER_INPUTS.iter().copied())
 }
 
 /// Inventory keys recognized but not implemented in this increment. They fail
@@ -890,16 +934,19 @@ fn apply_canonical_value(
         }
         "nanofaas.retry.initial-backoff" => {
             state.config.retry_initial_backoff =
-                parse_retry_duration(source, value, DEFAULT_RETRY_INITIAL_BACKOFF)?;
+                parse_positive_duration(source, value, DEFAULT_RETRY_INITIAL_BACKOFF)?;
         }
         "nanofaas.retry.max-backoff" => {
             state.config.retry_max_backoff =
-                parse_retry_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
+                parse_positive_duration(source, value, DEFAULT_RETRY_MAX_BACKOFF)?;
         }
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.registry.restore-retry-interval" => {
-            state.config.restore_retry_interval =
-                parse_retry_duration(source, value, crate::config::DEFAULT_RESTORE_RETRY_INTERVAL)?;
+            state.config.restore_retry_interval = parse_positive_duration(
+                source,
+                value,
+                crate::config::DEFAULT_RESTORE_RETRY_INTERVAL,
+            )?;
         }
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.k8s.namespace" => {
@@ -910,6 +957,53 @@ fn apply_canonical_value(
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.k8s.callback-url" => {
             state.config.k8s_callback_url = value.to_string();
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.runtime-adapter" => {
+            let adapter = if java_is_blank(value) {
+                "docker"
+            } else {
+                value
+            };
+            state.config.container_local.runtime_adapter = adapter.to_owned();
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.network-name" => {
+            state.config.container_local.network_name =
+                (!java_is_blank(value)).then(|| value.to_owned());
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.namespace" => {
+            state.config.container_local.namespace = Some(value.to_owned());
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.callback-url" => {
+            state.config.container_local.callback_url =
+                (!java_is_blank(value)).then(|| value.to_owned());
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.cpuset" => {
+            state.config.container_local.cpuset = (!java_is_blank(value)).then(|| value.to_owned());
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.strict-memory" => {
+            state.config.container_local.strict_memory = parse_spring_bool(source, value)?;
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.readiness-timeout" => {
+            state.config.container_local.readiness_timeout = parse_positive_duration(
+                source,
+                value,
+                crate::config::DEFAULT_CONTAINER_READINESS_TIMEOUT,
+            )?;
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.readiness-poll-interval" => {
+            state.config.container_local.readiness_poll_interval = parse_positive_duration(
+                source,
+                value,
+                crate::config::DEFAULT_CONTAINER_READINESS_POLL_INTERVAL,
+            )?;
         }
         #[cfg(feature = "concurrency-control")]
         "nanofaas.concurrency-control.poll-interval-ms" => {
@@ -945,11 +1039,11 @@ fn apply_canonical_value(
         // precedence for these keys like every other canonical property.
         #[cfg(feature = "sync-queue")]
         "sync-queue.enabled" => {
-            state.config.sync_queue.enabled = parse_sync_bool(source, value)?;
+            state.config.sync_queue.enabled = parse_spring_bool(source, value)?;
         }
         #[cfg(feature = "sync-queue")]
         "sync-queue.admission-enabled" => {
-            state.config.sync_queue.admission_enabled = parse_sync_bool(source, value)?;
+            state.config.sync_queue.admission_enabled = parse_spring_bool(source, value)?;
         }
         #[cfg(feature = "sync-queue")]
         "sync-queue.max-depth" => {
@@ -991,8 +1085,8 @@ fn apply_canonical_value(
 /// Spring Boot `StringToBooleanConverter` grammar used by the sync Binder:
 /// `trim()` (Java chars <= U+0020), then a case-insensitive `true/on/yes/1` or
 /// `false/off/no/0`. Empty and unknown text fail binding.
-#[cfg(feature = "sync-queue")]
-fn parse_sync_bool(source: &str, value: &str) -> Result<bool, String> {
+#[cfg(any(feature = "sync-queue", feature = "container-deployment-provider"))]
+fn parse_spring_bool(source: &str, value: &str) -> Result<bool, String> {
     let trimmed = value.trim_matches(|character: char| character <= '\u{0020}');
     let lowered = trimmed.to_ascii_lowercase();
     match lowered.as_str() {
@@ -1460,9 +1554,13 @@ fn parse_store_duration(source: &str, value: &str, default: Duration) -> Result<
     }
 }
 
-/// Java `RetryProperties`: an absent duration uses the constructor default,
-/// while a zero or negative duration fails the `RetryBackoff` constructor.
-fn parse_retry_duration(source: &str, value: &str, default: Duration) -> Result<Duration, String> {
+/// An absent duration uses the property default. Settings that require a
+/// positive duration reject zero and negative values.
+fn parse_positive_duration(
+    source: &str,
+    value: &str,
+    default: Duration,
+) -> Result<Duration, String> {
     match parse_boot_duration(value) {
         Ok(ParsedDuration::Absent) => Ok(default),
         Ok(ParsedDuration::Nanos(nanos)) if nanos > 0 => Ok(positive_duration(nanos)),
@@ -2243,6 +2341,39 @@ mod tests {
             volatile_default.catalog_path,
             PathBuf::from(DEFAULT_CATALOG_PATH)
         );
+    }
+
+    #[cfg(feature = "container-deployment-provider")]
+    #[test]
+    fn docker_config_uses_canonical_inputs_and_precedence() {
+        let config = parse_ok(
+            &[
+                "--nanofaas.container-local.network-name=probe",
+                "--nanofaas.container-local.strict-memory=yes",
+                "--nanofaas.container-local.callback-url=",
+            ],
+            &[
+                ("NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER", "docker-java"),
+                ("NANOFAAS_CONTAINERLOCAL_NETWORKNAME", "ignored"),
+                ("NANOFAAS_CONTAINERLOCAL_NAMESPACE", "edge-1"),
+                ("NANOFAAS_CONTAINERLOCAL_CALLBACKURL", "http://ignored"),
+                ("NANOFAAS_CONTAINERLOCAL_CPUSET", "0-3"),
+                (
+                    "NANOFAAS_CONTAINERLOCAL_STRICTMEMORY",
+                    "invalid but overridden",
+                ),
+                ("NANOFAAS_CONTAINERLOCAL_READINESSTIMEOUT", "3s"),
+            ],
+        );
+        let local = config.container_local;
+        assert_eq!(local.runtime_adapter, "docker-java");
+        assert_eq!(local.network_name.as_deref(), Some("probe"));
+        assert_eq!(local.namespace.as_deref(), Some("edge-1"));
+        assert_eq!(local.callback_url, None);
+        assert_eq!(local.cpuset.as_deref(), Some("0-3"));
+        assert!(local.strict_memory);
+        assert_eq!(local.readiness_timeout, Duration::from_secs(3));
+        assert_eq!(local.readiness_poll_interval, Duration::from_millis(250));
     }
 
     #[test]

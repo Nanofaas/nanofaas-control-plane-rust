@@ -1099,6 +1099,8 @@ pub struct InvocationShared {
     config: Config,
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
     backoff: RetryBackoff,
     gate: Arc<dyn GenerationGate>,
     capacity: Arc<CapacityRegistry>,
@@ -1284,6 +1286,8 @@ impl InvocationShared {
             config,
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             managed_provider: None,
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            managed_container: None,
             backoff,
             gate,
             capacity,
@@ -4175,6 +4179,41 @@ async fn dispatch(
                 })
                 .await;
             }
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            if let Some(provider) = &shared.managed_container {
+                let generation = _generation;
+                let active = || {
+                    shared
+                        .capacity
+                        .is_active_id(&generation.function, generation.id)
+                };
+                let reservation = if active() {
+                    provider.acquire(
+                        &generation.function,
+                        &context.execution_id,
+                        context.attempt,
+                    )
+                } else {
+                    None
+                };
+                let Some(mut replica) = reservation else {
+                    return TerminalAnswer::error(
+                        "RUNTIME_HANDLER_SATURATED",
+                        "No admissible managed replica".into(),
+                        Some(503),
+                    );
+                };
+                let mut context = context;
+                context.spec.endpoint_url = Some(replica.endpoint_url());
+                return dispatch_http(shared, context, || {
+                    if active() && replica.mark_dispatched() {
+                        Ok(())
+                    } else {
+                        Err(PoolError::AdmissionRefused)
+                    }
+                })
+                .await;
+            }
             TerminalAnswer::error(
                 "EXECUTION_MODE_UNAVAILABLE",
                 "DEPLOYMENT dispatch requires a managed provider".into(),
@@ -4360,7 +4399,11 @@ fn pool_failure(
     timeout_ms: i32,
 ) -> Result<TerminalAnswer, String> {
     match error {
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         PoolError::AdmissionRefused => Ok(TerminalAnswer::error(
             "RUNTIME_HANDLER_SATURATED",
             "Managed target no longer admissible".into(),

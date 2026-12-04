@@ -215,6 +215,36 @@ fn print_usage() {
             "  Provider source inputs: KUBECONFIG path list (else $HOME/.kube/config) or the in-cluster ServiceAccount token/CA/namespace; KUBERNETES_SERVICE_HOST/PORT override the in-cluster endpoint."
         );
     }
+    #[cfg(feature = "container-deployment-provider")]
+    {
+        println!(
+            "  --nanofaas.container-local.runtime-adapter NAME    Select docker-java for this profile (NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER)."
+        );
+        println!(
+            "  --nanofaas.container-local.network-name NAME       Docker network (NANOFAAS_CONTAINERLOCAL_NETWORKNAME)."
+        );
+        println!(
+            "  --nanofaas.container-local.namespace NAME          Ownership namespace (NANOFAAS_CONTAINERLOCAL_NAMESPACE)."
+        );
+        println!(
+            "  --nanofaas.container-local.callback-url URL        Runtime callback address (NANOFAAS_CONTAINERLOCAL_CALLBACKURL)."
+        );
+        println!(
+            "  --nanofaas.container-local.cpuset CPUS             CPU affinity (NANOFAAS_CONTAINERLOCAL_CPUSET)."
+        );
+        println!(
+            "  --nanofaas.container-local.strict-memory BOOL      Disable swap for function containers (NANOFAAS_CONTAINERLOCAL_STRICTMEMORY)."
+        );
+        println!(
+            "  --nanofaas.container-local.readiness-timeout DURATION        Readiness budget (NANOFAAS_CONTAINERLOCAL_READINESSTIMEOUT; default 20s)."
+        );
+        println!(
+            "  --nanofaas.container-local.readiness-poll-interval DURATION  Readiness polling (NANOFAAS_CONTAINERLOCAL_READINESSPOLLINTERVAL; default 250ms)."
+        );
+        println!(
+            "  DOCKER_HOST                                         Unix socket URL (default unix:///var/run/docker.sock)."
+        );
+    }
     println!();
     println!(
         "Precedence: command line (last occurrence wins, including the Rust aliases above) > environment > defaults."
@@ -224,9 +254,15 @@ fn print_usage() {
     );
     println!("  --help                     Show this help.");
     println!();
-    #[cfg(not(feature = "k8s-deployment-provider"))]
+    #[cfg(not(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )))]
     println!("Unsupported in this build and diagnosed explicitly: provider/queue/module settings,");
-    #[cfg(feature = "k8s-deployment-provider")]
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     println!(
         "Unsupported in this build and diagnosed explicitly: queue/module settings and provider inputs outside the documented sources,"
     );

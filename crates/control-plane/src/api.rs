@@ -77,7 +77,11 @@ pub fn router(state: AppState) -> Router {
         "/modules/build-metadata",
         get(crate::build_metadata::describe),
     );
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     let router = if state.has_managed_provider() {
         router.route(
             "/v1/functions/{name}/replicas",
@@ -221,7 +225,11 @@ async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -
     }
 }
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 async fn get_replica_status(State(state): State<AppState>, Path(name): Path<String>) -> Response {
     if state.catalog_failed() {
         return catalog_fail_closed();
@@ -237,13 +245,21 @@ async fn get_replica_status(State(state): State<AppState>, Path(name): Path<Stri
     }
 }
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 #[derive(serde::Deserialize)]
 struct ReplicaRequest {
     replicas: Option<i32>,
 }
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 async fn set_replicas(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -2311,12 +2327,24 @@ fn mutation_error_response(error: MutationError) -> Response {
         MutationError::Registry(RegistryError::InvalidUpdate { message }) => {
             api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &message)
         }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
         MutationError::Provider => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
             "An unexpected error occurred",
         ),
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        MutationError::Unsupported(message) => {
+            api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &message)
+        }
         MutationError::Busy => {
             let mut response = api_error(
                 StatusCode::SERVICE_UNAVAILABLE,

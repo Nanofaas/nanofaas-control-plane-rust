@@ -19,19 +19,35 @@
 //!   Readiness reports DOWN.
 
 use crate::capacity::CapacityRegistry;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+))]
 use crate::catalog::DeploymentMetadata;
 use crate::catalog::{Catalog, CatalogEntry, CatalogLimits, CatalogRejection, CatalogSaveError};
 use crate::config::FunctionDefaults;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+))]
 use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+))]
 use crate::registry::Unavailable;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+))]
 use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -39,6 +55,8 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
+#[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+use crate::docker_lifecycle::{DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::kubernetes_provider::KubernetesProvider;
 
@@ -63,8 +81,20 @@ pub(crate) enum MutationError {
     CommitUncertain(String),
     /// A concrete managed-provider operation failed. This is not a transport
     /// retry category; the coordinator has already applied any compensation.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     Provider,
+    /// A selected provider intentionally does not implement this operation in
+    /// the current increment. Reported before any durable mutation.
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    Unsupported(String),
 }
 
 impl From<RegistryError> for MutationError {
@@ -89,7 +119,11 @@ enum Mutation {
         name: String,
         request: FunctionUpdateRequest,
     },
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     Scale {
         name: String,
         replicas: i32,
@@ -142,6 +176,10 @@ pub(crate) struct CatalogCoordinator {
     catalog: Option<Catalog>,
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     managed_provider: Option<Arc<KubernetesProvider>>,
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+    managed_container: Option<Arc<DockerLifecycle>>,
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+    container_callback: Option<String>,
     limits: CatalogLimits,
     registry: Arc<Mutex<Registry>>,
     max_registry_bytes: usize,
@@ -164,6 +202,171 @@ pub(crate) struct CatalogCoordinator {
     test_pause: Mutex<Option<Arc<TestPause>>>,
 }
 
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+enum ManagedBackend<'a> {
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    Kubernetes(&'a KubernetesProvider),
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    Docker(&'a DockerLifecycle, Option<&'a str>),
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+impl ManagedBackend<'_> {
+    fn backend_id(&self) -> &str {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => provider.backend_id(),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, _) => provider.backend_id(),
+        }
+    }
+
+    fn validate_profile(
+        &self,
+        _spec: &nanofaas_protocol::FunctionSpec,
+    ) -> Result<(), MutationError> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(_) => Ok(()),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, _) => provider
+                .ensure_supported_profile(_spec)
+                .map_err(|error| MutationError::Unsupported(error.to_string())),
+        }
+    }
+
+    async fn set_replicas(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        replicas: i32,
+    ) -> Result<(), MutationError> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => provider
+                .set_replicas(
+                    spec.name.as_deref().expect("validated function name"),
+                    replicas,
+                )
+                .await
+                .map_err(|_| MutationError::Provider),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, callback) => provider
+                .set_replicas(spec, replicas, *callback)
+                .await
+                .map_err(|_| MutationError::Provider),
+        }
+    }
+
+    fn recovery_result(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+    ) -> Result<ProvisionResult, MutationError> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => Ok(provider.recovery_result(spec)),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, _) => {
+                let name = spec.name.as_deref().expect("resolved function name");
+                Ok(ProvisionResult {
+                    endpoint_url: None,
+                    backend_id: provider.backend_id().to_owned(),
+                    effective_execution_mode: spec
+                        .execution_mode
+                        .unwrap_or(ExecutionMode::Deployment),
+                    degradation_reason: None,
+                    deployment_objects: std::collections::BTreeMap::from([(
+                        DEPLOYMENT_PREFIX_KEY.to_owned(),
+                        provider.prefix_for(name),
+                    )]),
+                })
+            }
+        }
+    }
+
+    async fn provision(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        _recovery: &CatalogEntry,
+    ) -> Result<ProvisionResult, Option<Vec<String>>> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => provider
+                .provision(spec)
+                .await
+                .map_err(|error| error.cleanup_resources()),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, callback) => provider
+                .provision(
+                    spec,
+                    _recovery.deployment_metadata.desired_replicas.unwrap_or(1),
+                    *callback,
+                )
+                .await
+                .map_err(|error| error.cleanup_resources()),
+        }
+    }
+
+    fn validate_deprovision_target(&self, entry: &CatalogEntry) -> Result<(), String> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => provider
+                .validate_deprovision_target(
+                    &entry.spec,
+                    &entry.deployment_metadata.deployment_objects,
+                )
+                .map_err(|error| error.to_string()),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, _) => provider
+                .validate_deprovision_target(
+                    &entry.spec,
+                    persisted_container_prefix(entry).map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    async fn deprovision(&self, entry: &CatalogEntry) -> Result<(), Option<Vec<String>>> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => provider
+                .deprovision(entry.spec.name.as_deref().expect("validated function name"))
+                .await
+                .map_err(|error| error.cleanup_resources()),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, _) => provider
+                .deprovision(
+                    &entry.spec,
+                    persisted_container_prefix(entry).map_err(|error| error.cleanup_resources())?,
+                )
+                .await
+                .map_err(|error| error.cleanup_resources()),
+        }
+    }
+
+    async fn reconcile(&self, entry: &mut CatalogEntry) -> Result<(), String> {
+        match self {
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            Self::Kubernetes(provider) => reconcile_entry(provider, entry)
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Self::Docker(provider, callback) => {
+                reconcile_container_entry(provider, entry, *callback)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        }
+    }
+}
+
 impl CatalogCoordinator {
     // The constructor wires the two shared post-commit owners explicitly; a
     // parameter struct would add a parallel abstraction for one call site.
@@ -173,6 +376,16 @@ impl CatalogCoordinator {
         #[cfg(any(test, feature = "k8s-deployment-provider"))] managed_provider: Option<
             Arc<KubernetesProvider>,
         >,
+        #[cfg(any(
+            all(test, unix),
+            feature = "container-deployment-provider",
+        ))]
+        managed_container: Option<Arc<DockerLifecycle>>,
+        #[cfg(any(
+            all(test, unix),
+            feature = "container-deployment-provider",
+        ))]
+        container_callback: Option<String>,
         limits: CatalogLimits,
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,
@@ -185,6 +398,10 @@ impl CatalogCoordinator {
             catalog,
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             managed_provider,
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+            managed_container,
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+            container_callback,
             limits,
             registry,
             max_registry_bytes,
@@ -234,7 +451,11 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     pub(crate) async fn scale(
         self: &Arc<Self>,
         name: &str,
@@ -397,20 +618,47 @@ impl CatalogCoordinator {
         receiver.await.unwrap_or(Err(MutationError::Closed))
     }
 
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    fn managed_backend(&self) -> Option<ManagedBackend<'_>> {
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        if let Some(provider) = self.managed_provider.as_deref() {
+            return Some(ManagedBackend::Kubernetes(provider));
+        }
+
+        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        let docker = self
+            .managed_container
+            .as_deref()
+            .map(|provider| ManagedBackend::Docker(provider, self.container_callback.as_deref()));
+        #[cfg(not(any(all(test, unix), feature = "container-deployment-provider")))]
+        let docker = None;
+        docker
+    }
+
     async fn run_mutation(&self, mutation: Mutation) -> Result<MutationOutcome, MutationError> {
         let _serial = self.serial.lock().await;
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+        ))]
         if let Mutation::Scale { name, replicas } = &mutation {
-            let provider = self
-                .managed_provider
-                .as_ref()
-                .ok_or(MutationError::Provider)?;
-            let (response, changed, snapshot) = {
+            let provider = self.managed_backend().ok_or_else(|| {
+                MutationError::Unsupported(
+                    "no managed provider is available for scaling".to_owned(),
+                )
+            })?;
+            let (response, changed, snapshot, spec) = {
                 let registry = self.lock_registry();
                 let record = registry.replica_target(name)?;
+                provider.validate_profile(&record.entry.spec)?;
                 let response = record.response.clone();
                 let changed = record.entry.deployment_metadata.desired_replicas != Some(*replicas);
                 if !changed && !record.pending_scale {
@@ -418,7 +666,7 @@ impl CatalogCoordinator {
                 }
                 let snapshot =
                     (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
-                (response, changed, snapshot)
+                (response, changed, snapshot, record.entry.spec.clone())
             };
             if let Some(mut entries) = snapshot {
                 let entry = entries
@@ -431,10 +679,7 @@ impl CatalogCoordinator {
             if changed {
                 self.lock_registry().stage_scale(name, *replicas);
             }
-            provider
-                .set_replicas(name, *replicas)
-                .await
-                .map_err(|_| MutationError::Provider)?;
+            provider.set_replicas(&spec, *replicas).await?;
             self.lock_registry().complete_scale(name);
             return Ok(MutationOutcome::Function(response));
         }
@@ -442,8 +687,12 @@ impl CatalogCoordinator {
         if let Mutation::RetryRestore { name, generation } = &mutation {
             return self.retry_restore(name, *generation).await;
         }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
-        if let Some(provider) = &self.managed_provider {
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        if let Some(provider) = self.managed_backend() {
             match mutation {
                 Mutation::Register(spec) if spec.execution_mode == ExecutionMode::Deployment => {
                     return self.run_managed_register(*spec, provider).await;
@@ -452,7 +701,20 @@ impl CatalogCoordinator {
                     if self.lock_registry().deployment_backend(name)
                         == Some(provider.backend_id()) =>
                 {
-                    return self.run_managed_update(name, request, provider).await;
+                    return match provider {
+                        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                        ManagedBackend::Kubernetes(provider) => {
+                            self.run_managed_update(name, request, provider).await
+                        }
+                        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+                        ManagedBackend::Docker(..) => {
+                            let _ = request;
+                            Err(MutationError::Unsupported(
+                                "rolling PATCH is not supported by the container-local provider"
+                                    .to_owned(),
+                            ))
+                        }
+                    };
                 }
                 Mutation::Remove { ref name }
                     if self.lock_registry().deployment_backend(name)
@@ -468,7 +730,11 @@ impl CatalogCoordinator {
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider",
+            ))]
             Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
@@ -502,7 +768,11 @@ impl CatalogCoordinator {
                         Planned::NoChange(response)
                     }
                 }
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider",
+                ))]
                 Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
                 #[cfg(any(test, feature = "k8s-deployment-provider"))]
                 Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
@@ -613,15 +883,20 @@ impl CatalogCoordinator {
         outcome
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     async fn run_managed_register(
         &self,
         spec: ResolvedFunctionSpec,
-        provider: &KubernetesProvider,
+        provider: ManagedBackend<'_>,
     ) -> Result<MutationOutcome, MutationError> {
         let name = spec.name.clone();
         let function_spec = spec.to_function_spec();
-        let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec));
+        provider.validate_profile(&function_spec)?;
+        let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec)?);
         let mut candidate = self.lock_registry().clone();
         candidate.register_entry(
             recovery.clone(),
@@ -631,10 +906,10 @@ impl CatalogCoordinator {
         let generation = candidate
             .generation(&name)
             .expect("registered candidate has an identity");
-        let result = match provider.provision(&function_spec).await {
+        let result = match provider.provision(&function_spec, &recovery).await {
             Ok(result) => result,
-            Err(error) => {
-                if let Some(resources) = error.cleanup_resources() {
+            Err(resources) => {
+                if let Some(resources) = resources {
                     self.retain_register_recovery(recovery, resources).await?;
                 }
                 return Err(MutationError::Provider);
@@ -654,9 +929,7 @@ impl CatalogCoordinator {
             Ok(response) => response,
             Err(error @ MutationError::CommitUncertain(_)) => return Err(error),
             Err(error) => {
-                if let Err(cleanup) = provider.deprovision(&name).await
-                    && let Some(resources) = cleanup.cleanup_resources()
-                {
+                if let Err(Some(resources)) = provider.deprovision(&recovery).await {
                     self.retain_register_recovery(recovery, resources).await?;
                 }
                 return Err(error);
@@ -666,7 +939,11 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     fn publish_managed(
         &self,
         mut candidate: Registry,
@@ -720,7 +997,11 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     async fn retain_register_recovery(
         &self,
         entry: CatalogEntry,
@@ -744,7 +1025,11 @@ impl CatalogCoordinator {
     /// The caller already retained the recovery record in memory. A failed
     /// precommit write leaves that record usable; an uncertain commit takes
     /// precedence over the original provider failure.
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     async fn save_recovery(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {
         match self.save_optional(entries).await {
             Err(error @ MutationError::CommitUncertain(_)) => Err(error),
@@ -819,11 +1104,15 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     async fn run_managed_remove(
         &self,
         name: &str,
-        provider: &KubernetesProvider,
+        provider: ManagedBackend<'_>,
     ) -> Result<MutationOutcome, MutationError> {
         let detached = {
             let mut registry = self.lock_registry();
@@ -834,13 +1123,10 @@ impl CatalogCoordinator {
             // different object names. Resolve ownership before hiding the
             // record or deleting anything in the current namespace.
             provider
-                .validate_deprovision_target(
-                    &entry.spec,
-                    &entry.deployment_metadata.deployment_objects,
-                )
+                .validate_deprovision_target(&entry)
                 .map_err(|error| RegistryError::ManagedUnavailable {
                     name: name.into(),
-                    reason: error.to_string(),
+                    reason: error,
                 })?;
             let record = registry
                 .detach(name)
@@ -853,8 +1139,8 @@ impl CatalogCoordinator {
         self.invocation.pool().remove_reference(name);
         self.invocation.retire_function(name);
 
-        if let Err(error) = provider.deprovision(name).await {
-            if let Some(resources) = error.cleanup_resources() {
+        if let Err(resources) = provider.deprovision(&detached.entry).await {
+            if let Some(resources) = resources {
                 let marker = Unavailable::removal_pending(resources.clone());
                 let _generation = self
                     .lock_registry()
@@ -876,27 +1162,27 @@ impl CatalogCoordinator {
             Err(error @ MutationError::CommitUncertain(_)) => Err(error),
             Err(error) => {
                 let mut detached = detached;
-                match reconcile_entry(provider, &mut detached.entry).await {
-                    Ok(()) => {
-                        self.restore_available(name, detached)?;
-                        let entries = self.lock_registry().catalog_entries();
-                        self.save_recovery(entries).await?;
-                    }
+                match provider.reconcile(&mut detached.entry).await {
+                    Ok(()) => self.restore_available(name, detached)?,
                     Err(error) => {
-                        let marker = Unavailable::application(error.to_string(), true);
+                        let marker = Unavailable::application(error, true);
                         let _generation = self
                             .lock_registry()
                             .restore_detached(detached, Some(marker))?;
-                        let entries = self.lock_registry().catalog_entries();
-                        self.save_recovery(entries).await?;
                     }
                 }
+                let entries = self.lock_registry().catalog_entries();
+                self.save_recovery(entries).await?;
                 Err(error)
             }
         }
     }
 
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+    ))]
     fn restore_available(
         &self,
         name: &str,
@@ -1035,7 +1321,11 @@ fn map_rejection(rejection: CatalogRejection) -> MutationError {
     }
 }
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+))]
 fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> CatalogEntry {
     let mut function_spec = spec.to_function_spec();
     function_spec.endpoint_url = result.endpoint_url.clone();
@@ -1071,6 +1361,47 @@ pub(crate) async fn reconcile_entry(
     entry.deployment_metadata.effective_endpoint_url = result.endpoint_url;
     entry.deployment_metadata.deployment_objects = result.deployment_objects;
     Ok(())
+}
+
+/// Container-local recovery uses the same durable entry shape as the managed
+/// Kubernetes path, but requires the persisted hashed prefix and rejects the
+/// one-shot profile before any Engine I/O.
+#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+pub(crate) async fn reconcile_container_entry(
+    provider: &DockerLifecycle,
+    entry: &mut CatalogEntry,
+    callback_url: Option<&str>,
+) -> Result<(), DockerLifecycleError> {
+    let prefix = persisted_container_prefix(entry)?;
+    provider.ensure_supported_profile(&entry.spec)?;
+    let result = provider
+        .reconcile(
+            &entry.spec,
+            entry.deployment_metadata.desired_replicas.unwrap_or(1),
+            callback_url,
+            prefix,
+        )
+        .await?;
+    entry.spec.endpoint_url = result.endpoint_url.clone();
+    entry.deployment_metadata.effective_execution_mode = Some(result.effective_execution_mode);
+    entry.deployment_metadata.deployment_backend = Some(result.backend_id);
+    entry.deployment_metadata.degradation_reason = result.degradation_reason;
+    entry.deployment_metadata.effective_endpoint_url = result.endpoint_url;
+    entry.deployment_metadata.deployment_objects = result.deployment_objects;
+    Ok(())
+}
+
+#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+fn persisted_container_prefix(entry: &CatalogEntry) -> Result<&str, DockerLifecycleError> {
+    entry
+        .deployment_metadata
+        .deployment_objects
+        .get(DEPLOYMENT_PREFIX_KEY)
+        .filter(|prefix| !crate::java_text::java_is_blank(prefix))
+        .ok_or(DockerLifecycleError::Identity(
+            "persisted container prefix is missing or blank",
+        ))
+        .map(String::as_str)
 }
 
 /// Test-only pause inside the blocking save. It lets a test observe an owned

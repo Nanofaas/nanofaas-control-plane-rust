@@ -33,6 +33,9 @@ k8s-deployment-provider = [
     "dep:serde-saphyr",
     "tokio/process",
 ]
+# Optional local Docker Engine named-network provider. Reqwest is already
+# locked; it becomes a normal dependency only for this feature.
+container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest"]
 
 [build-dependencies]
 serde_json.workspace = true
@@ -72,6 +75,11 @@ httpdate = "1.0.3"
 # Equal-jitter retry sampling. Already present in the lock file; the narrow
 # thread_rng feature set is all the policy needs.
 rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
+# Local Docker Engine Unix-socket transport. Optional normal edge only for the
+# container provider feature; the default core graph remains unchanged.
+reqwest = { workspace = true, optional = true }
+# SHA-256 for stable Docker container identities. Already locked through Rustls.
+aws-lc-rs = { version = "=1.19.0", default-features = false, optional = true }
 
 # Optional managed Kubernetes provider dependencies. These are normal graph
 # edges only when `k8s-deployment-provider` is enabled; the same crates remain

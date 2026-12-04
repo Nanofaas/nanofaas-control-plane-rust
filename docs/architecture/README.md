@@ -45,10 +45,11 @@ explicit inventory update and review of their legal combinations. Checking a hos
 triple is not evidence about every cross-compilation target.
 
 The dependency matrix reads conflicts from the same versioned module
-descriptors used by composition. Its fixture enables the two provider names
-in a synthetic feature inventory and checks that both individual profiles are
-present and their combination is excluded. The Cargo manifests and compile
-guards still determine which artifacts the project can actually build.
+descriptors used by composition. Its fixture checks that the Docker and
+Kubernetes profiles each appear in the matrix and their combination is
+excluded. The normal and build graph allows Reqwest only in the Docker
+profile and the Kubernetes client packages only in the Kubernetes profile.
+The Cargo manifests and build guards determine which artifacts can be built.
 
 ## Ownership, locks and lifecycle (manual acceptance plus targeted tests)
 

@@ -138,7 +138,7 @@ impl ManagedReplicaPool {
         state.ready = ready;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "container-deployment-provider"))]
     pub(crate) fn begin_drain(&self, backend: &str) {
         let mut state = self.lock();
         if let Some(slot) = state.slots.get_mut(backend) {
@@ -148,7 +148,7 @@ impl ManagedReplicaPool {
 
     /// Waits after admission is fenced. Keeping the caller's absolute
     /// deadline lets a provider drain multiple replicas within one budget.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "container-deployment-provider"))]
     pub(crate) async fn wait_drained(&self, backend: &str, deadline: tokio::time::Instant) -> bool {
         use std::time::Duration;
         use tokio::time::{Instant, sleep, timeout_at};
@@ -219,7 +219,7 @@ impl ManagedReplicaPool {
         self.lock().slots.len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "container-deployment-provider"))]
     pub(crate) fn slot_in_flight(&self, backend: &str) -> Option<usize> {
         self.lock().slots.get(backend).map(|slot| slot.in_flight)
     }
@@ -261,11 +261,12 @@ pub(crate) struct ManagedReplicaLease {
 }
 
 impl ManagedReplicaLease {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "container-deployment-provider"))]
     pub(crate) fn backend(&self) -> &str {
         &self.backend
     }
 
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
     pub(crate) fn endpoint_url(&self) -> String {
         format!("{}/invoke", self.backend)
     }

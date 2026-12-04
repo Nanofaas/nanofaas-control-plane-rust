@@ -49,8 +49,8 @@ use crate::managed_replica_pool::{
 
 const REPLICA_LABEL: &str = "io.nanofaas.replica";
 pub(crate) const BACKEND_ID: &str = "container-local";
-const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
-const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
+pub(crate) const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
+pub(crate) const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
 const READINESS_DEADLINE: Duration = Duration::from_secs(20);
 const READINESS_POLL: Duration = Duration::from_millis(250);
 /// Java ordinary teardown fallback when the function timeout is absent.
@@ -100,8 +100,13 @@ impl fmt::Display for DockerProviderError {
             ),
             Self::Cleanup(failures) => write!(
                 formatter,
-                "container cleanup failed for {} resource(s)",
-                failures.len()
+                "container cleanup failed for {} resource(s): {}",
+                failures.len(),
+                failures
+                    .iter()
+                    .map(|failure| format!("{}: {}", failure.resource, failure.cause))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ),
         }
     }
@@ -118,6 +123,24 @@ impl std::error::Error for DockerProviderError {
         match self {
             Self::Engine(error) => Some(error),
             Self::Rollback { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl DockerProviderError {
+    /// Physical resources that a failed rollback or cleanup could not remove.
+    /// Callers retain these exact identities in the catalog recovery record so
+    /// a later delete or restart can retry them. `None` means the provider owns
+    /// no residual identity (or the failure is not a cleanup failure).
+    pub(crate) fn cleanup_resources(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Rollback { residual_ids, .. } if !residual_ids.is_empty() => {
+                Some(residual_ids.clone())
+            }
+            Self::Cleanup(failures) if !failures.is_empty() => {
+                Some(failures.iter().map(|failure| failure.resource.clone()).collect())
+            }
             _ => None,
         }
     }
@@ -409,6 +432,7 @@ impl DockerProvider {
 
     /// Observe the dispatch in this function without blocking on other
     /// replicas. The slot rechecks its attempt after the provider lock drops.
+    #[cfg(test)]
     pub(crate) async fn observe_release(
         &self,
         execution_id: &str,

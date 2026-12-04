@@ -154,12 +154,13 @@ class ViolationFixtures(unittest.TestCase):
         policy = json.loads(POLICY.read_text())
         docker = "container-deployment-provider"
         kubernetes = "k8s-deployment-provider"
-        policy["known_features"].append(docker)
         profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
         self.assertIn((docker,), profiles)
         self.assertIn((kubernetes,), profiles)
         self.assertFalse(any({docker, kubernetes} <= set(profile) for profile in profiles))
         self.assertEqual(forbidden(["kube", "docker-api"], policy, (docker,)), ["docker-api", "kube"])
+        self.assertEqual(forbidden(["reqwest"], policy, (docker,)), [])
+        self.assertEqual(forbidden(["reqwest"], policy), ["reqwest"])
 
     def test_inventory_and_default_module_violations(self):
         policy = json.loads(POLICY.read_text())
