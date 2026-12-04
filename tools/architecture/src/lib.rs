@@ -224,7 +224,7 @@ fn is_local_provider_impl(path: &str) -> bool {
     is_flat_src_module(path)
         && matches!(
             file_stem(path),
-            "container_names" | "container_readiness" | "docker_engine"
+            "cli_command" | "container_names" | "container_readiness" | "docker_engine"
         )
 }
 

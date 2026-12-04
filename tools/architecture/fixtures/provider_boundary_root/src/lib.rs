@@ -10,3 +10,5 @@ mod kubernetes_resource_manager;
 mod invocation;
 mod docker_engine;
 mod container_names;
+mod cli_command;
+mod child_process;
