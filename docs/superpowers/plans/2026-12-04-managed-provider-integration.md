@@ -210,3 +210,21 @@ It injects the provider and uses a durable catalog. It reads a live replica
 count, exercises precommit failure, provider failure, successful retry and
 already-applied retry, then invokes a discovered endpoint and deletes the function.
 The binary and release checks above are separate acceptance items.
+
+The first local feature-enabled binary check passed both targeted subprocess
+tests. The lifecycle test supplies a static bearer token through a loopback
+kubeconfig, verifies the provider namespace override, registers a function,
+invokes a discovered endpoint, patches the pod environment, queries and
+scales replicas, restarts the persistent profile, then exercises a 403 from
+the Service DELETE followed by a successful manual retry. It also runs the
+lifecycle in volatile mode. A separate process rejects the selected unusable
+kubeconfig before binding either port. Re-run after the feature wiring is frozen:
+
+```bash
+cargo test --locked --no-default-features --features k8s-deployment-provider \
+  -p nanofaas-control-plane --test catalog_restart binary_
+```
+
+The [core release baseline](../../testing/m4-core-release-baseline.md) reports
+7,550,040 executable bytes and a 5,910,528-byte peak RSS in the short local test.
+The provider-enabled release footprint remains open.

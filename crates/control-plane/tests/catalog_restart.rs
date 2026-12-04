@@ -631,7 +631,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         );
         kube.push("POST", SERVICES, Reply::Json(201, service_object));
         kube.set_method_reply("DELETE", HPA, Reply::Status(200));
-        kube.push("DELETE", &service, Reply::Status(500));
+        kube.push("DELETE", &service, Reply::Status(403));
         kube.set_method_reply("DELETE", &service, Reply::Status(200));
         kube.set_method_reply("DELETE", &deployment, Reply::Status(200));
         for (method, count) in [("GET", 1), ("PUT", 2)] {
@@ -667,10 +667,17 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         );
 
         let (api, management) = free_addr_pair();
-        let mut args = persistent_args(api, management, &catalog.path);
-        if volatile {
-            args.push("--experimental-in-memory".to_string());
-        }
+        let args = if volatile {
+            vec![
+                "--listen".into(),
+                api.to_string(),
+                "--management-listen".into(),
+                management.to_string(),
+                "--experimental-in-memory".into(),
+            ]
+        } else {
+            persistent_args(api, management, &catalog.path)
+        };
         let envs = [
             ("KUBECONFIG", kubeconfig.to_str().unwrap()),
             ("NANOFAAS_K8S_NAMESPACE", "probe"),
