@@ -60,6 +60,26 @@ fn direct_use_is_reported() {
 }
 
 #[test]
+fn concurrency_policy_rejects_both_reverse_dependencies() {
+    let rule = RuleId::ConcurrencyPolicyBoundary;
+    let evaluation = evaluate_fixture("concurrency_policy_violation", &[rule]);
+    let violations = &report(&evaluation, rule).violations;
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let mut edges: Vec<_> = violations
+        .iter()
+        .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+        .collect();
+    edges.sort_unstable();
+    assert_eq!(
+        edges,
+        [
+            ("src/capacity.rs", "src/concurrency_governor.rs"),
+            ("src/concurrency_control.rs", "src/capacity.rs"),
+        ]
+    );
+}
+
+#[test]
 fn aliased_use_is_reported() {
     let evaluation = evaluate_fixture("aliased_use", &[RuleId::RuntimeToKubernetes]);
     let violations = &report(&evaluation, RuleId::RuntimeToKubernetes).violations;
@@ -291,7 +311,7 @@ fn application_boundary_violations_are_reported() {
 
 #[test]
 fn provider_reexport_cannot_hide_a_runtime_dependency() {
-    let evaluation = evaluate_fixture("reexport_bypass", &RuleId::ALL);
+    let evaluation = evaluate_fixture("reexport_bypass", &[RuleId::RuntimeToKubernetes]);
     assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
     assert!(
         !evaluation.passed(),

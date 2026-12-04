@@ -18,7 +18,8 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns the shared admission-kind value, generation counters and leases; generation allocator owns identity |
 | `invocation`, `queue`, scheduler | Attempt execution, logical completion, waiting and selection → admission, transport and policy | Logical result and physical attempt are distinct lifetimes; queued work retains its generation contract |
 | `http_pool` | HTTP/TLS connection ownership and dispatch | Pool owns connection lifetime; no application or provider knowledge |
-| `concurrency_control` | Pure controller calculations and governor orchestration (existing coupling recorded below) | Capacity owns live controller state; governor schedules observations, not a competing copy |
+| `concurrency_control` | Controller calculations and value types | Capacity owns the live controller state for each function generation |
+| `concurrency_governor` | Schedule observations and apply controller decisions → registry, queue, capacity and policy | One cancellable governor task samples the existing owners |
 | `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
 | `docker_lifecycle` | Docker provider facade for managed lifecycle and admission | One shared Engine client and per-function provider handles. The catalog owns durable desired state |
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |

@@ -18,7 +18,7 @@ use archunit::{
     locate_project_from,
 };
 
-/// The precise source-boundary rules in version 4.
+/// The precise source-boundary rules in version 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleId {
     /// Non-provider runtime modules must not reference `kubernetes_*`
@@ -37,16 +37,19 @@ pub enum RuleId {
     HttpPoolToApplication,
     /// Restrict local-provider helpers to their own component.
     LocalProviderBoundary,
+    /// Concurrency calculations and capacity must stay independent of the governor.
+    ConcurrencyPolicyBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
         Self::HttpPoolToApplication,
         Self::LocalProviderBoundary,
+        Self::ConcurrencyPolicyBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -58,6 +61,7 @@ impl RuleId {
             Self::CatalogToOrchestration => "catalog-to-orchestration",
             Self::HttpPoolToApplication => "http-pool-to-application",
             Self::LocalProviderBoundary => "local-provider-boundary",
+            Self::ConcurrencyPolicyBoundary => "concurrency-policy-boundary",
         }
     }
 }
@@ -90,6 +94,10 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: RuleId::LocalProviderBoundary,
         summary: "local provider code stays private and independent of application orchestration and Kubernetes",
+    },
+    Rule {
+        id: RuleId::ConcurrencyPolicyBoundary,
+        summary: "concurrency policy must be independent of application orchestration and capacity must not reference the governor",
     },
 ];
 
@@ -127,6 +135,7 @@ const ORCHESTRATION_AND_API: &[&str] = &[
     "scheduler_engine",
     "scheduler_worker",
     "concurrency_control",
+    "concurrency_governor",
     "managed_replica_pool",
     "pending_work",
 ];
@@ -180,6 +189,9 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::CatalogToOrchestration => is_flat_src_module(path) && file_stem(path) == "catalog",
         RuleId::HttpPoolToApplication => is_flat_src_module(path) && file_stem(path) == "http_pool",
         RuleId::LocalProviderBoundary => is_flat_src_module(path),
+        RuleId::ConcurrencyPolicyBoundary => {
+            is_named_application_module(path, &["capacity", "concurrency_control"])
+        }
     }
 }
 
@@ -193,6 +205,9 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
             is_named_application_module(path, ORCHESTRATION_AND_API) || is_kubernetes_impl(path)
         }
         RuleId::LocalProviderBoundary => is_flat_src_module(path),
+        RuleId::ConcurrencyPolicyBoundary => {
+            is_named_application_module(path, ORCHESTRATION_AND_API)
+        }
     }
 }
 
@@ -205,7 +220,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         RuleId::KubernetesToApplication
         | RuleId::CatalogToOrchestration
         | RuleId::HttpPoolToApplication
-        | RuleId::LocalProviderBoundary => false,
+        | RuleId::LocalProviderBoundary
+        | RuleId::ConcurrencyPolicyBoundary => false,
     }
 }
 
@@ -215,8 +231,10 @@ fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -
     matches!(
         file_stem(source),
         "state" | "catalog_coordinator" | "invocation"
-    ) && matches!(file_stem(target), "kubernetes_provider" | "docker_lifecycle")
-        && matches!(kind, ImportKind::Use | ImportKind::PathReference)
+    ) && matches!(
+        file_stem(target),
+        "kubernetes_provider" | "docker_lifecycle"
+    ) && matches!(kind, ImportKind::Use | ImportKind::PathReference)
 }
 
 fn is_local_provider_impl(path: &str) -> bool {
@@ -428,6 +446,10 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
                     && managed_provider_edge_allowed(reference.source(), target, reference.kind()))
                 || (rule == RuleId::LocalProviderBoundary
                     && !local_provider_edge_forbidden(reference.source(), target, reference.kind()))
+                || (rule == RuleId::ConcurrencyPolicyBoundary
+                    && (reference.source() == target
+                        || (file_stem(reference.source()) == "capacity"
+                            && file_stem(target) != "concurrency_governor")))
             {
                 continue;
             }

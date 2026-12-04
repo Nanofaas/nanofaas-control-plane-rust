@@ -1,5 +1,8 @@
 mod alpha;
+mod capacity;
 mod catalog;
+mod concurrency_control;
+mod concurrency_governor;
 mod http_pool;
 mod java_text;
 mod kubernetes_client;

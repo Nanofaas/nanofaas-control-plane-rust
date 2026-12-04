@@ -56,6 +56,9 @@ pub(crate) mod http_pool;
 #[cfg(any(test, feature = "concurrency-control"))]
 mod concurrency_control;
 
+#[cfg(feature = "concurrency-control")]
+mod concurrency_governor;
+
 #[cfg(all(
     feature = "concurrency-control",
     not(any(feature = "async-queue", feature = "sync-queue"))

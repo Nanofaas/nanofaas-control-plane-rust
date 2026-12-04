@@ -1,6 +1,6 @@
-# Source-boundary rules (version 4)
+# Source-boundary rules (version 5)
 
-Version 4 adds the Docker lifecycle facade to the managed-provider boundary.
+Version 5 checks concurrency policy and governor dependency direction.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -25,9 +25,10 @@ silently ignore it, so relocation must add explicit component ownership first.
 | --- | --- | --- |
 | `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
 | `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
-| `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
+| `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
 | `local-provider-boundary` | Flat `src/*.rs` | `docker_lifecycle`, `docker_provider`, `docker_engine`, `cli_command`, `cli_container`, `container_cleanup`, `container_names`, `container_one_shot`, `container_ports` and `container_readiness` are private to the local provider. Those modules may use each other and transport or value helpers. References to catalog storage and the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
+| `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
 
 The target lists are explicit. Adding a module does not silently widen a rule;
 the rule table and this document must be reviewed together.
@@ -61,7 +62,7 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-
 of any product dependency graph. Set `CARGO_NET_OFFLINE=true` for archunit's
 internal Cargo metadata process too; the shared entry script does this. The CLI
 accepts an optional root path and
-`--json` (JSON is always emitted); it always runs all five rules. Tests select
+`--json` (JSON is always emitted); it always runs all six rules. Tests select
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
 
@@ -112,7 +113,7 @@ repository check.
 
 | Fixture | Expected result |
 | --- | --- |
-| `clean` | All five rules pass; `lib.rs` `mod` declarations are allowed. |
+| `clean` | All six rules pass and `lib.rs` can declare the modules. |
 | `reexport_bypass` | Provider re-export in `lib.rs` is forbidden, preventing a downstream `crate::Client` reference from hiding its implementation origin. |
 | `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
 | `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |
@@ -127,9 +128,10 @@ repository check.
 | `nested_layout` | Fatal unsupported nested source layout, including the relocated file. |
 | `tests_excluded` | A resolved test-support reference exists in extraction but is excluded from the runtime rule. |
 | `application_violations` | One exact violation each for the Kubernetes, catalog, and HTTP-pool boundaries. |
+| `concurrency_policy_violation` | Two violations for formula code importing capacity and capacity importing the governor. |
 
 ## Exceptions and non-goals
 
 The Kubernetes facade exceptions are the three owners listed above.
-Capacity↔invocation and capacity↔concurrency_control cycles remain advisory
-findings in the architecture review.
+The architecture review records the resolution of the original dependencies
+between capacity and invocation or concurrency control.

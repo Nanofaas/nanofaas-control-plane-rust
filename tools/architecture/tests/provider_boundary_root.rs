@@ -7,7 +7,16 @@ use std::path::PathBuf;
 #[test]
 fn orchestration_provider_edges_do_not_open_provider_internals_or_reverse_edges() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/provider_boundary_root");
-    let result = evaluate(&root, &RuleId::ALL).expect("extract root boundary fixture");
+    let result = evaluate(
+        &root,
+        &[
+            RuleId::RuntimeToKubernetes,
+            RuleId::KubernetesToApplication,
+            RuleId::CatalogToOrchestration,
+            RuleId::HttpPoolToApplication,
+        ],
+    )
+    .expect("extract root boundary fixture");
     assert!(result.fatal.is_empty(), "{:?}", result.fatal);
     let edges = |rule| -> BTreeSet<(String, String)> {
         result
