@@ -1,0 +1,47 @@
+[
+  {
+    "case": "string-token",
+    "input": "{\"apiVersion\": \"v1\", \"status\": {\"token\": \"synthetic\"}}",
+    "expected": "accepted:v1:null:synthetic"
+  },
+  {
+    "case": "number-token",
+    "input": "{\"apiVersion\": \"v1\", \"status\": {\"token\": 12}}",
+    "expected": "accepted:v1:null:12"
+  },
+  {
+    "case": "bool-token",
+    "input": "{\"apiVersion\": \"v1\", \"status\": {\"token\": true}}",
+    "expected": "accepted:v1:null:true"
+  },
+  {
+    "case": "object-token",
+    "input": "{\"apiVersion\": \"v1\", \"status\": {\"token\": {}}}",
+    "expected": "rejected:KubernetesClientException"
+  },
+  {
+    "case": "object-expiry",
+    "input": "{\"apiVersion\": \"v1\", \"status\": {\"token\": \"synthetic\", \"expirationTimestamp\": {}}}",
+    "expected": "accepted:v1:null:synthetic"
+  },
+  {
+    "case": "object-kind",
+    "input": "{\"apiVersion\": \"v1\", \"kind\": {}, \"status\": {\"token\": \"synthetic\"}}",
+    "expected": "rejected:KubernetesClientException"
+  },
+  {
+    "case": "number-kind",
+    "input": "{\"apiVersion\": \"v1\", \"kind\": 12, \"status\": {\"token\": \"synthetic\"}}",
+    "expected": "accepted:v1:12:synthetic"
+  },
+  {
+    "case": "number-api",
+    "input": "{\"apiVersion\": 12, \"status\": {\"token\": \"synthetic\"}}",
+    "expected": "accepted:12:null:synthetic"
+  },
+  {
+    "case": "trailing-text",
+    "input": "{\"apiVersion\": \"v1\", \"status\": {\"token\": \"synthetic\"}} trailing-text",
+    "expected": "accepted:v1:null:synthetic"
+  }
+]
