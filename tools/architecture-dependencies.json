@@ -12,6 +12,7 @@
     "concurrency-control",
     "container-deployment-provider",
     "forecasting",
+    "forecasting-wasm",
     "k8s-deployment-provider",
     "runtime-config",
     "sync-queue"
@@ -20,6 +21,7 @@
   "provider_packages": {
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
+    "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],
     "k8s-deployment-provider": [
       "jiff",
       "jiff-core",
@@ -41,6 +43,11 @@
     "kube-core",
     "kube-runtime",
     "k8s-openapi",
-    "reqwest"
+    "reqwest",
+    "wasmi",
+    "wasmi_collections",
+    "wasmi_core",
+    "wasmi_ir",
+    "wasmparser"
   ]
 }

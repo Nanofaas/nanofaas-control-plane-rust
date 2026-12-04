@@ -20,6 +20,28 @@ pub(crate) fn estimate(
     from: i128,
     until: i128,
 ) -> Option<f64> {
+    estimate_path(
+        rates,
+        window_nanos,
+        from,
+        until,
+        |rates, steps| match model {
+            TrendModel::Holt(weights) => Some(holt(rates, weights, steps)),
+            TrendModel::Ari(order) if (1..=64).contains(&order) => Some(ari(rates, order, steps)),
+            TrendModel::Ari(_) => None,
+        },
+    )
+}
+
+/// The host owns the horizon and weighted interval, independent of how each
+/// step is calculated.
+pub(crate) fn estimate_path(
+    rates: &[f64],
+    window_nanos: u64,
+    from: i128,
+    until: i128,
+    forecast: impl FnOnce(&[f64], usize) -> Option<Vec<f64>>,
+) -> Option<f64> {
     let length = until.checked_sub(from)?;
     if rates.is_empty() || window_nanos == 0 || length <= 0 {
         return None;
@@ -27,11 +49,10 @@ pub(crate) fn estimate(
     let window = i128::from(window_nanos);
     let steps = until.div_euclid(window) + i128::from(until.rem_euclid(window) != 0);
     let steps = steps.clamp(1, MAX_STEPS) as usize;
-    let path = match model {
-        TrendModel::Holt(weights) => holt(rates, weights, steps),
-        TrendModel::Ari(order) if (1..=64).contains(&order) => ari(rates, order, steps),
-        TrendModel::Ari(_) => return None,
-    };
+    let path = forecast(rates, steps)?;
+    if path.len() != steps {
+        return None;
+    }
     let mut total = 0.0;
     for (index, rate) in path.into_iter().enumerate() {
         let start = if index == 0 {

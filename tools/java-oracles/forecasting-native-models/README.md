@@ -39,8 +39,7 @@ The Rust model takes detached complete windows and has no access to the
 clock, generation ownership or publication. It limits projection to
 4,096 steps. The observation path runs in the router tests. The optional
 forecasting build starts observations and exposes the Oracle trace admin
-route when enabled. Runtime selection and the one-shot offload consumer
-remain open. The WASM feature has separate execution and resource acceptance.
+route when enabled. The one-shot offload consumer remains open. The optional WASM build uses the same windows and duration weighting.
 
 The observation owner can reuse one set of complete-window counters for
 EWMA and trend state. The Java baseline supplies the same accepted arrivals

@@ -1202,6 +1202,9 @@ fn apply_forecasting(
                 "oracle" => ForecastProvider::Oracle,
                 "holt" => ForecastProvider::Holt,
                 "ari" => ForecastProvider::Ari,
+                #[cfg(feature = "forecasting-wasm")]
+                "holt_wasm" | "holt-wasm" => ForecastProvider::HoltWasm,
+                #[cfg(not(feature = "forecasting-wasm"))]
                 "holt_wasm" | "holt-wasm" => {
                     return Err(format!("{source} requires forecasting-wasm"));
                 }

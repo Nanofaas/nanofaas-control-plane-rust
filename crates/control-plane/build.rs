@@ -28,6 +28,7 @@ const IMPLEMENTED_MODULES: &[&str] = &[
     "concurrency-control",
     "container-deployment-provider",
     "forecasting",
+    "forecasting-wasm",
     "k8s-deployment-provider",
     "runtime-config",
     "sync-queue",
@@ -125,7 +126,24 @@ fn compose_openapi() {
     if env::var_os("CARGO_FEATURE_FORECASTING").is_some() {
         let fragment_path = manifest_dir.join("src/openapi/forecasting.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
-        fragments.push(("forecasting".to_string(), read_json(&fragment_path)));
+        let mut fragment = read_json(&fragment_path);
+        if env::var_os("CARGO_FEATURE_FORECASTING_WASM").is_some() {
+            let properties = &mut fragment["components"]["schemas"]["ForecastingRuntimeConfigNamespace"]
+                ["properties"];
+            for ids in [
+                &["provider", "enum"][..],
+                &["available", "items", "enum"][..],
+            ] {
+                let allowed = ids
+                    .iter()
+                    .fold(&mut *properties, |node, key| &mut node[*key]);
+                allowed
+                    .as_array_mut()
+                    .expect("forecast provider list")
+                    .push(Value::String("holt_wasm".to_owned()));
+            }
+        }
+        fragments.push(("forecasting".to_string(), fragment));
     }
 
     if env::var_os("CARGO_FEATURE_RUNTIME_CONFIG").is_some() {

@@ -23,6 +23,7 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     #[cfg(unix)]
     "container-deployment-provider",
     "forecasting",
+    "forecasting-wasm",
     "k8s-deployment-provider",
     "runtime-config",
     "sync-queue",

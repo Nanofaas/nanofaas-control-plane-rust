@@ -40,6 +40,8 @@ pub enum AppStateError {
     Catalog(String),
     Registry(String),
     ClientBuild,
+    #[cfg(feature = "forecasting")]
+    Forecasting(String),
     /// The optional managed provider could not be constructed from its
     /// documented environment inputs. Authentication/source failures are
     /// reported before any listener is bound.
@@ -59,6 +61,10 @@ impl fmt::Display for AppStateError {
             Self::Catalog(message) => write!(formatter, "{message}"),
             Self::Registry(message) => write!(formatter, "{message}"),
             Self::ClientBuild => formatter.write_str("failed to build the upstream HTTP client"),
+            #[cfg(feature = "forecasting")]
+            Self::Forecasting(error) => {
+                write!(formatter, "failed to initialize forecasting: {error}")
+            }
             #[cfg(any(
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
@@ -294,13 +300,16 @@ impl AppState {
         epoch_nanos: fn() -> i128,
     ) -> Self {
         let inner = Arc::get_mut(&mut self.inner).expect("unpublished application state");
-        inner.forecast = Some(Arc::new(Forecasting::with_clock(
-            observations,
-            oracle,
-            epoch_nanos,
-            #[cfg(feature = "forecasting")]
-            &inner.config.forecasting,
-        )));
+        inner.forecast = Some(Arc::new(
+            Forecasting::with_clock(
+                observations,
+                oracle,
+                epoch_nanos,
+                #[cfg(feature = "forecasting")]
+                &inner.config.forecasting,
+            )
+            .expect("bundled forecasting fixtures initialize"),
+        ));
         self
     }
 
@@ -337,7 +346,10 @@ impl AppState {
         let forecast = config
             .forecasting
             .enabled
-            .then(|| Arc::new(Forecasting::new(&config.forecasting)));
+            .then(|| Forecasting::new(&config.forecasting))
+            .transpose()
+            .map_err(AppStateError::Forecasting)?
+            .map(Arc::new);
         #[cfg(all(test, not(feature = "forecasting")))]
         let forecast = None;
 

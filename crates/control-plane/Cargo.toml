@@ -24,6 +24,7 @@ sync-queue = []
 concurrency-control = []
 runtime-config = []
 forecasting = ["dep:jiff"]
+forecasting-wasm = ["dep:wasmi"]
 # Optional managed Kubernetes provider. The Kubernetes client/runtime crates are
 # normal dependencies only when this feature is selected; the default core graph
 # remains free of kube/k8s-openapi.
@@ -99,6 +100,9 @@ futures-util = { version = "0.3.34", optional = true }
 
 # RFC 3339 timestamps for forecast traces. No timezone database is required.
 jiff = { version = "=0.2.46", default-features = false, features = ["std"], optional = true }
+
+# Interpreter for the bundled Holt guest. Validate the module without WAT or memory64.
+wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
 
 [dev-dependencies]
 # Forecast trace wire fixtures need nanosecond RFC 3339. Jiff is already locked through kube.

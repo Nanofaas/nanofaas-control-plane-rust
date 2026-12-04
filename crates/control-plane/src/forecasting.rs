@@ -14,6 +14,8 @@ pub(crate) struct Forecasting {
     observations: Mutex<ForecastObservations>,
     oracle: Arc<OracleForecastStore>,
     epoch_nanos: fn() -> i128,
+    #[cfg(feature = "forecasting-wasm")]
+    wasm: Mutex<crate::forecasting_wasm::WasmHolt>,
     #[cfg(feature = "forecasting")]
     selection: Mutex<ForecastSelection>,
     #[cfg(all(feature = "forecasting", feature = "runtime-config"))]
@@ -22,7 +24,7 @@ pub(crate) struct Forecasting {
 
 #[cfg(feature = "forecasting")]
 impl Forecasting {
-    pub(crate) fn new(config: &crate::config::ForecastingConfig) -> Self {
+    pub(crate) fn new(config: &crate::config::ForecastingConfig) -> Result<Self, String> {
         use crate::forecast_observations::ForecastSettings;
 
         Self::with_clock(
@@ -89,7 +91,6 @@ impl Forecasting {
         use crate::forecast_model::TrendModel;
         use crate::forecast_observations::{ForecastEstimate, ForecastStatus};
         use crate::forecast_oracle::{OracleQuery, OracleStatus};
-        use crate::holt::HoltWeights;
 
         let selected = self.selection();
         let now = self.now();
@@ -110,11 +111,9 @@ impl Forecasting {
                 });
             }
             ForecastProvider::Ewma => ForecastModel::Ewma,
-            ForecastProvider::Holt => ForecastModel::Trend(TrendModel::Holt(HoltWeights {
-                level: selected.holt_level,
-                trend: selected.holt_trend,
-                damping: selected.holt_damping,
-            })),
+            ForecastProvider::Holt => ForecastModel::Trend(TrendModel::Holt(selected.holt)),
+            #[cfg(feature = "forecasting-wasm")]
+            ForecastProvider::HoltWasm => ForecastModel::Trend(TrendModel::Holt(selected.holt)),
             ForecastProvider::Ari => ForecastModel::Trend(TrendModel::Ari(selected.ari_order)),
         };
         if node != local_node {
@@ -126,7 +125,25 @@ impl Forecasting {
             });
         }
         let sample = self.sample(generation, model, now);
-        Some(sample.estimate(start, end, self.now()))
+        let evaluated_at = self.now();
+        #[cfg(feature = "forecasting-wasm")]
+        if selected.provider == ForecastProvider::HoltWasm {
+            return Some(sample.estimate_with(
+                start,
+                end,
+                evaluated_at,
+                |rates, _, window, from, until| {
+                    crate::forecast_model::estimate_path(
+                        rates,
+                        window,
+                        from,
+                        until,
+                        |rates, steps| self.wasm.lock().ok()?.forecast(rates, steps, selected.holt),
+                    )
+                },
+            ));
+        }
+        Some(sample.estimate(start, end, evaluated_at))
     }
 }
 
@@ -136,16 +153,18 @@ impl Forecasting {
         oracle: Arc<OracleForecastStore>,
         epoch_nanos: fn() -> i128,
         #[cfg(feature = "forecasting")] config: &crate::config::ForecastingConfig,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, String> {
+        Ok(Self {
             observations: Mutex::new(observations),
             oracle,
             epoch_nanos,
+            #[cfg(feature = "forecasting-wasm")]
+            wasm: Mutex::new(crate::forecasting_wasm::WasmHolt::new()?),
             #[cfg(feature = "forecasting")]
             selection: Mutex::new(ForecastSelection::from_config(config)),
             #[cfg(all(feature = "forecasting", feature = "runtime-config"))]
             history: config.history,
-        }
+        })
     }
 
     pub(crate) fn oracle(&self) -> &Arc<OracleForecastStore> {
@@ -218,7 +237,8 @@ mod tests {
             Arc::clone(&oracle),
             || 20_000_000_000,
             &config,
-        );
+        )
+        .unwrap();
         let generation = FunctionGeneration::new("f", 1).unwrap();
         forecast.reconcile(std::slice::from_ref(&generation), observed_start);
         forecast
@@ -266,5 +286,10 @@ mod tests {
         switch("ewma");
         assert_eq!(query().rate, Some(0.1));
         assert_eq!(earlier.rate, Some(0.1));
+        #[cfg(feature = "forecasting-wasm")]
+        {
+            switch("holt_wasm");
+            assert_eq!(query().rate, Some(0.1));
+        }
     }
 }

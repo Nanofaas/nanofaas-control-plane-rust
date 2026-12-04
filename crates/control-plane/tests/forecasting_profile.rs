@@ -16,7 +16,12 @@ async fn forecasting_trace_is_served_by_the_opt_in_binary() {
         "--nanofaas.forecasting.node-id=edge".into(),
         "--nanofaas.forecasting.window=10s".into(),
         "--nanofaas.forecasting.max-age=1m".into(),
+        #[cfg(not(feature = "forecasting-wasm"))]
         "--nanofaas.forecasting.provider=oracle".into(),
+        #[cfg(feature = "forecasting-wasm")]
+        "--nanofaas.forecasting.provider=holt_wasm".into(),
+        #[cfg(feature = "runtime-config")]
+        "--nanofaas.admin.runtime-config.enabled=true".into(),
     ]);
     let mut child = ServerProcess::spawn(&args, &[]);
     wait_until_ready(management).await;
@@ -26,6 +31,21 @@ async fn forecasting_trace_is_served_by_the_opt_in_binary() {
         document["paths"][TRACE]["get"]["operationId"],
         "getForecastTraceSummary"
     );
+    #[cfg(all(feature = "forecasting-wasm", feature = "runtime-config"))]
+    {
+        let response = request(api, "GET", "/v1/admin/runtime-config/forecasting", &[], &[]).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.json()["provider"], "holt_wasm");
+        let providers = &document["components"]["schemas"]["ForecastingRuntimeConfigNamespace"]["properties"]
+            ["provider"]["enum"];
+        assert!(
+            providers
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "holt_wasm")
+        );
+    }
     let empty = request(api, "GET", TRACE, &[], &[]).await;
     assert_eq!(empty.status, 200);
     assert_eq!(empty.json()["revision"], 0);

@@ -80,6 +80,9 @@ mod forecast_selection;
 #[cfg(any(test, feature = "forecasting"))]
 mod forecasting;
 
+#[cfg(feature = "forecasting-wasm")]
+mod forecasting_wasm;
+
 #[cfg(test)]
 mod scaling_decision;
 

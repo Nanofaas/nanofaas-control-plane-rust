@@ -54,10 +54,20 @@ pub(crate) struct ForecastSample {
 
 impl ForecastSample {
     pub(crate) fn estimate(self, start: i128, end: i128, evaluated_at: i128) -> ForecastEstimate {
+        self.estimate_with(start, end, evaluated_at, forecast_model::estimate)
+    }
+
+    pub(crate) fn estimate_with(
+        self,
+        start: i128,
+        end: i128,
+        evaluated_at: i128,
+        trend: impl FnOnce(&[f64], TrendModel, u64, i128, i128) -> Option<f64>,
+    ) -> ForecastEstimate {
         if let Some((produced_at, input)) = self.input {
             let rate = match input {
                 ModelInput::Ewma(rate) => Some(rate),
-                ModelInput::Trend(model, rates) => forecast_model::estimate(
+                ModelInput::Trend(model, rates) => trend(
                     &rates,
                     model,
                     self.window_nanos,

@@ -557,8 +557,16 @@ Con `runtime-config` abilitato, `GET`, `POST .../validate` e `PATCH`
 sul namespace `forecasting` usano la revisione amministrativa condivisa.
 Il cambio di provider o parametri mantiene le finestre già raccolte.
 Si applica alla query successiva e dura fino al riavvio. L’offload resta
-da collegare al forecast e la variante WASM è una consegna separata.
+da collegare al forecast.
 [Validazione riproducibile](../tools/java-oracles/forecasting-selection/README.md)
+
+La feature `forecasting-wasm` richiede anche `forecasting` e rende
+selezionabile `holt_wasm` all’avvio e via `runtime-config`. Usa il
+guest Java già compilato. Il runtime possiede una sola istanza per
+control plane con forecasting abilitato. In caso di errore del guest
+la previsione è MISSING. Il calcolo dell’intervallo e lo storico restano
+condivisi con i modelli nativi.
+[Provenienza e verifiche WASM](../crates/control-plane/assets/forecasting-wasm/README.md)
 [Contratto della traccia](../crates/control-plane/src/openapi/forecasting.json)
 
 ### Raccomandazione dell’autoscaler interno

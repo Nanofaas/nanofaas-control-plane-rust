@@ -73,18 +73,22 @@ def declarations(data, policy):
 
 def feature_matrix(policy, descriptors):
     names = policy["known_features"]
-    conflicts = {}
+    constraints = {key: {} for key in ("conflicts", "requires.strong")}
     for name in names:
         descriptor = descriptors / name / "module.properties"
-        lines = [line.removeprefix("conflicts=") for line in descriptor.read_text().splitlines()
-                 if line.startswith("conflicts=")]
-        if len(lines) != 1:
-            raise RuntimeError(f"{descriptor} must declare exactly one conflicts field")
-        conflicts[name] = set(lines[0].split(",")) - {""}
+        lines = descriptor.read_text().splitlines()
+        for key, values in constraints.items():
+            prefix = key + "="
+            entries = [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
+            if len(entries) != 1:
+                raise RuntimeError(f"{descriptor} must declare exactly one {key} field")
+            values[name] = set(entries[0].split(",")) - {""}
     for size in range(len(names) + 1):
         for selected in itertools.combinations(names, size):
             enabled = set(selected)
-            if (all(not (enabled & conflicts[name]) for name in selected)
+            if (all(not (enabled & constraints["conflicts"][name])
+                        and constraints["requires.strong"][name] <= enabled
+                        for name in selected)
                     and all(key not in enabled or enabled & set(required)
                             for key, required in policy["requires_any"].items())):
                 yield selected
@@ -161,6 +165,17 @@ class ViolationFixtures(unittest.TestCase):
         self.assertEqual(forbidden(["kube", "docker-api"], policy, (docker,)), ["docker-api", "kube"])
         self.assertEqual(forbidden(["reqwest"], policy, (docker,)), [])
         self.assertEqual(forbidden(["reqwest"], policy), ["reqwest"])
+
+    def test_forecasting_wasm_requires_forecasting_and_owns_its_runtime_graph(self):
+        policy = json.loads(POLICY.read_text())
+        wasm = "forecasting-wasm"
+        forecasting = "forecasting"
+        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertIn((forecasting, wasm), profiles)
+        self.assertFalse(any(wasm in profile and forecasting not in profile for profile in profiles))
+        packages = ["wasmi", "wasmparser"]
+        self.assertEqual(forbidden(packages, policy, (forecasting,)), packages)
+        self.assertEqual(forbidden(packages, policy, (forecasting, wasm)), [])
 
     def test_inventory_and_default_module_violations(self):
         policy = json.loads(POLICY.read_text())

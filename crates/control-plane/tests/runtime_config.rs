@@ -372,10 +372,12 @@ async fn forecasting_patches_use_the_shared_revision_and_preserve_unedited_optio
     assert_eq!(initial["revision"], 0);
     let forecast = &initial["namespaces"]["forecasting"];
     assert_eq!(forecast["provider"], "ewma");
-    assert_eq!(
-        forecast["available"],
+    let expected_providers = if cfg!(feature = "forecasting-wasm") {
+        json!(["ewma", "oracle", "holt", "ari", "holt_wasm"])
+    } else {
         json!(["ewma", "oracle", "holt", "ari"])
-    );
+    };
+    assert_eq!(forecast["available"], expected_providers);
     assert_eq!(forecast["persistence"], "restart");
 
     let oracle = include_str!("../../../tools/java-oracles/forecasting-selection/results.tsv");
@@ -384,7 +386,11 @@ async fn forecasting_patches_use_the_shared_revision_and_preserve_unedited_optio
         let mut columns = case.split('\t');
         let label = columns.next().unwrap();
         let values: Value = serde_json::from_str(columns.next().unwrap()).unwrap();
-        let errors: Vec<String> = serde_json::from_str(columns.next().unwrap()).unwrap();
+        let errors: Vec<String> = if cfg!(feature = "forecasting-wasm") && label == "wasm_missing" {
+            Vec::new()
+        } else {
+            serde_json::from_str(columns.next().unwrap()).unwrap()
+        };
         let preview = call(&server, "POST", "/forecasting/validate", values.clone()).await;
         if errors.is_empty() {
             assert_eq!(preview.status, 200, "{label}: {preview:?}");

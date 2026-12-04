@@ -293,6 +293,9 @@ pub enum ForecastProvider {
     Oracle,
     Holt,
     Ari,
+    #[cfg(feature = "forecasting-wasm")]
+    #[serde(rename = "holt_wasm")]
+    HoltWasm,
 }
 
 #[cfg(feature = "forecasting")]

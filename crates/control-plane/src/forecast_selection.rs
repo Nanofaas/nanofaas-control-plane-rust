@@ -2,13 +2,12 @@
 //! selection when a validated runtime-config transaction commits.
 
 use crate::config::{ForecastProvider, ForecastingConfig};
+use crate::holt::HoltWeights;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ForecastSelection {
     pub(crate) provider: ForecastProvider,
-    pub(crate) holt_level: f64,
-    pub(crate) holt_trend: f64,
-    pub(crate) holt_damping: f64,
+    pub(crate) holt: HoltWeights,
     pub(crate) ari_order: usize,
 }
 
@@ -16,9 +15,11 @@ impl ForecastSelection {
     pub(crate) fn from_config(config: &ForecastingConfig) -> Self {
         Self {
             provider: config.provider,
-            holt_level: config.holt_level,
-            holt_trend: config.holt_trend,
-            holt_damping: config.holt_damping,
+            holt: HoltWeights {
+                level: config.holt_level,
+                trend: config.holt_trend,
+                damping: config.holt_damping,
+            },
             ari_order: config.ari_order,
         }
     }
@@ -28,11 +29,13 @@ impl ForecastSelection {
 use serde_json::{Map, Value, json};
 
 #[cfg(feature = "runtime-config")]
-const PROVIDERS: [(&str, ForecastProvider); 4] = [
+const PROVIDERS: [(&str, ForecastProvider); 4 + cfg!(feature = "forecasting-wasm") as usize] = [
     ("ewma", ForecastProvider::Ewma),
     ("oracle", ForecastProvider::Oracle),
     ("holt", ForecastProvider::Holt),
     ("ari", ForecastProvider::Ari),
+    #[cfg(feature = "forecasting-wasm")]
+    ("holt_wasm", ForecastProvider::HoltWasm),
 ];
 
 #[cfg(feature = "runtime-config")]
@@ -45,9 +48,9 @@ impl ForecastSelection {
         json!({
             "provider": provider,
             "available": PROVIDERS.map(|(id, _)| id),
-            "holtLevel": self.holt_level,
-            "holtTrend": self.holt_trend,
-            "holtDamping": self.holt_damping,
+            "holtLevel": self.holt.level,
+            "holtTrend": self.holt.trend,
+            "holtDamping": self.holt.damping,
             "ariOrder": self.ari_order,
             "persistence": "restart",
         })
@@ -83,9 +86,9 @@ impl ForecastSelection {
             }
         }
         for (key, weight) in [
-            ("holtLevel", &mut self.holt_level),
-            ("holtTrend", &mut self.holt_trend),
-            ("holtDamping", &mut self.holt_damping),
+            ("holtLevel", &mut self.holt.level),
+            ("holtTrend", &mut self.holt.trend),
+            ("holtDamping", &mut self.holt.damping),
         ] {
             if let Some(value) = patch.get(key) {
                 match value.as_f64() {
