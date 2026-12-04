@@ -393,6 +393,127 @@ async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
 }
 
 #[tokio::test]
+async fn one_shot_registration_is_public_and_starts_the_release_observer() {
+    use crate::{AppState, Config};
+    use std::sync::Arc;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(
+            200,
+            json!({
+                "schemaVersion": 1,
+                "maxConcurrentHandlers": 1,
+                "activeHandlers": 0,
+                "physicalReleaseProof": true,
+                "incarnation": "process-b"
+            }),
+        ),
+    );
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let resolved = crate::resolve::resolve(
+        spec("echo-b", true),
+        config.function_defaults,
+        config.max_lifetime,
+    )
+    .unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    let registered = state.register_function(resolved).await.unwrap();
+    assert_eq!(
+        registered.deployment_backend.as_deref(),
+        Some("container-local")
+    );
+    assert_eq!(
+        provider.replica_status("echo-b", 1).unwrap().ready_replicas,
+        1
+    );
+    state.begin_shutdown();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn recovered_one_shot_slot_is_released_by_the_observer_after_dispatch() {
+    let prefix = container_prefix("echo-b", None);
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        running_replica("id-b", &prefix),
+        ResponseSpec::inspected_timeout(1000),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(
+            200,
+            json!({
+                "schemaVersion": 1,
+                "maxConcurrentHandlers": 1,
+                "activeHandlers": 0,
+                "physicalReleaseProof": true,
+                "incarnation": "process-b"
+            }),
+        ),
+    );
+    let one_shot = spec("echo-b", true);
+    let lifecycle = manager(&fake, &runtime).await;
+    lifecycle
+        .reconcile(&one_shot, 1, None, &prefix)
+        .await
+        .expect("recover one-shot identity");
+    runtime.set_method_reply(
+        "GET",
+        "/runtime/executions/exec",
+        Reply::Json(
+            200,
+            json!({
+                "state": "RELEASED",
+                "incarnation": "process-b",
+                "executionId": "exec",
+                "dispatchAttempt": 1,
+                "handlerStarted": true,
+                "occupancySeconds": 0.25
+            }),
+        ),
+    );
+    let mut lease = lifecycle.acquire("echo-b", "exec", 1).expect("admission");
+    assert!(lease.mark_dispatched());
+    drop(lease);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if lifecycle.acquire("echo-b", "exec", 2).is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the recovery observer must reopen the slot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    lifecycle.begin_shutdown();
+    lifecycle.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
     let legacy_prefix = "nanofaas-echo";
     let fake = FakeDocker::start(vec![

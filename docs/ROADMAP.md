@@ -36,7 +36,7 @@ Image validation, inventory e autoscaling rimangono consegne aperte di M4.
 
 ## Anteprima Docker Engine
 
-Il [profilo Docker per funzioni ordinarie su rete nominata](superpowers/plans/2026-12-04-local-container-providers.md)
+Il [profilo Docker per funzioni ordinarie e one-shot su rete nominata](superpowers/plans/2026-12-04-local-container-providers.md)
 è disponibile con Cargo e `xtask` su Unix. Le prove locali del binario con Engine
 simulato esercitano registrazione, scaling, dispatch, cancellazione e recupero
 del catalogo. Il PATCH del timeout riprende un aggiornamento parziale anche
@@ -45,9 +45,9 @@ dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https:
 La release misurata pesa 9,11 MiB. Il picco RSS del control plane è stato
 8,97 MiB nelle 20 invocazioni seriali della prova locale. [Misura e riproduzione](testing/m4-docker-release-preview.md)
 
-La pubblicazione delle porte host, il flusso one-shot, l'adattatore CLI
-Docker e il provider containerd restano aperti. L'esecuzione con un daemon
-Docker richiede ancora verifica.
+La pubblicazione delle porte host richiesta dalle ricette one-shot,
+l'adattatore CLI Docker e il provider containerd restano aperti. L'esecuzione
+con un daemon Docker richiede ancora verifica.
 
 ## Stato e responsabilità
 

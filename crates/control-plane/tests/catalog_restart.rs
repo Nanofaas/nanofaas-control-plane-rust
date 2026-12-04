@@ -14,6 +14,10 @@ mod common;
 #[path = "support/docker_engine_fixture.rs"]
 mod docker_engine_fixture;
 
+#[cfg(target_os = "linux")]
+#[path = "support/one_shot_runtime.rs"]
+mod one_shot_runtime;
+
 use common::process::{
     ServerProcess, assert_port_closed, free_addr, free_addr_pair, persistent_args, wait_until_ready,
 };
@@ -412,6 +416,145 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
     for runtime in runtimes {
         runtime.shutdown().await;
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the Docker provider build and isolated named-network hosts entries"]
+async fn binary_docker_holds_a_named_network_one_shot_after_an_early_callback() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use one_shot_runtime::OneShotRuntime;
+
+    const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
+    const INVOKE: &str = "/v1/functions/echo:invoke";
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+        ResponseSpec::json(201, r#"{"Id":"engine-one"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = OneShotRuntime::start_at(SocketAddr::from(([127, 0, 0, 37], 8080))).await;
+    let catalog = TempCatalog::new("one-shot-docker");
+    let docker_host = format!("unix://{}", fake.socket().display());
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.extend([
+        "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+        "--nanofaas.container-local.network-name=probe-network".to_owned(),
+    ]);
+    let process = ServerProcess::spawn(&args, &[("DOCKER_HOST", &docker_host)]);
+    wait_until_ready(management).await;
+
+    let registered = post_function(
+        api,
+        &json!({
+            "name":"echo",
+            "image":"nanofaas/echo:1",
+            "executionMode":"DEPLOYMENT",
+            "maxRetries":0, "concurrency":1,
+            "env":{"NANOFAAS_ONE_SHOT_PROFILE":"true"}
+        }),
+    )
+    .await;
+    assert_eq!(registered.status, 201, "{registered:?}");
+    assert_eq!(registered.json()["deploymentBackend"], "container-local");
+    let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["deploymentObjects"]["containerNamePrefix"],
+        PREFIX
+    );
+
+    let first = tokio::spawn(async move {
+        request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await
+    });
+    let execution_id = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(execution_id) = runtime.first_execution() {
+                break execution_id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first invocation reached the runtime");
+    assert!(!execution_id.is_empty());
+
+    let callback = request(
+        api,
+        "POST",
+        &format!("/v1/internal/executions/{execution_id}:complete"),
+        &json_headers(),
+        br#"{"success":true,"output":"early-callback","statusCode":200}"#,
+    )
+    .await;
+    assert_eq!(callback.status, 204, "{callback:?}");
+    let first = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
+    assert_eq!(first.status, 200, "{first:?}");
+    assert_eq!(first.json()["output"], "early-callback");
+
+    let occupied = request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#).await;
+    assert_eq!(occupied.status, 429, "{occupied:?}");
+    assert_eq!(runtime.invoke_count(), 1);
+
+    // Completing HTTP frees the transport capacity. The ACTIVE receipt still
+    // prevents another request from entering the one-shot runtime.
+    runtime.allow_response();
+    let occupied = tokio::time::timeout(WAIT, async {
+        loop {
+            let response = request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#).await;
+            if response.status != 429 {
+                break response;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the logical callback must not hold transport capacity");
+    assert_eq!(occupied.status, 503, "{occupied:?}");
+    assert_eq!(
+        occupied.json()["error"]["code"],
+        "RUNTIME_HANDLER_SATURATED"
+    );
+    assert_eq!(runtime.invoke_count(), 1);
+
+    runtime.allow_release();
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let retried = request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#).await;
+        if retried.status == 200 {
+            break;
+        }
+        assert_eq!(retried.status, 503, "{retried:?}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the observer must release the slot before the retry deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(runtime.invoke_count(), 2);
+
+    let deleted = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(deleted.status, 204, "{deleted:?}");
+    let runtime_paths = runtime.paths();
+    stop(process).await;
+    runtime.shutdown().await;
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 6, "{requests:?}");
+    assert!(
+        requests[4].path.starts_with("/v1.44/containers/json?"),
+        "DELETE must inspect the owned inventory before removal"
+    );
+    assert_eq!(requests[5].path, "/v1.44/containers/engine-one?force=1");
+    assert!(
+        runtime_paths
+            .iter()
+            .any(|path| path.starts_with("/runtime/executions/")),
+        "{runtime_paths:?}"
+    );
 }
 
 struct TempCatalog {

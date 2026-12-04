@@ -18,7 +18,6 @@
 //! requires idle-incarnation proof for running replicas, and also requires
 //! health for retained replicas. Ordinary HTTP replicas use health readiness.
 //! One-shot slots own physical occupancy through dispatch and removal.
-//! Catalog dispatch and live scaling remain caller integration work.
 //!
 //! The API result uses Java's `container-local` backend id, a null endpoint,
 //! `containerNamePrefix`, and a fresh deployment-generation
@@ -26,11 +25,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
-use tokio::time::Instant;
+use tokio::sync::{Mutex as TokioMutex, Notify};
+use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::{Instant, sleep};
 
 use crate::container_cleanup::{CleanupFailure, cleanup_owned};
 use crate::container_env::runtime_environment;
@@ -155,6 +156,12 @@ impl From<DockerEngineError> for DockerProviderError {
     }
 }
 
+impl Drop for DockerProvider {
+    fn drop(&mut self) {
+        self.begin_shutdown();
+    }
+}
+
 struct ObservedReplica {
     id: String,
     name: String,
@@ -265,6 +272,16 @@ impl OrdinaryLease {
     }
 }
 
+/// One bounded receipt observer per one-shot provider. The task owns a weak
+/// edge to the provider, so dropping the provider (after DELETE or a failed
+/// registration) ends the loop without a task per attempt. The interval is the
+/// provider readiness poll; each pass scans only the slots currently in Sent
+/// state.
+struct ReleaseObserver {
+    abort: AbortHandle,
+    handle: TokioMutex<Option<JoinHandle<()>>>,
+}
+
 pub(crate) struct DockerProvider {
     engine: DockerEngineClient,
     function: String,
@@ -277,6 +294,10 @@ pub(crate) struct DockerProvider {
     pub(crate) readiness_deadline: Duration,
     pub(crate) readiness_poll: Duration,
     state: Mutex<ObservedState>,
+    /// Buffered send wake consumed by the single release observer. Slots share
+    /// this handle; no per-attempt task or occupancy map is introduced.
+    wake: Arc<Notify>,
+    observer: OnceLock<ReleaseObserver>,
 }
 
 impl DockerProvider {
@@ -309,6 +330,8 @@ impl DockerProvider {
             readiness_deadline: READINESS_DEADLINE,
             readiness_poll: READINESS_POLL,
             state: Mutex::new(ObservedState::default()),
+            wake: Arc::new(Notify::new()),
+            observer: OnceLock::new(),
         })
     }
 
@@ -337,6 +360,98 @@ impl DockerProvider {
         matches!(state.phase, ObservedPhase::Vacant) && state.cleanup.is_empty()
     }
 
+    /// Start the single bounded receipt observer for a one-shot provider. The
+    /// lifecycle calls this after wrapping the provider in an `Arc`; ordinary
+    /// providers never schedule runtime probes. A second call is a no-op.
+    /// The task waits on a buffered send wake, so an idle provider performs no
+    /// slot clone or runtime request. Once woken it polls only while at least
+    /// one slot is Sent, then returns to the idle wait.
+    pub(crate) fn start_release_observer(self: &Arc<Self>) {
+        if !self.one_shot {
+            return;
+        }
+        self.observer.get_or_init(|| {
+            let wake = Arc::clone(&self.wake);
+            let weak = Arc::downgrade(self);
+            let interval = self.readiness_poll.max(Duration::from_millis(1));
+            let handle = tokio::spawn(async move {
+                loop {
+                    wake.notified().await;
+                    loop {
+                        let Some(provider) = weak.upgrade() else {
+                            return;
+                        };
+                        let slots = provider.sent_slots();
+                        if slots.is_empty() {
+                            break;
+                        }
+                        let readiness = provider.readiness.clone();
+                        // A removed provider can drop and abort this task
+                        // even while a runtime receipt request is in flight.
+                        drop(provider);
+                        for slot in slots {
+                            let _ = slot.observe_release(&readiness).await;
+                        }
+                        sleep(interval).await;
+                    }
+                }
+            });
+            ReleaseObserver {
+                abort: handle.abort_handle(),
+                handle: TokioMutex::new(Some(handle)),
+            }
+        });
+    }
+
+    /// Clone only sent slots. Reserved and idle slots do not allocate in an
+    /// observation pass. Removal-pending slots remain eligible so a confirmed
+    /// release can make a later drain succeed.
+    fn sent_slots(&self) -> Vec<Arc<OneShotReplica>> {
+        let state = self.state();
+        match &state.phase {
+            ObservedPhase::Ready { .. } => state
+                .replicas
+                .values()
+                .filter(|replica| replica.ready)
+                .filter_map(|replica| replica.slot.as_ref())
+                .filter(|slot| slot.is_sent())
+                .cloned()
+                .collect(),
+            ObservedPhase::RemovalPending(replicas) => replicas
+                .iter()
+                .filter_map(|replica| replica.slot.as_ref())
+                .filter(|slot| slot.is_sent())
+                .cloned()
+                .collect(),
+            ObservedPhase::Vacant => Vec::new(),
+        }
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        if let Some(observer) = self.observer.get() {
+            observer.abort.abort();
+        }
+    }
+
+    pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
+        self.begin_shutdown();
+        let Some(observer) = self.observer.get() else {
+            return Ok(());
+        };
+        let mut handle = observer.handle.lock().await;
+        let Some(join) = handle.as_mut() else {
+            return Ok(());
+        };
+        // Keep ownership in the provider if the caller cancels this join.
+        let result = (&mut *join).await;
+        handle.take();
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(error) => Err(format!("one-shot release observer failed: {error}")),
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, ObservedState> {
         self.state
             .lock()
@@ -356,10 +471,11 @@ impl DockerProvider {
         base_url: &str,
         incarnation: &str,
     ) -> Result<Arc<OneShotReplica>, DockerProviderError> {
-        OneShotReplica::adopt_with_incarnation(
+        OneShotReplica::adopt_with_incarnation_and_wake(
             id.to_owned(),
             base_url.to_owned(),
             incarnation.to_owned(),
+            Arc::clone(&self.wake),
         )
         .map(Arc::new)
         .ok_or_else(|| DockerProviderError::AdoptionProofMissing(name.to_owned()))

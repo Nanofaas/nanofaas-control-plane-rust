@@ -44,10 +44,11 @@ target/debug/nanofaas-control-plane \
 
 Registration, PATCH, scaling and deletion share catalog transactions with
 Kubernetes. The transactions validate the requested operation before saving
-and preserve exact ownership for recovery and retries. The one-shot receipt
-path, host-port publication and the Docker CLI
-adapter remain open. The preview's process checks use a simulated Engine and real
-local HTTP dispatch. Real Docker startup remains a separate acceptance case.
+and preserve exact ownership for recovery and retries. One-shot functions on
+a named network use receipt-based physical release. Host-port publication and
+the Docker CLI adapter remain open. The preview's process checks use a simulated
+Engine and real local HTTP dispatch. Real Docker startup remains a separate
+acceptance case.
 
 Docker startup recovery uses the same owned catalog timer as Kubernetes.
 The positive `nanofaas.registry.restore-retry-interval` defaults to 30 seconds.
@@ -376,12 +377,15 @@ when it takes the dispatch snapshot. After slot reuse, an old observer makes
 no receipt request for the replacement. The general drain loop can still
 observe the current dispatch of each slot it has fenced.
 
-A managed error result can use the lease to ask whether the handler started.
-Only a matching receipt for a sent request supplies that proof. ACTIVE can
-confirm handler start while retaining occupancy. RELEASED can free the slot
-even when the handler never started. Public dispatch still needs to carry the
-proof through its error path and preserve the original answer when the proof
-times out. [Pinned Java dispatch](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java#L65-L82)
+One observer per one-shot function sleeps until a sent lease wakes it. When
+active it probes only sent slots and uses the existing bounded receipt client.
+Shutdown aborts the observer while retaining its join handle until the join
+finishes. Runtime identity and the exact dispatch object fence each release.
+
+In Java, a matching receipt on the error path can separately attribute a failed
+invocation to the planned local execution node. That consumer belongs to the
+offload integration. The current observer releases physical occupancy and leaves
+the invocation result to its existing owner. [Pinned Java dispatch](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java#L65-L82)
 
 ```sh
 cargo test --locked --offline --no-default-features \
@@ -389,14 +393,17 @@ cargo test --locked --offline --no-default-features \
 ```
 
 The loopback fixtures cover dropped dispatch owners, ACTIVE and mismatched
-receipts, two observations racing across dispatches, and removal across
-container replacements. The core library suite passed 961 tests with one
-ignored. Clippy and the scoped architecture check across 28 Cargo profiles
-passed. The catalog and dispatch wiring, including bounded
-polling and waiters during transitions, remain part of the one-shot acceptance.
-The transport fixture also cancels a real loopback exchange after the runtime
-receives the request, using the existing pre-send admission hook. A later
-matching receipt releases the slot.
+receipts, simultaneous sent slots, recovery and a blocked probe during shutdown.
+The binary test posts an actual internal callback while the runtime's HTTP
+answer is still gated. After that answer completes, the one-shot slot remains
+unavailable until the runtime reports RELEASED. The same test dispatches to
+the reopened slot and deletes by exact Engine ID. The binary uses a named
+network and the local simulated Engine. The unmodified one-shot recipes still
+need host-port publication and their other selected modules.
+
+The integrated Docker profile passed 1,025 library tests with one ignored and
+all three binary process regressions. Clippy passed for the Docker targets.
+The architecture checker passed six source rules and 42 dependency profiles.
 
 The private drain wait uses one absolute deadline for the receipt probes and
 the intervals between them. The original Java wait can report success after

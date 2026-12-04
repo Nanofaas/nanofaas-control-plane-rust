@@ -241,20 +241,6 @@ impl ManagedBackend<'_> {
         }
     }
 
-    fn validate_profile(
-        &self,
-        _spec: &nanofaas_protocol::FunctionSpec,
-    ) -> Result<(), MutationError> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(_) => Ok(()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider
-                .ensure_supported_profile(_spec)
-                .map_err(|error| MutationError::Unsupported(error.to_string())),
-        }
-    }
-
     async fn set_replicas(
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
@@ -706,7 +692,6 @@ impl CatalogCoordinator {
             let (response, changed, snapshot, spec) = {
                 let registry = self.lock_registry();
                 let record = registry.replica_target(name)?;
-                provider.validate_profile(&record.entry.spec)?;
                 let response = record.response.clone();
                 let changed = record.entry.deployment_metadata.desired_replicas != Some(*replicas);
                 if !changed && !record.pending_scale {
@@ -942,7 +927,6 @@ impl CatalogCoordinator {
     ) -> Result<MutationOutcome, MutationError> {
         let name = spec.name.clone();
         let function_spec = spec.to_function_spec();
-        provider.validate_profile(&function_spec)?;
         let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec)?);
         let mut candidate = self.lock_registry().clone();
         candidate.register_entry(
@@ -1114,7 +1098,6 @@ impl CatalogCoordinator {
         let entry = candidate
             .recovery_entry(name)
             .ok_or(MutationError::NotFound)?;
-        provider.validate_profile(&entry.spec)?;
         if !changed {
             if pending {
                 provider.update_spec(&entry, true).await?;
@@ -1416,9 +1399,8 @@ pub(crate) async fn reconcile_entry(
     Ok(())
 }
 
-/// Container-local recovery uses the same durable entry shape as the managed
-/// Kubernetes path, but requires the persisted hashed prefix and rejects the
-/// one-shot profile before any Engine I/O.
+/// Container-local recovery requires the persisted hashed prefix and checks
+/// one-shot runtime readiness before adopting a replica.
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 pub(crate) async fn reconcile_container_entry(
     provider: &DockerLifecycle,
@@ -1426,7 +1408,6 @@ pub(crate) async fn reconcile_container_entry(
     callback_url: Option<&str>,
 ) -> Result<(), DockerLifecycleError> {
     let prefix = persisted_container_prefix(entry)?;
-    provider.ensure_supported_profile(&entry.spec)?;
     let result = provider
         .reconcile(
             &entry.spec,

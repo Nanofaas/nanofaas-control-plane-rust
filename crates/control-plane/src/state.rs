@@ -933,6 +933,10 @@ impl AppState {
         // engine delivers its removal callouts. No queued admission can slip
         // into the disposed engine.
         self.inner.invocation.begin_shutdown();
+        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        if let Some(provider) = &self.inner.invocation.managed_container {
+            provider.begin_shutdown();
+        }
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         self.inner.queue.dispose();
     }
@@ -1004,6 +1008,13 @@ impl AppState {
             {
                 failure = Some(format!("execution coordinator failed: {error}"));
             }
+        }
+        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        if let Some(provider) = &self.inner.invocation.managed_container
+            && let Err(error) = provider.join_shutdown().await
+            && failure.is_none()
+        {
+            failure = Some(error);
         }
         // The engine was disposed by `begin_shutdown`; close awaits the owned
         // worker task. A cancelled close keeps the worker in its mutex.

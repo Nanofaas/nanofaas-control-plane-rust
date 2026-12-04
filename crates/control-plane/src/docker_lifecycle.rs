@@ -147,25 +147,6 @@ impl DockerLifecycle {
         BACKEND_ID
     }
 
-    /// Temporary public compatibility gate: the current one-shot dispatch marks
-    /// a send but has no bounded physical receipt observation that releases the
-    /// execution lease. Refuse the profile at the public registration/recovery
-    /// entry before Engine I/O so the function cannot appear supported while
-    /// occupancy is retained indefinitely. Internal provider tests can still
-    /// exercise one-shot primitives directly.
-    pub(crate) fn ensure_supported_profile(
-        &self,
-        spec: &FunctionSpec,
-    ) -> Result<(), DockerLifecycleError> {
-        if enabled_for(spec) {
-            return Err(DockerProviderError::InvalidSpec(
-                "one-shot container profile is not supported: physical receipt observation is missing"
-                    .to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
     pub(crate) fn acquire(
         &self,
         function: &str,
@@ -180,6 +161,40 @@ impl DockerLifecycle {
         } else {
             provider.acquire_ordinary().map(DockerLease::Ordinary)
         }
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        let providers: Vec<Arc<DockerProvider>> = self
+            .providers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for provider in providers {
+            provider.begin_shutdown();
+        }
+    }
+
+    /// Join every per-function receipt observer. Providers are cloned before
+    /// awaiting so the lifecycle map lock is never held across a task join.
+    pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
+        let providers: Vec<Arc<DockerProvider>> = self
+            .providers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let mut failure = None;
+        for provider in providers {
+            if let Err(error) = provider.join_shutdown().await
+                && failure.is_none()
+            {
+                failure = Some(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     pub(crate) fn prefix_for(&self, function: &str) -> String {
@@ -220,6 +235,7 @@ impl DockerLifecycle {
         provider.readiness_deadline = self.readiness_deadline;
         provider.readiness_poll = self.readiness_poll;
         let provider = Arc::new(provider);
+        provider.start_release_observer();
         providers.insert(function.to_owned(), Arc::clone(&provider));
         Ok(provider)
     }
@@ -359,6 +375,7 @@ impl DockerLifecycle {
             .get(function)
             .is_some_and(|current| Arc::ptr_eq(current, provider))
         {
+            provider.begin_shutdown();
             providers.remove(function);
         }
     }

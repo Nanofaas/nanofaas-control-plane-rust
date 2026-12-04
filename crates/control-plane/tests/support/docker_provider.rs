@@ -336,6 +336,294 @@ async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
     runtime.shutdown().await;
 }
 
+fn receipt_for(execution: &str, state: &str, incarnation: &str, attempt: i32) -> Reply {
+    Reply::Json(
+        200,
+        json!({
+            "state": state,
+            "incarnation": incarnation,
+            "executionId": execution,
+            "dispatchAttempt": attempt,
+            "handlerStarted": true,
+            "occupancySeconds": 0.125
+        }),
+    )
+}
+
+async fn wait_for_acquire(provider: &DockerProvider, execution: &str, attempt: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if provider.acquire_one_shot(execution, attempt).is_some() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn background_observer_frees_a_slot_only_after_a_matching_receipt() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    let provider = Arc::new(provider_for(&fake, &runtime, true).await);
+    provider.start_release_observer();
+    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !runtime
+            .requests()
+            .iter()
+            .any(|request| request.path().starts_with("/runtime/executions/")),
+        "an idle one-shot provider must not poll execution receipts"
+    );
+
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
+    let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+    assert!(lease.mark_dispatched());
+    drop(lease);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        provider.acquire_one_shot("exec", 2).is_none(),
+        "ACTIVE receipt must retain occupancy"
+    );
+
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("RELEASED", 2));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        provider.acquire_one_shot("exec", 2).is_none(),
+        "a different attempt cannot free the sent slot"
+    );
+
+    runtime.set_method_reply(
+        "GET",
+        EXECUTION_PATH,
+        receipt_for("exec", "RELEASED", "other-process", 1),
+    );
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        provider.acquire_one_shot("exec", 2).is_none(),
+        "a different incarnation cannot free the sent slot"
+    );
+
+    runtime.set_method_reply("GET", EXECUTION_PATH, Reply::Status(404));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        provider.acquire_one_shot("exec", 2).is_none(),
+        "a missing receipt cannot free the sent slot"
+    );
+
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("RELEASED", 1));
+    assert!(
+        wait_for_acquire(&provider, "exec", 2).await,
+        "a matching RELEASED receipt must reopen the slot"
+    );
+    provider.begin_shutdown();
+    provider.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_send_that_races_observer_start_is_not_missed() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    let provider = Arc::new(provider_for(&fake, &runtime, true).await);
+    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
+    let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+    assert!(lease.mark_dispatched());
+    drop(lease);
+    // The buffered wake was stored before the observer started waiting.
+    provider.start_release_observer();
+    assert!(provider.acquire_one_shot("exec", 2).is_none());
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("RELEASED", 1));
+    assert!(wait_for_acquire(&provider, "exec", 2).await);
+    provider.begin_shutdown();
+    provider.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_observer_releases_two_simultaneous_sent_replicas_independently() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..2 {
+        runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+        runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    }
+    let provider = Arc::new(provider_for(&fake, &runtime, true).await);
+    provider.start_release_observer();
+    provider.provision(&provider_spec(), 2, None).await.unwrap();
+    runtime.set_method_reply(
+        "GET",
+        "/runtime/executions/one",
+        receipt_for("one", "ACTIVE", "process-1", 1),
+    );
+    runtime.set_method_reply(
+        "GET",
+        "/runtime/executions/two",
+        receipt_for("two", "ACTIVE", "process-1", 1),
+    );
+    let mut first = provider.acquire_one_shot("one", 1).unwrap();
+    let mut second = provider.acquire_one_shot("two", 1).unwrap();
+    assert!(first.mark_dispatched());
+    assert!(second.mark_dispatched());
+    drop(first);
+    drop(second);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(provider.acquire_one_shot("one", 2).is_none());
+    assert!(provider.acquire_one_shot("two", 2).is_none());
+
+    runtime.set_method_reply(
+        "GET",
+        "/runtime/executions/one",
+        receipt_for("one", "RELEASED", "process-1", 1),
+    );
+    assert!(wait_for_acquire(&provider, "one", 2).await);
+    assert!(
+        provider.acquire_one_shot("two", 2).is_none(),
+        "the second sent slot must remain occupied"
+    );
+    runtime.set_method_reply(
+        "GET",
+        "/runtime/executions/two",
+        receipt_for("two", "RELEASED", "process-1", 1),
+    );
+    assert!(wait_for_acquire(&provider, "two", 2).await);
+    provider.begin_shutdown();
+    provider.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn canceled_http_keeps_the_sent_slot_until_the_observer_sees_release() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    let provider = Arc::new(provider_for(&fake, &runtime, true).await);
+    provider.start_release_observer();
+    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
+    runtime.push("POST", "/invoke", Reply::Hold);
+    let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+    let pool = HttpPool::new(PoolConfig {
+        max_connections: 1,
+        pending_max: 1,
+        acquire_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(1),
+    });
+    let mut transport = pool
+        .acquire(&format!("http://{}/invoke", runtime.addr))
+        .await
+        .unwrap();
+    let request = Request::post(transport.path_and_query())
+        .header("host", transport.host_header())
+        .header("x-execution-id", "exec")
+        .header("x-dispatch-attempt", "1")
+        .body(Bytes::from_static(b"{}"))
+        .unwrap();
+    let dispatch = transport.exchange_if(
+        request,
+        || {
+            lease
+                .mark_dispatched()
+                .then_some(())
+                .ok_or(PoolError::AdmissionRefused)
+        },
+        |_| async { Ok(()) },
+    );
+    tokio::select! {
+        result = dispatch => panic!("the held dispatch completed before cancellation: {result:?}"),
+        arrived = timeout(Duration::from_secs(1), async {
+            while !runtime.requests().iter().any(|request| request.path() == "/invoke") {
+                tokio::task::yield_now().await;
+            }
+        }) => arrived.unwrap(),
+    }
+    drop(transport);
+    drop(lease);
+    assert!(provider.acquire_one_shot("exec", 2).is_none());
+    runtime.set_method_reply("GET", EXECUTION_PATH, receipt("RELEASED", 1));
+    assert!(wait_for_acquire(&provider, "exec", 2).await);
+    provider.begin_shutdown();
+    provider.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_aborts_a_blocked_receipt_probe_and_joins_the_observer() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
+    runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
+    let provider = Arc::new(provider_for(&fake, &runtime, true).await);
+    provider.start_release_observer();
+    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    runtime.set_method_reply("GET", EXECUTION_PATH, Reply::Hold);
+    let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
+    assert!(lease.mark_dispatched());
+    drop(lease);
+    timeout(Duration::from_secs(1), async {
+        while !runtime
+            .requests()
+            .iter()
+            .any(|request| request.path() == EXECUTION_PATH)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("observer started the held receipt request");
+
+    provider.begin_shutdown();
+    let joined = timeout(Duration::from_secs(1), provider.join_shutdown())
+        .await
+        .expect("shutdown must abort a blocked receipt probe");
+    assert!(joined.is_ok());
+    provider.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn cancelled_and_timed_out_deletes_keep_the_slot_until_a_later_drain() {
     let fake = FakeDocker::start(vec![

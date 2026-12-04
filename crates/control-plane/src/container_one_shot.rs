@@ -31,6 +31,9 @@ struct Slot {
     engine_id: String,
     base_url: String,
     incarnation: String,
+    /// Buffered wake shared with the provider's single release observer. A
+    /// successful send stores one permit even if the observer is not waiting.
+    wake: Arc<tokio::sync::Notify>,
     state: Mutex<State>,
 }
 
@@ -81,10 +84,27 @@ impl OneShotReplica {
 
     /// Builds the slot from a positive idle probe already obtained by the
     /// caller during the read-only adoption pass.
+    #[cfg(test)]
     pub(crate) fn adopt_with_incarnation(
         engine_id: String,
         base_url: String,
         incarnation: String,
+    ) -> Option<Self> {
+        Self::adopt_with_incarnation_and_wake(
+            engine_id,
+            base_url,
+            incarnation,
+            Arc::new(tokio::sync::Notify::new()),
+        )
+    }
+
+    /// Provider-owned slots share one buffered wake with the single observer.
+    /// Test-only direct slots keep a private wake that no observer consumes.
+    pub(crate) fn adopt_with_incarnation_and_wake(
+        engine_id: String,
+        base_url: String,
+        incarnation: String,
+        wake: Arc<tokio::sync::Notify>,
     ) -> Option<Self> {
         if engine_id.is_empty() || incarnation.is_empty() {
             return None;
@@ -93,6 +113,7 @@ impl OneShotReplica {
             engine_id,
             base_url,
             incarnation,
+            wake,
             state: Mutex::new(State {
                 phase: Phase::Idle,
                 draining: false,
@@ -132,6 +153,13 @@ impl OneShotReplica {
             }
             Phase::Idle => false,
         }
+    }
+
+    /// Cheap pre-filter for the provider's observer: only a sent dispatch
+    /// needs a receipt poll, so idle and reserved slots are never cloned into
+    /// an observation pass.
+    pub(crate) fn is_sent(&self) -> bool {
+        matches!(self.0.lock().phase, Phase::Sent(_))
     }
 
     /// The caller owns observation scheduling. Neither HTTP I/O nor caller
@@ -239,6 +267,9 @@ impl OneShotLease {
         }
         state.phase = Phase::Sent(Arc::clone(&self.dispatch));
         self.dispatched = true;
+        // Buffered: a send that races the observer's transition to idle still
+        // leaves one wake permit for the next wait.
+        self.slot.wake.notify_one();
         true
     }
 
