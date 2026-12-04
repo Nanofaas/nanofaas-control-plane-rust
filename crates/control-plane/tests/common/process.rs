@@ -22,7 +22,11 @@ pub struct ServerProcess {
 
 impl ServerProcess {
     pub fn spawn(args: &[String], envs: &[(&str, &str)]) -> Self {
-        let mut command = Command::new(BINARY);
+        Self::spawn_binary(std::path::Path::new(BINARY), args, envs)
+    }
+
+    pub fn spawn_binary(binary: &std::path::Path, args: &[String], envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(binary);
         command
             .args(args)
             .stdout(Stdio::piped())

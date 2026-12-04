@@ -583,6 +583,10 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     const HPA: &str = "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-echo";
     const REPLICAS: &str = "/v1/functions/echo/replicas";
 
+    let measurement_binary = std::env::var_os("NANOFAAS_MEASURE_K8S_BINARY").map(PathBuf::from);
+    let server_binary = measurement_binary
+        .as_deref()
+        .unwrap_or_else(|| Path::new(common::process::BINARY));
     let [_, a, b, c] = std::process::id().to_be_bytes();
     let runtime = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, a, b, c], 8080))).await;
     for volatile in [false, true] {
@@ -682,7 +686,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             ("KUBECONFIG", kubeconfig.to_str().unwrap()),
             ("NANOFAAS_K8S_NAMESPACE", "probe"),
         ];
-        let mut process = ServerProcess::spawn(&args, &envs);
+        let mut process = ServerProcess::spawn_binary(server_binary, &args, &envs);
         wait_until_ready(management).await;
         let added = post_function(
             api,
@@ -710,6 +714,10 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         .await;
         assert_eq!(invocation.status, 200, "{invocation:?}");
         assert_eq!(&runtime.paths()[before..], ["/invoke"]);
+        #[cfg(target_os = "linux")]
+        if measurement_binary.is_some() {
+            measure_managed_dispatch(&process, api, volatile).await;
+        }
         let patched = patch_function(api, "echo", &json!({"timeoutMs": 45000})).await;
         assert_eq!(patched.status, 200, "{patched:?}");
         assert_eq!(patched.json()["timeoutMs"], 45000);
@@ -744,7 +752,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             scaled_deployment["spec"]["replicas"] = json!(2);
             kube.set_method_reply("GET", &deployment, Reply::Json(200, scaled_deployment));
             kube.set_method_reply("GET", HPA, Reply::Status(404));
-            process = ServerProcess::spawn(&args, &envs);
+            process = ServerProcess::spawn_binary(server_binary, &args, &envs);
             wait_until_ready(management).await;
             let restored = request(api, "GET", REPLICAS, &[], b"").await;
             assert_eq!(restored.status, 200, "{restored:?}");
@@ -787,4 +795,61 @@ async fn binary_rejects_unusable_selected_kubeconfig_before_binding() {
     assert_port_closed(api).await;
     assert_port_closed(management).await;
     assert!(!catalog.path.exists());
+}
+
+#[cfg(all(target_os = "linux", feature = "k8s-deployment-provider"))]
+async fn measure_managed_dispatch(process: &ServerProcess, api: SocketAddr, volatile: bool) {
+    use tokio::time::{Instant, sleep_until};
+
+    let status_path = PathBuf::from(format!("/proc/{}/status", process.pid()));
+    let memory_kib = |field: &str| {
+        let status = fs::read_to_string(&status_path).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(field))
+            .and_then(|value| value.split_whitespace().next())
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+
+    let interval = Duration::from_millis(100);
+    let mut idle_peak = 0;
+    let idle_start = Instant::now();
+    for index in 0..10 {
+        sleep_until(idle_start + interval * index).await;
+        idle_peak = idle_peak.max(memory_kib("VmRSS:"));
+    }
+    sleep_until(idle_start + Duration::from_secs(1)).await;
+    let idle_high_water = memory_kib("VmHWM:");
+    let mut load_peak = 0;
+    let load_start = Instant::now();
+    for index in 0..20 {
+        sleep_until(load_start + interval * index).await;
+        let response = request(
+            api,
+            "POST",
+            "/v1/functions/echo:invoke",
+            &json_headers(),
+            br#"{"input":1}"#,
+        )
+        .await;
+        assert_eq!(response.status, 200, "{response:?}");
+        let result = response.json();
+        assert_eq!(result["status"], "success", "{result}");
+        assert_eq!(result["encoding"], "base64", "{result}");
+        assert_eq!(result["output"], "b2s=", "{result}");
+        load_peak = load_peak.max(memory_kib("VmRSS:"));
+    }
+    println!(
+        "{}",
+        json!({
+            "volatile": volatile,
+            "requestsCompleted": 20,
+            "idleSampledRssPeakKiB": idle_peak,
+            "idleKernelHwmKiB": idle_high_water,
+            "loadSampledRssPeakKiB": load_peak,
+            "loadKernelHwmKiB": memory_kib("VmHWM:")
+        })
+    );
 }
