@@ -120,6 +120,41 @@ and no socket at `/var/run/docker.sock`, `/run/containerd/containerd.sock` or
 `/run/podman/podman.sock`. Local protocol fixtures can verify the control
 plane and transport. Real container startup remains a separate check.
 
+## Rootless containerd acceptance
+
+The Java product path joins the daemon's RootlessKit namespaces, calls a
+namespaced Unix socket and reaches functions at their CNI addresses. It uses
+`crun`, an `overlayfs` snapshotter and CNI bridge callbacks. NanoLab has
+recorded rootless containerd deployments. Preserve this product path when
+evaluating transports. [Pinned deployment guide](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/deployment-containerd.md)
+
+The upstream Rust `containerd-client` can supply Unix gRPC transport and
+request namespaces. Its API generation requires `protoc`. Verify the
+dependency graph and binary size in isolation before enabling it in the
+control plane. Establish which component will own OCI configuration, task
+creation, CNI and restart cleanup before accepting the transport. `nerdctl`
+already drives CNI and would introduce an executable prerequisite and its own
+network and lifecycle state. Check those differences against the rootless
+deployment before considering a public CLI adapter.
+[Rust client](https://docs.rs/containerd-client/latest/containerd_client/) · [Build requirements](https://github.com/containerd/rust-extensions/blob/main/README.md) · [nerdctl rootless](https://github.com/containerd/nerdctl/blob/main/docs/rootless.md)
+
+The first protocol fixture covers version availability, namespace on every
+request, creation and CNI address discovery, failed start, and teardown that
+retries task, CNI and snapshot cleanup when runtime metadata has already gone.
+Check IPv4 and IPv6 addresses, an absent task versus a failing inspection, and
+distinct evidence of live resources and pending cleanup. Reuse timeout,
+readiness, capacity and catalog orchestration only where they preserve these
+ownership rules. Keep the optional provider graph outside core and Docker.
+
+The original containerd provider verifies the function-derived prefix but the
+catalog does not record the daemon namespace. The same saved prefix can
+therefore adopt the wrong replica and authorize its deletion. The Rust
+provider must persist the namespace in the deployment identity and verify it
+before inventory or removal. Keep the identity when recovery fails and leave
+both deployments alone. A Java catalog without a namespace requires an
+explicit compatibility decision before enabling adoption. This is separate
+from Docker's namespace handling. [Java issue #317](https://github.com/Nanofaas/nanofaas/issues/317) · [Local original-source probe](../../../tools/java-oracles/containerd-namespace-recovery/README.md)
+
 ### Local named-network process fixture
 
 The binary can exercise a named-network replica using ordinary system
