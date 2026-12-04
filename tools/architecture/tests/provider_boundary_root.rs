@@ -1,5 +1,6 @@
 //! Independent positive/negative fixture for managed lifecycle integration.
 use architecture_checks::{RuleId, evaluate};
+use archunit::ImportKind;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -105,7 +106,20 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/docker_engine.rs", "src/registry.rs"),
             ("src/docker_lifecycle.rs", "src/catalog.rs"),
             ("src/docker_provider.rs", "src/state.rs"),
+            ("src/invocation.rs", "src/docker_lifecycle.rs"),
+            ("src/invocation.rs", "src/docker_provider.rs"),
+            ("src/state.rs", "src/docker_engine.rs"),
         ])
     );
+    let facade_violations: Vec<_> = result.rules[0]
+        .violations
+        .iter()
+        .filter(|violation| {
+            violation.source == "src/invocation.rs"
+                && violation.target == "src/docker_lifecycle.rs"
+        })
+        .map(|violation| violation.kind)
+        .collect();
+    assert_eq!(facade_violations, [ImportKind::PubUse]);
     assert!(!result.passed());
 }

@@ -1,6 +1,6 @@
 //! Source-boundary architecture checks for the NanoFaaS Rust port.
 //!
-//! Version 3 operates on archunit's source-visible dependency extraction:
+//! Version 4 operates on archunit's source-visible dependency extraction:
 //! `use`, `pub use`, `mod`, qualified paths and macro path references. It is
 //! deliberately not a type or call graph, and it does not parse Rust itself.
 //!
@@ -18,7 +18,7 @@ use archunit::{
     locate_project_from,
 };
 
-/// The precise source-boundary rules in version 3.
+/// The precise source-boundary rules in version 4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleId {
     /// Non-provider runtime modules must not reference `kubernetes_*`
@@ -209,14 +209,13 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
     }
 }
 
-/// The single deliberate managed-lifecycle edge. Only the owners that
-/// compose, serialize lifecycle or dispatch attempts may reference the concrete provider;
-/// every other runtime-to-kubernetes edge remains forbidden.
+/// Only the owners that compose, serialize lifecycle or dispatch attempts may
+/// reference a concrete provider facade.
 fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
     matches!(
         file_stem(source),
         "state" | "catalog_coordinator" | "invocation"
-    ) && file_stem(target) == "kubernetes_provider"
+    ) && matches!(file_stem(target), "kubernetes_provider" | "docker_lifecycle")
         && matches!(kind, ImportKind::Use | ImportKind::PathReference)
 }
 
@@ -242,7 +241,9 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
         return is_named_application_module(target, API_STATE_COORDINATION)
             || file_stem(target) == "catalog";
     }
-    is_local_provider_impl(target) && !(file_stem(source) == "lib" && kind == ImportKind::Mod)
+    is_local_provider_impl(target)
+        && !(file_stem(source) == "lib" && kind == ImportKind::Mod)
+        && !managed_provider_edge_allowed(source, target, kind)
 }
 
 /// One source-visible dependency that violates a selected rule.

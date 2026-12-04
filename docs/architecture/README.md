@@ -20,6 +20,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `http_pool` | HTTP/TLS connection ownership and dispatch | Pool owns connection lifetime; no application or provider knowledge |
 | `concurrency_control` | Pure controller calculations and governor orchestration (existing coupling recorded below) | Capacity owns live controller state; governor schedules observations, not a competing copy |
 | `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
+| `docker_lifecycle` | Docker provider facade for managed lifecycle and admission | One shared Engine client and per-function provider handles. The catalog owns durable desired state |
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |
 | `cpu_quantity` | Exact conversion of a wire CPU quantity to millicores | Shared value calculation; each provider owns its output format and runtime-specific limits |
 | `container_env` | Environment variables shared by the managed function runtimes | Shared value calculation; the provider supplies the callback URL and chooses the transport representation |
@@ -32,13 +33,10 @@ API, `AppState`, catalog coordinator, invocation, queue or registry. The composi
 root may declare private provider modules; re-exporting provider details is
 forbidden because it hides the origin of downstream references from the parser.
 For managed lifecycle and dispatch, `state`, `catalog_coordinator` and
-`invocation` may import or
-directly reference `kubernetes_provider`. The current wiring is compiled for
-tests and for the optional `k8s-deployment-provider` feature. This source rule
-checks the named files and reference kinds; Cargo's dependency graph separately
-checks isolation of the core build and permits the reviewed Kubernetes packages
-only in that feature profile. Any further edge requires a rule update and
-fixture.
+`invocation` may privately import or directly reference `kubernetes_provider`
+and `docker_lifecycle`. This source rule checks the named files and reference
+kinds. Cargo's dependency graph separately checks isolation of the core build.
+Any further edge requires a rule update and fixture.
 
 Workspace direction and all legal current feature profiles are specified in
 `tools/architecture-dependencies.json`. Core means normal **and build** dependencies,

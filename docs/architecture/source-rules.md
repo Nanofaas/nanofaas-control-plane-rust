@@ -1,7 +1,7 @@
-# Source-boundary rules (version 3)
+# Source-boundary rules (version 4)
 
-Status: version 3, adopted 2026-12-04 for the bounded architecture-assurance
-rollout. This document owns the source-rule contract; the executable tool is
+Version 4 adds the Docker lifecycle facade to the managed-provider boundary.
+This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
 
@@ -33,13 +33,16 @@ The target lists are explicit. Adding a module does not silently widen a rule;
 the rule table and this document must be reviewed together.
 
 Three callers own managed lifecycle and dispatch. `state`, `invocation` and
-`catalog_coordinator` may reference `kubernetes_provider` so the composition
+`catalog_coordinator` may privately import or directly reference
+`kubernetes_provider` and `docker_lifecycle` so the composition
 root can install the concrete provider, each physical attempt can reserve a replica,
-and the coordinator can serialize its lifecycle. No other runtime-to-`kubernetes_*` edge is exempted. `api`,
+and the coordinator can serialize its lifecycle. Direct access to Engine,
+per-function Docker providers and Kubernetes internals remains forbidden. `api`,
 `registry`, `catalog` and `http_pool` remain forbidden to reach the provider;
 provider code remains forbidden to reach application modules.
-The local-provider fixture exercises both directions and the Kubernetes boundary.
-It allows structural module declarations and imports within the local provider.
+The fixture exercises both directions and the Kubernetes boundary.
+It allows structural module declarations and imports within the local provider
+and rejects re-exports of the Docker facade by an authorized caller.
 The adapter and helpers appear in source checks under `cfg(test)`, including
 when they have no production Cargo feature. The existing extraction limits for
 macros and unresolved references apply to this rule.
