@@ -23,6 +23,8 @@ use crate::capacity::CapacityRegistry;
 use crate::catalog::DeploymentMetadata;
 use crate::catalog::{Catalog, CatalogEntry, CatalogLimits, CatalogRejection, CatalogSaveError};
 use crate::config::FunctionDefaults;
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
@@ -38,7 +40,7 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
-use crate::kubernetes_provider::{KubernetesProvider, ProvisionResult};
+use crate::kubernetes_provider::KubernetesProvider;
 
 /// Bound on accepted-but-not-finished catalog mutations. Each pending task
 /// holds one parsed command; only the task that owns the serialization lock

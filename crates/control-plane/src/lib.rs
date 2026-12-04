@@ -15,6 +15,8 @@ mod cli_command;
 #[path = "../tests/support/cli_command.rs"]
 mod cli_command_tests;
 pub mod config;
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+mod deployment_result;
 mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;

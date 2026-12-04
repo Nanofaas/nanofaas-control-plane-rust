@@ -25,7 +25,7 @@ use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
 use crate::kubernetes_provider::{
     BACKEND_ID, KubernetesProvider, ProviderError, pool_global_limit,
 };
-use crate::kubernetes_resource_manager::ReplicaStatus;
+use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_resources::KubernetesResourceBuilder;
 use crate::managed_replica_pool::ManagedReplicaLease;
 

@@ -7,6 +7,7 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
+use crate::deployment_result::ReplicaStatus;
 use crate::java_text::java_is_blank;
 use crate::kubernetes_resources::{
     BuildError, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
@@ -138,13 +139,6 @@ impl From<kube::Error> for ResourceOperationError {
     fn from(error: kube::Error) -> Self {
         Self::Kubernetes(error)
     }
-}
-
-/// Observed replica counts; negative values are rejected, ready is not clamped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReplicaStatus {
-    pub(crate) desired_replicas: i32,
-    pub(crate) ready_replicas: i32,
 }
 
 /// Concrete client + fixed namespace. Test-only until the provider lifecycle

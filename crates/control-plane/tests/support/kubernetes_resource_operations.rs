@@ -19,8 +19,9 @@ use nanofaas_protocol::{
 use serde_json::{Value, json};
 
 use crate::kubernetes_http_fixture::{Fixture, RecordedRequest, Reply};
+use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_resource_manager::{
-    DeprovisionFailure, KubernetesResourceManager, OwnedResourceKind, ReplicaStatus,
+    DeprovisionFailure, KubernetesResourceManager, OwnedResourceKind,
     ResourceOperationError,
 };
 use crate::kubernetes_resources::{BuildError, KubernetesResourceBuilder};

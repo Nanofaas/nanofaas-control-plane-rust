@@ -6,6 +6,7 @@
 //! it does not add a public provider, bootstrap choice, second function
 //! registry or lifecycle authority.
 
+use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
 use crate::kubernetes_bootstrap::ProviderEnvironment;
 use crate::kubernetes_client::SharedTokenClient;
@@ -13,7 +14,7 @@ use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_client::SourceFacadeError;
 use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
 use crate::kubernetes_resource_manager::{
-    KubernetesResourceManager, PartialDeprovision, ReplicaStatus, ResourceOperationError,
+    KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
 };
 use crate::kubernetes_resources::KubernetesResourceBuilder;
 use crate::managed_replica_pool::{ManagedReplicaLease, ManagedReplicaPool};
@@ -46,15 +47,6 @@ fn service_name(function_name: &str) -> String {
 
 fn service_for_spec(spec: &FunctionSpec) -> String {
     service_name(spec.name.as_deref().unwrap_or_default())
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProvisionResult {
-    pub(crate) endpoint_url: Option<String>,
-    pub(crate) backend_id: String,
-    pub(crate) effective_execution_mode: ExecutionMode,
-    pub(crate) degradation_reason: Option<String>,
-    pub(crate) deployment_objects: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]

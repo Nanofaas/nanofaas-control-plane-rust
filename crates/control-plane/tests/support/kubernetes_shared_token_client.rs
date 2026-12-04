@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 
 use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
-use crate::kubernetes_resource_manager::{KubernetesResourceManager, ReplicaStatus};
+use crate::deployment_result::ReplicaStatus;
+use crate::kubernetes_resource_manager::KubernetesResourceManager;
 
 const NAMESPACE: &str = "probe";
 const FUNCTION: &str = "probe";

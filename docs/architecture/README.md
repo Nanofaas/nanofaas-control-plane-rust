@@ -23,6 +23,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |
 | `cpu_quantity` | Exact conversion of a wire CPU quantity to millicores | Shared value calculation; each provider owns its output format and runtime-specific limits |
 | `container_env` | Environment variables shared by the managed function runtimes | Shared value calculation; the provider supplies the callback URL and chooses the transport representation |
+| `deployment_result` | Provisioning outcome and observed replica counts | Plain values from the provider. The catalog coordinator owns durable desired state and the provider owns observations |
 | `child_process` | Start, wait for and reap an owned subprocess | One concrete owner per child. Callers own pipe capture, parsing and deadlines |
 
 Provider implementation may use `resolve` and protocol types, but must not call
