@@ -515,3 +515,52 @@ async fn experimental_volatile_mode_never_touches_an_explicit_catalog_path() {
     assert_port_closed(management).await;
     assert!(!catalog.path.exists());
 }
+
+/// Adding a volatile removal marker must not silently change admission for an
+/// existing application-unavailable recovery record at its accepted byte cap.
+#[tokio::test]
+async fn managed_recovery_restore_preserves_existing_exact_registry_budget() {
+    use nanofaas_control_plane::{AppState, Config};
+
+    let catalog = TempCatalog::new("managed-exact-budget");
+    catalog.write(&managed_catalog());
+    let original = catalog.bytes();
+    let config = Config {
+        experimental_in_memory: false,
+        catalog_path: catalog.path.clone(),
+        ..common::direct_default()
+    };
+    let first = AppState::new(config.clone())
+        .await
+        .expect("baseline restore");
+    let stats = first.registry_stats();
+    assert_eq!(stats.functions, 1, "hidden recovery still owns its slot");
+    // Pinned pre-D23 accounting: 264 serialized response bytes + 64 overhead.
+    assert_eq!(
+        stats.bytes, 328,
+        "existing application-unavailable accounting"
+    );
+    drop(first);
+
+    let exact = AppState::new(Config {
+        max_registry_bytes: stats.bytes,
+        ..config.clone()
+    })
+    .await
+    .expect("existing recovery record fits its exact byte budget");
+    assert_eq!(exact.registry_stats().bytes, stats.bytes);
+    assert_eq!(exact.registry_stats().functions, 1);
+    drop(exact);
+
+    let too_small = AppState::new(Config {
+        max_registry_bytes: stats.bytes - 1,
+        ..config
+    })
+    .await;
+    assert!(too_small.is_err(), "one byte below the bound must reject");
+    assert_eq!(
+        catalog.bytes(),
+        original,
+        "restore must preserve recovery data"
+    );
+}
