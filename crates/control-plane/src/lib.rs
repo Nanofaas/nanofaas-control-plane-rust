@@ -65,6 +65,9 @@ mod runtime_config;
 #[cfg(test)]
 mod forecast_model;
 
+#[cfg(test)]
+mod forecast_observations;
+
 #[cfg(any(test, feature = "concurrency-control"))]
 mod holt;
 
