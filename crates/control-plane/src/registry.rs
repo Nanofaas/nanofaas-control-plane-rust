@@ -23,15 +23,75 @@ pub fn retained_bytes(response: &FunctionResponse) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// A durable record whose provider-side application could not be verified in
-/// this build. The record stays in the recovery map, reserves the name and is
-/// hidden from public reads; it is never rewritten as a different mode.
+/// Diagnostic cap for resources reported by a partial deprovision.
+#[cfg(test)]
+const MAX_REPORTED_RESOURCES: usize = 64;
+
+/// Approximate retained-marker overhead, matching the registry's existing
+/// serialized-response-plus-fixed-overhead accounting.
+#[cfg(test)]
+const UNAVAILABLE_OVERHEAD_BYTES: usize = 32;
+
+/// A durable record whose provider-side application could not be verified, or
+/// whose provider teardown completed only partially. The record stays in the
+/// recovery map, reserves the name and is hidden from public reads; it is never
+/// rewritten as a different mode. Removal-pending diagnostics are volatile and
+/// are not serialized into the existing catalog schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Unavailable {
-    pub(crate) reason: String,
-    /// True when the record names a managed deployment target. Delete must not
-    /// forget such a record while its provider is unavailable.
-    pub(crate) managed: bool,
+pub(crate) enum Unavailable {
+    /// Provider application/reconciliation has not established availability.
+    Application { reason: String, managed: bool },
+    /// A partial DELETE left provider resources that only a later DELETE may
+    /// forget after successful cleanup.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the managed removal transaction will construct this variant in the next slice"
+        )
+    )]
+    RemovalPending { remaining_resources: Vec<String> },
+}
+
+impl Unavailable {
+    fn application(reason: String, managed: bool) -> Self {
+        Self::Application { reason, managed }
+    }
+
+    #[cfg(test)]
+    fn removal_pending(resources: impl IntoIterator<Item = String>) -> Self {
+        Self::RemovalPending {
+            remaining_resources: resources
+                .into_iter()
+                .take(MAX_REPORTED_RESOURCES)
+                .map(|resource| bounded_reason(&resource))
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
+    fn removal_pending_bytes(&self) -> usize {
+        match self {
+            Self::RemovalPending {
+                remaining_resources,
+            } => {
+                UNAVAILABLE_OVERHEAD_BYTES
+                    + remaining_resources.iter().map(String::len).sum::<usize>()
+            }
+            Self::Application { .. } => 0,
+        }
+    }
+}
+
+/// Java `FunctionRemovalPendingException.message`, including Java's
+/// `List.toString` formatting rather than Rust's quoted Debug list.
+pub(crate) fn removal_pending_message(name: &str, resources: &[String]) -> String {
+    format!(
+        "Removal of function '{name}' is pending: its deployment backend still owns [{}]. \
+         The function admits no invocation and cannot be changed; retry DELETE \
+         /v1/functions/{name} to resume the cleanup.",
+        resources.join(", ")
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +164,12 @@ pub enum RegistryError {
         name: String,
         reason: String,
     },
+    /// A partial DELETE left provider resources; only a later successful
+    /// cleanup may forget the recovery record.
+    RemovalPending {
+        name: String,
+        remaining_resources: Vec<String>,
+    },
     /// A managed recovery record cannot be deleted while its provider is
     /// unavailable; the record is the only trace of the provider resources.
     ManagedUnavailable {
@@ -131,6 +197,10 @@ impl std::fmt::Display for RegistryError {
                 formatter,
                 "Function '{name}' is unavailable while provider application is pending: {reason}"
             ),
+            Self::RemovalPending {
+                name,
+                remaining_resources,
+            } => formatter.write_str(&removal_pending_message(name, remaining_resources)),
             Self::ManagedUnavailable { reason, .. } => formatter.write_str(reason),
             Self::InvalidUpdate { message } => formatter.write_str(message),
         }
@@ -149,7 +219,14 @@ pub(crate) struct UpdateResult {
 #[derive(Debug, Clone)]
 pub(crate) enum DispatchLookup {
     Available(DispatchSpec, u64),
-    Unavailable { name: String, reason: String },
+    Unavailable {
+        name: String,
+        reason: String,
+    },
+    RemovalPending {
+        name: String,
+        remaining_resources: Vec<String>,
+    },
     Missing,
 }
 
@@ -274,6 +351,38 @@ impl Registry {
         Ok(registry)
     }
 
+    /// Marks an existing recovery record as pending removal. The record stays
+    /// in the registry and catalog; only a later successful owned cleanup may
+    /// remove it. Diagnostics are bounded, while the durable entry itself is
+    /// untouched. Marker bytes are accounted separately and never cause the
+    /// recovery record to be dropped for budget pressure.
+    #[cfg(test)]
+    pub(crate) fn mark_removal_pending(
+        &mut self,
+        name: &str,
+        resources: impl IntoIterator<Item = String>,
+    ) -> bool {
+        let Some(function) = self.functions.get_mut(name) else {
+            return false;
+        };
+        let previous_bytes = function
+            .unavailable
+            .as_ref()
+            .map_or(0, Unavailable::removal_pending_bytes);
+        let marker = Unavailable::removal_pending(resources);
+        let marker_bytes = marker.removal_pending_bytes();
+        function.bytes = function
+            .bytes
+            .saturating_sub(previous_bytes)
+            .saturating_add(marker_bytes);
+        self.bytes = self
+            .bytes
+            .saturating_sub(previous_bytes)
+            .saturating_add(marker_bytes);
+        function.unavailable = Some(marker);
+        true
+    }
+
     /// Registers a resolved EXTERNAL or LOCAL function and publishes a new
     /// generation. DEPLOYMENT is refused before this boundary.
     pub(crate) fn register(
@@ -290,9 +399,17 @@ impl Registry {
             .get(&spec.name)
             .and_then(|function| function.unavailable.as_ref())
         {
-            return Err(RegistryError::Pending {
-                name: spec.name.clone(),
-                reason: unavailable.reason.clone(),
+            return Err(match unavailable {
+                Unavailable::Application { reason, .. } => RegistryError::Pending {
+                    name: spec.name.clone(),
+                    reason: reason.clone(),
+                },
+                Unavailable::RemovalPending {
+                    remaining_resources,
+                } => RegistryError::RemovalPending {
+                    name: spec.name.clone(),
+                    remaining_resources: remaining_resources.clone(),
+                },
             });
         }
         if self.functions.contains_key(&spec.name) {
@@ -341,9 +458,17 @@ impl Registry {
             .cloned()
             .ok_or(RegistryError::NotFound)?;
         if let Some(unavailable) = &existing.unavailable {
-            return Err(RegistryError::Pending {
-                name: name.to_string(),
-                reason: unavailable.reason.clone(),
+            return Err(match unavailable {
+                Unavailable::Application { reason, .. } => RegistryError::Pending {
+                    name: name.to_string(),
+                    reason: reason.clone(),
+                },
+                Unavailable::RemovalPending {
+                    remaining_resources,
+                } => RegistryError::RemovalPending {
+                    name: name.to_string(),
+                    remaining_resources: remaining_resources.clone(),
+                },
             });
         }
         let patched = request.apply_to(&existing.entry.spec);
@@ -398,13 +523,27 @@ impl Registry {
         let Some(existing) = self.functions.get(name).cloned() else {
             return Ok(None);
         };
-        if let Some(unavailable) = &existing.unavailable
-            && unavailable.managed
-        {
-            return Err(RegistryError::ManagedUnavailable {
-                name: name.to_string(),
-                reason: unavailable.reason.clone(),
-            });
+        if let Some(unavailable) = &existing.unavailable {
+            match unavailable {
+                Unavailable::RemovalPending {
+                    remaining_resources,
+                } => {
+                    return Err(RegistryError::RemovalPending {
+                        name: name.to_string(),
+                        remaining_resources: remaining_resources.clone(),
+                    });
+                }
+                Unavailable::Application {
+                    reason,
+                    managed: true,
+                } => {
+                    return Err(RegistryError::ManagedUnavailable {
+                        name: name.to_string(),
+                        reason: reason.clone(),
+                    });
+                }
+                Unavailable::Application { managed: false, .. } => {}
+            }
         }
         self.functions.remove(name);
         self.bytes = self.bytes.saturating_sub(existing.bytes);
@@ -422,9 +561,15 @@ impl Registry {
         match self.functions.get(name) {
             None => DispatchLookup::Missing,
             Some(function) => match &function.unavailable {
-                Some(unavailable) => DispatchLookup::Unavailable {
+                Some(Unavailable::Application { reason, .. }) => DispatchLookup::Unavailable {
                     name: name.to_string(),
-                    reason: unavailable.reason.clone(),
+                    reason: reason.clone(),
+                },
+                Some(Unavailable::RemovalPending {
+                    remaining_resources,
+                }) => DispatchLookup::RemovalPending {
+                    name: name.to_string(),
+                    remaining_resources: remaining_resources.clone(),
                 },
                 None => DispatchLookup::Available(
                     DispatchSpec {
@@ -584,15 +729,12 @@ fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
                     format!("No managed deployment provider available for function '{name}'")
                 }
             };
-            Some(Unavailable {
-                reason: bounded_reason(&reason),
-                managed,
-            })
+            Some(Unavailable::application(bounded_reason(&reason), managed))
         }
-        None => Some(Unavailable {
-            reason: bounded_reason("the catalog record has no execution mode"),
-            managed: false,
-        }),
+        None => Some(Unavailable::application(
+            bounded_reason("the catalog record has no execution mode"),
+            false,
+        )),
     }
 }
 

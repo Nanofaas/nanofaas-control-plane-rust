@@ -779,7 +779,7 @@ mod tests {
     use crate::registry::RegistryError;
     use crate::resolve::resolve;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
     use http_body_util::BodyExt;
     use serde_json::json;
     use std::path::PathBuf;
@@ -858,6 +858,47 @@ mod tests {
             Duration::from_secs(30 * 60),
         )
         .expect("valid spec")
+    }
+
+    fn write_managed_catalog(dir: &TempDir, name: &str) {
+        std::fs::write(
+            dir.catalog(),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "functions": [{
+                    "spec": {
+                        "name": name,
+                        "image": "unused",
+                        "executionMode": "DEPLOYMENT",
+                        "endpointUrl": "http://127.0.0.1:1/invoke",
+                        "timeoutMs": 1000,
+                        "concurrency": 1,
+                        "queueSize": 10,
+                        "maxRetries": 0
+                    },
+                    "deploymentMetadata": {
+                        "requestedExecutionMode": "DEPLOYMENT",
+                        "effectiveExecutionMode": "DEPLOYMENT",
+                        "deploymentBackend": "k8s",
+                        "effectiveEndpointUrl": "http://127.0.0.1:1/invoke",
+                        "deploymentObjects": {
+                            "deployment": "deployments/probe/fn-managed",
+                            "service": "services/probe/fn-managed"
+                        },
+                        "desiredReplicas": 1
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write managed recovery catalog");
+    }
+
+    async fn response_json(response: axum::response::Response) -> serde_json::Value {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body");
+        serde_json::from_slice(&body).expect("JSON response")
     }
 
     async fn wait_until(mut predicate: impl FnMut() -> bool, label: &str) {
@@ -1153,6 +1194,398 @@ mod tests {
             "{delete:?}"
         );
         assert_eq!(state.registry_stats().functions, 1);
+    }
+
+    #[tokio::test]
+    async fn removal_pending_reserves_name_refuses_mutation_and_retains_recovery() {
+        let dir = TempDir::new("removal-pending");
+        write_managed_catalog(&dir, "managed");
+        let state = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+        let before = state.registry_stats();
+        let resources = vec![
+            "deployments/probe/fn-managed".to_string(),
+            "services/probe/fn-managed".to_string(),
+        ];
+        assert!(state.with_registry(|registry| {
+            registry.mark_removal_pending("managed", resources.clone())
+        }));
+        assert!(!state.with_registry(|registry| {
+            registry.mark_removal_pending("missing", resources.clone())
+        }));
+
+        assert!(state.get_function("managed").is_none());
+        assert!(state.list_functions().is_empty());
+        assert_eq!(state.registry_stats().functions, 1);
+        assert!(
+            state.registry_stats().bytes > before.bytes,
+            "removal diagnostics must be retained and accounted"
+        );
+
+        let register = state
+            .register_function(resolved("managed"))
+            .await
+            .expect_err("pending removal reserves the name");
+        assert!(
+            matches!(
+                register,
+                MutationError::Registry(RegistryError::RemovalPending {
+                    ref name,
+                    ref remaining_resources,
+                }) if name == "managed" && remaining_resources == &resources
+            ),
+            "{register:?}"
+        );
+
+        let update = state
+            .update_function(
+                "managed",
+                FunctionUpdateRequest {
+                    concurrency: Some(2),
+                    timeout_ms: None,
+                    max_retries: None,
+                    concurrency_control: None,
+                },
+            )
+            .await
+            .expect_err("pending removal refuses PATCH");
+        assert!(
+            matches!(
+                update,
+                MutationError::Registry(RegistryError::RemovalPending { .. })
+            ),
+            "{update:?}"
+        );
+
+        let delete = state
+            .remove_function("managed")
+            .await
+            .expect_err("ordinary removal must not forget recovery resources");
+        assert!(
+            matches!(
+                delete,
+                MutationError::Registry(RegistryError::RemovalPending { .. })
+            ),
+            "{delete:?}"
+        );
+
+        match state.dispatch_lookup("managed") {
+            DispatchLookup::RemovalPending {
+                name,
+                remaining_resources,
+            } => {
+                assert_eq!(name, "managed");
+                assert_eq!(remaining_resources, resources);
+            }
+            other => panic!("expected removal-pending dispatch lookup, got {other:?}"),
+        }
+
+        let entries = state.with_registry(|registry| registry.catalog_entries());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0]
+                .deployment_metadata
+                .deployment_objects
+                .get("deployment")
+                .map(String::as_str),
+            Some("deployments/probe/fn-managed")
+        );
+    }
+
+    #[tokio::test]
+    async fn application_pending_and_missing_controls_remain_distinct() {
+        let dir = TempDir::new("application-pending");
+        write_managed_catalog(&dir, "managed");
+        let state = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+
+        let register = state
+            .register_function(resolved("managed"))
+            .await
+            .expect_err("application-unavailable name is reserved");
+        assert!(
+            matches!(
+                register,
+                MutationError::Registry(RegistryError::Pending { .. })
+            ),
+            "{register:?}"
+        );
+        let update = state
+            .update_function(
+                "managed",
+                FunctionUpdateRequest {
+                    concurrency: Some(2),
+                    timeout_ms: None,
+                    max_retries: None,
+                    concurrency_control: None,
+                },
+            )
+            .await
+            .expect_err("application-unavailable refuses PATCH");
+        assert!(
+            matches!(
+                update,
+                MutationError::Registry(RegistryError::Pending { .. })
+            ),
+            "{update:?}"
+        );
+        let delete = state
+            .remove_function("managed")
+            .await
+            .expect_err("managed recovery deletion remains guarded");
+        assert!(
+            matches!(
+                delete,
+                MutationError::Registry(RegistryError::ManagedUnavailable { .. })
+            ),
+            "{delete:?}"
+        );
+        assert!(matches!(
+            state.dispatch_lookup("managed"),
+            DispatchLookup::Unavailable { .. }
+        ));
+        assert!(matches!(
+            state.dispatch_lookup("missing"),
+            DispatchLookup::Missing
+        ));
+        assert_eq!(state.remove_function("missing").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn removal_pending_bounds_diagnostics_without_rewriting_recovery() {
+        let dir = TempDir::new("removal-bounds");
+        write_managed_catalog(&dir, "managed");
+        let state = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+        let mut resources: Vec<String> = (0..65).map(|index| format!("resource-{index}")).collect();
+        resources[0] = "é".repeat(600);
+        resources[1] = " \t".to_string();
+        assert!(
+            state.with_registry(|registry| registry.mark_removal_pending("managed", resources))
+        );
+
+        let register = state
+            .register_function(resolved("managed"))
+            .await
+            .expect_err("bounded pending removal still reserves the name");
+        let MutationError::Registry(RegistryError::RemovalPending {
+            remaining_resources,
+            ..
+        }) = register
+        else {
+            panic!("expected removal-pending error, got {register:?}");
+        };
+        assert_eq!(remaining_resources.len(), 64);
+        assert_eq!(remaining_resources[0].chars().count(), 512);
+        assert_eq!(
+            remaining_resources[1],
+            "provider state could not be verified"
+        );
+        assert_eq!(remaining_resources[63], "resource-63");
+
+        let entries = state.with_registry(|registry| registry.catalog_entries());
+        assert_eq!(
+            entries[0]
+                .deployment_metadata
+                .deployment_objects
+                .get("deployment")
+                .map(String::as_str),
+            Some("deployments/probe/fn-managed"),
+            "bounded diagnostics must not rewrite durable recovery identifiers"
+        );
+    }
+
+    #[tokio::test]
+    async fn removal_marker_is_volatile_across_catalog_save_and_reload() {
+        let dir = TempDir::new("removal-reload");
+        write_managed_catalog(&dir, "managed");
+        let state = AppState::new(Config {
+            max_functions: 2,
+            ..persistent_config(dir.catalog())
+        })
+        .await
+        .unwrap();
+        assert!(state.with_registry(|registry| {
+            registry
+                .mark_removal_pending("managed", vec!["deployments/probe/fn-managed".to_string()])
+        }));
+        state.register_function(resolved("other")).await.unwrap();
+        let saved = std::fs::read_to_string(dir.catalog()).unwrap();
+        assert!(!saved.contains("remainingResources"));
+        assert!(!saved.contains("removalPending"));
+        drop(state);
+
+        let reloaded = AppState::new(Config {
+            max_functions: 2,
+            ..persistent_config(dir.catalog())
+        })
+        .await
+        .unwrap();
+        assert!(reloaded.get_function("managed").is_none());
+        let register = reloaded
+            .register_function(resolved("managed"))
+            .await
+            .expect_err("reloaded managed recovery still reserves its name");
+        assert!(
+            matches!(
+                register,
+                MutationError::Registry(RegistryError::Pending { .. })
+            ),
+            "{register:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn removal_pending_api_maps_mutations_and_both_invocation_branches() {
+        let dir = TempDir::new("removal-api");
+        write_managed_catalog(&dir, "managed");
+        let state = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+        assert!(state.with_registry(|registry| {
+            registry.mark_removal_pending(
+                "managed",
+                vec![
+                    "deployments/probe/fn-managed".to_string(),
+                    "services/probe/fn-managed".to_string(),
+                ],
+            )
+        }));
+        let router = crate::api::router(state.clone());
+        let expected = "Removal of function 'managed' is pending: its deployment backend still owns \
+                        [deployments/probe/fn-managed, services/probe/fn-managed]. The function \
+                        admits no invocation and cannot be changed; retry DELETE \
+                        /v1/functions/managed to resume the cleanup.";
+
+        for request in [
+            Request::post("/v1/functions/managed:invoke")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"input":"x"}"#))
+                .unwrap(),
+            Request::post("/v1/functions/managed:enqueue")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"input":"x"}"#))
+                .unwrap(),
+            Request::post("/v1/functions")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "managed",
+                        "image": "unused",
+                        "executionMode": "EXTERNAL",
+                        "endpointUrl": "http://127.0.0.1:1/",
+                        "maxRetries": 0
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/functions/managed")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"concurrency":2}"#))
+                .unwrap(),
+            Request::delete("/v1/functions/managed")
+                .body(Body::empty())
+                .unwrap(),
+        ] {
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let body = response_json(response).await;
+            assert_eq!(body["error"], "FUNCTION_REMOVAL_PENDING");
+            assert_eq!(body["message"], expected);
+        }
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/v1/functions/managed")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        for request in [
+            Request::get("/v1/functions/missing")
+                .body(Body::empty())
+                .unwrap(),
+            Request::delete("/v1/functions/missing")
+                .body(Body::empty())
+                .unwrap(),
+            Request::post("/v1/functions/missing:invoke")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"input":"x"}"#))
+                .unwrap(),
+        ] {
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn removal_marker_survives_budget_pressure_without_dropping_recovery() {
+        let dir = TempDir::new("removal-budget");
+        write_managed_catalog(&dir, "managed");
+        let probe = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+        let exact = probe.registry_stats().bytes;
+        drop(probe);
+
+        let state = AppState::new(Config {
+            max_registry_bytes: exact,
+            ..persistent_config(dir.catalog())
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.registry_stats().bytes, exact);
+        assert!(state.with_registry(|registry| {
+            registry
+                .mark_removal_pending("managed", vec!["deployments/probe/fn-managed".to_string()])
+        }));
+        assert_eq!(state.registry_stats().functions, 1);
+        assert!(
+            state.registry_stats().bytes > exact,
+            "removal diagnostics are accounted even past the configured budget"
+        );
+        let register = state
+            .register_function(resolved("other"))
+            .await
+            .expect_err("the retained marker consumes the byte budget");
+        assert!(
+            matches!(
+                register,
+                MutationError::Registry(RegistryError::ByteCapacity)
+            ),
+            "{register:?}"
+        );
+        assert_eq!(state.registry_stats().functions, 1);
+    }
+
+    #[tokio::test]
+    async fn application_pending_api_control_keeps_its_existing_code() {
+        let dir = TempDir::new("application-api");
+        write_managed_catalog(&dir, "managed");
+        let state = AppState::new(persistent_config(dir.catalog()))
+            .await
+            .unwrap();
+        let response = crate::api::router(state)
+            .oneshot(
+                Request::post("/v1/functions/managed:invoke")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"input":"x"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = response_json(response).await;
+        assert_eq!(body["error"], "FUNCTION_APPLICATION_PENDING");
     }
 
     #[tokio::test]

@@ -7,7 +7,9 @@ use crate::invocation::{
     spring_string_header, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::java_text::{java_is_blank, java_is_whitespace};
-use crate::registry::{DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError};
+use crate::registry::{
+    DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError, removal_pending_message,
+};
 use crate::resolve::{capability_refusal, resolve, validate_spec};
 use crate::state::{AppState, DeliveryBodyKey, DeliveryViewKey};
 use axum::Json;
@@ -417,6 +419,10 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         DispatchLookup::Unavailable { name, reason } => {
             return function_application_pending(&name, &reason);
         }
+        DispatchLookup::RemovalPending {
+            name,
+            remaining_resources,
+        } => return function_removal_pending(&name, &remaining_resources),
         DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
 
@@ -923,6 +929,10 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         DispatchLookup::Unavailable { name, reason } => {
             return function_application_pending(&name, &reason);
         }
+        DispatchLookup::RemovalPending {
+            name,
+            remaining_resources,
+        } => return function_removal_pending(&name, &remaining_resources),
         DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
     #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
@@ -2171,6 +2181,14 @@ fn function_application_pending(name: &str, reason: &str) -> Response {
     )
 }
 
+fn function_removal_pending(name: &str, remaining_resources: &[String]) -> Response {
+    api_error(
+        StatusCode::CONFLICT,
+        "FUNCTION_REMOVAL_PENDING",
+        &removal_pending_message(name, remaining_resources),
+    )
+}
+
 fn catalog_fail_closed() -> Response {
     api_error(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -2205,6 +2223,10 @@ fn mutation_error_response(error: MutationError) -> Response {
         MutationError::Registry(RegistryError::Pending { name, reason }) => {
             function_application_pending(&name, &reason)
         }
+        MutationError::Registry(RegistryError::RemovalPending {
+            name,
+            remaining_resources,
+        }) => function_removal_pending(&name, &remaining_resources),
         MutationError::Registry(RegistryError::ManagedUnavailable { reason, .. }) => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",

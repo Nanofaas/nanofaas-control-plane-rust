@@ -11,6 +11,10 @@ registry outcome. Provider I/O and transaction ordering remain a later slice.
 ../../reviews/2026-12-04-public-provider-integration-map.md and
 ../../architecture/README.md. D23 is already approved by the user.
 
+Status: accepted as a private state/mapping foundation; evidence in
+../../reviews/2026-12-04-removal-pending-root-review.md. Test-first sequencing
+was not achieved; the later behavioral negative control and limits are recorded.
+
 ## Design decision and scope
 
 Prefer a concrete distinction between application-unavailable and
@@ -44,23 +48,23 @@ Files: crates/control-plane/src/registry.rs, src/api.rs and narrowly required
 call sites/tests under crates/control-plane. Use existing test modules or one
 focused support file. Do not expose a public state-injection API for tests.
 
-- [ ] Add failing behavior tests using a synthetic managed recovery record:
+- [x] Add failing behavior tests using a synthetic managed recovery record:
   pending removal reserves the name, refuses update/dispatch, stays absent from
   available list, retains complete catalog data and cannot be forgotten by
   ordinary removal. Distinguish application-pending and missing controls.
-- [ ] Observe failures against existing behavior before implementation. Missing
-  type/compiler errors alone do not establish behavioral RED; use an existing
-  application-unavailable fixture where necessary and record that limitation.
-- [ ] Implement the minimal concrete state/outcomes in the existing record.
+- [x] Verify the later classification negative control and record the deviation:
+  pre-implementation behavioral RED was not captured; compile errors do not
+  count. Root review documents the observed failure and restored pass.
+- [x] Implement the minimal concrete state/outcomes in the existing record.
   Preserve core EXTERNAL/LOCAL semantics, generation identity and retained-byte
   accounting. Name diagnostic bounds and account for retained marker memory
   consistently with the existing registry policy.
-- [ ] Map removal-pending mutation and invocation outcomes to status409 and
+- [x] Map removal-pending mutation and invocation outcomes to status409 and
   FUNCTION_REMOVAL_PENDING with the exact message shape. Test both invocation
   lookup branches, and preserve application-pending409 and missing404 controls.
-- [ ] Test bounding, Unicode boundaries, unchanged recovery identifiers and
+- [x] Test bounding, Unicode boundaries, unchanged recovery identifiers and
   save/reload behavior. No synthetic assertion that a public provider exists.
-- [ ] Run focused tests, no-default core suite, fmt, Clippy and architecture
+- [x] Run focused tests, no-default core suite, fmt, Clippy and architecture
   checks. Root independently reviews; freeze source and report exact scope.
 
 ## Acceptance limits and next slice

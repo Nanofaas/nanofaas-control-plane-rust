@@ -225,3 +225,7 @@ mod generation_ids_root_review;
 #[cfg(test)]
 #[path = "../tests/support/sync_epoch_root_review.rs"]
 mod sync_epoch_root_review;
+
+#[cfg(test)]
+#[path = "../tests/support/removal_pending_root.rs"]
+mod removal_pending_root;
