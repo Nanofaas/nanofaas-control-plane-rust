@@ -1,9 +1,14 @@
-//! Docker container names persisted by the Java `container-local` provider.
+//! Docker container names and ownership labels used by the Java `container-local` provider.
 //! The adapter receives the complete names. The lifecycle validates the saved
 //! prefix before comparing the discovered replica indices and ownership labels.
 
 use aws_lc_rs::digest::{SHA256, digest};
 use std::fmt::Write;
+
+#[cfg(unix)]
+pub(crate) const MANAGED_LABEL: &str = "io.nanofaas.managed";
+#[cfg(unix)]
+pub(crate) const FUNCTION_LABEL: &str = "io.nanofaas.function";
 
 /// Catalog identity tied to the selected backend namespace. The original
 /// function name scopes labels even when different names normalize alike.

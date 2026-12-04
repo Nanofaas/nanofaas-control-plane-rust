@@ -197,6 +197,20 @@ The transport fixture also cancels a real loopback exchange after the runtime
 receives the request, using the existing pre-send admission hook. A later
 matching receipt releases the slot.
 
+### Lifecycle acceptance before public wiring
+
+| Entry point | Required evidence |
+|---|---|
+| Provision | A successful registration is idempotent on the same deployment owner, including at zero replicas. A create conflict leaves the conflicting container untouched. A failed batch publishes no candidate replicas. Failed rollback retains the exact Engine IDs for later cleanup. |
+| Restart reconciliation | Validate the saved identity and the complete read-only inventory before mutation. For one-shot, require an idle proof for every discovered replica, including excess replicas. A stopped one-shot container fails this preflight. Replace the eligible replica view from the verified inventory on success and give recovery a new invocation target identity. |
+| Live scale | Use the tracked replica set. Keep healthy retained replicas eligible, including one-shot replicas with work in progress. Fence and drain each departing replica before removal. Preserve the invocation target identity across scaling. |
+| Explicit DELETE | Fence new work, drain the affected owner and then invoke the cleanup worker. Keep failed removals retryable through the catalog. |
+
+The catalog serializes mutations and owns desired replica count. The provider
+owns observed identities and routing eligibility. Runtime and readiness I/O
+run without holding the observed-state lock. Run these cases before using the
+private lifecycle through the public catalog. [Pinned Java lifecycle](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java)
+
 ## Private Docker cleanup checkpoint
 
 The Engine cleanup worker requires a catalog identity validated against the

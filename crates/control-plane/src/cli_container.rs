@@ -41,12 +41,10 @@ use std::time::Duration;
 use nanofaas_protocol::ResourceSpec;
 
 use crate::cli_command::{CommandError, CommandSpec, run};
-use crate::container_names::replica_index;
+use crate::container_names::{FUNCTION_LABEL, MANAGED_LABEL, replica_index};
 use crate::cpu_quantity::millicores as shared_millicores;
 
 const FUNCTION_PORT: u16 = 8080;
-const MANAGED_LABEL: &str = "io.nanofaas.managed";
-const FUNCTION_LABEL: &str = "io.nanofaas.function";
 const PORT_PROBE_ATTEMPTS: usize = 3;
 
 pub(crate) struct CliContainerRuntime {

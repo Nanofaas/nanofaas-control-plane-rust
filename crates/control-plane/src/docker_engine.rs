@@ -25,11 +25,11 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::container_names::{FUNCTION_LABEL, MANAGED_LABEL, replica_index};
+
 const DOCKER_BASE_URL: &str = "http://localhost";
 const FUNCTION_PORT: u16 = 8080;
 const FUNCTION_PORT_KEY: &str = "8080/tcp";
-const MANAGED_LABEL: &str = "io.nanofaas.managed";
-const FUNCTION_LABEL: &str = "io.nanofaas.function";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_PULL_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PULL_LINE_BYTES: usize = 64 * 1024;
@@ -356,9 +356,8 @@ impl DockerEngineClient {
         &self,
         spec: &RunContainerSpec,
     ) -> Result<ContainerHandle, DockerEngineError> {
-        let replica_index =
-            crate::container_names::replica_index(&spec.saved_prefix, &spec.name)
-                .ok_or_else(|| DockerEngineError::InvalidContainerName(spec.name.clone()))?;
+        let replica_index = replica_index(&spec.saved_prefix, &spec.name)
+            .ok_or_else(|| DockerEngineError::InvalidContainerName(spec.name.clone()))?;
         let base_url = base_url(spec)?;
         let body = create_body(spec)?;
         let body = serde_json::to_vec(&body).map_err(DockerEngineError::Json)?;
@@ -449,7 +448,7 @@ impl DockerEngineClient {
                 .first()
                 .ok_or_else(|| DockerEngineError::InvalidContainerName("<unnamed>".to_string()))?;
             let name = raw_name.trim_start_matches('/');
-            let index = crate::container_names::replica_index(saved_prefix, name)
+            let index = replica_index(saved_prefix, name)
                 .ok_or_else(|| DockerEngineError::InvalidContainerName(name.to_string()))?;
             if summary.id.is_empty() {
                 return Err(DockerEngineError::InvalidEngineId(name.to_string()));
