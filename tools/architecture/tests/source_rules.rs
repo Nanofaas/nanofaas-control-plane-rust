@@ -322,3 +322,25 @@ fn provider_reexport_cannot_hide_a_runtime_dependency() {
         && v.target == "src/kubernetes_client.rs"
         && v.kind == ImportKind::PubUse));
 }
+
+#[test]
+fn numeric_leaves_reject_orchestration_edges_even_under_cfg_test() {
+    let rule = RuleId::ALL
+        .into_iter()
+        .find(|rule| rule.as_str() == "numeric-leaf-boundary")
+        .expect("numeric-leaf-boundary must run in the default architecture check");
+    let evaluation = evaluate_fixture("concurrency_policy_violation", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let mut edges: Vec<_> = evaluation
+        .violations()
+        .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+        .collect();
+    edges.sort_unstable();
+    assert_eq!(
+        edges,
+        [
+            ("src/forecast_model.rs", "src/concurrency_governor.rs"),
+            ("src/scaling_decision.rs", "src/capacity.rs"),
+        ]
+    );
+}

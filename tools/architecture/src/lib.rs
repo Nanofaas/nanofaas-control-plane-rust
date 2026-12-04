@@ -1,6 +1,6 @@
 //! Source-boundary architecture checks for the NanoFaaS Rust port.
 //!
-//! Version 4 operates on archunit's source-visible dependency extraction:
+//! The checker operates on archunit's source-visible dependency extraction:
 //! `use`, `pub use`, `mod`, qualified paths and macro path references. It is
 //! deliberately not a type or call graph, and it does not parse Rust itself.
 //!
@@ -18,7 +18,7 @@ use archunit::{
     locate_project_from,
 };
 
-/// The precise source-boundary rules in version 5.
+/// The precise source-boundary rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleId {
     /// Non-provider runtime modules must not reference `kubernetes_*`
@@ -39,17 +39,20 @@ pub enum RuleId {
     LocalProviderBoundary,
     /// Concurrency calculations and capacity must stay independent of the governor.
     ConcurrencyPolicyBoundary,
+    /// Numeric leaves may only use their named internal helpers.
+    NumericLeafBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
         Self::HttpPoolToApplication,
         Self::LocalProviderBoundary,
         Self::ConcurrencyPolicyBoundary,
+        Self::NumericLeafBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -62,6 +65,7 @@ impl RuleId {
             Self::HttpPoolToApplication => "http-pool-to-application",
             Self::LocalProviderBoundary => "local-provider-boundary",
             Self::ConcurrencyPolicyBoundary => "concurrency-policy-boundary",
+            Self::NumericLeafBoundary => "numeric-leaf-boundary",
         }
     }
 }
@@ -98,6 +102,10 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: RuleId::ConcurrencyPolicyBoundary,
         summary: "concurrency policy must be independent of application orchestration and capacity must not reference the governor",
+    },
+    Rule {
+        id: RuleId::NumericLeafBoundary,
+        summary: "forecast_model, holt and scaling_decision may only reference their named internal helpers",
     },
 ];
 
@@ -192,6 +200,9 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, &["capacity", "concurrency_control"])
         }
+        RuleId::NumericLeafBoundary => {
+            is_named_application_module(path, &["forecast_model", "holt", "scaling_decision"])
+        }
     }
 }
 
@@ -204,7 +215,7 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
         RuleId::CatalogToOrchestration | RuleId::HttpPoolToApplication => {
             is_named_application_module(path, ORCHESTRATION_AND_API) || is_kubernetes_impl(path)
         }
-        RuleId::LocalProviderBoundary => is_flat_src_module(path),
+        RuleId::LocalProviderBoundary | RuleId::NumericLeafBoundary => is_flat_src_module(path),
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, ORCHESTRATION_AND_API)
         }
@@ -221,7 +232,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         | RuleId::CatalogToOrchestration
         | RuleId::HttpPoolToApplication
         | RuleId::LocalProviderBoundary
-        | RuleId::ConcurrencyPolicyBoundary => false,
+        | RuleId::ConcurrencyPolicyBoundary
+        | RuleId::NumericLeafBoundary => false,
     }
 }
 
@@ -262,6 +274,14 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
     is_local_provider_impl(target)
         && !(file_stem(source) == "lib" && kind == ImportKind::Mod)
         && !managed_provider_edge_allowed(source, target, kind)
+}
+
+fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
+    source == target
+        || matches!(
+            (file_stem(source), file_stem(target)),
+            ("forecast_model", "holt") | ("scaling_decision", "java_text")
+        )
 }
 
 /// One source-visible dependency that violates a selected rule.
@@ -450,6 +470,8 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
                     && (reference.source() == target
                         || (file_stem(reference.source()) == "capacity"
                             && file_stem(target) != "concurrency_governor")))
+                || (rule == RuleId::NumericLeafBoundary
+                    && numeric_leaf_edge_allowed(reference.source(), target))
             {
                 continue;
             }

@@ -1,6 +1,6 @@
-# Source-boundary rules (version 5)
+# Source-boundary rules (version 6)
 
-Version 5 checks concurrency policy and governor dependency direction.
+Version 6 also enforces the internal dependency boundary of numeric leaves.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -29,9 +29,11 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
 | `local-provider-boundary` | Flat `src/*.rs` | `docker_lifecycle`, `docker_provider`, `docker_engine`, `cli_command`, `cli_container`, `container_cleanup`, `container_names`, `container_one_shot`, `container_ports` and `container_readiness` are private to the local provider. Those modules may use each other and transport or value helpers. References to catalog storage and the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
 | `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
+| `numeric-leaf-boundary` | `src/{forecast_model,holt,scaling_decision}.rs` | All other flat internal modules except `forecast_model → holt` and `scaling_decision → java_text`. External Cargo edges are outside this source rule. |
 
-The target lists are explicit. Adding a module does not silently widen a rule;
-the rule table and this document must be reviewed together.
+Review the rule table when adding a module. The numeric leaf rule allows only the
+named resolved internal edges. The other rules use the
+explicit forbidden targets listed above.
 
 Three callers own managed lifecycle and dispatch. `state`, `invocation` and
 `catalog_coordinator` may privately import or directly reference
@@ -62,7 +64,7 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-
 of any product dependency graph. Set `CARGO_NET_OFFLINE=true` for archunit's
 internal Cargo metadata process too; the shared entry script does this. The CLI
 accepts an optional root path and
-`--json` (JSON is always emitted); it always runs all six rules. Tests select
+`--json` (JSON is always emitted); it always runs all seven rules. Tests select
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
 
@@ -113,7 +115,8 @@ repository check.
 
 | Fixture | Expected result |
 | --- | --- |
-| `clean` | All six rules pass and `lib.rs` can declare the modules. |
+| `concurrency_policy_violation` (numeric leaves) | Detects scaling decision reaching capacity and a test-only forecast model reaching the governor. |
+| `clean` | All seven rules pass and `lib.rs` can declare the modules. |
 | `reexport_bypass` | Provider re-export in `lib.rs` is forbidden, preventing a downstream `crate::Client` reference from hiding its implementation origin. |
 | `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
 | `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |

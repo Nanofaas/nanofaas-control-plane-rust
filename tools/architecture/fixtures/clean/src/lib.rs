@@ -7,3 +7,6 @@ mod http_pool;
 mod java_text;
 mod kubernetes_client;
 mod resolve;
+mod forecast_model;
+mod holt;
+mod scaling_decision;
