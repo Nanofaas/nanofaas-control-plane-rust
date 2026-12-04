@@ -232,6 +232,7 @@ fn is_local_provider_impl(path: &str) -> bool {
                 | "container_ports"
                 | "container_readiness"
                 | "docker_engine"
+                | "docker_lifecycle"
                 | "docker_provider"
         )
 }
