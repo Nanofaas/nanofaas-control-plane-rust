@@ -32,8 +32,19 @@ e volatile, dispatch su replica scoperta, repliche dalla CLI, cancellazione
 parziale e ripristino. Il binario è di 17,08 MiB e il picco RSS resta sotto
 14 MiB nello scenario breve provato. Le combinazioni di feature sono controllate
 nel [piano attivo del provider](superpowers/plans/2026-12-04-managed-provider-integration.md).
-Container, containerd, image validation/inventory e autoscaling rimangono
-consegne aperte di M4.
+Image validation, inventory e autoscaling rimangono consegne aperte di M4.
+
+## Anteprima Docker Engine
+
+Il [profilo Docker per funzioni ordinarie su rete nominata](superpowers/plans/2026-12-04-local-container-providers.md)
+è disponibile con la build Cargo. Le prove locali del binario con Engine
+simulato esercitano registrazione, scaling, dispatch, cancellazione e recupero
+del catalogo. Il PATCH del timeout riprende un aggiornamento parziale anche
+dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https://github.com/Nanofaas/nanofaas/issues/316)
+
+La pubblicazione delle porte host, il flusso one-shot, l'adattatore CLI
+Docker e il provider containerd restano aperti. La composizione tramite
+`xtask` e l'esecuzione con un daemon Docker richiedono ancora verifica.
 
 ## Stato e responsabilità
 
