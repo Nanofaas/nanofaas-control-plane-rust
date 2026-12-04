@@ -55,6 +55,13 @@ mod container_readiness;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod cpu_quantity;
 
+#[cfg(all(test, unix))]
+mod docker_engine;
+
+#[cfg(all(test, unix))]
+#[path = "../tests/support/docker_engine.rs"]
+mod docker_engine_tests;
+
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resources;
 
