@@ -84,8 +84,9 @@ passed. The root review records this distinction and the test-only follow-up.
 
 ## Remaining gates
 
-Proactive Java threshold strictly greater than 60 seconds, native token-file
-refresh overlap, complete environment/property precedence, auth plugins,
+Proactive Bootstrap-source refresh is subsequently accepted; see
+../../reviews/2026-12-04-kubernetes-proactive-refresh-root-review.md. Source clients
+disable native token-file auth. Complete environment/property precedence, auth plugins,
 public provider/catalog/D23, generation-fenced invocation dispatch and provider
 footprint remain separate tasks. This plan is not their acceptance.
 

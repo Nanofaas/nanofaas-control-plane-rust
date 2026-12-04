@@ -6,7 +6,7 @@
 
 **Architecture:** Reuse the existing resource builders, concrete resource manager, generation/capacity ownership and owned catalog transactions. No parallel registry or generic provider framework. Keep provider dependencies outside the normal core. SDKs immutable; Java reference 8a681ff4 for provider, earlier accepted core references unchanged. All execution tests local; no VM.
 
-**Current accepted checkpoint:** 2026-12-04 private provider D25/D27 and bootstrap D26/D28 with A1 single-snapshot parsing; 1,039 tests passed/1 ignored. Architecture v2 gates adopted. Credential source refresh is next; public Kubernetes integration remains open.
+**Current accepted checkpoint:** 2026-12-04 private provider D25/D27, bootstrap D26/D28, source-backed 401 refresh and proactive >60-second refresh; 1,087 core tests passed/1 ignored. Architecture v2 gates pass. Exec integration including D29/Java #303 is next; OIDC, complete environment/header behavior and public lifecycle remain open. No user decision is pending.
 
 ## Ordered tasks and gates
 
@@ -19,7 +19,7 @@
 
 Do not confuse a private test foundation with an enabled module. D23 is approved, but public pending state/409 and complete restart reconciliation remain open until task4. The Java catalog probe proves only durable recovery record plus volatile removal marker.
 
-## Current dispatch
+## Earlier accepted increments
 
 Task1 accepted after independent review:827 core tests passed/1 ignored,31 operation scenarios, no dependency or SDK changes. Task2 environment update accepted:840 core tests passed/1 ignored,13 focused tests, no dependencies/SDK changes. Contract in the bounded environment update plan `2026-12-03-kubernetes-environment-update.md`; original Java wire evidence is published. Shared token-file client and management send/header retries are accepted foundations (878 core tests/1 ignored). Bootstrap/source selection, inline kubeconfig refresh, complete body/timeout semantics and watch integration remain gates before public integration. Existing accepted work is not repeated unless changed or required for regression coverage.
 
@@ -32,12 +32,17 @@ Task1 accepted after independent review:827 core tests passed/1 ignored,31 opera
 | Environment PATCH | Accepted |3f59475;840 core tests/1 ignored;13 environment tests, typed response decoding checked against original Java. |
 | Shared token-file client | Accepted private foundation |852 core tests/1 ignored;12 HTTP tests; coalescing, replay ownership, auth precedence and concurrent progress verified. Bootstrap/TLS remain open. |
 | Management retry policy | Private send/header foundation accepted |878 core tests/1 ignored;26 focused tests; D24 wait verified. Original Java body-failure boundary established in778f244: truncated201 and invalid Deployment JSON fail without retry; Both Rust body regressions passed in2c3dbd9; full timeout mapping remains open. |
-| Bootstrap / credential sources / TLS | Planned | Kubeconfig-first selection without malformed-file fallback, inline kubeconfig token reload, static auth and HTTPS/CA behavior. Do not equate this with the token-file foundation. |
+| Bootstrap / credential sources / TLS | Private source/bootstrap/401/proactive foundations accepted | A1/D26/D28 plus retained endpoint/CA/mTLS, pinned context and source transitions; 1,087 core tests/1 ignored. Exec/OIDC and environment/header completeness remain open. |
 | EndpointSlice watch / ordinary Pod pool | Private watch and ordinary pool foundations accepted |910 core tests/1 ignored; compact state, relist/cancellation and paced EOF. Full Fabric8 recovery mapping remains a public gate. 925 core tests/1 ignored after pool; generation/physical transport integration remains open. |
 | Provider/catalog/API and D23 | Planned |Owned transaction, removal pending409, retry cleanup, restart and generation lifecycle; then expose optional provider. |
 | Autoscaler / feature matrix / footprint | Planned |Provider integration first, then local end-to-end checks and measured optional-module costs. |
 
 SDKs remain unchanged. No VM or remote application test is used. D24 is implemented in the private client foundation; D23 also remains a public-lifecycle integration task. The source and runtime probes distinguish native Kubernetes management retries from function-invocation dispatch retries.
+
+## Historical checkpoints
+
+The entries below record prior dispatches; the current checkpoint above supersedes
+old pending-decision/next-task wording.
 
 Next bounded implementation: fast empty-watch recovery after private ordinary pool acceptance. Bootstrap/auth-source evidence and complete watch-recovery mapping proceed independently; bootstrap and timeout semantics remain required before exposing the provider. This ordering advances task3 without claiming task2 publicly complete.
 
@@ -69,3 +74,10 @@ Current bounded dispatch: [private provider composition](2026-12-03-kubernetes-p
 Current dispatch after private provider acceptance: [bootstrap source selection](2026-12-04-kubernetes-bootstrap-sources.md). D25/D26/D27 all approved on2026-12-04; D25/D27 accepted in private composition, D26 implementation next. Earlier pending-decision entries above are historical checkpoints.
 
 Next bounded work: [credential source refresh](2026-12-04-kubernetes-source-refresh.md), with architecture/ownership review before code acceptance. Bootstrap A1 is closed; no pending user decision for D26/D28.
+
+Current next work: exec source integration with corrected credential diagnostics
+([D29 / Java #303](../../reviews/2026-12-04-exec-credential-logging.md)).
+Root has published native-Rust and original-Java exec probes; DeepSeek is analyzing
+a minimal executor before the bounded implementation plan. Proactive refresh is
+accepted ([review](../../reviews/2026-12-04-kubernetes-proactive-refresh-root-review.md));
+do not repeat the already-accepted bootstrap/refresh work.
