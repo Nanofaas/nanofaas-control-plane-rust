@@ -58,6 +58,10 @@ must be explicit and must not claim public support.
   a repeated DELETE resumes cleanup. Complete teardown precedes durable delete.
   A precommit save failure requires reconcile before restoring availability;
   failed reconcile keeps the record unavailable. CommitUncertain fails closed.
+  Restoring availability after generation retirement allocates a fresh identity;
+  never reinstall the retired id beside retained draining permits. Hold an old
+  physical permit across failed-delete/reconcile and prove its later release
+  cannot debit the restored generation; old attempts stay fenced.
 - [ ] Accepted work outlives HTTP caller cancellation. No std mutex spans I/O.
   Shutdown closes mutation admission and joins accepted work before final
   provider shutdown. Share existing handles without ownership cycles; adapt
