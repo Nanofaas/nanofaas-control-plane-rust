@@ -38,3 +38,11 @@ changes, new TLS client, periodic reload or system-root merging.
 All tests local with synthetic material. Java and SDKs unchanged. This task
 does not implement token refresh, mutual TLS rotation, environment discovery,
 the public provider or additional certificate policy beyond D28.
+
+Root parser review: native kube certs uses pem::parse_many, whose capture
+iterator may omit an incomplete trailing PEM block. Add valid-plus-truncated
+CERTIFICATE and reverse-order regressions, plus invalid base64, for file/inline
+and SA inputs. If native conversion loses malformed input, validate the selected
+raw CA bytes with existing strict CertificateDer/PemObject parsing before that
+information is lost. Preserve native data-over-file precedence and relative
+paths. Do not write a PEM parser or accept dropped malformed certificates.

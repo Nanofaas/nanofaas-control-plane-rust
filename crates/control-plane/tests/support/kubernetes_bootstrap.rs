@@ -1,0 +1,1394 @@
+//! Private Kubernetes bootstrap source-selection tests.
+//!
+//! Explicit synthetic paths only: no environment, home directory, cluster or
+//! real credential discovery. Selection scenarios mirror the published Java 11
+//! and native 6 comparisons under the approved D26 expectations.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use kube::config::KubeconfigError;
+use serde_json::json;
+
+use crate::kubernetes_bootstrap::{
+    BootstrapError, BootstrapSources, CaBundleError, ServiceAccountCaError, load,
+    resolve_provider_namespace,
+};
+use crate::kubernetes_client::SharedTokenClient;
+use crate::kubernetes_http_fixture::{Fixture, Reply};
+use crate::kubernetes_management_retries_tests::{
+    TLS_TEST_CERT_PEM, pem_der, start_tls_server, start_tls_server_with_headers,
+};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A PEM section whose base64 body decodes to invalid DER (`30 00`).
+const INVALID_DER_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n";
+/// A truncated CERTIFICATE block with no END marker.
+const TRUNCATED_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----\nMAA=\n";
+/// A CERTIFICATE block whose body is not valid base64.
+const INVALID_BASE64_CERT_PEM: &str =
+    "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+
+fn base64_text(text: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new() -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "nanofaas-bootstrap-sources-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create synthetic bootstrap directory");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn write(&self, name: &str, contents: &str) -> PathBuf {
+        self.write_bytes(name, contents.as_bytes())
+    }
+
+    fn write_bytes(&self, name: &str, contents: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        fs::write(&path, contents).expect("write synthetic bootstrap file");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn document(label: &str, current: &str, server: &str, namespace: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c-{label}\n  cluster:\n    server: {server}\nusers:\n- name: u-{label}\n  user:\n    token: synthetic-{label}\ncontexts:\n- name: ctx-{label}\n  context:\n    cluster: c-{label}\n    user: u-{label}\n    namespace: {namespace}\ncurrent-context: {current}\n"
+    )
+}
+
+fn sources(dir: &TempDir) -> BootstrapSources {
+    BootstrapSources {
+        kubeconfig_paths: vec![dir.path().join("config")],
+        service_account_token_path: dir.path().join("sa-token"),
+        service_account_ca_path: dir.path().join("sa-ca"),
+        service_account_namespace_path: Some(dir.path().join("sa-namespace")),
+        context: None,
+        host: None,
+        port: None,
+    }
+}
+
+fn write_service_account(dir: &TempDir) {
+    fs::write(dir.path().join("sa-token"), "synthetic-sa").expect("write SA token");
+    fs::write(dir.path().join("sa-namespace"), "ns-sa\n").expect("write SA namespace");
+}
+
+fn expect_loaded(
+    result: Result<crate::kubernetes_bootstrap::LoadedConfig, BootstrapError>,
+) -> crate::kubernetes_bootstrap::LoadedConfig {
+    result.expect("bootstrap load succeeds")
+}
+
+#[tokio::test]
+async fn valid_kubeconfig_selects_context_and_namespace() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"),
+    );
+    write_service_account(&dir);
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+
+    assert_eq!(loaded.selected_context.as_deref(), Some("ctx-a"));
+    assert_eq!(loaded.config.default_namespace, "ns-a");
+    assert_eq!(loaded.config.cluster_url.to_string(), "http://127.0.0.1:1/");
+    assert!(loaded.config.auth_info.token.is_some());
+    assert_eq!(loaded.config.auth_info.token_file, None);
+}
+
+#[tokio::test]
+async fn missing_empty_and_directory_kubeconfigs_fall_back_to_service_account() {
+    for case in ["missing", "empty", "directory"] {
+        let dir = TempDir::new();
+        write_service_account(&dir);
+        let path = dir.path().join("config");
+        match case {
+            "missing" => {}
+            "empty" => {
+                fs::write(&path, "").expect("write empty kubeconfig");
+            }
+            "directory" => {
+                fs::create_dir(&path).expect("create directory kubeconfig path");
+            }
+            _ => unreachable!(),
+        }
+        let mut input = sources(&dir);
+        input.kubeconfig_paths = vec![path];
+
+        let loaded = expect_loaded(load(&input).await);
+
+        assert_eq!(loaded.selected_context, None, "{case}");
+        assert_eq!(loaded.config.default_namespace, "ns-sa", "{case}");
+        assert_eq!(
+            loaded.config.cluster_url.to_string(),
+            "https://kubernetes.default.svc/",
+            "{case}"
+        );
+        assert_eq!(
+            loaded.config.auth_info.token_file.as_deref(),
+            Some(dir.path().join("sa-token").to_str().unwrap()),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn whitespace_only_kubeconfig_fails_instead_of_falling_back() {
+    let dir = TempDir::new();
+    let path = dir.write("config", " \n\t");
+    write_service_account(&dir);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![path.clone()];
+
+    let error = load(&input)
+        .await
+        .expect_err("whitespace-only config fails");
+
+    assert!(
+        matches!(error, BootstrapError::WhitespaceOnlyKubeconfig(ref failed) if failed == &path),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn malformed_kubeconfig_fails_without_service_account_fallback() {
+    let dir = TempDir::new();
+    dir.write("config", "contexts: [invalid yaml");
+    write_service_account(&dir);
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("malformed config fails");
+
+    assert!(
+        matches!(error, BootstrapError::Kubeconfig(KubeconfigError::Parse(_))),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn nonempty_kubeconfig_without_current_context_fails() {
+    let dir = TempDir::new();
+    dir.write("config", "apiVersion: v1\nkind: Config\n");
+    write_service_account(&dir);
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("missing current-context fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::CurrentContextNotSet)
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn two_valid_files_use_the_first_selection() {
+    let dir = TempDir::new();
+    let a = dir.write("a", &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"));
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context.as_deref(), Some("ctx-a"));
+    assert_eq!(loaded.config.default_namespace, "ns-a");
+    assert_eq!(loaded.config.cluster_url.to_string(), "http://127.0.0.1:1/");
+}
+
+#[tokio::test]
+async fn first_current_context_missing_is_rejected_under_d26() {
+    let dir = TempDir::new();
+    let a = dir.write("a", &document("a", "absent", "http://127.0.0.1:1/", "ns-a"));
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let error = load(&input)
+        .await
+        .expect_err("missing selected context fails");
+
+    match error {
+        BootstrapError::Kubeconfig(KubeconfigError::LoadContext(name)) => {
+            assert_eq!(name, "absent");
+        }
+        other => panic!("expected LoadContext, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn empty_then_valid_kubeconfig_uses_the_second_file() {
+    let dir = TempDir::new();
+    let a = dir.write("a", "");
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context.as_deref(), Some("ctx-b"));
+    assert_eq!(loaded.config.default_namespace, "ns-b");
+}
+
+#[tokio::test]
+async fn malformed_then_valid_kubeconfig_still_fails() {
+    let dir = TempDir::new();
+    let a = dir.write("a", "contexts: [invalid yaml");
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let error = load(&input).await.expect_err("malformed first file fails");
+
+    assert!(
+        matches!(error, BootstrapError::Kubeconfig(KubeconfigError::Parse(_))),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_utf8_kubeconfig_fails_without_fallback() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write_bytes("config", &[0xC3, 0x28]);
+
+    let error = load(&sources(&dir)).await.expect_err("invalid UTF-8 fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, _))
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_utf8_first_file_fails_without_selecting_later_valid_file() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    let a = dir.write_bytes("a", &[0xC3, 0x28]);
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let error = load(&input)
+        .await
+        .expect_err("invalid UTF-8 first file fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, _))
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn malformed_utf16_bom_fails_without_fallback() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    // UTF-16 LE BOM followed by an odd number of bytes. Native `read_path`
+    // would index past the final chunk; the loader must reject it explicitly.
+    dir.write_bytes("config", &[0xFF, 0xFE, 0x41]);
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("malformed UTF-16 BOM fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, _))
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn malformed_utf16_bom_first_file_fails_without_selecting_later_valid_file() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    let a = dir.write_bytes("a", &[0xFF, 0xFE, 0x41]);
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let error = load(&input)
+        .await
+        .expect_err("malformed UTF-16 BOM first file fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, _))
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_utf16_surrogate_fails_without_fallback() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    // UTF-16 LE BOM followed by an unpaired high surrogate.
+    dir.write_bytes("config", &[0xFF, 0xFE, 0x00, 0xD8]);
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("invalid UTF-16 fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(_, _))
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn first_file_wins_when_named_entries_collide() {
+    let dir = TempDir::new();
+    let a = dir.write("a", &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"));
+    // The second file defines the same cluster and context names with different
+    // values; native merge keeps the first file's entries.
+    let b = dir.write("b", &document("a", "ctx-a", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context.as_deref(), Some("ctx-a"));
+    assert_eq!(loaded.config.default_namespace, "ns-a");
+    assert_eq!(loaded.config.cluster_url.to_string(), "http://127.0.0.1:1/");
+}
+
+#[tokio::test]
+async fn explicit_context_override_is_usable_for_later_refresh() {
+    let dir = TempDir::new();
+    let a = dir.write("a", &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"));
+    let b = dir.write("b", &document("b", "ctx-b", "http://127.0.0.1:2/", "ns-b"));
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![a, b];
+    input.context = Some("ctx-b".to_string());
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context.as_deref(), Some("ctx-b"));
+    assert_eq!(loaded.config.default_namespace, "ns-b");
+    assert_eq!(loaded.config.cluster_url.to_string(), "http://127.0.0.1:2/");
+}
+
+#[tokio::test]
+async fn empty_explicit_context_falls_back_to_current_context() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"),
+    );
+    let mut input = sources(&dir);
+    input.context = Some(String::new());
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context.as_deref(), Some("ctx-a"));
+}
+
+#[tokio::test]
+async fn nonexistent_explicit_context_fails() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"),
+    );
+    let mut input = sources(&dir);
+    input.context = Some("absent".to_string());
+
+    let error = load(&input)
+        .await
+        .expect_err("absent explicit context fails");
+
+    match error {
+        BootstrapError::Kubeconfig(KubeconfigError::LoadContext(name)) => {
+            assert_eq!(name, "absent");
+        }
+        other => panic!("expected LoadContext, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn relative_token_and_ca_paths_resolve_from_the_originating_file() {
+    let dir = TempDir::new();
+    let token = dir.write("token", "synthetic-relative");
+    dir.write("ca.crt", TLS_TEST_CERT_PEM);
+    let config = "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: https://127.0.0.1:1/\n    certificate-authority: ca.crt\nusers:\n- name: u-a\n  user:\n    tokenFile: token\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\n    namespace: ns-a\ncurrent-context: ctx-a\n";
+    dir.write("config", config);
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+
+    assert_eq!(
+        loaded.config.auth_info.token_file.as_deref(),
+        Some(token.to_str().unwrap())
+    );
+    assert!(
+        loaded
+            .config
+            .root_cert
+            .as_ref()
+            .is_some_and(|bundle| !bundle.is_empty())
+    );
+    assert_eq!(loaded.config.root_cert_file, None);
+    assert!(!loaded.config.accept_invalid_certs);
+}
+
+fn kubeconfig_with_ca(server: &str, ca_field: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: {server}\n    {ca_field}\nusers:\n- name: u-a\n  user:\n    token: synthetic-a\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\n    namespace: probe\ncurrent-context: ctx-a\n"
+    )
+}
+
+fn expect_invalid_ca(error: BootstrapError, expected_empty: bool) {
+    match error {
+        BootstrapError::InvalidCaBundle(CaBundleError::Empty) => {
+            assert!(expected_empty, "expected an invalid certificate, got empty");
+        }
+        BootstrapError::InvalidCaBundle(CaBundleError::Certificate(error)) => {
+            assert!(!error.to_string().is_empty());
+            assert!(
+                !expected_empty,
+                "expected an empty bundle, got an invalid certificate"
+            );
+        }
+        other => panic!("expected an invalid CA bundle, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn empty_kubeconfig_ca_fails_on_load_even_for_http() {
+    let dir = TempDir::new();
+    dir.write("ca.crt", "");
+    dir.write(
+        "config",
+        &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+    );
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("empty CA fails at load");
+
+    expect_invalid_ca(error, true);
+}
+
+#[tokio::test]
+async fn arbitrary_text_kubeconfig_ca_fails_on_load() {
+    let dir = TempDir::new();
+    dir.write("ca.crt", "not a PEM certificate");
+    dir.write(
+        "config",
+        &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+    );
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("arbitrary-text CA fails at load");
+
+    expect_invalid_ca(error, true);
+}
+
+#[tokio::test]
+async fn invalid_der_pem_kubeconfig_ca_fails_on_load() {
+    let dir = TempDir::new();
+    dir.write("ca.crt", INVALID_DER_CERT_PEM);
+    dir.write(
+        "config",
+        &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+    );
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("invalid DER PEM CA fails at load");
+
+    expect_invalid_ca(error, false);
+}
+
+#[tokio::test]
+async fn mixed_valid_invalid_der_kubeconfig_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{INVALID_DER_CERT_PEM}"),
+        format!("{INVALID_DER_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        dir.write("ca.crt", &contents);
+        dir.write(
+            "config",
+            &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+        );
+
+        let error = load(&sources(&dir))
+            .await
+            .expect_err("mixed valid/invalid DER CA fails at load");
+
+        expect_invalid_ca(error, false);
+    }
+}
+
+#[tokio::test]
+async fn valid_kubeconfig_ca_contains_only_supplied_roots() {
+    let dir = TempDir::new();
+    dir.write("ca.crt", TLS_TEST_CERT_PEM);
+    dir.write(
+        "config",
+        &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+    );
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+
+    assert_eq!(
+        loaded.config.root_cert,
+        Some(vec![pem_der(TLS_TEST_CERT_PEM)])
+    );
+    assert_eq!(loaded.config.root_cert_file, None);
+}
+
+#[tokio::test]
+async fn pem_comments_and_whitespace_are_preserved() {
+    let dir = TempDir::new();
+    let ca = format!("# synthetic comment\n\n{TLS_TEST_CERT_PEM}\n\n# trailing comment\n");
+    dir.write("ca.crt", &ca);
+    dir.write(
+        "config",
+        &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+    );
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+
+    assert_eq!(
+        loaded.config.root_cert,
+        Some(vec![pem_der(TLS_TEST_CERT_PEM)])
+    );
+}
+
+#[tokio::test]
+async fn valid_inline_kubeconfig_ca_is_accepted() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &kubeconfig_with_ca(
+            "http://127.0.0.1:1/",
+            &format!(
+                "certificate-authority-data: {}",
+                base64_text(TLS_TEST_CERT_PEM)
+            ),
+        ),
+    );
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+
+    assert_eq!(
+        loaded.config.root_cert,
+        Some(vec![pem_der(TLS_TEST_CERT_PEM)])
+    );
+}
+
+#[tokio::test]
+async fn invalid_inline_kubeconfig_ca_fails_on_load() {
+    for (data, expected_empty) in [
+        (base64_text("not a PEM certificate"), true),
+        (base64_text(INVALID_DER_CERT_PEM), false),
+        (String::new(), true),
+    ] {
+        let dir = TempDir::new();
+        dir.write(
+            "config",
+            &kubeconfig_with_ca(
+                "http://127.0.0.1:1/",
+                &format!("certificate-authority-data: \"{data}\""),
+            ),
+        );
+
+        let error = load(&sources(&dir))
+            .await
+            .expect_err("invalid inline CA fails at load");
+
+        expect_invalid_ca(error, expected_empty);
+    }
+}
+
+#[tokio::test]
+async fn invalid_base64_kubeconfig_ca_data_fails_on_load() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &kubeconfig_with_ca(
+            "http://127.0.0.1:1/",
+            "certificate-authority-data: \"!!!!\"",
+        ),
+    );
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("invalid outer base64 CA data fails at load");
+
+    match error {
+        BootstrapError::InvalidCaBundle(CaBundleError::Base64(error)) => {
+            assert!(!error.to_string().is_empty());
+        }
+        other => panic!("expected an invalid base64 CA bundle, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn missing_kubeconfig_ca_file_fails_on_load() {
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: missing.crt"),
+    );
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("missing CA file fails at load");
+
+    match error {
+        BootstrapError::InvalidCaBundle(CaBundleError::Io(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("expected a CA file I/O error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn invalid_der_pem_service_account_ca_fails_on_load() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", INVALID_DER_CERT_PEM);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+
+    let error = load(&input)
+        .await
+        .expect_err("invalid DER PEM SA CA fails at load");
+
+    expect_invalid_ca(error, false);
+}
+
+#[tokio::test]
+async fn mixed_valid_invalid_der_service_account_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{INVALID_DER_CERT_PEM}"),
+        format!("{INVALID_DER_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        write_service_account(&dir);
+        dir.write("sa-ca", &contents);
+        let mut input = sources(&dir);
+        input.kubeconfig_paths.clear();
+
+        let error = load(&input)
+            .await
+            .expect_err("mixed valid/invalid DER SA CA fails at load");
+
+        expect_invalid_ca(error, false);
+    }
+}
+
+#[tokio::test]
+async fn valid_cert_then_truncated_pem_kubeconfig_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{TRUNCATED_CERT_PEM}"),
+        format!("{TRUNCATED_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        dir.write("ca.crt", &contents);
+        dir.write(
+            "config",
+            &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+        );
+
+        let error = load(&sources(&dir))
+            .await
+            .expect_err("truncated PEM CA fails at load");
+
+        // A trailing truncated block is silently dropped by native
+        // `pem::parse_many`, so the strict raw-source parse catches it. When
+        // the truncated block is first, native parsing already fails.
+        match error {
+            BootstrapError::InvalidCaBundle(CaBundleError::Pem(_))
+            | BootstrapError::Kubeconfig(KubeconfigError::ParseCertificates(_)) => {}
+            other => panic!("expected a malformed PEM rejection, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn valid_cert_then_truncated_pem_inline_kubeconfig_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{TRUNCATED_CERT_PEM}"),
+        format!("{TRUNCATED_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        dir.write(
+            "config",
+            &kubeconfig_with_ca(
+                "http://127.0.0.1:1/",
+                &format!("certificate-authority-data: \"{}\"", base64_text(&contents)),
+            ),
+        );
+
+        let error = load(&sources(&dir))
+            .await
+            .expect_err("truncated inline PEM CA fails at load");
+
+        match error {
+            BootstrapError::InvalidCaBundle(CaBundleError::Pem(_))
+            | BootstrapError::Kubeconfig(KubeconfigError::ParseCertificates(_)) => {}
+            other => panic!("expected a malformed PEM rejection, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn valid_cert_then_truncated_pem_service_account_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{TRUNCATED_CERT_PEM}"),
+        format!("{TRUNCATED_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        write_service_account(&dir);
+        dir.write("sa-ca", &contents);
+        let mut input = sources(&dir);
+        input.kubeconfig_paths.clear();
+
+        let error = load(&input)
+            .await
+            .expect_err("truncated SA PEM CA fails at load");
+
+        match error {
+            BootstrapError::ServiceAccountCa {
+                source: ServiceAccountCaError::Pem(_),
+                ..
+            } => {}
+            other => panic!("expected a strict SA PEM failure, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_base64_pem_kubeconfig_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{INVALID_BASE64_CERT_PEM}"),
+        format!("{INVALID_BASE64_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        dir.write("ca.crt", &contents);
+        dir.write(
+            "config",
+            &kubeconfig_with_ca("http://127.0.0.1:1/", "certificate-authority: ca.crt"),
+        );
+
+        let error = load(&sources(&dir))
+            .await
+            .expect_err("invalid-base64 PEM CA fails at load");
+
+        match error {
+            BootstrapError::InvalidCaBundle(CaBundleError::Pem(_))
+            | BootstrapError::Kubeconfig(KubeconfigError::ParseCertificates(_)) => {}
+            other => panic!("expected a malformed PEM rejection, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_base64_pem_inline_kubeconfig_ca_fails_in_both_orders() {
+    for contents in [
+        format!("{TLS_TEST_CERT_PEM}\n{INVALID_BASE64_CERT_PEM}"),
+        format!("{INVALID_BASE64_CERT_PEM}\n{TLS_TEST_CERT_PEM}"),
+    ] {
+        let dir = TempDir::new();
+        dir.write(
+            "config",
+            &kubeconfig_with_ca(
+                "http://127.0.0.1:1/",
+                &format!("certificate-authority-data: \"{}\"", base64_text(&contents)),
+            ),
+        );
+
+        let error = load(&sources(&dir))
+            .await
+            .expect_err("invalid-base64 inline PEM CA fails at load");
+
+        match error {
+            BootstrapError::InvalidCaBundle(CaBundleError::Pem(_))
+            | BootstrapError::Kubeconfig(KubeconfigError::ParseCertificates(_)) => {}
+            other => panic!("expected a malformed PEM rejection, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_base64_pem_service_account_ca_fails() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", INVALID_BASE64_CERT_PEM);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+
+    let error = load(&input)
+        .await
+        .expect_err("invalid-base64 SA PEM CA fails at load");
+
+    match error {
+        BootstrapError::ServiceAccountCa {
+            source: ServiceAccountCaError::Pem(_),
+            ..
+        } => {}
+        other => panic!("expected a strict SA PEM failure, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn valid_service_account_ca_contains_only_supplied_roots() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", TLS_TEST_CERT_PEM);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(
+        loaded.config.root_cert,
+        Some(vec![pem_der(TLS_TEST_CERT_PEM)])
+    );
+    assert_eq!(loaded.config.root_cert_file, None);
+}
+
+#[tokio::test]
+async fn service_account_endpoint_uses_host_port_and_brackets_ipv6() {
+    for (host, port, expected) in [
+        (
+            Some("127.0.0.1".to_string()),
+            Some(6443u16),
+            "https://127.0.0.1:6443/",
+        ),
+        (
+            Some("::1".to_string()),
+            Some(6443u16),
+            "https://[::1]:6443/",
+        ),
+        (
+            Some("[::1]".to_string()),
+            Some(6443u16),
+            "https://[::1]:6443/",
+        ),
+        (
+            Some("127.0.0.1".to_string()),
+            None,
+            "https://kubernetes.default.svc/",
+        ),
+        (None, Some(6443u16), "https://kubernetes.default.svc/"),
+        (None, None, "https://kubernetes.default.svc/"),
+    ] {
+        let dir = TempDir::new();
+        let mut input = sources(&dir);
+        input.kubeconfig_paths.clear();
+        input.host = host;
+        input.port = port;
+
+        let loaded = expect_loaded(load(&input).await);
+
+        assert_eq!(loaded.selected_context, None);
+        assert_eq!(loaded.config.cluster_url.to_string(), expected);
+    }
+}
+
+#[tokio::test]
+async fn provider_namespace_is_independent_and_preserves_raw_values() {
+    assert_eq!(
+        resolve_provider_namespace(Some(" ns "), Some("pod-ns")),
+        " ns "
+    );
+    assert_eq!(
+        resolve_provider_namespace(Some(" \t"), Some("pod-ns")),
+        "pod-ns"
+    );
+    assert_eq!(
+        resolve_provider_namespace(Some(""), Some("pod-ns")),
+        "pod-ns"
+    );
+    assert_eq!(resolve_provider_namespace(Some("   "), None), "default");
+    assert_eq!(resolve_provider_namespace(None, Some("pod-ns")), "pod-ns");
+    assert_eq!(resolve_provider_namespace(None, None), "default");
+    // Java Character.isWhitespace includes U+001C but not U+00A0.
+    assert_eq!(
+        resolve_provider_namespace(Some("\u{001C}"), Some("pod")),
+        "pod"
+    );
+    assert_eq!(
+        resolve_provider_namespace(Some("\u{00A0}"), Some("pod")),
+        "\u{00A0}"
+    );
+}
+
+#[tokio::test]
+async fn loader_reevaluates_source_kind_on_each_call() {
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths = vec![dir.path().join("config")];
+
+    let first = expect_loaded(load(&input).await);
+    assert_eq!(first.selected_context, None);
+
+    dir.write(
+        "config",
+        &document("a", "ctx-a", "http://127.0.0.1:1/", "ns-a"),
+    );
+    let second = expect_loaded(load(&input).await);
+    assert_eq!(second.selected_context.as_deref(), Some("ctx-a"));
+
+    fs::remove_file(dir.path().join("config")).expect("remove kubeconfig");
+    let third = expect_loaded(load(&input).await);
+    assert_eq!(third.selected_context, None);
+}
+
+fn get_request(path: &str) -> hyper::Request<Vec<u8>> {
+    hyper::Request::get(path)
+        .body(Vec::new())
+        .expect("GET request")
+}
+
+fn authorization_header(header: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(header).ok()?;
+    for line in text.split("\r\n") {
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("authorization")
+        {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn empty_service_account_token_sends_no_authorization() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let headers = Arc::new(Mutex::new(Vec::new()));
+    let (addr, handle) =
+        start_tls_server_with_headers(Arc::clone(&accepted), Some(Arc::clone(&headers))).await;
+    let dir = TempDir::new();
+    dir.write("sa-token", "");
+    dir.write("sa-ca", TLS_TEST_CERT_PEM);
+    dir.write("sa-namespace", "ns-sa\n");
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+    input.host = Some("127.0.0.1".to_string());
+    input.port = Some(addr.port());
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context, None);
+    assert_eq!(loaded.config.auth_info.token_file, None);
+
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect("request succeeds without credentials");
+
+    {
+        let headers = headers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(headers.len(), 1);
+        assert_eq!(authorization_header(&headers[0]), None);
+    }
+
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn nonempty_service_account_token_is_sent_unchanged() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let headers = Arc::new(Mutex::new(Vec::new()));
+    let (addr, handle) =
+        start_tls_server_with_headers(Arc::clone(&accepted), Some(Arc::clone(&headers))).await;
+    let dir = TempDir::new();
+    dir.write("sa-token", "synthetic-sa");
+    dir.write("sa-ca", TLS_TEST_CERT_PEM);
+    dir.write("sa-namespace", "ns-sa\n");
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+    input.host = Some("127.0.0.1".to_string());
+    input.port = Some(addr.port());
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(
+        loaded.config.auth_info.token_file.as_deref(),
+        Some(dir.path().join("sa-token").to_str().unwrap())
+    );
+
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect("request with service-account token succeeds");
+
+    {
+        let headers = headers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(headers.len(), 1);
+        assert_eq!(
+            authorization_header(&headers[0]).as_deref(),
+            Some("Bearer synthetic-sa")
+        );
+    }
+
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn loaded_kubeconfig_token_reaches_loopback_http() {
+    let fixture = Fixture::start().await;
+    fixture.set_reply("/version", Reply::Json(200, json!({"ok": true})));
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &document("a", "ctx-a", &format!("http://{}/", fixture.addr), "probe"),
+    );
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    let text = client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect("request reaches loopback fixture");
+
+    assert_eq!(text, r#"{"ok":true}"#);
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer synthetic-a")
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn loaded_kubeconfig_trusted_ca_reaches_loopback_https() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (addr, handle) = start_tls_server(Arc::clone(&accepted)).await;
+    let dir = TempDir::new();
+    dir.write("ca.crt", TLS_TEST_CERT_PEM);
+    let config = format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: https://{addr}/\n    certificate-authority: ca.crt\nusers:\n- name: u-a\n  user:\n    token: synthetic-a\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\n    namespace: probe\ncurrent-context: ctx-a\n"
+    );
+    dir.write("config", &config);
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    let text = client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect("trusted CA request succeeds");
+
+    assert_eq!(text, "{}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn loaded_kubeconfig_untrusted_ca_fails() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (addr, handle) = start_tls_server(Arc::clone(&accepted)).await;
+    let dir = TempDir::new();
+    let config = format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: https://{addr}/\nusers:\n- name: u-a\n  user:\n    token: synthetic-a\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\n    user: u-a\n    namespace: probe\ncurrent-context: ctx-a\n"
+    );
+    dir.write("config", &config);
+
+    let loaded = expect_loaded(load(&sources(&dir)).await);
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect_err("self-signed server is not trusted");
+
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn malformed_kubeconfig_ca_fails_on_load() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    dir.write("ca.crt", "not a PEM certificate");
+    dir.write(
+        "config",
+        &kubeconfig_with_ca(
+            &format!("http://{}/", fixture.addr),
+            "certificate-authority: ca.crt",
+        ),
+    );
+
+    // An HTTP endpoint would never expose a TLS trust failure. D28 requires the
+    // invalid supplied bundle to fail during load instead.
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("malformed CA must fail during load");
+
+    expect_invalid_ca(error, true);
+    assert!(fixture.requests().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_selected_context_makes_no_request() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    dir.write(
+        "config",
+        &format!(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c-a\n  cluster:\n    server: http://{}/\ncontexts:\n- name: ctx-a\n  context:\n    cluster: c-a\ncurrent-context: absent\n",
+            fixture.addr
+        ),
+    );
+
+    let error = load(&sources(&dir))
+        .await
+        .expect_err("invalid selection fails");
+
+    assert!(
+        matches!(
+            error,
+            BootstrapError::Kubeconfig(KubeconfigError::LoadContext(_))
+        ),
+        "{error:?}"
+    );
+    assert!(fixture.requests().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn service_account_token_file_is_used_for_fallback_client() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (addr, handle) = start_tls_server(Arc::clone(&accepted)).await;
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", TLS_TEST_CERT_PEM);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+    input.host = Some("127.0.0.1".to_string());
+    input.port = Some(addr.port());
+
+    let loaded = expect_loaded(load(&input).await);
+
+    assert_eq!(loaded.selected_context, None);
+    assert_eq!(
+        loaded.config.auth_info.token_file.as_deref(),
+        Some(dir.path().join("sa-token").to_str().unwrap())
+    );
+    assert_eq!(loaded.config.root_cert_file, None);
+    assert!(
+        loaded
+            .config
+            .root_cert
+            .as_ref()
+            .is_some_and(|bundle| !bundle.is_empty())
+    );
+    assert_eq!(loaded.config.default_namespace, "ns-sa");
+
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    let text = client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect("service-account CA is trusted");
+
+    assert_eq!(text, "{}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn service_account_ca_is_a_load_time_snapshot() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (addr, handle) = start_tls_server(Arc::clone(&accepted)).await;
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", TLS_TEST_CERT_PEM);
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+    input.host = Some("127.0.0.1".to_string());
+    input.port = Some(addr.port());
+
+    let loaded = expect_loaded(load(&input).await);
+    let snapshot = loaded.config.root_cert.clone();
+    assert!(snapshot.as_ref().is_some_and(|bundle| !bundle.is_empty()));
+    assert_eq!(loaded.config.root_cert_file, None);
+
+    // Replacing the file after load must not mutate the loaded trust snapshot.
+    dir.write("sa-ca", "not a PEM certificate");
+    assert_eq!(loaded.config.root_cert, snapshot);
+
+    let client = SharedTokenClient::for_management(loaded.config).expect("management client");
+    let text = client
+        .client()
+        .request_text(get_request("/version"))
+        .await
+        .expect("loaded CA snapshot still trusts the server");
+
+    assert_eq!(text, "{}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    handle.abort();
+    let _ = handle.await;
+}
+
+// The two strict SA-CA rejection cases below encode the proposed
+// explicit-CA-only/fail-invalid correction, frozen pending D28. They are not
+// claimed to match Java, whose explicit CA augments the default trust store.
+#[tokio::test]
+async fn empty_service_account_ca_fails_before_http() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", "");
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+
+    let error = load(&input).await.expect_err("empty CA fails");
+
+    match error {
+        BootstrapError::ServiceAccountCa { path, source } => {
+            assert_eq!(path, dir.path().join("sa-ca"));
+            assert!(
+                matches!(
+                    source,
+                    crate::kubernetes_bootstrap::ServiceAccountCaError::Pem(
+                        tokio_rustls::rustls::pki_types::pem::Error::NoItemsFound
+                    )
+                ),
+                "{source:?}"
+            );
+        }
+        other => panic!("expected a typed CA error, got {other:?}"),
+    }
+    assert!(fixture.requests().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_service_account_ca_fails_before_http() {
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    dir.write("sa-ca", "not a PEM certificate");
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+
+    let error = load(&input).await.expect_err("malformed CA fails");
+
+    match error {
+        BootstrapError::ServiceAccountCa { path, source } => {
+            assert_eq!(path, dir.path().join("sa-ca"));
+            assert!(
+                matches!(
+                    source,
+                    crate::kubernetes_bootstrap::ServiceAccountCaError::Pem(_)
+                ),
+                "{source:?}"
+            );
+        }
+        other => panic!("expected a typed CA error, got {other:?}"),
+    }
+    assert!(fixture.requests().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_service_account_host_is_a_typed_endpoint_error() {
+    let dir = TempDir::new();
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+    input.host = Some("bad host".to_string());
+    input.port = Some(6443);
+
+    let error = load(&input).await.expect_err("invalid host fails");
+
+    match error {
+        BootstrapError::ServiceAccountEndpoint(error) => {
+            assert!(!error.to_string().is_empty());
+        }
+        other => panic!("expected a typed endpoint error, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unreadable_service_account_ca_is_a_typed_read_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::start().await;
+    let dir = TempDir::new();
+    write_service_account(&dir);
+    let ca = dir.write("sa-ca", TLS_TEST_CERT_PEM);
+    fs::set_permissions(&ca, fs::Permissions::from_mode(0o000)).expect("make CA unreadable");
+    let mut input = sources(&dir);
+    input.kubeconfig_paths.clear();
+
+    let error = load(&input).await.expect_err("unreadable CA fails");
+
+    match error {
+        BootstrapError::ServiceAccountCa {
+            path,
+            source: crate::kubernetes_bootstrap::ServiceAccountCaError::Read(error),
+        } => {
+            assert_eq!(path, ca);
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        other => panic!("expected a typed CA read error, got {other:?}"),
+    }
+    assert!(fixture.requests().is_empty());
+    fixture.shutdown().await;
+}

@@ -1,0 +1,384 @@
+//! Test-only Kubernetes bootstrap source selection.
+//!
+//! Builds an explicit native kube `Config` from caller-supplied paths. It
+//! reuses `Kubeconfig::read_from` / `Kubeconfig::merge` /
+//! `Config::from_custom_kubeconfig`; it does not run environment discovery,
+//! own a client, or implement credential refresh. The selected context name is
+//! returned from the same merge so a later refresh task can preserve Java's
+//! original-context behavior.
+//!
+//! D28 (approved 2026-12-04): a supplied CA bundle is the only trust source;
+//! empty or malformed bundles fail during load. With no supplied bundle, native
+//! platform verification remains. Trust roots are static snapshots: the CA is
+//! loaded once into `Config.root_cert`, and `root_cert_file` is never set
+//! because native kube's `ReloadingVerifier` would reread it periodically.
+//! Strict PEM and DER validation reuses existing rustls facilities; there is no
+//! custom parser or system-root merging.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use kube::Config;
+use kube::config::{Cluster, KubeConfigOptions, Kubeconfig, KubeconfigError};
+use tokio_rustls::rustls::RootCertStore;
+use tokio_rustls::rustls::pki_types::CertificateDer;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
+
+use crate::java_text::java_is_blank;
+
+/// Explicit source inputs. No environment or home-directory discovery.
+pub(crate) struct BootstrapSources {
+    /// Candidate kubeconfig paths in selection order.
+    pub(crate) kubeconfig_paths: Vec<PathBuf>,
+    /// Service-account token file, used only when no kubeconfig is selected.
+    pub(crate) service_account_token_path: PathBuf,
+    /// Service-account CA file, used only when no kubeconfig is selected.
+    pub(crate) service_account_ca_path: PathBuf,
+    /// Optional service-account namespace file for the fallback client namespace.
+    pub(crate) service_account_namespace_path: Option<PathBuf>,
+    /// Explicit context selection. Initial bootstrap passes `None` (D26);
+    /// a later refresh passes the retained original selected context name.
+    pub(crate) context: Option<String>,
+    /// Service host/port override for the fallback endpoint. Both are required
+    /// to replace `https://kubernetes.default.svc/`.
+    pub(crate) host: Option<String>,
+    pub(crate) port: Option<u16>,
+}
+
+/// A loaded native config plus the context identity that produced it.
+#[derive(Debug)]
+pub(crate) struct LoadedConfig {
+    pub(crate) config: Config,
+    /// Context selected by the same merge as `config`. `None` only on the
+    /// service-account fallback. A later refresh must not overwrite the
+    /// originally retained context identity with this reload result.
+    pub(crate) selected_context: Option<String>,
+}
+
+/// Loading errors. Client construction remains `kube::Error` at the existing
+/// `SharedTokenClient` boundary; this type does not wrap a second client owner.
+#[derive(Debug)]
+pub(crate) enum BootstrapError {
+    /// Selected nonempty kubeconfig failed native parse/merge/context/CA
+    /// validation.
+    Kubeconfig(KubeconfigError),
+    /// Selected nonempty kubeconfig is whitespace-only. Native parsing would
+    /// otherwise yield an empty Kubeconfig; Java fails on this input.
+    WhitespaceOnlyKubeconfig(PathBuf),
+    /// Supplied service host/port cannot form the fallback endpoint URI.
+    ServiceAccountEndpoint(hyper::http::uri::InvalidUri),
+    /// Selected service-account CA file is unreadable, empty or malformed.
+    ServiceAccountCa {
+        path: PathBuf,
+        source: ServiceAccountCaError,
+    },
+    /// A supplied root bundle is empty or contains a certificate that is not a
+    /// valid trust anchor.
+    InvalidCaBundle(CaBundleError),
+}
+
+/// D28 root-bundle validation failure. No credential bytes are retained.
+#[derive(Debug)]
+pub(crate) enum CaBundleError {
+    Empty,
+    Pem(tokio_rustls::rustls::pki_types::pem::Error),
+    Certificate(tokio_rustls::rustls::Error),
+    Io(io::Error),
+    Base64(base64::DecodeError),
+}
+
+/// Distinguishes an I/O failure from a PEM decoding failure in the selected
+/// service-account CA.
+#[derive(Debug)]
+pub(crate) enum ServiceAccountCaError {
+    Read(io::Error),
+    Pem(tokio_rustls::rustls::pki_types::pem::Error),
+}
+
+pub(crate) async fn load(sources: &BootstrapSources) -> Result<LoadedConfig, BootstrapError> {
+    let mut merged: Option<Kubeconfig> = None;
+    for path in &sources.kubeconfig_paths {
+        let Some(config) = select_kubeconfig_file(path)? else {
+            continue;
+        };
+        merged = Some(match merged {
+            Some(current) => current.merge(config).map_err(BootstrapError::Kubeconfig)?,
+            None => config,
+        });
+    }
+
+    if let Some(merged) = merged {
+        // Java `Utils.isNotNullOrEmpty`: an empty override is absent.
+        let explicit = sources
+            .context
+            .as_ref()
+            .filter(|name| !name.is_empty())
+            .cloned();
+        let selected_context = explicit.clone().or_else(|| merged.current_context.clone());
+        let options = KubeConfigOptions {
+            context: explicit,
+            cluster: None,
+            user: None,
+        };
+        // Strictly parse the selected raw CA source before moving the merged
+        // config. This avoids cloning the full kubeconfig and catches a
+        // truncated or invalid-base64 trailing PEM block that the lenient
+        // native `pem::parse_many` path may silently drop.
+        let strict_bundle = kubeconfig_ca_bundle(&merged, selected_context.as_deref())?;
+        let mut config = Config::from_custom_kubeconfig(merged, &options)
+            .await
+            .map_err(BootstrapError::Kubeconfig)?;
+        config.root_cert = validate_root_bundle(strict_bundle)?;
+        return Ok(LoadedConfig {
+            config,
+            selected_context,
+        });
+    }
+
+    let mut config = Config::new(service_account_endpoint(
+        sources.host.as_deref(),
+        sources.port,
+    )?);
+    if let Some(namespace) =
+        service_account_namespace(sources.service_account_namespace_path.as_deref())
+    {
+        config.default_namespace = namespace;
+    }
+    if let Some(token_file) = service_account_token(&sources.service_account_token_path) {
+        config.auth_info.token_file = Some(token_file);
+    }
+    config.root_cert = validate_root_bundle(service_account_ca(&sources.service_account_ca_path)?)?;
+    // Preserve Fabric8's static trust store: no periodic file reload.
+    config.root_cert_file = None;
+    Ok(LoadedConfig {
+        config,
+        selected_context: None,
+    })
+}
+
+/// Provider resource namespace, independent of the client config namespace.
+///
+/// Mirrors Java `KubernetesResourceManager.resolveNamespace`: the first
+/// non-Java-blank configured value wins, then `POD_NAMESPACE`, then `default`.
+/// The supplied value is returned raw, without trimming.
+pub(crate) fn resolve_provider_namespace(
+    configured: Option<&str>,
+    pod_namespace: Option<&str>,
+) -> String {
+    match configured {
+        Some(value) if !java_is_blank(value) => value.to_string(),
+        _ => match pod_namespace {
+            Some(value) if !java_is_blank(value) => value.to_string(),
+            _ => "default".to_string(),
+        },
+    }
+}
+
+/// Shared D28 validation: `None` keeps native platform verification; a supplied
+/// bundle must be nonempty and every certificate must be a valid trust anchor.
+fn validate_root_bundle(
+    bundle: Option<Vec<Vec<u8>>>,
+) -> Result<Option<Vec<Vec<u8>>>, BootstrapError> {
+    let Some(certificates) = bundle else {
+        return Ok(None);
+    };
+    validate_certificates(&certificates)?;
+    Ok(Some(certificates))
+}
+
+fn validate_certificates(certificates: &[Vec<u8>]) -> Result<(), BootstrapError> {
+    if certificates.is_empty() {
+        return Err(BootstrapError::InvalidCaBundle(CaBundleError::Empty));
+    }
+    let mut store = RootCertStore::empty();
+    for certificate in certificates {
+        store
+            .add(CertificateDer::from(certificate.as_slice()))
+            .map_err(|error| BootstrapError::InvalidCaBundle(CaBundleError::Certificate(error)))?;
+    }
+    Ok(())
+}
+
+/// Strictly re-parses the selected kubeconfig CA source. Data overrides the
+/// file path, matching native kubeconfig precedence. Context and cluster
+/// selection use the same names later passed to native conversion.
+fn kubeconfig_ca_bundle(
+    merged: &Kubeconfig,
+    selected_context: Option<&str>,
+) -> Result<Option<Vec<Vec<u8>>>, BootstrapError> {
+    let Some(selected_context) = selected_context else {
+        return Ok(None);
+    };
+    let cluster = selected_cluster(merged, selected_context)?;
+    let bytes = if let Some(data) = &cluster.certificate_authority_data {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|error| BootstrapError::InvalidCaBundle(CaBundleError::Base64(error)))?
+    } else if let Some(path) = &cluster.certificate_authority {
+        fs::read(path).map_err(|error| BootstrapError::InvalidCaBundle(CaBundleError::Io(error)))?
+    } else {
+        return Ok(None);
+    };
+    strict_certificates(&bytes)
+        .map(Some)
+        .map_err(BootstrapError::InvalidCaBundle)
+}
+
+/// Uses the existing rustls `PemObject` parser. Unlike the lenient native
+/// `pem::parse_many` path, it reports a missing END marker and invalid base64
+/// instead of silently dropping an incomplete trailing block.
+fn strict_certificates(bytes: &[u8]) -> Result<Vec<Vec<u8>>, CaBundleError> {
+    let mut certificates = Vec::new();
+    for certificate in CertificateDer::pem_slice_iter(bytes) {
+        let certificate = certificate.map_err(CaBundleError::Pem)?;
+        certificates.push(certificate.as_ref().to_vec());
+    }
+    if certificates.is_empty() {
+        return Err(CaBundleError::Empty);
+    }
+    Ok(certificates)
+}
+
+fn selected_cluster<'a>(
+    merged: &'a Kubeconfig,
+    selected_context: &str,
+) -> Result<&'a Cluster, BootstrapError> {
+    let context = merged
+        .contexts
+        .iter()
+        .find(|named| named.name == selected_context)
+        .and_then(|named| named.context.as_ref())
+        .ok_or_else(|| {
+            BootstrapError::Kubeconfig(KubeconfigError::LoadContext(selected_context.to_string()))
+        })?;
+    merged
+        .clusters
+        .iter()
+        .find(|named| named.name == context.cluster)
+        .and_then(|named| named.cluster.as_ref())
+        .ok_or_else(|| {
+            BootstrapError::Kubeconfig(KubeconfigError::LoadClusterOfContext(
+                context.cluster.clone(),
+            ))
+        })
+}
+
+fn select_kubeconfig_file(path: &Path) -> Result<Option<Kubeconfig>, BootstrapError> {
+    let Ok(metadata) = fs::metadata(path) else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return Ok(None);
+    };
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    // Minimal whitespace-only classification for UTF-8 text. Encoding errors
+    // are delegated to `Kubeconfig::read_from`, which returns `ReadConfig`
+    // instead of selecting a later file or the service account. Native
+    // `read_path` would panic on an odd-length UTF-16 BOM, so guard only that
+    // malformed shape before delegating.
+    if let Ok(text) = std::str::from_utf8(&bytes)
+        && !text.is_empty()
+        && java_is_blank(text)
+    {
+        return Err(BootstrapError::WhitespaceOnlyKubeconfig(path.to_path_buf()));
+    }
+    if has_odd_length_utf16_bom(&bytes) {
+        return Err(BootstrapError::Kubeconfig(KubeconfigError::ReadConfig(
+            io::Error::new(io::ErrorKind::InvalidData, "odd-length UTF-16 BOM"),
+            path.to_path_buf(),
+        )));
+    }
+    Kubeconfig::read_from(path)
+        .map(Some)
+        .map_err(BootstrapError::Kubeconfig)
+}
+
+fn has_odd_length_utf16_bom(bytes: &[u8]) -> bool {
+    bytes.len() >= 2
+        && matches!((bytes[0], bytes[1]), (0xFF, 0xFE) | (0xFE, 0xFF))
+        && !(bytes.len() - 2).is_multiple_of(2)
+}
+
+fn service_account_endpoint(
+    host: Option<&str>,
+    port: Option<u16>,
+) -> Result<hyper::Uri, BootstrapError> {
+    let (Some(host), Some(port)) = (host, port) else {
+        return Ok(hyper::Uri::from_static("https://kubernetes.default.svc/"));
+    };
+    // Bracket IPv6 hosts; leave already-bracketed inputs unchanged.
+    let authority = if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    format!("https://{authority}/")
+        .parse()
+        .map_err(BootstrapError::ServiceAccountEndpoint)
+}
+
+fn service_account_namespace(path: Option<&Path>) -> Option<String> {
+    let path = path?;
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    // Java removes the platform line separator; on this platform that is `\n`.
+    Some(text.replace('\n', ""))
+}
+
+fn service_account_token(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    // Java sends Authorization only for a nonempty token. An empty readable
+    // file leaves initial auth absent; the future source-refresh owner still
+    // has the original path from `BootstrapSources`.
+    let bytes = fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    // A nonempty readable token file is exposed as a reloadable file source.
+    // The existing SharedTokenClient owns any 401 reread and reads the bytes
+    // unchanged.
+    Some(path.to_string_lossy().into_owned())
+}
+
+fn service_account_ca(path: &Path) -> Result<Option<Vec<Vec<u8>>>, BootstrapError> {
+    let Ok(metadata) = fs::metadata(path) else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path).map_err(|source| BootstrapError::ServiceAccountCa {
+        path: path.to_path_buf(),
+        source: ServiceAccountCaError::Read(source),
+    })?;
+    // Reuse the same strict PEM parser as the kubeconfig path; keep the
+    // path-bearing SA error for unreadable and malformed SA files.
+    let certificates = strict_certificates(&bytes).map_err(|error| match error {
+        CaBundleError::Pem(source) => BootstrapError::ServiceAccountCa {
+            path: path.to_path_buf(),
+            source: ServiceAccountCaError::Pem(source),
+        },
+        CaBundleError::Empty => BootstrapError::ServiceAccountCa {
+            path: path.to_path_buf(),
+            source: ServiceAccountCaError::Pem(
+                tokio_rustls::rustls::pki_types::pem::Error::NoItemsFound,
+            ),
+        },
+        other => BootstrapError::InvalidCaBundle(other),
+    })?;
+    Ok(Some(certificates))
+}

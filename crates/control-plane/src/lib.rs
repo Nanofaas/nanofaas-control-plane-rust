@@ -110,6 +110,13 @@ mod kubernetes_shared_token_client_tests;
 mod kubernetes_management_retries_tests;
 
 #[cfg(test)]
+mod kubernetes_bootstrap;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_bootstrap.rs"]
+mod kubernetes_bootstrap_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 

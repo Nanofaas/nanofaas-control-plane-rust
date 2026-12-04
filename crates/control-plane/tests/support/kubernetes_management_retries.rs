@@ -35,7 +35,7 @@ static NEXT_TOKEN_FILE: AtomicU64 = AtomicU64::new(0);
 
 // Synthetic, self-signed test material generated only for the local loopback
 // TLS check. It is not a credential for any deployed service.
-const TLS_TEST_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----
+pub(crate) const TLS_TEST_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----
 MIIBWzCCAQKgAwIBAgIUcIQc67577+T9scd7pHwggPBYL0cwCgYIKoZIzj0EAwIw
 HjEcMBoGA1UEAwwTbmFub2ZhYXMtbG9jYWwtdGVzdDAeFw0yNjAxMDEwMDAwMDBa
 Fw0yODAxMDEwMDAwMDBaMB4xHDAaBgNVBAMME25hbm9mYWFzLWxvY2FsLXRlc3Qw
@@ -45,13 +45,13 @@ BgNVHREEEzARhwR/AAABgglsb2NhbGhvc3QwCgYIKoZIzj0EAwIDRwAwRAIgFJPv
 6BF/+V33cWxT8pOQpRIhwJ0s6CMPNiyUii1i3eICICJ8nKYzWtb/fZv9gwnIzcL1
 ppDiXfTTdlt1QGkvL15w
 -----END CERTIFICATE-----";
-const TLS_TEST_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
+pub(crate) const TLS_TEST_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgxAdoj46K+7t3jCvb
 XJmuyoXX3bQURtySe3moLyIZzAKhRANCAAQQ9Z71o3J3H4bAkwj0Z39oimuCY2Om
 hgC+pEYELdoQi64WPJ+DVDnl2WqkFqDQbzILYcx78PaxoWWHWDgQqSYP
 -----END PRIVATE KEY-----";
 
-fn pem_der(pem: &str) -> Vec<u8> {
+pub(crate) fn pem_der(pem: &str) -> Vec<u8> {
     let body: String = pem
         .lines()
         .filter(|line| !line.starts_with("-----"))
@@ -61,7 +61,18 @@ fn pem_der(pem: &str) -> Vec<u8> {
         .expect("PEM body")
 }
 
-async fn start_tls_server(accepted: Arc<AtomicUsize>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+pub(crate) async fn start_tls_server(
+    accepted: Arc<AtomicUsize>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    start_tls_server_with_headers(accepted, None).await
+}
+
+/// Same loopback TLS server, optionally recording each complete request header
+/// for Authorization checks.
+pub(crate) async fn start_tls_server_with_headers(
+    accepted: Arc<AtomicUsize>,
+    headers: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let certs = vec![CertificateDer::from(pem_der(TLS_TEST_CERT_PEM))];
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pem_der(TLS_TEST_KEY_PEM)));
     let config = tokio_rustls::rustls::ServerConfig::builder()
@@ -84,6 +95,12 @@ async fn start_tls_server(accepted: Arc<AtomicUsize>) -> (SocketAddr, tokio::tas
                 while !header.ends_with(b"\r\n\r\n") {
                     header.push(stream.read_u8().await.expect("TLS request header"));
                     assert!(header.len() < 8192, "bounded fixture request header");
+                }
+                if let Some(headers) = &headers {
+                    headers
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(header.clone());
                 }
                 stream
                     .write_all(
