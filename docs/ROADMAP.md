@@ -553,6 +553,13 @@ al commit `8a681ff4`. La prova di composizione verifica GET e PUT,
 L’attivazione nell’artefatto resta legata alla consegna delle route.
 [Contratto della traccia](../crates/control-plane/src/openapi/forecasting.json)
 
+Lo store Oracle pubblica una traccia immutabile con revisione crescente e
+scarta la sostituzione concorrente con revisione superata. Conserva una sola
+copia indicizzata delle righe. Le verifiche controllano anche età, intervalli
+completi e isolamento per funzione e generazione. Lo store è compilato nei
+test in attesa di configurazione e collegamento alle route.
+[Confronto con Java](../tools/java-oracles/forecasting-oracle/README.md)
+
 ### Raccomandazione dell’autoscaler interno
 
 Il calcolo delle repliche usa le osservazioni delle metriche e il numero

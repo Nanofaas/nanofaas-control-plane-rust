@@ -22,6 +22,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `concurrency_control` | Controller calculations and value types | Capacity owns the live controller state for each function generation |
 | `concurrency_governor` | Schedule observations and apply controller decisions → registry, queue, capacity and policy | One cancellable governor task samples the existing owners |
 | `holt`, `forecast_model` | Holt update and native trend forecasts over complete windows | Value calculations without clocks, locks or generation ownership. SOJOURN keeps its own state and weights |
+| `forecast_oracle` | Validate and query versioned Oracle traces | Owns one immutable trace. Clone the snapshot under the read lock, validate outside the write lock and fence publication by revision |
 | `scaling_decision` | Pure autoscaler metric ratio and replica bounds | Caller owns observations and replica snapshots. The calculation owns no state or task |
 | `scaling_observation` | Convert one capacity snapshot and one queue count to scaler inputs | The scaler retains one dispatch sample per observed function. Capacity and queue keep ownership of counters |
 | `forecast_observations` | Finalize aligned arrival windows and preserve generation identity | One mutable series per observed generation with detached inputs for the model. The caller supplies clock and lifecycle snapshots |

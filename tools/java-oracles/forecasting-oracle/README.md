@@ -22,4 +22,12 @@ javac -sourcepath "$source_path" -d "$oracle_dir/classes" \
   tools/java-oracles/forecasting-oracle/OracleStoreProbe.java
 java -cp "$oracle_dir/classes" OracleStoreProbe > "$oracle_dir/results.tsv"
 diff -u tools/java-oracles/forecasting-oracle/results.tsv "$oracle_dir/results.tsv"
+cargo test --locked --no-default-features --features async-queue -p nanofaas-control-plane --lib forecast_oracle
 ```
+
+The Rust test uses the same queries and compares the serialized fixture
+byte for byte. Additional tests cover competing writers, invalid replacements
+and the 100,000-entry limit. DeepSeek contributed the initial store. Independent
+review repaired two shadowed test helpers and simplified the row index to one
+sorted vector per function. Lookups borrow their keys and skip earlier rows
+using binary search.

@@ -69,6 +69,9 @@ mod forecast_model;
 mod forecast_observations;
 
 #[cfg(test)]
+mod forecast_oracle;
+
+#[cfg(test)]
 mod scaling_decision;
 
 #[cfg(test)]
