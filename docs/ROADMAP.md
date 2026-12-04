@@ -524,3 +524,12 @@ Nel profilo Kubernetes passano 1.029 test di libreria, con uno ignorato.
 Una prova con il binario su loopback verifica anche il namespace del
 kubeconfig, la pull policy, i due rifiuti HTTP e il catalogo intatto.
 [Riproduzione e perimetro](../tools/java-oracles/k8s-image-validation-create-conflict/README.md)
+
+L’inventario immagini Kubernetes per il futuro collector P2P è verificato
+con tre prove locali. Le pagine dei Node riportano una cache di freschezza
+sconosciuta. Il gestore conserva al massimo il numero di voci richiesto e
+interrompe l’intera lettura alla scadenza. La correzione del
+[bug Java #320](https://github.com/Nanofaas/nanofaas/issues/320)
+esclude dal limite i record senza nomi. L’inventario è compilato solo nei
+test finché il collector P2P non lo richiama.
+[Riproduzione e prove](../tools/java-oracles/k8s-image-inventory-limit/README.md)

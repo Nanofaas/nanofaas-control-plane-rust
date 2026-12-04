@@ -7,6 +7,8 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
+#[cfg(test)]
+use crate::deployment_result::{ImageInventoryError, NodeImage, PartialImageInventory};
 use crate::deployment_result::{ImageValidationError, ReplicaStatus};
 use crate::java_text::java_is_blank;
 use crate::kubernetes_resources::{
@@ -223,6 +225,68 @@ impl KubernetesResourceManager {
             client,
             namespace: namespace.into(),
         }
+    }
+
+    /// Fetch one page at a time within the caller's snapshot deadline. Failed
+    /// snapshots drop earlier pages before returning and publish no entries.
+    #[cfg(test)]
+    pub(crate) async fn image_inventory(
+        &self,
+        timeout: Duration,
+        max_entries: usize,
+    ) -> Result<PartialImageInventory, ImageInventoryError> {
+        use k8s_openapi::api::core::v1::Node;
+        use kube::api::ListParams;
+        use std::{collections::HashSet, time::SystemTime};
+
+        if timeout.is_zero() {
+            return Err(ImageInventoryError::Timeout);
+        }
+        let nodes = Api::<Node>::all(self.client.clone());
+        tokio::time::timeout(timeout, async {
+            let mut query = ListParams::default().limit(100);
+            let mut entries = Vec::new();
+            loop {
+                let page = nodes
+                    .list(&query)
+                    .await
+                    .map_err(|_| ImageInventoryError::Backend)?;
+                for node in page.items {
+                    if let Some(images) = node.status.and_then(|status| status.images) {
+                        for image in images {
+                            let Some(names) = image.names.filter(|names| !names.is_empty()) else {
+                                continue;
+                            };
+                            if entries.len() == max_entries {
+                                return Err(ImageInventoryError::LimitExceeded);
+                            }
+                            let mut seen = HashSet::with_capacity(names.len());
+                            let references = names
+                                .into_iter()
+                                .filter(|name| seen.insert(name.clone()))
+                                .collect();
+                            entries.push(NodeImage {
+                                node_id: node.metadata.name.clone(),
+                                references,
+                            });
+                        }
+                    }
+                }
+                let Some(next) = page
+                    .metadata
+                    .continue_
+                    .filter(|token| !java_is_blank(token))
+                else {
+                    return Ok(PartialImageInventory {
+                        collected_at: SystemTime::now(),
+                        entries,
+                    });
+                };
+                query = query.continue_token(&next);
+            }
+        })
+        .await
+        .map_err(|_| ImageInventoryError::Timeout)?
     }
 
     /// Validate within the caller's owned registration. A rejected or ambiguous

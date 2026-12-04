@@ -28,3 +28,26 @@ pub(crate) enum ImageValidationError {
     AuthRequired,
     RegistryUnavailable(String),
 }
+
+/// Kubernetes only reports the node cache and does not provide its freshness.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct PartialImageInventory {
+    pub(crate) collected_at: std::time::SystemTime,
+    pub(crate) entries: Vec<NodeImage>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct NodeImage {
+    pub(crate) node_id: Option<String>,
+    pub(crate) references: Vec<String>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) enum ImageInventoryError {
+    Timeout,
+    LimitExceeded,
+    Backend,
+}
