@@ -32,3 +32,22 @@ NANOFAAS_MEASURE_K8S_BINARY="$PWD/target/x86_64-unknown-linux-gnu/release/nanofa
   -p nanofaas-control-plane --test catalog_restart \
   binary_kubeconfig_runs_managed_function_in_both_catalog_modes -- --nocapture
 ```
+
+## Artefatto con manifest
+
+`xtask build --modules k8s-deployment-provider --profile release` ha prodotto
+l'artefatto locale in `artifacts/m4-k8s-release-729d673` dal worktree pulito
+del commit `729d67352f3d6098f0501b33db634e06a6ad343a`. Il manifest identifica
+Rust 1.100.1, Linux x86_64 GNU, rustls e il solo modulo richiesto. Ho verificato
+commit, lista moduli e SHA-256 effettivo del binario
+`ba334ad7e435c856fbce97cee1e36a41470009c0f0f331ec32757fa42a9c2638`.
+La dimensione è **17.908.712 byte** (17,08 MiB).
+
+| Profilo catalogo | RSS massimo a riposo | RSS massimo sotto carico | VmHWM al termine del carico |
+|---|---:|---:|---:|
+| Persistente | 13.732 KiB | 13.744 KiB | 13.744 KiB |
+| In memoria | 13.396 KiB | 13.408 KiB | 13.408 KiB |
+
+Lo stesso test locale ha superato il ciclo di vita in entrambi i profili
+contro l'artefatto verificato. Le 20 invocazioni per profilo hanno restituito il
+risultato atteso. I numeri valgono per il commit e il carico indicati sopra.
