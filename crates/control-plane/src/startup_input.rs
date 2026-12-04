@@ -898,11 +898,8 @@ fn apply_canonical_value(
         }
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.registry.restore-retry-interval" => {
-            state.config.restore_retry_interval = parse_retry_duration(
-                source,
-                value,
-                crate::config::DEFAULT_RESTORE_RETRY_INTERVAL,
-            )?;
+            state.config.restore_retry_interval =
+                parse_retry_duration(source, value, crate::config::DEFAULT_RESTORE_RETRY_INTERVAL)?;
         }
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.k8s.namespace" => {

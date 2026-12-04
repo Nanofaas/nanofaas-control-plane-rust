@@ -168,8 +168,9 @@ impl CatalogCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         catalog: Option<Catalog>,
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
-        managed_provider: Option<Arc<KubernetesProvider>>,
+        #[cfg(any(test, feature = "k8s-deployment-provider"))] managed_provider: Option<
+            Arc<KubernetesProvider>,
+        >,
         limits: CatalogLimits,
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,

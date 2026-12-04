@@ -96,20 +96,31 @@ impl fmt::Debug for SourceCredential {
 pub(crate) enum BootstrapError {
     /// Selected nonempty kubeconfig failed native parse/merge/context/CA
     /// validation.
-    Kubeconfig(KubeconfigError),
+    Kubeconfig(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] KubeconfigError,
+    ),
     /// Selected nonempty kubeconfig is whitespace-only. Native parsing would
     /// otherwise yield an empty Kubeconfig; Java fails on this input.
-    WhitespaceOnlyKubeconfig(PathBuf),
+    WhitespaceOnlyKubeconfig(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] PathBuf,
+    ),
     /// Supplied service host/port cannot form the fallback endpoint URI.
-    ServiceAccountEndpoint(hyper::http::uri::InvalidUri),
+    ServiceAccountEndpoint(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
+        hyper::http::uri::InvalidUri,
+    ),
     /// Selected service-account CA file is unreadable, empty or malformed.
     ServiceAccountCa {
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         path: PathBuf,
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         source: ServiceAccountCaError,
     },
     /// A supplied root bundle is empty or contains a certificate that is not a
     /// valid trust anchor.
-    InvalidCaBundle(CaBundleError),
+    InvalidCaBundle(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] CaBundleError,
+    ),
     /// The private exec executor failed with a redacted I/O category.
     Exec(ExecError),
 }
@@ -134,17 +145,26 @@ impl std::error::Error for BootstrapError {
 pub(crate) enum CaBundleError {
     Empty,
     Pem(tokio_rustls::rustls::pki_types::pem::Error),
-    Certificate(tokio_rustls::rustls::Error),
-    Io(io::Error),
-    Base64(base64::DecodeError),
+    Certificate(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
+        tokio_rustls::rustls::Error,
+    ),
+    Io(#[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] io::Error),
+    Base64(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
+        base64::DecodeError,
+    ),
 }
 
 /// Distinguishes an I/O failure from a PEM decoding failure in the selected
 /// service-account CA.
 #[derive(Debug)]
 pub(crate) enum ServiceAccountCaError {
-    Read(io::Error),
-    Pem(tokio_rustls::rustls::pki_types::pem::Error),
+    Read(#[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] io::Error),
+    Pem(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
+        tokio_rustls::rustls::pki_types::pem::Error,
+    ),
 }
 
 fn explicit_context(sources: &BootstrapSources) -> Option<String> {
@@ -773,9 +793,9 @@ impl ProviderEnvironment {
             .filter(|value| !value.is_empty())
             .map(|value| {
                 let value = value.to_string_lossy();
-                value.parse::<u16>().map_err(|_| {
-                    ProviderEnvironmentError::InvalidServicePort(value.into_owned())
-                })
+                value
+                    .parse::<u16>()
+                    .map_err(|_| ProviderEnvironmentError::InvalidServicePort(value.into_owned()))
             })
             .transpose()?;
         let pod_namespace = lookup("POD_NAMESPACE")
@@ -885,8 +905,7 @@ mod environment_tests {
 
     #[test]
     fn provider_namespace_preserves_raw_configured_then_pod_then_default() {
-        let environment =
-            ProviderEnvironment::from_pairs(&[("POD_NAMESPACE", "pod-ns")]).unwrap();
+        let environment = ProviderEnvironment::from_pairs(&[("POD_NAMESPACE", "pod-ns")]).unwrap();
         assert_eq!(
             environment.provider_namespace(Some(" configured ")),
             " configured "

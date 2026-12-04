@@ -238,8 +238,9 @@ impl AppState {
 
     async fn build(
         config: Config,
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
-        provider: Option<Arc<KubernetesProvider>>,
+        #[cfg(any(test, feature = "k8s-deployment-provider"))] provider: Option<
+            Arc<KubernetesProvider>,
+        >,
     ) -> Result<Self, AppStateError> {
         let config = config.normalized();
         config.validate()?;

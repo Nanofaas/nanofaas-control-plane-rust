@@ -37,10 +37,10 @@ use crate::kubernetes_retry::{
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use hyper::header::{AUTHORIZATION, HeaderValue};
 use k8s_openapi::jiff::Timestamp;
-use kube::client::Body;
 use kube::Client;
 #[cfg(test)]
 use kube::Config;
+use kube::client::Body;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;

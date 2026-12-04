@@ -95,6 +95,7 @@ impl ManagedReplicaPool {
     }
 
     /// Readiness-only update; membership and slots are untouched.
+    #[cfg(test)]
     pub(crate) fn update_ready_backends(&self, ready: Vec<String>) {
         self.lock().ready = ready.into_iter().collect();
     }
@@ -123,6 +124,7 @@ impl ManagedReplicaPool {
         state.ready = ready;
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_drain(&self, backend: &str) {
         let mut state = self.lock();
         if let Some(slot) = state.slots.get_mut(backend) {
@@ -174,27 +176,33 @@ impl ManagedReplicaPool {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         self.lock().in_flight
     }
 
+    #[cfg(test)]
     pub(crate) fn retained_slot_count(&self) -> usize {
         self.lock().slots.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn slot_in_flight(&self, backend: &str) -> Option<usize> {
         self.lock().slots.get(backend).map(|slot| slot.in_flight)
     }
 
+    #[cfg(test)]
     pub(crate) fn backend_order(&self) -> Vec<String> {
         self.lock().backends.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn limits(&self) -> (usize, usize) {
         let state = self.lock();
         (state.max_in_flight, state.per_pod)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_closed(&self) -> bool {
         self.lock().closed
     }
@@ -220,6 +228,7 @@ pub(crate) struct ManagedReplicaLease {
 }
 
 impl ManagedReplicaLease {
+    #[cfg(test)]
     pub(crate) fn backend(&self) -> &str {
         &self.backend
     }
@@ -229,11 +238,13 @@ impl ManagedReplicaLease {
     }
 
     /// Ordinary admission is immediately ready; there is no runtime probe.
+    #[cfg(test)]
     pub(crate) fn is_ready(&self) -> bool {
         true
     }
 
     /// The ordinary path has no physical execution evidence.
+    #[cfg(test)]
     pub(crate) fn execution_evidence(&self) -> bool {
         false
     }
@@ -261,7 +272,9 @@ impl ManagedReplicaLease {
         true
     }
 
-    /// Idempotent explicit release.
+    /// Idempotent explicit release. The runtime path releases through `Drop`;
+    /// this explicit seam is used by the focused admission tests.
+    #[cfg(test)]
     pub(crate) fn release(&mut self) {
         self.release_inner();
     }

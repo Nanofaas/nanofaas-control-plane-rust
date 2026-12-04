@@ -55,6 +55,12 @@ pub(crate) struct DeprovisionFailure {
     pub(crate) resource: OwnedResourceKind,
     pub(crate) namespace: String,
     pub(crate) name: String,
+    /// Retained for operator diagnostics through the derived `Debug` output;
+    /// the retry path only needs the resource identity.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "retained for diagnostics via Debug output")
+    )]
     pub(crate) error: kube::Error,
 }
 
@@ -91,19 +97,32 @@ impl PartialDeprovision {
 /// failure alongside that cause.
 #[derive(Debug)]
 pub(crate) enum ResourceOperationError {
-    Build(BuildError),
-    Kubernetes(kube::Error),
-    InvalidPersistedNames(String),
-    InvalidResource(&'static str),
+    Build(#[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] BuildError),
+    Kubernetes(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] kube::Error,
+    ),
+    InvalidPersistedNames(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] String,
+    ),
+    InvalidResource(
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))] &'static str,
+    ),
     ServiceAbsenceTimeout {
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         namespace: String,
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         name: String,
     },
     NegativeReplicaCount {
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         desired_replicas: i32,
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         ready_replicas: i32,
     },
     ProvisionRollback {
+        /// Retained for the `Debug` diagnostic; cleanup failures are the
+        /// programmatically read part.
+        #[cfg_attr(not(test), expect(dead_code, reason = "diagnostic payload"))]
         cause: Box<ResourceOperationError>,
         cleanup_failures: Vec<DeprovisionFailure>,
     },

@@ -888,7 +888,13 @@ mod tests {
         // A provider build still refuses unrelated runtime packages.
         let stdout = [
             artifact("kube", "kube", &["lib"], &["client"], None),
-            artifact("containerd-client", "containerd-client", &["lib"], &[], None),
+            artifact(
+                "containerd-client",
+                "containerd-client",
+                &["lib"],
+                &[],
+                None,
+            ),
             server_artifact(&["k8s-deployment-provider"]),
         ]
         .join("\n");
@@ -907,8 +913,7 @@ mod tests {
             ]
             .join("\n");
             let units = parse_artifact_json(&stdout).unwrap();
-            let error =
-                analyze_artifacts(&units, &["build-metadata".to_string()]).unwrap_err();
+            let error = analyze_artifacts(&units, &["build-metadata".to_string()]).unwrap_err();
             assert!(error.contains(package), "{error}");
         }
     }
