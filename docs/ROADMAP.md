@@ -23,15 +23,17 @@ La priorità successiva è integrare lifecycle, discovery e dispatch del provide
 pubblico usando i componenti esistenti. Il port completo resta l'obiettivo;
 questo aggiornamento non certifica il supporto di autenticazione ancora assente.
 
-## Integrazione Kubernetes in corso
+## Provider Kubernetes opzionale
 
-Il [piano attivo del provider](superpowers/plans/2026-12-04-managed-provider-integration.md)
-raccoglie le prove locali di registrazione, dispatch su replica scoperta,
-gestione delle repliche dalla CLI, cancellazione parziale e ripristino dal
-catalogo. Queste prove usano il router con provider iniettato. L'accettazione
-richiede anche l'avvio del binario con il provider opzionale, la verifica delle
-combinazioni di feature e le misure release di dimensione e memoria. Container,
-containerd e autoscaling rimangono consegne aperte.
+La [release locale verificata](testing/m4-kubernetes-release-preview.md)
+compone `k8s-deployment-provider` e passa il ciclo di vita dal binario
+con API Kubernetes simulata su loopback. Sono esercitati catalogo persistente
+e volatile, dispatch su replica scoperta, repliche dalla CLI, cancellazione
+parziale e ripristino. Il binario è di 17,08 MiB e il picco RSS resta sotto
+14 MiB nello scenario breve provato. Le combinazioni di feature sono controllate
+nel [piano attivo del provider](superpowers/plans/2026-12-04-managed-provider-integration.md).
+Container, containerd, image validation/inventory e autoscaling rimangono
+consegne aperte di M4.
 
 ## Stato e responsabilità
 
@@ -43,7 +45,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
 | M3 — Queue e controllo carico | in corso: code, timer/profili e concurrency-control a cinque modalità accettati; autoscaler con provider ancora aperto | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
-| M4 — Provider deployment | composizione privata provider, D25/D27 e bootstrap D26/D28 con snapshot singolo accettati; refresh delle sorgenti accettato, lifecycle e repliche provati con provider iniettato, integrazione binario in corso ([piano attivo](superpowers/plans/2026-12-04-managed-provider-integration.md)) | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
+| M4 — Provider deployment | composizione privata provider, D25/D27 e bootstrap D26/D28 con snapshot singolo accettati; refresh delle sorgenti accettato, lifecycle e repliche verificati dal binario Kubernetes opzionale su loopback ([piano attivo](superpowers/plans/2026-12-04-managed-provider-integration.md)) | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
 

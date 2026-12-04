@@ -51,3 +51,22 @@ La dimensione è **17.908.712 byte** (17,08 MiB).
 Lo stesso test locale ha superato il ciclo di vita in entrambi i profili
 contro l'artefatto verificato. Le 20 invocazioni per profilo hanno restituito il
 risultato atteso. I numeri valgono per il commit e il carico indicati sopra.
+
+## Release con il controllo di proprietà del DELETE
+
+La distribuzione del commit `4452a36a53db9e00560922178b455cafe9e24465`
+include la verifica delle risorse salvate prima di inviare un DELETE e
+le correzioni della revisione Clippy. Il manifest locale è in
+`artifacts/m4-k8s-release-4452a36`. Sono stati verificati commit, lockfile,
+moduli e SHA-256 `8d6e8de5c77c7d2a900d525bb99f88498f8b783f60520eca6db8b891237f70ac`.
+Il binario pesa **17.910.104 byte** (17,08 MiB).
+
+| Profilo catalogo | RSS massimo a riposo | RSS massimo sotto carico | VmHWM al termine del carico |
+|---|---:|---:|---:|
+| Persistente | 13.552 KiB | 13.564 KiB | 13.564 KiB |
+| In memoria | 13.408 KiB | 13.420 KiB | 13.420 KiB |
+
+Lo scenario di distribuzione ha completato 20 invocazioni per profilo
+e il ciclo di vita della funzione su loopback. La suite HTTP precedente ha
+verificato espressamente la conservazione del catalogo per un namespace
+incoerente. [Regressione DELETE](../reviews/2026-12-04-kubernetes-delete-resource-identity.md)
