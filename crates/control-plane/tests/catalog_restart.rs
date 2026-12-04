@@ -762,3 +762,22 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     }
     runtime.shutdown().await;
 }
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[tokio::test]
+async fn binary_rejects_unusable_selected_kubeconfig_before_binding() {
+    let catalog = TempCatalog::new("invalid-kubeconfig");
+    let kubeconfig = catalog.directory().join("kubeconfig.yaml");
+    fs::write(&kubeconfig, " \n  \n").unwrap();
+    let (api, management) = free_addr_pair();
+    let args = persistent_args(api, management, &catalog.path);
+    let mut process = ServerProcess::spawn(&args, &[("KUBECONFIG", kubeconfig.to_str().unwrap())]);
+    let output = process.wait(WAIT).await;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WhitespaceOnlyKubeconfig"), "{stderr}");
+    assert!(stderr.contains("kubeconfig.yaml"), "{stderr}");
+    assert_port_closed(api).await;
+    assert_port_closed(management).await;
+    assert!(!catalog.path.exists());
+}
