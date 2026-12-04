@@ -215,7 +215,7 @@ struct AppStateInner {
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(any(test, feature = "forecasting"))]
-    forecast: Option<Forecasting>,
+    forecast: Option<Arc<Forecasting>>,
 }
 
 impl AppState {
@@ -293,9 +293,14 @@ impl AppState {
         oracle: Arc<OracleForecastStore>,
         epoch_nanos: fn() -> i128,
     ) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .expect("unpublished application state")
-            .forecast = Some(Forecasting::with_clock(observations, oracle, epoch_nanos));
+        let inner = Arc::get_mut(&mut self.inner).expect("unpublished application state");
+        inner.forecast = Some(Arc::new(Forecasting::with_clock(
+            observations,
+            oracle,
+            epoch_nanos,
+            #[cfg(feature = "forecasting")]
+            &inner.config.forecasting,
+        )));
         self
     }
 
@@ -332,7 +337,7 @@ impl AppState {
         let forecast = config
             .forecasting
             .enabled
-            .then(|| Forecasting::new(&config.forecasting));
+            .then(|| Arc::new(Forecasting::new(&config.forecasting)));
         #[cfg(all(test, not(feature = "forecasting")))]
         let forecast = None;
 
@@ -532,6 +537,8 @@ impl AppState {
                 Arc::clone(&invocation),
                 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 Arc::clone(&queue),
+                #[cfg(feature = "forecasting")]
+                forecast.clone(),
             )
         });
         Ok(Self {
@@ -559,7 +566,10 @@ impl AppState {
 
     #[cfg(any(test, feature = "forecasting"))]
     pub(crate) fn forecast_oracle(&self) -> Option<&Arc<OracleForecastStore>> {
-        self.inner.forecast.as_ref().map(Forecasting::oracle)
+        self.inner
+            .forecast
+            .as_ref()
+            .map(|forecast| forecast.oracle())
     }
 
     #[cfg(any(test, feature = "forecasting"))]
@@ -576,6 +586,24 @@ impl AppState {
         if let Some(forecast) = &self.inner.forecast {
             forecast.record(name, generation);
         }
+    }
+
+    #[cfg(feature = "forecasting")]
+    #[allow(dead_code, reason = "The offload module is not wired yet")]
+    pub(crate) fn forecast(
+        &self,
+        node: &str,
+        generation: &FunctionGeneration,
+        start: i128,
+        end: i128,
+    ) -> Option<crate::forecast_observations::ForecastEstimate> {
+        self.inner.forecast.as_ref()?.forecast(
+            &self.inner.config.forecasting.node_id,
+            node,
+            generation,
+            start,
+            end,
+        )
     }
 
     #[cfg(test)]

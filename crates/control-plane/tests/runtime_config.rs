@@ -345,3 +345,113 @@ async fn scheduler_switch_preserves_pending_invocation_and_dispatches_it_once() 
     assert_eq!(upstream.request_count(), 2);
     upstream.shutdown().await;
 }
+
+#[cfg(feature = "forecasting")]
+#[tokio::test]
+async fn forecasting_patches_use_the_shared_revision_and_preserve_unedited_options() {
+    use std::time::Duration;
+
+    let unconfigured = enabled().await;
+    assert_eq!(
+        call(&unconfigured, "GET", "/forecasting", Value::Null)
+            .await
+            .status,
+        404
+    );
+    unconfigured.shutdown().await;
+    let mut config = common::direct_default();
+    config.experimental_in_memory = true;
+    config.runtime_config_enabled = true;
+    config.forecasting.enabled = true;
+    config.forecasting.node_id = "edge".into();
+    config.forecasting.window = Duration::from_secs(10);
+    config.forecasting.max_age = Duration::from_secs(60);
+    config.forecasting.history = 16;
+    let server = TestServer::start(config).await;
+    let initial = call(&server, "GET", "", Value::Null).await.json();
+    assert_eq!(initial["revision"], 0);
+    let forecast = &initial["namespaces"]["forecasting"];
+    assert_eq!(forecast["provider"], "ewma");
+    assert_eq!(
+        forecast["available"],
+        json!(["ewma", "oracle", "holt", "ari"])
+    );
+    assert_eq!(forecast["persistence"], "restart");
+
+    let oracle = include_str!("../../../tools/java-oracles/forecasting-selection/results.tsv");
+    assert_eq!(oracle.lines().count(), 11);
+    for case in oracle.lines() {
+        let mut columns = case.split('\t');
+        let label = columns.next().unwrap();
+        let values: Value = serde_json::from_str(columns.next().unwrap()).unwrap();
+        let errors: Vec<String> = serde_json::from_str(columns.next().unwrap()).unwrap();
+        let preview = call(&server, "POST", "/forecasting/validate", values.clone()).await;
+        if errors.is_empty() {
+            assert_eq!(preview.status, 200, "{label}: {preview:?}");
+            assert_eq!(preview.json(), json!({"valid":true}));
+        } else {
+            assert_eq!(preview.status, 422, "{label}: {preview:?}");
+            assert_eq!(preview.json(), json!({"errors":errors}));
+            let update = call(
+                &server,
+                "PATCH",
+                "/forecasting",
+                json!({"expectedRevision":0,"values":values}),
+            )
+            .await;
+            assert_eq!(update.status, 422, "{label}: {update:?}");
+            assert_eq!(update.json(), preview.json());
+        }
+        assert_eq!(call(&server, "GET", "", Value::Null).await.json(), initial);
+    }
+
+    let values = json!({"provider":"ari","ariOrder":7.0,"holtDamping":0.8});
+    let preview = call(&server, "POST", "/forecasting/validate", values.clone()).await;
+    assert_eq!(preview.status, 200);
+    assert_eq!(call(&server, "GET", "", Value::Null).await.json(), initial);
+    let update = call(
+        &server,
+        "PATCH",
+        "/forecasting",
+        json!({"expectedRevision":0,"values":values}),
+    )
+    .await;
+    assert_eq!(update.status, 200, "{update:?}");
+    let snapshot = update.json();
+    assert_eq!(snapshot["revision"], 1);
+    let current = call(&server, "GET", "/forecasting", Value::Null)
+        .await
+        .json();
+    assert_eq!(
+        current,
+        snapshot["effectiveConfig"]["namespaces"]["forecasting"]
+    );
+    assert_eq!(current["provider"], "ari");
+    assert_eq!(current["ariOrder"], 7);
+    assert_eq!(current["holtDamping"], 0.8);
+    assert_eq!(current["holtLevel"], forecast["holtLevel"]);
+
+    let stale = call(
+        &server,
+        "PATCH",
+        "/control-plane",
+        json!({"expectedRevision":0,"values":{"rateMaxPerSecond":123}}),
+    )
+    .await;
+    assert_eq!(stale.status, 409);
+    let metrics = request(
+        server.management_addr,
+        "GET",
+        "/actuator/prometheus",
+        &[],
+        &[],
+    )
+    .await;
+    assert!(metrics.text().contains(
+        "controlplane_runtime_config_updates_total{namespace=\"forecasting\",status=\"success\"} 1"
+    ));
+    assert!(!metrics.text().contains(
+        "controlplane_runtime_config_updates_total{namespace=\"scheduler\",status=\"success\"} 1"
+    ));
+    server.shutdown().await;
+}

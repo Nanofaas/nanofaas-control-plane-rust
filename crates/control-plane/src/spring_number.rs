@@ -106,6 +106,29 @@ pub(crate) fn spring_long(value: &str) -> Result<Option<i64>, ()> {
     parsed.map(Some).ok_or(())
 }
 
+/// Positive integer after Java's untyped JSON number binding.
+#[cfg(feature = "runtime-config")]
+pub(crate) fn positive_json_integer(value: &serde_json::Value) -> Option<i64> {
+    let number = value.as_number()?;
+    if let Some(value) = number.as_i64() {
+        return (value > 0).then_some(value);
+    }
+    // Untyped decimal JSON numbers arrive as Double in the Java mapper. Parse
+    // its equivalent decimal representation to retain exact signed bounds.
+    if !number.as_str().contains(['.', 'e', 'E']) {
+        return None;
+    }
+    let value = number.as_f64()?;
+    if value.fract() != 0.0 {
+        return None;
+    }
+    value
+        .to_string()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

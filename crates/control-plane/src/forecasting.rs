@@ -6,12 +6,18 @@ use std::sync::{Arc, Mutex};
 
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
 use crate::forecast_oracle::OracleForecastStore;
+#[cfg(feature = "forecasting")]
+use crate::forecast_selection::ForecastSelection;
 use crate::generation::FunctionGeneration;
 
 pub(crate) struct Forecasting {
     observations: Mutex<ForecastObservations>,
     oracle: Arc<OracleForecastStore>,
     epoch_nanos: fn() -> i128,
+    #[cfg(feature = "forecasting")]
+    selection: Mutex<ForecastSelection>,
+    #[cfg(all(feature = "forecasting", feature = "runtime-config"))]
+    history: usize,
 }
 
 #[cfg(feature = "forecasting")]
@@ -36,15 +42,44 @@ impl Forecasting {
                     Err(error) => -(error.duration().as_nanos() as i128),
                 }
             },
+            config,
         )
+    }
+
+    fn selection(&self) -> ForecastSelection {
+        *self
+            .selection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn selection_snapshot(&self) -> serde_json::Value {
+        self.selection().snapshot()
+    }
+
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn validate_selection(
+        &self,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<ForecastSelection, Vec<String>> {
+        self.selection().apply_patch(patch, self.history)
+    }
+
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn replace_selection(&self, selected: ForecastSelection) {
+        *self
+            .selection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = selected;
     }
 
     /// The offload module will query this owner using the node and function
     /// generation observed for the epoch.
     #[allow(dead_code, reason = "The offload module is not wired yet")]
-    fn forecast(
+    pub(crate) fn forecast(
         &self,
-        selected: &crate::config::ForecastingConfig,
+        local_node: &str,
         node: &str,
         generation: &FunctionGeneration,
         start: i128,
@@ -56,7 +91,8 @@ impl Forecasting {
         use crate::forecast_oracle::{OracleQuery, OracleStatus};
         use crate::holt::HoltWeights;
 
-        let now = (self.epoch_nanos)();
+        let selected = self.selection();
+        let now = self.now();
         let query = OracleQuery::new(node, &generation.function, generation.id, start, end)?;
         let model = match selected.provider {
             ForecastProvider::Oracle => {
@@ -81,7 +117,7 @@ impl Forecasting {
             })),
             ForecastProvider::Ari => ForecastModel::Trend(TrendModel::Ari(selected.ari_order)),
         };
-        if node != selected.node_id {
+        if node != local_node {
             return Some(ForecastEstimate {
                 status: ForecastStatus::Missing,
                 rate: None,
@@ -99,11 +135,16 @@ impl Forecasting {
         observations: ForecastObservations,
         oracle: Arc<OracleForecastStore>,
         epoch_nanos: fn() -> i128,
+        #[cfg(feature = "forecasting")] config: &crate::config::ForecastingConfig,
     ) -> Self {
         Self {
             observations: Mutex::new(observations),
             oracle,
             epoch_nanos,
+            #[cfg(feature = "forecasting")]
+            selection: Mutex::new(ForecastSelection::from_config(config)),
+            #[cfg(all(feature = "forecasting", feature = "runtime-config"))]
+            history: config.history,
         }
     }
 
@@ -140,5 +181,90 @@ impl Forecasting {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .snapshot(generation, model, now)
+    }
+}
+
+#[cfg(all(test, feature = "forecasting", feature = "runtime-config"))]
+mod tests {
+    use super::*;
+    use crate::config::ForecastingConfig;
+    use crate::forecast_observations::ForecastSettings;
+    use crate::forecast_oracle::{OracleEntry, OracleTrace};
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn switching_between_oracle_and_native_sources_retains_observed_arrivals() {
+        let config = ForecastingConfig {
+            enabled: true,
+            node_id: "edge".into(),
+            window: Duration::from_secs(10),
+            max_age: Duration::from_secs(30),
+            ..ForecastingConfig::default()
+        };
+        let observed_start = 10_000_000_000;
+        let observed_end = 20_000_000_000;
+        let forecast_end = 30_000_000_000;
+        let oracle = Arc::new(OracleForecastStore::new(config.max_age).unwrap());
+        let forecast = Forecasting::with_clock(
+            ForecastObservations::new(ForecastSettings {
+                window: config.window,
+                max_age: config.max_age,
+                max_functions: config.max_functions,
+                history: config.history,
+                alpha: config.alpha,
+            })
+            .unwrap(),
+            Arc::clone(&oracle),
+            || 20_000_000_000,
+            &config,
+        );
+        let generation = FunctionGeneration::new("f", 1).unwrap();
+        forecast.reconcile(std::slice::from_ref(&generation), observed_start);
+        forecast
+            .observations
+            .lock()
+            .unwrap()
+            .record("f", 1, observed_start, observed_start);
+        oracle
+            .replace(
+                0,
+                OracleTrace {
+                    schema_version: 1,
+                    node_id: "edge".into(),
+                    revision: 1,
+                    provider: "oracle".into(),
+                    produced_at: observed_end,
+                    entries: vec![OracleEntry {
+                        function: "f".into(),
+                        generation: 1,
+                        start: observed_end,
+                        end: forecast_end,
+                        rate: 9.0,
+                        unit: "requests/s".into(),
+                    }],
+                },
+            )
+            .unwrap();
+        let query = || {
+            forecast
+                .forecast("edge", "edge", &generation, observed_end, forecast_end)
+                .unwrap()
+        };
+        let switch = |provider| {
+            let patch = json!({"provider":provider});
+            let next = forecast
+                .validate_selection(patch.as_object().unwrap())
+                .unwrap();
+            forecast.replace_selection(next);
+        };
+
+        let earlier = query();
+        assert_eq!(earlier.rate, Some(0.1));
+        switch("oracle");
+        assert_eq!(query().rate, Some(9.0));
+        switch("ewma");
+        assert_eq!(query().rate, Some(0.1));
+        assert_eq!(earlier.rate, Some(0.1));
     }
 }

@@ -553,8 +553,12 @@ OpenAPI. Per avviarla servono `nanofaas.forecasting.enabled=true`,
 `node-id`, `window` e `max-age`. Il provider predefinito è EWMA.
 La route richiede `If-Match` per gli upload, con limite di 8 MiB e 100.000
 righe. Il binario core resta privo delle dipendenze opzionali della feature.
-La selezione a caldo del modello e l’uso delle previsioni nell’offload
-restano da integrare. La variante WASM è una consegna separata.
+Con `runtime-config` abilitato, `GET`, `POST .../validate` e `PATCH`
+sul namespace `forecasting` usano la revisione amministrativa condivisa.
+Il cambio di provider o parametri mantiene le finestre già raccolte.
+Si applica alla query successiva e dura fino al riavvio. L’offload resta
+da collegare al forecast e la variante WASM è una consegna separata.
+[Validazione riproducibile](../tools/java-oracles/forecasting-selection/README.md)
 [Contratto della traccia](../crates/control-plane/src/openapi/forecasting.json)
 
 ### Raccomandazione dell’autoscaler interno

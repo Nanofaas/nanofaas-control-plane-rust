@@ -15,7 +15,10 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, on
 use tokio::task::JoinHandle;
 
 use crate::invocation::{InvocationLimits, InvocationShared, format_rfc3339};
+use crate::spring_number::positive_json_integer;
 use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
+#[cfg(feature = "forecasting")]
+use crate::{forecast_selection::ForecastSelection, forecasting::Forecasting};
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::{queue::QueueRuntime, scheduler_engine::StrategyKind};
 
@@ -42,6 +45,8 @@ struct RuntimeState {
     invocation: Arc<InvocationShared>,
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     scheduler: Arc<QueueRuntime>,
+    #[cfg(feature = "forecasting")]
+    forecasting: Option<Arc<Forecasting>>,
 }
 
 struct Metrics {
@@ -81,6 +86,7 @@ impl RuntimeConfig {
     pub(crate) fn start(
         invocation: Arc<InvocationShared>,
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))] scheduler: Arc<QueueRuntime>,
+        #[cfg(feature = "forecasting")] forecasting: Option<Arc<Forecasting>>,
     ) -> Arc<Self> {
         let current = Arc::new(RuntimeState {
             transaction: AsyncMutex::new(()),
@@ -92,6 +98,8 @@ impl RuntimeConfig {
             invocation,
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             scheduler,
+            #[cfg(feature = "forecasting")]
+            forecasting,
         });
         let (sender, mut receiver) = mpsc::channel::<Change>(ADMISSION);
         let state = Arc::clone(&current);
@@ -179,6 +187,8 @@ enum Update {
     Limits(InvocationLimits),
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     Scheduler(StrategyKind),
+    #[cfg(feature = "forecasting")]
+    Forecasting(ForecastSelection),
 }
 
 enum Validation {
@@ -202,19 +212,20 @@ impl RuntimeState {
                 "available": self.scheduler.registered_strategy_ids().iter().map(|strategy| strategy.id()).collect::<Vec<_>>(),
                 "persistence": "restart",
             })),
+            #[cfg(feature = "forecasting")]
+            "forecasting" => self
+                .forecasting
+                .as_ref()
+                .map(|forecast| forecast.selection_snapshot()),
             _ => None,
         }
     }
 
     fn snapshot(&self, revision: i64) -> Value {
-        let mut namespaces = Map::new();
-        namespaces.insert(
-            CONTROL_PLANE.into(),
-            limits_json(self.invocation.admission_limits()),
-        );
-        if let Some(scheduler) = self.namespace("scheduler") {
-            namespaces.insert("scheduler".into(), scheduler);
-        }
+        let namespaces: Map<String, Value> = METRIC_NAMESPACES
+            .iter()
+            .filter_map(|&name| self.namespace(name).map(|value| (name.into(), value)))
+            .collect();
         json!({"revision": revision, "namespaces": namespaces})
     }
 
@@ -227,6 +238,14 @@ impl RuntimeState {
             "scheduler" => scheduler_target(values, self.scheduler.registered_strategy_ids())
                 .map(Update::Scheduler)
                 .map_err(|error| Validation::Invalid(vec![error.into()])),
+            #[cfg(feature = "forecasting")]
+            "forecasting" => self
+                .forecasting
+                .as_ref()
+                .ok_or(Validation::Unknown)?
+                .validate_selection(values)
+                .map(Update::Forecasting)
+                .map_err(Validation::Invalid),
             _ => Err(Validation::Unknown),
         }
     }
@@ -259,6 +278,14 @@ impl RuntimeState {
                 tokio::task::spawn_blocking(move || queue.switch_strategy(target))
                     .await
                     .unwrap_or_else(|_| Err("scheduler switch task failed".to_owned()))
+            }
+            #[cfg(feature = "forecasting")]
+            Update::Forecasting(selected) => {
+                self.forecasting
+                    .as_ref()
+                    .expect("validated forecasting namespace has an owner")
+                    .replace_selection(selected);
+                Ok(())
             }
         };
         {
@@ -338,27 +365,6 @@ fn limits_json(limits: InvocationLimits) -> Value {
     )
 }
 
-fn positive_integer(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    if let Some(value) = number.as_i64() {
-        return (value > 0).then_some(value);
-    }
-    // Untyped decimal JSON numbers arrive as Double in the Java mapper. Parse
-    // its equivalent decimal representation to retain exact signed bounds.
-    if !number.as_str().contains(['.', 'e', 'E']) {
-        return None;
-    }
-    let value = number.as_f64()?;
-    if value.fract() != 0.0 {
-        return None;
-    }
-    value
-        .to_string()
-        .parse::<i64>()
-        .ok()
-        .filter(|value| *value > 0)
-}
-
 fn validate_limits(
     mut limits: InvocationLimits,
     values: &Map<String, Value>,
@@ -371,7 +377,8 @@ fn validate_limits(
     }
     let mut errors = Vec::new();
     if let Some(value) = values.get(LIMIT_KEYS[0]) {
-        if let Some(rate) = positive_integer(value).and_then(|value| i32::try_from(value).ok()) {
+        if let Some(rate) = positive_json_integer(value).and_then(|value| i32::try_from(value).ok())
+        {
             limits.rate_max_per_second = rate;
         } else {
             errors.push("rateMaxPerSecond must be a positive integer".into());
@@ -390,7 +397,7 @@ fn validate_limits(
     {
         if let Some(value) = values.get(*key) {
             if let Some(value) =
-                positive_integer(value).and_then(|value| usize::try_from(value).ok())
+                positive_json_integer(value).and_then(|value| usize::try_from(value).ok())
             {
                 *field = value;
             } else {
