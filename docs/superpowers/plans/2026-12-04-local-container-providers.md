@@ -212,6 +212,12 @@ A retry after restart rediscovers the survivors. The caller owns the list,
 admission fencing, drain and serialized catalog commit. Cleanup has no new
 lock, task or persistent state.
 
+Automatic reconciliation requires a successful discovery before it changes
+resources. A failed CLI port query leaves the replica in place. An explicit
+DELETE can still remove previously verified Engine IDs when discovery fails.
+It retains the discovery failure so a later DELETE can check for other
+replicas. [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
+
 ```sh
 cargo test --locked --offline --no-default-features \
   -p nanofaas-control-plane --lib lifecycle_cleanup
