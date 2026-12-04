@@ -1,0 +1,31 @@
+# Runtime-config and hot scheduler switching
+
+NanoFaaS exposes runtime config through the Java CLI, the scheduler-switch
+scenario and HTTP. Port the opt-in `runtime-config` surface with both the
+`control-plane` namespace and the `scheduler` namespace when a queue engine is
+present. The scheduler already has two Rust strategies and a tested switch
+operation. The admin path must call that operation and report the active
+strategy after it commits. Restart restores the configured start strategy.
+[Pinned HTTP contract](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/modules/runtime-config/openapi.yaml) · [NanoLab scenario](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/experiments/scheduler-switching-2026-09/NANOLAB.md)
+
+The admin transaction owns request admission, revision checking and coherent
+snapshot publication. The scheduler retains its switch commit point, and the
+existing quota and rate owners keep their live counters. A new cap replaces the
+old limit while preserving outstanding reservations. Keep the optional
+composition and startup flag explicit. Attach additional namespaces when a
+ported module provides one and has integration evidence.
+
+Acceptance starts with feature and flag absence, GET/validate, both scheduler
+directions with pending work, stale revision, a failed switch, and a fresh
+process restart. After wiring the admission settings, add shrinking a limit
+below current usage, subsequent release and new admission, and invalid pairs.
+Check one active PATCH plus one waiting PATCH, a prompt 503 for excess work,
+and the committed revision after an accepted caller disconnects. Exercise the
+same operations through the CLI as its M5 commands are wired.
+
+The original service throws from `Map.copyOf` before its namespace validator
+for a null value inside a JSON object. Preserve the presence of that key
+through parsing and return the namespace's validation error with HTTP 422.
+Cover null scheduler strategy and null rate limit on both validation and
+PATCH. Assert unchanged revision and a succeeding valid switch.
+[Java issue #318](https://github.com/Nanofaas/nanofaas/issues/318) · [Original service fixture](../../../tools/java-oracles/runtime-config-null-validation/README.md)
