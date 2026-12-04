@@ -77,6 +77,14 @@ must be explicit and must not claim public support.
 Affected files: invocation.rs, state.rs, registry.rs, managed_replica_pool.rs
 and narrowly required provider/shutdown wiring. Reuse existing HTTP pool.
 
+Java dispatch oracle: `DispatcherRouter.dispatchExternal` returns a warm result
+with status 503, error code `RUNTIME_HANDLER_SATURATED` and message
+`No admissible managed replica` when the installed provider has no target.
+`ManagedDeploymentCoordinator.acquireInvocationTarget` checks the active
+generation at acquisition and wraps a reserved target to recheck at dispatch.
+Exercise the no-endpoint and retired-generation cases with a backend request
+counter, asserting the result and zero outbound requests.
+
 - [ ] Acquire a managed replica lease for each physical attempt using the
   existing function generation. Resolve its endpoint through the existing
   transport; preserve timeout, retry, callback, queue and physical-count behavior.

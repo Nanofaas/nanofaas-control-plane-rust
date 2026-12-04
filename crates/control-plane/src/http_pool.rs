@@ -1391,6 +1391,21 @@ impl Lease {
         F: FnOnce(hyper::Response<Incoming>) -> Fut,
         Fut: Future<Output = Result<T, PoolError>>,
     {
+        self.exchange_if(request, || Ok(()), handler).await
+    }
+
+    /// Check admission after connection readiness, immediately before submitting
+    /// the request to Hyper. A withdrawn reservation must send no HTTP bytes.
+    pub(crate) async fn exchange_if<F, Fut, T>(
+        &mut self,
+        request: Request<Bytes>,
+        before_send: impl FnOnce() -> Result<(), PoolError>,
+        handler: F,
+    ) -> Result<T, PoolError>
+    where
+        F: FnOnce(hyper::Response<Incoming>) -> Fut,
+        Fut: Future<Output = Result<T, PoolError>>,
+    {
         // Cancellation must not leave the success state of an earlier exchange.
         self.reusable = false;
         self.upload_finished = false;
@@ -1413,6 +1428,7 @@ impl Lease {
                     .ready()
                     .await
                     .map_err(|error| PoolError::Transport(error.to_string()))?;
+                before_send()?;
                 let response = sender
                     .send_request(request)
                     .await
@@ -2244,6 +2260,24 @@ mod tests {
         drop(lease);
         wait_eofs(&fixture, 1).await;
         assert_eq!(fixture.accepts(), 1);
+        assert_eq!(pool.physical(&key), 0);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn refused_before_send_releases_connection_without_an_http_request() {
+        let fixture = Fixture::start(Mode::Normal).await;
+        let pool = pool(1, 1, 1_000);
+        let mut lease = pool.acquire(&fixture.url("/withdrawn")).await.unwrap();
+        let key = lease.key().clone();
+        let request = build_request(&lease, Bytes::from_static(b"payload"));
+        let result = lease
+            .exchange_if(request, || Err(PoolError::Closed), collect_response)
+            .await;
+        assert!(matches!(result, Err(PoolError::Closed)));
+        drop(lease);
+        wait_eofs(&fixture, 1).await;
+        assert!(fixture.paths().is_empty());
         assert_eq!(pool.physical(&key), 0);
         fixture.shutdown().await;
     }
