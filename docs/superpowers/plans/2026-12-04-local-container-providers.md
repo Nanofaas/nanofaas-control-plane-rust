@@ -130,7 +130,16 @@ Ordinary runs skip the test because it requires isolated namespaces.
 
 A preliminary binary passed this scenario with a simulated Engine in a
 local review checkout. That checkout included compile fixes to the
-provider-specific gates. The acceptance run still needs the reviewed
+provider-specific gates. A subsequent run passed directly in the
+integration worktree with the Docker feature and the versioned process
+command. Its library suite passed 1,017 tests with one ignored.
+
+The same integration worktree verifies a catalog failure after file sync
+and before rename, after Docker has confirmed DELETE. If reconciliation
+recreates the container, the function returns with a new invocation target
+and the same durable prefix. If discovery fails, the catalog keeps the
+identity and the registry hides the function from admission. This fault
+uses the existing catalog hook. Final acceptance still needs the reviewed
 integration commit and the regression suites for both providers.
 
 Run the process regression with the Docker profile available on Linux:
