@@ -92,6 +92,12 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
+    #[cfg(feature = "runtime-config")]
+    let router = if let Some(admin) = state.runtime_config() {
+        router.merge(crate::runtime_config::routes(Arc::clone(admin), body_limit))
+    } else {
+        router
+    };
     let router = router.with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on
@@ -406,7 +412,7 @@ async fn ingress_and_rate_gate(
 
     // Read the effective limit once for this decision; `allow` reads the clock
     // once. Neither is re-read on contention.
-    if state.rate_limiter().allow(config.rate_max_per_second) {
+    if state.allow_invocation_rate() {
         return Ok(request);
     }
 

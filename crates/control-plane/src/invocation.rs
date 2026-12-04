@@ -1036,18 +1036,22 @@ impl InvocationInner {
 /// Limits read under the same lock as their reservations. Replacing the
 /// values leaves all existing owners and usage counters intact.
 #[derive(Debug, Clone, Copy)]
-struct InvocationLimits {
-    executions_global: usize,
-    executions_per_function: usize,
-    input_bytes_global: usize,
-    input_bytes_per_function: usize,
-    waiters_global: usize,
-    waiters_per_function: usize,
+pub(crate) struct InvocationLimits {
+    #[cfg(feature = "runtime-config")]
+    pub(crate) rate_max_per_second: i32,
+    pub(crate) executions_global: usize,
+    pub(crate) executions_per_function: usize,
+    pub(crate) input_bytes_global: usize,
+    pub(crate) input_bytes_per_function: usize,
+    pub(crate) waiters_global: usize,
+    pub(crate) waiters_per_function: usize,
 }
 
 impl From<&Config> for InvocationLimits {
     fn from(config: &Config) -> Self {
         Self {
+            #[cfg(feature = "runtime-config")]
+            rate_max_per_second: config.rate_max_per_second,
             executions_global: config.executions_global,
             executions_per_function: config.executions_per_function,
             input_bytes_global: config.input_bytes_global,
@@ -1381,6 +1385,16 @@ impl InvocationShared {
         bytes[..8].copy_from_slice(&nanos.to_be_bytes());
         bytes[8..].copy_from_slice(&(counter ^ ((std::process::id() as u64) << 32)).to_be_bytes());
         crate::generation::format_uuid_v4(bytes)
+    }
+
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn admission_limits(&self) -> InvocationLimits {
+        self.lock_inner().limits
+    }
+
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn replace_admission_limits(&self, limits: InvocationLimits) {
+        self.lock_inner().limits = limits;
     }
 
     pub fn reserve_waiter(self: &Arc<Self>, name: &str) -> Result<WaiterGuard, AdmissionError> {
@@ -4217,11 +4231,7 @@ async fn dispatch(
                         .is_active_id(&generation.function, generation.id)
                 };
                 let reservation = if active() {
-                    provider.acquire(
-                        &generation.function,
-                        &context.execution_id,
-                        context.attempt,
-                    )
+                    provider.acquire(&generation.function, &context.execution_id, context.attempt)
                 } else {
                     None
                 };
@@ -4858,7 +4868,7 @@ fn base64_encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-fn format_rfc3339(time: SystemTime) -> String {
+pub(crate) fn format_rfc3339(time: SystemTime) -> String {
     let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = duration.as_secs() as i64;
     let nanos = duration.subsec_nanos();
@@ -5651,6 +5661,8 @@ mod tests {
         let waiter_second = shared.reserve_waiter("second").unwrap();
 
         shared.lock_inner().limits = InvocationLimits {
+            #[cfg(feature = "runtime-config")]
+            rate_max_per_second: 1,
             executions_global: 1,
             executions_per_function: 1,
             input_bytes_global: 5,

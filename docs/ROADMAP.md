@@ -496,3 +496,14 @@ Accettato l'[esecutore exec privato](reviews/2026-12-04-kubernetes-exec-root-rev
 Integrazione exec privata Task 2 accettata: [revisione indipendente](reviews/2026-12-04-exec-integration-checkpoint.md), 1.121 test passati/uno ignorato, fmt/Clippy e controlli architetturali superati, SDK262 invariati e cinque hash congelati verificati. Nessuna feature pubblica o nuova dipendenza. Il prossimo lavoro segue la [mappa del provider pubblico](reviews/2026-12-04-public-provider-integration-map.md), non un'estensione OIDC/Fabric8.
 
 D23: [fondazione stato/risposta accettata](reviews/2026-12-04-removal-pending-root-review.md), 1.131 test passati/uno ignorato, controlli architetturali e SDK262 invariati. Nessun provider pubblico o cleanup effettivo implicito; prossimo incarico: Task1 del [piano di integrazione gestita](superpowers/plans/2026-12-04-managed-provider-integration.md).
+
+### Configurazione a caldo
+
+Il server espone `runtime-config` su attivazione esplicita, con limiti di
+ammissione e cambio dello scheduler nelle build con code. Nella verifica
+locale, 1.060 test di libreria e quattro prove HTTP passano con entrambe le
+code, con un test di libreria ignorato. Passano anche le quattro prove HTTP
+del profilo senza code. La correzione del [bug Java #318](https://github.com/Nanofaas/nanofaas/issues/318)
+restituisce 422 per valori nulli senza avanzare la revisione. Restano aperti
+i comandi admin della CLI e le prove HTTP del cambio con lavoro pendente o
+rifiuto del motore. [Contratto e riproduzione](superpowers/plans/2026-12-04-runtime-config.md)

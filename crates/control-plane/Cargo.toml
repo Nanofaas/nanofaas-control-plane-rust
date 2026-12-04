@@ -22,6 +22,7 @@ build-metadata = []
 async-queue = []
 sync-queue = []
 concurrency-control = []
+runtime-config = []
 # Optional managed Kubernetes provider. The Kubernetes client/runtime crates are
 # normal dependencies only when this feature is selected; the default core graph
 # remains free of kube/k8s-openapi.

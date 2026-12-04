@@ -741,6 +741,14 @@ impl QueueRuntime {
         self.engine.switch_timer_snapshot()
     }
 
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn switch_strategy(&self, target: StrategyKind) -> Result<(), String> {
+        self.engine
+            .switch_to(target)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn active_strategy_id(&self) -> &'static str {
         self.engine.active_strategy().id()
     }

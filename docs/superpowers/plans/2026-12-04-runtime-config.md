@@ -35,3 +35,26 @@ through parsing and return the namespace's validation error with HTTP 422.
 Cover null scheduler strategy and null rate limit on both validation and
 PATCH. Assert unchanged revision and a succeeding valid switch.
 [Java issue #318](https://github.com/Nanofaas/nanofaas/issues/318) · [Original service fixture](../../../tools/java-oracles/runtime-config-null-validation/README.md)
+
+## Riproduzione locale
+
+```sh
+cargo test --locked -p nanofaas-control-plane --no-default-features \
+  --features runtime-config,async-queue,sync-queue --lib --test runtime_config
+cargo test --locked -p nanofaas-control-plane --no-default-features \
+  --features runtime-config --test runtime_config
+cargo run --locked -p nanofaas-control-plane --no-default-features \
+  --features runtime-config,async-queue,sync-queue -- \
+  --nanofaas.admin.runtime-config.enabled=true --dump-config
+```
+
+Le API `/v1/admin/runtime-config` richiedono la feature `runtime-config`
+e l'opzione di avvio mostrata sopra. Le prove HTTP usano il loopback.
+La ricreazione del server rilegge la strategia iniziale e azzera la revisione.
+A feature compilata e route disabilitate, Prometheus espone revisione e timer
+a zero come nella baseline Java. Il worker admin viene creato solo quando
+le route sono abilitate. Il core esclude il modulo e la sua OpenAPI.
+Il test di saturazione interno verifica due transazioni ammesse e il commit
+dopo la cancellazione del chiamante. Restano da verificare tramite HTTP lo
+switch durante lavoro pendente e il rifiuto interno del motore, oltre ai
+comandi admin della CLI.

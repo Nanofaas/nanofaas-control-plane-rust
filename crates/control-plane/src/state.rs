@@ -206,6 +206,8 @@ struct AppStateInner {
     /// HTTP invocation request. Retries and callbacks are not HTTP invocations
     /// and never consume its quota.
     rate_limiter: RateLimiter,
+    #[cfg(feature = "runtime-config")]
+    runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
 }
 
 impl AppState {
@@ -495,6 +497,14 @@ impl AppState {
             let interval = std::time::Duration::from_secs(30);
             catalog.start_restore_retries(restore_pending, interval);
         }
+        #[cfg(feature = "runtime-config")]
+        let runtime_config = config.runtime_config_enabled.then(|| {
+            crate::runtime_config::RuntimeConfig::start(
+                Arc::clone(&invocation),
+                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                Arc::clone(&queue),
+            )
+        });
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
@@ -510,6 +520,8 @@ impl AppState {
                 queue,
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
+                #[cfg(feature = "runtime-config")]
+                runtime_config,
             }),
         })
     }
@@ -532,8 +544,22 @@ impl AppState {
         &self.inner.config
     }
 
-    pub(crate) fn rate_limiter(&self) -> &RateLimiter {
-        &self.inner.rate_limiter
+    pub(crate) fn allow_invocation_rate(&self) -> bool {
+        #[cfg(feature = "runtime-config")]
+        if self.inner.runtime_config.is_some() {
+            return self
+                .inner
+                .rate_limiter
+                .allow(self.inner.invocation.admission_limits().rate_max_per_second);
+        }
+        self.inner
+            .rate_limiter
+            .allow(self.config().rate_max_per_second)
+    }
+
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn runtime_config(&self) -> Option<&Arc<crate::runtime_config::RuntimeConfig>> {
+        self.inner.runtime_config.as_ref()
     }
 
     pub fn registry_stats(&self) -> RegistryStats {
@@ -912,6 +938,11 @@ impl AppState {
     /// joined by [`AppState::join_catalog_mutations`]; physical ownership is
     /// observed by [`AppState::join_shutdown`].
     pub fn begin_shutdown(&self) {
+        #[cfg(feature = "runtime-config")]
+        if let Some(admin) = self.runtime_config() {
+            admin.begin_shutdown();
+        }
+
         #[cfg(feature = "concurrency-control")]
         {
             self.inner.shutdown_started.store(true, Ordering::Release);
@@ -1023,6 +1054,13 @@ impl AppState {
             && failure.is_none()
         {
             failure = Some(format!("scheduler worker close failed: {error:?}"));
+        }
+        #[cfg(feature = "runtime-config")]
+        if let Some(admin) = self.runtime_config()
+            && let Err(error) = admin.join_shutdown().await
+            && failure.is_none()
+        {
+            failure = Some(format!("runtime-config worker failed: {error}"));
         }
         failure.map_or(Ok(()), Err)
     }

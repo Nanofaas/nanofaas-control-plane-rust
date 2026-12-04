@@ -129,6 +129,15 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     // binder, engine or sync module, so no gauge/engine/sync family is emitted.
     #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
     path_counter_metrics(&state, &mut output);
+    #[cfg(feature = "runtime-config")]
+    runtime_config_metrics(
+        &mut output,
+        state
+            .runtime_config()
+            .map_or(crate::runtime_config::MetricsSnapshot::EMPTY, |admin| {
+                admin.metrics()
+            }),
+    );
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(
             &mut output,
@@ -156,6 +165,50 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         )],
         output,
     )
+}
+
+#[cfg(feature = "runtime-config")]
+fn runtime_config_metrics(output: &mut String, snapshot: crate::runtime_config::MetricsSnapshot) {
+    const REVISION: &str = "controlplane_runtime_config_revision";
+    const UPDATES: &str = "controlplane_runtime_config_updates_total";
+    const TIMER: &str = "controlplane_runtime_config_apply_duration_seconds";
+    labeled_header(
+        output,
+        REVISION,
+        "Committed runtime configuration revision.",
+        "gauge",
+    );
+    labeled_sample(output, REVISION, &[], snapshot.revision);
+    if snapshot.updates.iter().flatten().any(|count| *count > 0) {
+        labeled_header(
+            output,
+            UPDATES,
+            "Runtime configuration apply outcomes.",
+            "counter",
+        );
+        for (namespace, counts) in ["control-plane", "scheduler"]
+            .into_iter()
+            .zip(snapshot.updates)
+        {
+            for (status, count) in ["success", "failure"].into_iter().zip(counts) {
+                if count > 0 {
+                    labeled_sample(
+                        output,
+                        UPDATES,
+                        &[("namespace", namespace), ("status", status)],
+                        count,
+                    );
+                }
+            }
+        }
+    }
+    emit_timer_family(
+        output,
+        TIMER,
+        "Runtime configuration apply duration in seconds.",
+        false,
+    );
+    render_timer_series(output, TIMER, &[], &snapshot.timer, false);
 }
 
 /// The nine application scalar counters, present in the core build too.

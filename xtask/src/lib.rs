@@ -23,6 +23,7 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     #[cfg(unix)]
     "container-deployment-provider",
     "k8s-deployment-provider",
+    "runtime-config",
     "sync-queue",
 ];
 

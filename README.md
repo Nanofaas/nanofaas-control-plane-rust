@@ -17,6 +17,7 @@ La [misura intermedia M2](docs/testing/m2-core-checkpoint-footprint.md) sul comm
 Dopo l’integrazione del trasporto HTTP, la [misura breve del core `53ab66a`](docs/testing/m2-http-transport-footprint.md) rileva **7,05 MiB di eseguibile** e **5,28 MiB di picco RSS**: 40 richieste di carico completate senza errori e due drain dei contatori a zero. È un controllo intermedio HTTP, non una certificazione del port completo o del protocollo nominale.
 
 - [Design e decisioni architetturali](docs/superpowers/specs/2026-12-01-rust-port-design.md)
+- [Configurazione a caldo e verifica locale](docs/superpowers/plans/2026-12-04-runtime-config.md#riproduzione-locale)
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)
 - [Confini architetturali e supervisione incrementale](docs/architecture/README.md)
 - [Verifica degli strumenti e limiti delle scansioni](docs/architecture/tool-evaluation.md)

@@ -28,6 +28,7 @@ const IMPLEMENTED_MODULES: &[&str] = &[
     "concurrency-control",
     "container-deployment-provider",
     "k8s-deployment-provider",
+    "runtime-config",
     "sync-queue",
 ];
 
@@ -118,6 +119,12 @@ fn compose_openapi() {
         let fragment_path = manifest_dir.join("src/openapi/sync-queue.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("sync-queue".to_string(), read_json(&fragment_path)));
+    }
+
+    if env::var_os("CARGO_FEATURE_RUNTIME_CONFIG").is_some() {
+        let fragment_path = manifest_dir.join("src/openapi/runtime-config.json");
+        println!("cargo:rerun-if-changed={}", fragment_path.display());
+        fragments.push(("runtime-config".to_string(), read_json(&fragment_path)));
     }
 
     let provider = if env::var_os("CARGO_FEATURE_K8S_DEPLOYMENT_PROVIDER").is_some() {

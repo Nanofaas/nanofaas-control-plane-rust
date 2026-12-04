@@ -98,6 +98,10 @@ fn print_usage() {
     println!(
         "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."
     );
+    #[cfg(feature = "runtime-config")]
+    println!(
+        "  --nanofaas.admin.runtime-config.enabled BOOL   Enable the runtime configuration API (NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED; default false)."
+    );
     println!(
         "  --nanofaas.defaults.timeout-ms N       Default function timeout (NANOFAAS_DEFAULTS_TIMEOUTMS; Java int; must be >= 1)."
     );

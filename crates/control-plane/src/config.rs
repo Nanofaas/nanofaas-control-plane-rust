@@ -309,6 +309,8 @@ pub struct Config {
     /// A signed Java `int`; nonpositive values are valid configuration that
     /// refuses invocations. It is deliberately not a positive-capacity limit.
     pub rate_max_per_second: i32,
+    #[cfg(feature = "runtime-config")]
+    pub runtime_config_enabled: bool,
     /// `nanofaas.concurrency-control.poll-interval-ms`, normalized to a
     /// positive value (default 5000).
     #[cfg(feature = "concurrency-control")]
@@ -450,6 +452,8 @@ impl Default for Config {
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
+            #[cfg(feature = "runtime-config")]
+            runtime_config_enabled: false,
             #[cfg(feature = "concurrency-control")]
             concurrency_control_poll_interval_ms: DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
             #[cfg(feature = "concurrency-control")]

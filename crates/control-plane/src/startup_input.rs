@@ -68,6 +68,11 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
     ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
+    #[cfg(feature = "runtime-config")]
+    (
+        "nanofaas.admin.runtime-config.enabled",
+        "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
+    ),
     (
         "nanofaas.defaults.timeout-ms",
         "NANOFAAS_DEFAULTS_TIMEOUTMS",
@@ -383,6 +388,7 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
         area: "deployment provider modules (M4)",
     },
+    #[cfg(not(feature = "runtime-config"))]
     UnsupportedInput {
         property: "nanofaas.admin.runtime-config.enabled",
         env: "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
@@ -822,6 +828,10 @@ fn apply_canonical_value(
         }
         "nanofaas.metrics.profile" => {
             state.config.metrics_profile = parse_configured_metrics(source, value)?;
+        }
+        #[cfg(feature = "runtime-config")]
+        "nanofaas.admin.runtime-config.enabled" => {
+            state.config.runtime_config_enabled = value.eq_ignore_ascii_case("true");
         }
         "nanofaas.rate.max-per-second" => {
             // Java `RateLimiter.maxPerSecond` is a primitive `int` with no

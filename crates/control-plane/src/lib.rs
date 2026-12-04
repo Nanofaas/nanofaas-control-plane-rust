@@ -59,6 +59,9 @@ mod concurrency_control;
 #[cfg(feature = "concurrency-control")]
 mod concurrency_governor;
 
+#[cfg(feature = "runtime-config")]
+mod runtime_config;
+
 #[cfg(all(
     feature = "concurrency-control",
     not(any(feature = "async-queue", feature = "sync-queue"))
