@@ -1,7 +1,7 @@
 # Kubernetes credential source refresh implementation plan
 
 Status: credential-only extraction independently accepted (1,058 core tests
-passed, one ignored); facade integration is the next bounded assignment.
+passed, one ignored); facade integration is assigned to DeepSeek at xhigh.
 See ../../reviews/2026-12-04-kubernetes-credential-extraction.md.
 DeepSeek implements bounded assignments at xhigh; Codex independently reviews.
 
@@ -151,3 +151,10 @@ returns the original 401 body. The next attempt overrides Authorization exactly
 once; native extra-header extension appends, so verify there is only one value.
 Retain transport identity and prove endpoint/CA/mTLS file changes do not cause
 a new client construction or TLS-material read.
+
+Native API feasibility for the later plugin increment is executable at
+`python3 tools/kubernetes-native-auth-probe/run.py`: inline and synthetic exec
+headers can be captured through ConfigExt::auth_layer without a Client or
+network transport. This is not plugin compatibility acceptance; see the probe
+README for the exact unverified scopes. Do not mix plugin implementation into
+the current source-backed 401 assignment.
