@@ -12,6 +12,17 @@ le metriche partono come baseline informative. Il [registro dei rilievi](archite
 distingue il blocco del bootstrap dalle semplificazioni rinviabili, senza aprire
 una riscrittura generale. SDK invariati e verifiche di esecuzione locali.
 
+## Priorità Kubernetes riviste dopo il riscontro utente
+
+Il [riesame del perimetro](reviews/2026-12-04-kubernetes-product-scope.md)
+distingue l'uso dimostrato in NanoFaaS dalle capacità ereditate da Fabric8.
+Nessun nuovo incremento OIDC o di compatibilità della libreria viene avviato;
+D32/D33 restano correzioni registrate, non il prossimo incarico automatico.
+L'integrazione exec in corso resta privata e soggetta ad accettazione separata.
+La priorità successiva è integrare lifecycle, discovery e dispatch del provider
+pubblico usando i componenti esistenti. Il port completo resta l'obiettivo;
+questo aggiornamento non certifica il supporto di autenticazione ancora assente.
+
 ## Stato e responsabilità
 
 Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamento della baseline. DeepSeek via Claude Code: analisi e implementazione degli incarichi, effort `xhigh`. Completate ricognizione e revisione del design. Inventario di 40 contratti accettato dopo correzioni e verifica indipendente; 33 test del validatore passati. Toolchain locale installata e verificata. Registry/bootstrap, dispatch HTTP e lifecycle Rust verificati con 65 test, incluso il runner dei 40 contratti. CLI minima integrata e verificata con 56 test, inclusa la catena CLI/server/upstream. Composizione e manifest verificati. M1 accettata sulla [baseline assoluta](testing/footprint-m1-baseline.md): core 6,97 MiB, picco RSS mediano 9,10 MiB, otto drain a zero; confronto nominale inconclusivo per uno slot perso dal driver.

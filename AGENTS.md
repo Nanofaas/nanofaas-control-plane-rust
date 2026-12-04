@@ -52,6 +52,17 @@ Read `README.md`, `docs/ROADMAP.md` and the design linked there before changing 
 - Version configurations, commands and concise evidence usable locally and in CI
   without .local. Keep analysis-tool dependencies out of the product graph.
 
+## Product scope before library parity
+
+- Before assigning library-specific compatibility work, identify the NanoFaaS
+  caller/deployment and observable product contract requiring it. Availability
+  in Fabric8 alone is insufficient. Prefer existing native Rust client behavior
+  where it satisfies that contract; justify adapters and their state/edge cost.
+- Follow docs/reviews/2026-12-04-kubernetes-product-scope.md for the current
+  Kubernetes priority correction. Do not start OIDC or further auth parity as
+  an automatic prerequisite to public-provider integration. This is a sequencing
+  decision, not approval to silently remove promised public capabilities.
+
 ## Delivery checks
 
 - Consult the current task's plan for verification commands. The local Rust toolchain is installed; source `.local/toolchain-env.sh` when needed. Use locked/offline Cargo checks and the existing local integration harnesses, with no SDK edits or remote application tests.
