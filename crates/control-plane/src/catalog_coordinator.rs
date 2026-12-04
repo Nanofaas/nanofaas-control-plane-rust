@@ -824,9 +824,24 @@ impl CatalogCoordinator {
     ) -> Result<MutationOutcome, MutationError> {
         let detached = {
             let mut registry = self.lock_registry();
-            let Some(record) = registry.detach(name) else {
+            let Some(entry) = registry.recovery_entry(name) else {
                 return Ok(MutationOutcome::NotFound);
             };
+            // A failed restore can retain a record for another namespace or
+            // different object names. Resolve ownership before hiding the
+            // record or deleting anything in the current namespace.
+            provider
+                .validate_deprovision_target(
+                    &entry.spec,
+                    &entry.deployment_metadata.deployment_objects,
+                )
+                .map_err(|error| RegistryError::ManagedUnavailable {
+                    name: name.into(),
+                    reason: error.to_string(),
+                })?;
+            let record = registry
+                .detach(name)
+                .expect("validated under registry lock");
             let generation = FunctionGeneration::new(name, record.generation)
                 .expect("detached generation is positive and nonblank");
             self.capacity.retire_generation(&generation);

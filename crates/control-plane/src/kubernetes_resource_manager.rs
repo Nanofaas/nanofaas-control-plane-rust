@@ -563,7 +563,7 @@ impl KubernetesResourceManager {
         }
     }
 
-    fn persisted_names(
+    pub(crate) fn persisted_names(
         &self,
         spec: &FunctionSpec,
         deployment_objects: &BTreeMap<String, String>,

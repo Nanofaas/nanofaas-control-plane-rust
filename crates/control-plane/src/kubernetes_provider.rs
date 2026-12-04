@@ -354,6 +354,16 @@ impl KubernetesProvider {
         Ok(())
     }
 
+    pub(crate) fn validate_deprovision_target(
+        &self,
+        spec: &FunctionSpec,
+        deployment_objects: &BTreeMap<String, String>,
+    ) -> Result<(), ProviderError> {
+        self.resource_manager
+            .persisted_names(spec, deployment_objects)?;
+        Ok(())
+    }
+
     pub(crate) async fn deprovision(&self, function_name: &str) -> Result<(), ProviderError> {
         // Resources first. A partial delete leaves the pool and its cleanup
         // handle intact for a retry.

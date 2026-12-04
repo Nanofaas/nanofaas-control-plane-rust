@@ -299,6 +299,19 @@ async fn startup_reconciles_saved_replica_target_and_retains_failed_sibling() {
         saved["functions"][0]["deploymentMetadata"]["deploymentObjects"],
         snapshot["functions"][0]["deploymentMetadata"]["deploymentObjects"]
     );
+    let writes_before_delete = resource_write_count(&fixture);
+    let rejected = state.remove_function("broken").await;
+    assert!(
+        matches!(
+            rejected,
+            Err(MutationError::Registry(
+                RegistryError::ManagedUnavailable { .. }
+            ))
+        ),
+        "{rejected:?}"
+    );
+    assert_eq!(resource_write_count(&fixture), writes_before_delete);
+    assert_eq!(state.registry_stats().functions, 2);
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     std::fs::remove_file(path).unwrap();
