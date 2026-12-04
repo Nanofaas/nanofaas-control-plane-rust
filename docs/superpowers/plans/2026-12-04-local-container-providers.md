@@ -127,6 +127,26 @@ with the saved deployment prefix, and persistent deletion. Ordinary runs
 skip the test because it requires isolated namespaces. The full process
 run is pending the public Docker profile.
 
+Run the process regression with the Docker profile available on Linux:
+
+```sh
+set -eu
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+cat /etc/hosts > "$fixture/hosts"
+printf '\n127.0.0.37 nanofaas-echo-092c79e8f80e559e-r1\n' >> "$fixture/hosts"
+printf '127.0.0.38 nanofaas-echo-092c79e8f80e559e-r2\n' >> "$fixture/hosts"
+unshare --user --map-root-user --mount --propagation private --net \
+  sh -eu -c '
+    mount --bind "$1" /etc/hosts
+    ip link set lo up
+    exec cargo test --locked --offline --no-default-features \
+      --features container-deployment-provider -p nanofaas-control-plane \
+      --test catalog_restart -- binary_docker_runs_and_restores_a_named_network_function \
+      --ignored --exact
+  ' sh "$fixture/hosts"
+```
+
 ## Runtime lifecycle cases from the pinned Java commit
 
 The Docker Engine adapter contract is in
