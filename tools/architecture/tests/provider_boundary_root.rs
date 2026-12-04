@@ -94,6 +94,7 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
         BTreeSet::from([
             ("src/api.rs", "src/cli_command.rs"),
             ("src/api.rs", "src/container_cleanup.rs"),
+            ("src/api.rs", "src/container_one_shot.rs"),
             ("src/api.rs", "src/docker_engine.rs"),
             ("src/cli_command.rs", "src/state.rs"),
             ("src/cli_container.rs", "src/state.rs"),

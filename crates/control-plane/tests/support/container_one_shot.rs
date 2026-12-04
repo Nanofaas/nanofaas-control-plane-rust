@@ -1,0 +1,166 @@
+use crate::container_one_shot::OneShotReplica;
+use crate::container_readiness::ReadinessProbe;
+use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+
+const EXECUTION_PATH: &str = "/runtime/executions/exec";
+
+fn runtime_status(incarnation: &str, active_handlers: i32) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "maxConcurrentHandlers": 1,
+        "activeHandlers": active_handlers,
+        "physicalReleaseProof": true,
+        "incarnation": incarnation
+    })
+}
+
+fn receipt(state: &str, incarnation: &str, attempt: i32) -> Reply {
+    Reply::Json(
+        200,
+        json!({
+            "state": state,
+            "incarnation": incarnation,
+            "executionId": "exec",
+            "dispatchAttempt": attempt,
+            "handlerStarted": true,
+            "occupancySeconds": 0.125
+        }),
+    )
+}
+
+async fn adopt(runtime: &Fixture, probe: &ReadinessProbe, id: &str) -> OneShotReplica {
+    OneShotReplica::adopt(probe, id.to_owned(), format!("http://{}", runtime.addr))
+        .await
+        .expect("the fixture proved the runtime idle")
+}
+
+#[tokio::test]
+async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 1)),
+    );
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    runtime.push("GET", EXECUTION_PATH, receipt("ACTIVE", "r1", 2));
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 1));
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "other", 2));
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 2));
+
+    let probe = ReadinessProbe::new().unwrap();
+    assert!(
+        OneShotReplica::adopt(
+            &probe,
+            "engine-1".to_owned(),
+            format!("http://{}", runtime.addr)
+        )
+        .await
+        .is_none()
+    );
+    let replica = adopt(&runtime, &probe, "engine-1").await;
+    drop(replica.acquire().expect("unsent reservation"));
+    let mut lease = replica.acquire().expect("unsent drop released the slot");
+    assert_eq!(
+        lease.endpoint_url(),
+        format!("http://{}/invoke", runtime.addr)
+    );
+    assert!(lease.mark_dispatched("exec", 2));
+    drop(lease);
+    for _ in 0..3 {
+        assert!(!replica.observe_release(&probe).await);
+        assert!(replica.acquire().is_none());
+    }
+    assert!(replica.observe_release(&probe).await);
+    assert!(replica.acquire().is_some());
+    assert!(!replica.observe_release(&probe).await);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn late_duplicate_observation_preserves_the_next_reservation() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    let gate = Arc::new(Gate::new(2));
+    runtime.push(
+        "GET",
+        EXECUTION_PATH,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(receipt("RELEASED", "r1", 1)),
+        },
+    );
+    runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", "r1", 1));
+    let probe = ReadinessProbe::new().unwrap();
+    let replica = adopt(&runtime, &probe, "engine-1").await;
+    let mut first = replica.acquire().unwrap();
+    assert!(first.mark_dispatched("exec", 1));
+    let fast_observer = async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while runtime.requests().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("slow observer reached the fixture");
+        assert!(replica.observe_release(&probe).await);
+        let mut next = replica.acquire().unwrap();
+        assert!(next.mark_dispatched("exec", 2));
+        gate.arrive_and_wait().await;
+    };
+    let (slow_released, ()) = tokio::join!(replica.observe_release(&probe), fast_observer);
+    assert!(!slow_released);
+    assert!(!first.mark_dispatched("exec", 3));
+    assert!(replica.acquire().is_none());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn removal_closes_only_the_verified_container_identity() {
+    let runtime = Fixture::start().await;
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r2", 0)),
+    );
+    let probe = ReadinessProbe::new().unwrap();
+    let retired = adopt(&runtime, &probe, "engine-1").await;
+    let mut lease = retired.acquire().unwrap();
+    retired.begin_drain();
+    assert!(!lease.mark_dispatched("exec", 1));
+    assert!(retired.acquire().is_none());
+    assert!(!retired.confirm_removed("engine-2"));
+    assert!(!retired.is_drained());
+    assert!(retired.confirm_removed("engine-1"));
+
+    let replacement = adopt(&runtime, &probe, "engine-2").await;
+    let mut replacement_lease = replacement.acquire().unwrap();
+    assert!(replacement_lease.mark_dispatched("exec", 1));
+    drop(lease);
+    assert!(retired.is_drained());
+    assert!(retired.acquire().is_none());
+    assert!(replacement.acquire().is_none());
+    replacement.begin_drain();
+    assert!(!replacement.confirm_removed("engine-1"));
+    assert!(!replacement.is_drained());
+    assert!(replacement.confirm_removed("engine-2"));
+    assert!(replacement.is_drained());
+    assert!(replacement.acquire().is_none());
+    runtime.shutdown().await;
+}

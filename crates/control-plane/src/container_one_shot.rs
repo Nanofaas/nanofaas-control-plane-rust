@@ -1,0 +1,163 @@
+use crate::container_readiness::{ExecutionProof, ReadinessProbe};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+struct Dispatch {
+    execution_id: String,
+    attempt: i32,
+}
+
+enum Phase {
+    Idle,
+    Reserved,
+    Sent(Arc<Dispatch>),
+}
+
+struct State {
+    phase: Phase,
+    draining: bool,
+}
+
+struct Slot {
+    engine_id: String,
+    base_url: String,
+    incarnation: String,
+    state: Mutex<State>,
+}
+
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+/// One physical runtime, independent of the lifetime of an HTTP attempt.
+/// A replacement gets a distinct slot even when it uses the same address.
+pub(crate) struct OneShotReplica(Arc<Slot>);
+
+impl OneShotReplica {
+    pub(crate) async fn adopt(
+        probe: &ReadinessProbe,
+        engine_id: String,
+        base_url: String,
+    ) -> Option<Self> {
+        if engine_id.is_empty() {
+            return None;
+        }
+        let incarnation = probe.idle_incarnation(&base_url).await?;
+        Some(Self(Arc::new(Slot {
+            engine_id,
+            base_url,
+            incarnation,
+            state: Mutex::new(State {
+                phase: Phase::Idle,
+                draining: false,
+            }),
+        })))
+    }
+
+    pub(crate) fn acquire(&self) -> Option<OneShotLease> {
+        let mut state = self.0.lock();
+        if state.draining || !matches!(state.phase, Phase::Idle) {
+            return None;
+        }
+        state.phase = Phase::Reserved;
+        Some(OneShotLease {
+            slot: Arc::clone(&self.0),
+            sent: false,
+        })
+    }
+
+    /// The caller owns observation scheduling. Neither HTTP I/O nor caller
+    /// cancellation holds the slot lock. A late observation can affect only
+    /// the exact dispatch object that was current when the query began.
+    pub(crate) async fn observe_release(&self, probe: &ReadinessProbe) -> bool {
+        let dispatch = match &self.0.lock().phase {
+            Phase::Sent(dispatch) => Arc::clone(dispatch),
+            _ => return false,
+        };
+        let attempt = dispatch.attempt.to_string();
+        let proof = probe
+            .observe_execution(
+                &self.0.base_url,
+                &dispatch.execution_id,
+                Some(&attempt),
+                &self.0.incarnation,
+            )
+            .await;
+        if !matches!(proof, Some(ExecutionProof::Released { .. })) {
+            return false;
+        }
+        let mut state = self.0.lock();
+        if matches!(&state.phase, Phase::Sent(current) if Arc::ptr_eq(current, &dispatch)) {
+            state.phase = Phase::Idle;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn begin_drain(&self) {
+        self.0.lock().draining = true;
+    }
+
+    pub(crate) fn is_drained(&self) -> bool {
+        let state = self.0.lock();
+        state.draining && matches!(state.phase, Phase::Idle)
+    }
+
+    /// Call only after the runtime confirms removal or absence of this ID.
+    pub(crate) fn confirm_removed(&self, engine_id: &str) -> bool {
+        if self.0.engine_id != engine_id {
+            return false;
+        }
+        let mut state = self.0.lock();
+        state.draining = true;
+        state.phase = Phase::Idle;
+        true
+    }
+}
+
+impl Drop for OneShotReplica {
+    fn drop(&mut self) {
+        self.begin_drain();
+    }
+}
+
+/// Owns an unsent reservation. Marking it sent transfers occupancy to the
+/// replica, so dropping the dispatch future cannot release a physical slot.
+pub(crate) struct OneShotLease {
+    slot: Arc<Slot>,
+    sent: bool,
+}
+
+impl OneShotLease {
+    pub(crate) fn endpoint_url(&self) -> String {
+        format!("{}/invoke", self.slot.base_url.trim_end_matches('/'))
+    }
+
+    pub(crate) fn mark_dispatched(&mut self, execution_id: &str, attempt: i32) -> bool {
+        if self.sent || attempt <= 0 || matches!(execution_id, "" | "." | "..") {
+            return false;
+        }
+        let mut state = self.slot.lock();
+        if state.draining || !matches!(state.phase, Phase::Reserved) {
+            return false;
+        }
+        state.phase = Phase::Sent(Arc::new(Dispatch {
+            execution_id: execution_id.to_owned(),
+            attempt,
+        }));
+        self.sent = true;
+        true
+    }
+}
+
+impl Drop for OneShotLease {
+    fn drop(&mut self) {
+        if !self.sent {
+            let mut state = self.slot.lock();
+            if matches!(state.phase, Phase::Reserved) {
+                state.phase = Phase::Idle;
+            }
+        }
+    }
+}

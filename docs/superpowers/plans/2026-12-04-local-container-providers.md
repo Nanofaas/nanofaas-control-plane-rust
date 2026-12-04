@@ -174,6 +174,26 @@ lease contracts agree. Verify the one-shot path independently before accepting
 the end-to-end recipes. Track ordinary warm replicas and one-shot recovery in
 the same release checklist.
 
+The private `container_one_shot` slot now verifies idle capability on adoption.
+It transfers a sent reservation from the invocation lease to the replica.
+One mutex guards its phase and drain flag. Receipt I/O runs outside the lock,
+and completion rechecks the exact dispatch object under the lock before
+releasing occupancy. A replacement gets a distinct slot, even if it reuses
+the old address. The provider schedules observations and supplies the
+confirmed Engine ID when removing a slot.
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib container_one_shot_tests
+```
+
+The loopback fixtures cover dropped dispatch owners, ACTIVE and mismatched
+receipts, two observations racing across dispatches, and removal across
+container replacements. The core library suite passed 961 tests with one
+ignored. Clippy and the scoped architecture check across 28 Cargo profiles
+passed. The catalog and dispatch wiring, including bounded
+polling and waiters during transitions, remain part of the one-shot acceptance.
+
 ## Private Docker cleanup checkpoint
 
 The Engine cleanup worker requires a catalog identity validated against the

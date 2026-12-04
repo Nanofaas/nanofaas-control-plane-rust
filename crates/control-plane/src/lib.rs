@@ -61,6 +61,13 @@ compile_error!("concurrency-control requires async-queue or sync-queue");
 #[cfg(test)]
 mod container_names;
 
+#[cfg(test)]
+mod container_one_shot;
+
+#[cfg(test)]
+#[path = "../tests/support/container_one_shot.rs"]
+mod container_one_shot_tests;
+
 #[cfg(all(test, unix))]
 mod container_cleanup;
 
