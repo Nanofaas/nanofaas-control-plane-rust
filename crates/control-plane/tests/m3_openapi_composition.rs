@@ -17,6 +17,25 @@ fn manifest_path(relative: &str) -> PathBuf {
 }
 
 #[test]
+fn embedded_managed_operations_are_selected_by_the_provider_profile() {
+    let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
+        .expect("valid embedded OpenAPI");
+    let replicas = document["paths"].get("/v1/functions/{name}/replicas");
+    let register_responses = &document["paths"]["/v1/functions"]["post"]["responses"];
+
+    if cfg!(feature = "k8s-deployment-provider") {
+        let replicas = replicas.expect("provider profile includes replica operations");
+        assert_eq!(replicas["get"]["operationId"], "getFunctionReplicaStatus");
+        assert_eq!(replicas["put"]["operationId"], "setFunctionReplicas");
+        assert!(register_responses.get("500").is_some());
+        assert!(register_responses.get("501").is_none());
+    } else {
+        assert!(replicas.is_none());
+        assert!(register_responses.get("501").is_some());
+    }
+}
+
+#[test]
 fn pinned_async_fragment_removes_501_and_adds_the_202_enqueue_response() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let async_fragment = read_json(&manifest_path("src/openapi/async-queue.json"));

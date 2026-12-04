@@ -51,7 +51,7 @@
             }
           },
           "500": {
-            "description": "Kubernetes could not complete the request",
+            "description": "The deployment provider could not complete the request",
             "content": {
               "application/json": {
                 "schema": {
@@ -132,7 +132,7 @@
             }
           },
           "500": {
-            "description": "Kubernetes could not complete the request",
+            "description": "The deployment provider could not complete the request",
             "content": {
               "application/json": {
                 "schema": {
@@ -216,11 +216,11 @@
     {
       "operationId": "registerFunction",
       "patch": {
-        "description": "Registers EXTERNAL, LOCAL or a Kubernetes-managed DEPLOYMENT function. Omission selects DEPLOYMENT. The registration is made visible after provider provisioning and the catalog commit.",
+        "description": "Registers EXTERNAL, LOCAL or a managed DEPLOYMENT function. Omission selects DEPLOYMENT. The registration is made visible after provider provisioning and the catalog commit.",
         "responses": {
           "501": null,
           "500": {
-            "description": "Kubernetes could not provision the function",
+            "description": "The deployment provider could not provision the function",
             "content": {
               "application/json": {
                 "schema": {

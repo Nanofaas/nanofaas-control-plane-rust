@@ -120,7 +120,7 @@ fn compose_openapi() {
     }
 
     if env::var_os("CARGO_FEATURE_K8S_DEPLOYMENT_PROVIDER").is_some() {
-        let fragment_path = manifest_dir.join("src/openapi/k8s-deployment-provider.json");
+        let fragment_path = manifest_dir.join("src/openapi/managed-deployment-provider.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push((
             "k8s-deployment-provider".to_string(),
