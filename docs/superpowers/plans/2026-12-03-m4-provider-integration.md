@@ -77,8 +77,10 @@ Next bounded work: [credential source refresh](2026-12-04-kubernetes-source-refr
 
 Current next work: exec source integration with corrected credential diagnostics
 ([D29 / Java #303](../../reviews/2026-12-04-exec-credential-logging.md)).
-Root has published native-Rust and original-Java exec probes; DeepSeek is implementing
-Task 1 of the [bounded executor plan](2026-12-04-kubernetes-exec.md).
+The [private executor is independently accepted](../../reviews/2026-12-04-kubernetes-exec-root-review.md)
+with 1,111 passing core tests and one ignored. DeepSeek is implementing Task 2
+of the [bounded executor plan](2026-12-04-kubernetes-exec.md): bootstrap/refresh
+integration, still private and without public provider activation.
 The subsequent auth-provider scope has a [source review](../../reviews/2026-12-04-auth-provider-source-scope.md),
 not runtime acceptance. Proactive refresh is
 accepted ([review](../../reviews/2026-12-04-kubernetes-proactive-refresh-root-review.md));

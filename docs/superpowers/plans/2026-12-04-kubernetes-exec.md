@@ -37,24 +37,25 @@ Interface: `execute(exec: &kube::config::ExecConfig)` asynchronously returns
 variants; secrets and Debug/error formatting must be redacted. Keep types private
 to the provider. No state persists after the call.
 
-- [ ] Write and run failing tests for JSON/YAML token, empty/absent token,
+- [x] Add executable tests for JSON/YAML token, empty/absent token,
   certificate-only, token+certificate, mismatch/missing apiVersion, malformed
   output, valid nonzero output, missing/nonexecutable command.
-- [ ] Add failing corrected-behavior tests: literal dollar substitution argument
+- [x] Add corrected-behavior tests: literal dollar substitution argument
   arrives unchanged; stderr before/after stdout cannot corrupt credentials.
-- [ ] Implement using Tokio Command spawn + wait_with_output, stdin null,
+- [x] Implement using Tokio Command with the amended child owner below, stdin null,
   stdout piped, stderr null, kill_on_drop true. Do not use Command.output(),
   which overrides stderr to piped; no spawn_blocking. Resolve parent-PATH before
   applying exec.env. Reuse already rebased relative command. NotFound and
   PermissionDenied mean Unchanged; other I/O errors are redacted typed errors.
-- [ ] Parse JSON/YAML with serde-saphyr; compare configured/returned apiVersion
+- [x] Parse JSON/YAML with serde-saphyr; compare configured/returned apiVersion
   including both absent; ignore expiration; Some token wins even empty;
   otherwise require nonempty cert and key. Invalid/no-op output is Unchanged.
-- [ ] Prove current-thread progress and cancellation/reaping of the direct child,
+- [x] Prove current-thread progress and cancellation/reaping of the direct child,
   using the bounded cleanup exception below. Capture diagnostics with a synthetic secret and a
   deliberate leak positive control so the assertion cannot pass vacuously.
-- [ ] Run focused tests, fmt and core Clippy; report dependency delta, ownership,
-  exact test scope and limitations. Root reviews before integration/commit.
+- [x] Run focused tests, fmt and core Clippy; report dependency delta, ownership,
+  exact test scope and limitations. Root independently reviewed and accepted; negative-control evidence and
+  red-first development limitations are recorded in the root review.
 
 ## Task 2 — source integration (root gate after Task 1)
 
