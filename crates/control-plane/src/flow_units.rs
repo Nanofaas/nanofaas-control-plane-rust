@@ -31,6 +31,28 @@ impl FlowUnits {
         if exact_oracle && residual.coefficient != 0 {
             return Err("oracle load is not on q grid");
         }
+        let residual = residual.as_float();
+        self.quantity(
+            units,
+            if negative { -residual } else { residual },
+            demand_seconds,
+        )
+    }
+
+    pub(crate) fn oracle_grid(&self) -> OracleGrid<'_> {
+        OracleGrid {
+            grid: self,
+            duration: Some(0),
+            digits: [0; DIGIT_COLUMNS],
+        }
+    }
+
+    fn quantity(
+        &self,
+        units: u64,
+        residual_rate: f64,
+        demand_seconds: f64,
+    ) -> Result<Quantity, &'static str> {
         let demand = Decimal::from_float(demand_seconds);
         // Each coefficient has at most 17 digits, so their product fits in u128.
         let scaled_demand = Decimal {
@@ -41,12 +63,80 @@ impl FlowUnits {
         if !scaled_demand.is_finite() || scaled_demand <= 0.0 {
             return Err("scaled demand out of range");
         }
-        let residual = residual.as_float();
         Ok(Quantity {
             units,
-            residual_rate: if negative { -residual } else { residual },
+            residual_rate,
             solver_demand_seconds: scaled_demand,
         })
+    }
+}
+
+// A binary64 scientific exponent is in [-324, 308]. Its coefficient has at
+// most 17 digits. A total of u64::MAX nanoseconds introduces at most 20 more
+// digits. The fixed columns cover every product and all carries.
+const LOWEST_EXPONENT: i32 = -340;
+const DIGIT_COLUMNS: usize = (308 + 37 - LOWEST_EXPONENT + 1) as usize;
+
+/// Accumulates a covered Oracle window on the exact decimal grid. The caller
+/// finishes the calculation only when the trace covers the whole query.
+pub(crate) struct OracleGrid<'a> {
+    grid: &'a FlowUnits,
+    duration: Option<u64>,
+    digits: [u128; DIGIT_COLUMNS],
+}
+
+impl OracleGrid<'_> {
+    pub(crate) fn record(&mut self, rate: f64, nanos: i128) {
+        let segment = u64::try_from(nanos).ok().filter(|nanos| *nanos > 0);
+        self.duration = self
+            .duration
+            .zip(segment)
+            .and_then(|(total, length)| total.checked_add(length));
+        if !rate.is_finite() || rate < 0.0 {
+            self.duration = None;
+        }
+        if let (Some(_), Some(length)) = (self.duration, segment) {
+            let rate = Decimal::from_float(rate);
+            let column = (rate.exponent - LOWEST_EXPONENT) as usize;
+            // Across all segments, coefficient × duration is below 10^37.
+            self.digits[column] += rate.coefficient * u128::from(length);
+        }
+    }
+
+    pub(crate) fn finish(mut self, demand_seconds: f64) -> Result<Quantity, &'static str> {
+        let duration = self
+            .duration
+            .filter(|duration| *duration > 0)
+            .ok_or("invalid oracle window")?;
+        if !demand_seconds.is_finite() || demand_seconds <= 0.0 {
+            return Err("valid load and demand required");
+        }
+        for column in 0..self.digits.len() - 1 {
+            self.digits[column + 1] += self.digits[column] / 10;
+            self.digits[column] %= 10;
+        }
+        let quantum_column = (self.grid.0.exponent - LOWEST_EXPONENT) as usize;
+        let (fraction, whole) = self.digits.split_at(quantum_column);
+        let divisor = self.grid.0.coefficient * u128::from(duration);
+        let mut remainder = 0;
+        let mut units = 0;
+        // Long division needs only the quotient up to the accepted unit limit
+        // and a remainder below the divisor. Multiplying it by ten fits in u128.
+        for &digit in whole.iter().rev() {
+            remainder = remainder * 10 + digit;
+            units = units * 10 + remainder / divisor;
+            remainder %= divisor;
+            if units > i64::MAX as u128 {
+                return Err("flow units out of range");
+            }
+        }
+        if units > MAX_EXACT_UNITS {
+            return Err("flow units exceed exact numeric range");
+        }
+        if remainder != 0 || fraction.iter().any(|digit| *digit != 0) {
+            return Err("oracle load is not on q grid");
+        }
+        self.grid.quantity(units as u64, 0.0, demand_seconds)
     }
 }
 
@@ -175,5 +265,41 @@ mod tests {
             };
             assert_eq!(actual, expected, "{}", fields[0]);
         }
+    }
+
+    #[test]
+    fn oracle_grid_validates_the_exact_duration_weighted_rate() {
+        let grid = FlowUnits::new(0.1).unwrap();
+        let check = |segments: &[(f64, i128)], expected: Option<u64>| {
+            let mut exact = grid.oracle_grid();
+            for &(rate, length) in segments {
+                exact.record(rate, length);
+            }
+            let actual = exact.finish(0.02);
+            match expected {
+                Some(units) => {
+                    let quantity = actual.unwrap();
+                    assert_eq!(quantity.units, units, "{segments:?}");
+                    assert_eq!(quantity.residual_rate.to_bits(), 0);
+                    assert_eq!(quantity.solver_demand_seconds, 0.002);
+                }
+                None => assert_eq!(
+                    actual.err(),
+                    Some("oracle load is not on q grid"),
+                    "{segments:?}"
+                ),
+            }
+        };
+        check(&[(0.4, 1_000_000_000)], Some(4));
+        check(&[(0.1, 1_000_000_000); 5], Some(1));
+        check(&[(0.1, 1_000_000_000), (0.7, 1_000_000_000)], Some(4));
+        check(&[(0.01, 2), (0.28, 1)], Some(1));
+        check(&[(0.1, 1_000_000_000), (0.2, 1_000_000_000)], None);
+        check(&[(0.30000000000000004, 1_000_000_000)], None);
+        check(
+            &[(0.2, 1_000_000_000), (f64::MIN_POSITIVE, 1_000_000_000)],
+            None,
+        );
+        check(&[(0.0, i128::from(u64::MAX))], Some(0));
     }
 }

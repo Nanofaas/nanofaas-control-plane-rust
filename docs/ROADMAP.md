@@ -610,3 +610,9 @@ dell’epoca restano da collegare.
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)
+
+Il percorso Oracle del solver verifica la griglia sulla media ponderata
+esatta delle righe, calcolata dalle durate in nanosecondi. Accetta anche le
+tracce esatte che Java rifiuta dopo l’arrotondamento della media e continua
+a rifiutare i carichi fuori griglia. La prova collega lo store e il
+convertitore nei test. [Bug Java #323 e riproduzione](../tools/java-oracles/one-shot-oracle-grid/README.md)

@@ -254,21 +254,47 @@ impl OracleForecastStore {
     }
 
     pub(crate) fn forecast(&self, query: &OracleQuery<'_>, evaluated_at: i128) -> OracleSnapshot {
+        let total_seconds = seconds(query.end - query.start);
+        let mut average = 0.0;
+        let result = self.visit_segments(query, evaluated_at, |rate, nanos| {
+            average += rate * (seconds(nanos) / total_seconds);
+        });
+        match result {
+            Ok((revision, produced_at)) if average.is_finite() => OracleSnapshot {
+                status: OracleStatus::Available,
+                rate: Some(average),
+                revision,
+                produced_at: Some(produced_at),
+            },
+            Ok((revision, produced_at)) => missing_snapshot(revision, Some(produced_at)),
+            Err(snapshot) => snapshot,
+        }
+    }
+
+    /// Visits the clipped segments of one immutable trace. A gap or a stale
+    /// trace fails the whole query. Consumers discard any accumulated segments
+    /// on error and use the returned revision only when coverage is complete.
+    pub(crate) fn visit_segments(
+        &self,
+        query: &OracleQuery<'_>,
+        evaluated_at: i128,
+        mut visit: impl FnMut(f64, i128),
+    ) -> Result<(u64, i128), OracleSnapshot> {
         let Some(stored) = self.snapshot_state() else {
-            return missing_snapshot(0, None);
+            return Err(missing_snapshot(0, None));
         };
         if stored.node_id != query.node_id {
-            return missing_snapshot(stored.revision, Some(stored.produced_at));
+            return Err(missing_snapshot(stored.revision, Some(stored.produced_at)));
         }
         if stored.produced_at > evaluated_at
             || evaluated_at.saturating_sub(stored.produced_at) > self.max_age_nanos
         {
-            return OracleSnapshot {
+            return Err(OracleSnapshot {
                 status: OracleStatus::Stale,
                 rate: None,
                 revision: stored.revision,
                 produced_at: Some(stored.produced_at),
-            };
+            });
         }
         let rows = stored
             .rows
@@ -279,28 +305,18 @@ impl OracleForecastStore {
         let first = rows
             .partition_point(|row| (row.generation, row.end) <= (query.generation, query.start));
         let mut cursor = query.start;
-        let total_seconds = seconds(query.end - query.start);
-        let mut average = 0.0;
         for row in &rows[first..] {
             if row.generation != query.generation || row.start > cursor {
                 break;
             }
             let until = row.end.min(query.end);
-            average += row.rate * (seconds(until - cursor) / total_seconds);
+            visit(row.rate, until - cursor);
             cursor = until;
             if cursor == query.end {
-                if !average.is_finite() {
-                    return missing_snapshot(stored.revision, Some(stored.produced_at));
-                }
-                return OracleSnapshot {
-                    status: OracleStatus::Available,
-                    rate: Some(average),
-                    revision: stored.revision,
-                    produced_at: Some(stored.produced_at),
-                };
+                return Ok((stored.revision, stored.produced_at));
             }
         }
-        missing_snapshot(stored.revision, Some(stored.produced_at))
+        Err(missing_snapshot(stored.revision, Some(stored.produced_at)))
     }
 
     /// Clones the current immutable state under the read lock so computation
@@ -859,5 +875,38 @@ mod tests {
             Err(OracleReplaceError::InvalidTrace)
         );
         assert_eq!(store.revision(), 3);
+    }
+
+    #[test]
+    fn one_shot_grid_uses_complete_clipped_oracle_segments() {
+        let store = store();
+        let start = START + secs(1);
+        let end = START + secs(3);
+        let query = query("edge", "f", 1, start, end);
+        let rows = vec![
+            row("f", 1, START, start + SECOND, 0.1),
+            row("f", 1, start + SECOND, end + SECOND, 0.7),
+        ];
+        store.replace(0, trace(1, START, rows)).unwrap();
+        let grid = crate::flow_units::FlowUnits::new(0.1).unwrap();
+        let mut exact = grid.oracle_grid();
+        let approximate = store.forecast(&query, START);
+        assert_eq!(approximate.rate, Some(0.39999999999999997));
+        assert!(grid.convert(approximate.rate.unwrap(), 1.0, true).is_err());
+        let revision = store.visit_segments(&query, START, |rate, nanos| exact.record(rate, nanos));
+        assert_eq!(revision, Ok((1, START)));
+        assert_eq!(exact.finish(1.0).unwrap().units, 4);
+
+        let gap = vec![
+            row("f", 1, START, start + SECOND, 0.1),
+            row("f", 1, start + SECOND + 1, end + SECOND, 0.7),
+        ];
+        store.replace(1, trace(2, START, gap)).unwrap();
+        let result = store.visit_segments(&query, START, |_, _| {});
+        assert_eq!(result.unwrap_err().status, OracleStatus::Missing);
+        let stale = store.visit_segments(&query, START + secs(601), |_, _| {
+            panic!("a stale trace has no segments")
+        });
+        assert_eq!(stale.unwrap_err().status, OracleStatus::Stale);
     }
 }
