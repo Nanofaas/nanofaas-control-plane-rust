@@ -26,11 +26,12 @@ Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
 root may declare private provider modules; re-exporting provider details is
 forbidden because it hides the origin of downstream references from the parser.
-For managed lifecycle, only `state` and `catalog_coordinator` may import or
+For managed lifecycle and dispatch, `state`, `catalog_coordinator` and
+`invocation` may import or
 directly reference `kubernetes_provider`. The current wiring is compiled only
 for tests. This source rule checks the named files and reference kinds; Cargo's
 dependency graph separately checks isolation of the core build. Any further
-edge, including dispatch integration, requires a rule update and fixture.
+edge requires a rule update and fixture.
 
 Workspace direction and all legal current feature profiles are specified in
 `tools/architecture-dependencies.json`. Core means normal **and build** dependencies,

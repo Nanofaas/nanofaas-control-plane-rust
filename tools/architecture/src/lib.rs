@@ -198,12 +198,14 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
     }
 }
 
-/// The single deliberate managed-lifecycle edge. Only the two owners that
-/// compose or serialize provider lifecycle may reference the concrete provider;
+/// The single deliberate managed-lifecycle edge. Only the owners that
+/// compose, serialize lifecycle or dispatch attempts may reference the concrete provider;
 /// every other runtime-to-kubernetes edge remains forbidden.
 fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
-    matches!(file_stem(source), "state" | "catalog_coordinator")
-        && file_stem(target) == "kubernetes_provider"
+    matches!(
+        file_stem(source),
+        "state" | "catalog_coordinator" | "invocation"
+    ) && file_stem(target) == "kubernetes_provider"
         && matches!(kind, ImportKind::Use | ImportKind::PathReference)
 }
 

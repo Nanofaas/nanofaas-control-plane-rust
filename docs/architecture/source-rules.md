@@ -31,10 +31,10 @@ silently ignore it, so relocation must add explicit component ownership first.
 The target lists are explicit. Adding a module does not silently widen a rule;
 the rule table and this document must be reviewed together.
 
-One exact managed-lifecycle edge is deliberate: `state` and
+Three callers own managed lifecycle and dispatch. `state`, `invocation` and
 `catalog_coordinator` may reference `kubernetes_provider` so the composition
-root can install the concrete provider and the coordinator can serialize its
-lifecycle. No other runtime-to-`kubernetes_*` edge is exempted. `api`,
+root can install the concrete provider, each physical attempt can reserve a replica,
+and the coordinator can serialize its lifecycle. No other runtime-to-`kubernetes_*` edge is exempted. `api`,
 `registry`, `catalog` and `http_pool` remain forbidden to reach the provider;
 provider code remains forbidden to reach application modules.
 

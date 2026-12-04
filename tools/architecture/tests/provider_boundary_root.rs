@@ -20,6 +20,10 @@ fn orchestration_provider_edges_do_not_open_provider_internals_or_reverse_edges(
             .collect()
     };
     let expected = BTreeSet::from([
+        (
+            "src/invocation.rs".into(),
+            "src/kubernetes_client.rs".into(),
+        ),
         ("src/state.rs".into(), "src/kubernetes_client.rs".into()),
         (
             "src/catalog_coordinator.rs".into(),
@@ -39,7 +43,7 @@ fn orchestration_provider_edges_do_not_open_provider_internals_or_reverse_edges(
     assert_eq!(
         edges(RuleId::RuntimeToKubernetes),
         expected,
-        "only state/coordinator -> provider may be exempted; details remain confined"
+        "only state/coordinator/invocation -> provider may be exempted; details remain confined"
     );
     assert!(
         edges(RuleId::KubernetesToApplication)

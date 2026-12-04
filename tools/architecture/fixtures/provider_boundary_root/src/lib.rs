@@ -7,3 +7,4 @@ mod http_pool;
 mod kubernetes_provider;
 mod kubernetes_client;
 mod kubernetes_resource_manager;
+mod invocation;
