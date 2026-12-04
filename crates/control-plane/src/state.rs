@@ -7,11 +7,11 @@ use crate::config::{Config, ConfigError};
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
 #[cfg(test)]
-use crate::forecast_observations::ForecastSample;
-#[cfg(any(test, feature = "forecasting"))]
-use crate::forecast_observations::{ForecastModel, ForecastObservations};
+use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
 #[cfg(any(test, feature = "forecasting"))]
 use crate::forecast_oracle::OracleForecastStore;
+#[cfg(any(test, feature = "forecasting"))]
+use crate::forecasting::Forecasting;
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
@@ -215,102 +215,7 @@ struct AppStateInner {
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(any(test, feature = "forecasting"))]
-    forecast: Option<ForecastIngress>,
-}
-
-#[cfg(any(test, feature = "forecasting"))]
-struct ForecastIngress {
-    observations: Mutex<ForecastObservations>,
-    oracle: Arc<OracleForecastStore>,
-    epoch_nanos: fn() -> i128,
-}
-
-#[cfg(feature = "forecasting")]
-impl ForecastIngress {
-    fn new(config: &crate::config::ForecastingConfig) -> Self {
-        use crate::forecast_observations::ForecastSettings;
-
-        Self {
-            observations: Mutex::new(
-                ForecastObservations::new(ForecastSettings {
-                    window: config.window,
-                    max_age: config.max_age,
-                    max_functions: config.max_functions,
-                    history: config.history,
-                    alpha: config.alpha,
-                })
-                .expect("validated forecast observations"),
-            ),
-            oracle: Arc::new(
-                OracleForecastStore::new(config.max_age).expect("validated forecast max age"),
-            ),
-            epoch_nanos: || {
-                let elapsed = std::time::SystemTime::UNIX_EPOCH.elapsed();
-                match elapsed {
-                    Ok(duration) => duration.as_nanos() as i128,
-                    Err(error) => -(error.duration().as_nanos() as i128),
-                }
-            },
-        }
-    }
-
-    /// The offload module will query this owner using the node and function
-    /// generation observed for the epoch.
-    #[allow(dead_code, reason = "The offload module is not wired yet")]
-    fn forecast(
-        &self,
-        selected: &crate::config::ForecastingConfig,
-        node: &str,
-        generation: &FunctionGeneration,
-        start: i128,
-        end: i128,
-    ) -> Option<crate::forecast_observations::ForecastEstimate> {
-        use crate::config::ForecastProvider;
-        use crate::forecast_model::TrendModel;
-        use crate::forecast_observations::{ForecastEstimate, ForecastStatus};
-        use crate::forecast_oracle::{OracleQuery, OracleStatus};
-        use crate::holt::HoltWeights;
-
-        let now = (self.epoch_nanos)();
-        let query = OracleQuery::new(node, &generation.function, generation.id, start, end)?;
-        let model = match selected.provider {
-            ForecastProvider::Oracle => {
-                let value = self.oracle.forecast(&query, now);
-                let status = match value.status {
-                    OracleStatus::Available => ForecastStatus::Available,
-                    OracleStatus::Missing => ForecastStatus::Missing,
-                    OracleStatus::Stale => ForecastStatus::Stale,
-                };
-                return Some(ForecastEstimate {
-                    status,
-                    rate: value.rate,
-                    revision: value.revision,
-                    produced_at: value.produced_at,
-                });
-            }
-            ForecastProvider::Ewma => ForecastModel::Ewma,
-            ForecastProvider::Holt => ForecastModel::Trend(TrendModel::Holt(HoltWeights {
-                level: selected.holt_level,
-                trend: selected.holt_trend,
-                damping: selected.holt_damping,
-            })),
-            ForecastProvider::Ari => ForecastModel::Trend(TrendModel::Ari(selected.ari_order)),
-        };
-        if node != selected.node_id {
-            return Some(ForecastEstimate {
-                status: ForecastStatus::Missing,
-                rate: None,
-                revision: 0,
-                produced_at: None,
-            });
-        }
-        let sample = self
-            .observations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .snapshot(generation, model, now);
-        Some(sample.estimate(start, end, (self.epoch_nanos)()))
-    }
+    forecast: Option<Forecasting>,
 }
 
 impl AppState {
@@ -390,11 +295,7 @@ impl AppState {
     ) -> Self {
         Arc::get_mut(&mut self.inner)
             .expect("unpublished application state")
-            .forecast = Some(ForecastIngress {
-            observations: Mutex::new(observations),
-            oracle,
-            epoch_nanos,
-        });
+            .forecast = Some(Forecasting::with_clock(observations, oracle, epoch_nanos));
         self
     }
 
@@ -431,7 +332,7 @@ impl AppState {
         let forecast = config
             .forecasting
             .enabled
-            .then(|| ForecastIngress::new(&config.forecasting));
+            .then(|| Forecasting::new(&config.forecasting));
         #[cfg(all(test, not(feature = "forecasting")))]
         let forecast = None;
 
@@ -658,33 +559,22 @@ impl AppState {
 
     #[cfg(any(test, feature = "forecasting"))]
     pub(crate) fn forecast_oracle(&self) -> Option<&Arc<OracleForecastStore>> {
-        self.inner
-            .forecast
-            .as_ref()
-            .map(|forecast| &forecast.oracle)
+        self.inner.forecast.as_ref().map(Forecasting::oracle)
     }
 
     #[cfg(any(test, feature = "forecasting"))]
-    fn refresh_forecast_observations(&self, now: i128) {
+    fn refresh_forecast_observations(&self) {
         if let Some(forecast) = &self.inner.forecast {
+            let now = forecast.now();
             let generations = self.with_registry(|registry| registry.forecast_generations());
-            forecast
-                .observations
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .reconcile(&generations, &[], now);
+            forecast.reconcile(&generations, now);
         }
     }
 
     #[cfg(any(test, feature = "forecasting"))]
     pub(crate) fn record_forecast_arrival(&self, name: &str, generation: u64) {
         if let Some(forecast) = &self.inner.forecast {
-            let now = (forecast.epoch_nanos)();
-            forecast
-                .observations
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .record(name, generation, now, now);
+            forecast.record(name, generation);
         }
     }
 
@@ -696,13 +586,7 @@ impl AppState {
         now: i128,
     ) -> Option<ForecastSample> {
         let forecast = self.inner.forecast.as_ref()?;
-        Some(
-            forecast
-                .observations
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .snapshot(generation, model, now),
-        )
+        Some(forecast.sample(generation, model, now))
     }
 
     pub(crate) fn has_managed_provider(&self) -> bool {
@@ -1045,8 +929,8 @@ impl AppState {
         }
         let weak = Arc::downgrade(&self.inner.invocation);
         #[cfg(any(test, feature = "forecasting"))]
-        let forecast_state = self.inner.forecast.as_ref().map(|forecast| {
-            self.refresh_forecast_observations((forecast.epoch_nanos)());
+        let forecast_state = self.inner.forecast.as_ref().map(|_| {
+            self.refresh_forecast_observations();
             Arc::downgrade(&self.inner)
         });
         let maintenance_policy = MaintenancePolicy {
@@ -1086,13 +970,7 @@ impl AppState {
                         if now >= next_forecast_refresh
                             && let Some(inner) = forecast_state.as_ref().and_then(Weak::upgrade)
                         {
-                            let state = AppState { inner };
-                            let forecast = state
-                                .inner
-                                .forecast
-                                .as_ref()
-                                .expect("forecast owner is installed");
-                            state.refresh_forecast_observations((forecast.epoch_nanos)());
+                            AppState { inner }.refresh_forecast_observations();
                             next_forecast_refresh = now + Duration::from_secs(1);
                         }
                     }

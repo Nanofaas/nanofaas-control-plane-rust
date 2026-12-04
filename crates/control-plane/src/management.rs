@@ -186,8 +186,8 @@ fn runtime_config_metrics(output: &mut String, snapshot: crate::runtime_config::
             "Runtime configuration apply outcomes.",
             "counter",
         );
-        for (namespace, counts) in ["control-plane", "scheduler"]
-            .into_iter()
+        for (&namespace, counts) in crate::runtime_config::METRIC_NAMESPACES
+            .iter()
             .zip(snapshot.updates)
         {
             for (status, count) in ["success", "failure"].into_iter().zip(counts) {

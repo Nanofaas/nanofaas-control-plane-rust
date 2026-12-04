@@ -20,6 +20,13 @@ use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
 use crate::{queue::QueueRuntime, scheduler_engine::StrategyKind};
 
 const CONTROL_PLANE: &str = "control-plane";
+pub(crate) const METRIC_NAMESPACES: &[&str] = &[
+    CONTROL_PLANE,
+    "scheduler",
+    #[cfg(feature = "forecasting")]
+    "forecasting",
+];
+type NamespaceUpdates = [[u64; 2]; METRIC_NAMESPACES.len()];
 const ADMISSION: usize = 2;
 
 pub(crate) struct RuntimeConfig {
@@ -39,20 +46,20 @@ struct RuntimeState {
 
 struct Metrics {
     revision: i64,
-    updates: [[u64; 2]; 2],
+    updates: NamespaceUpdates,
     timer: TimerState,
 }
 
 pub(crate) struct MetricsSnapshot {
     pub(crate) revision: i64,
-    pub(crate) updates: [[u64; 2]; 2],
+    pub(crate) updates: NamespaceUpdates,
     pub(crate) timer: TimerSnapshot,
 }
 
 impl MetricsSnapshot {
     pub(crate) const EMPTY: Self = Self {
         revision: 0,
-        updates: [[0; 2]; 2],
+        updates: [[0; 2]; METRIC_NAMESPACES.len()],
         timer: TimerSnapshot {
             count: 0,
             sum_nanos: 0,
@@ -79,7 +86,7 @@ impl RuntimeConfig {
             transaction: AsyncMutex::new(()),
             metrics: Mutex::new(Metrics {
                 revision: 0,
-                updates: [[0; 2]; 2],
+                updates: [[0; 2]; METRIC_NAMESPACES.len()],
                 timer: TimerState::new(wall_clock_millis(), false),
             }),
             invocation,
@@ -256,8 +263,11 @@ impl RuntimeState {
         };
         {
             let mut metrics = self.metrics();
-            let slot = &mut metrics.updates[usize::from(namespace != CONTROL_PLANE)]
-                [usize::from(applied.is_err())];
+            let namespace = METRIC_NAMESPACES
+                .iter()
+                .position(|&name| name == namespace)
+                .expect("validated namespace has a metric slot");
+            let slot = &mut metrics.updates[namespace][usize::from(applied.is_err())];
             *slot = slot.saturating_add(1);
             let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             metrics.timer.record(elapsed, wall_clock_millis());

@@ -26,6 +26,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `scaling_decision` | Pure autoscaler metric ratio and replica bounds | Caller owns observations and replica snapshots. The calculation owns no state or task |
 | `scaling_observation` | Convert one capacity snapshot and one queue count to scaler inputs | The scaler retains one dispatch sample per observed function. Capacity and queue keep ownership of counters |
 | `forecast_observations` | Finalize aligned arrival windows and preserve generation identity | One mutable series per observed generation with detached inputs for the model. The caller supplies clock and lifecycle snapshots |
+| `forecasting` | Query the selected source and take forecast snapshots | Registry calls finish before the observation lock is taken. Estimates and Oracle reads use detached snapshots |
 | `kubernetes_*` | Provider resources, client/bootstrap, discovery and replica pool | Provider owns watcher/pool; client owns transport/auth generations; bootstrap owns source interpretation |
 | `docker_lifecycle` | Docker provider facade for managed lifecycle and admission | One shared Engine client and per-function provider handles. The catalog owns durable desired state |
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |

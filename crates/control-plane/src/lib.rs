@@ -74,6 +74,9 @@ mod forecast_oracle;
 #[cfg(any(test, feature = "forecasting"))]
 mod forecast_oracle_http;
 
+#[cfg(any(test, feature = "forecasting"))]
+mod forecasting;
+
 #[cfg(test)]
 mod scaling_decision;
 
