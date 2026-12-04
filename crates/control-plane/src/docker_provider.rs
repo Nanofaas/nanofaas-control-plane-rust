@@ -138,9 +138,12 @@ impl DockerProviderError {
             Self::Rollback { residual_ids, .. } if !residual_ids.is_empty() => {
                 Some(residual_ids.clone())
             }
-            Self::Cleanup(failures) if !failures.is_empty() => {
-                Some(failures.iter().map(|failure| failure.resource.clone()).collect())
-            }
+            Self::Cleanup(failures) if !failures.is_empty() => Some(
+                failures
+                    .iter()
+                    .map(|failure| failure.resource.clone())
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -722,61 +725,73 @@ impl DockerProvider {
         };
 
         for index in departing {
-            let (id, name, slot, was_ready) = {
-                let mut state = self.state();
-                let replica = state
-                    .replicas
-                    .get_mut(&index)
-                    .expect("caller owns scale mutation");
-                let was_ready = std::mem::replace(&mut replica.ready, false);
-                if let Some(slot) = &replica.slot {
-                    slot.begin_drain();
-                } else if let Some(pool) = &pool {
-                    pool.begin_drain(&replica.id);
-                }
-                (
-                    replica.id.clone(),
-                    replica.name.clone(),
-                    replica.slot.clone(),
-                    was_ready,
-                )
-            };
-            let deadline = Instant::now() + self.readiness_deadline;
-            let drained = match (&slot, &pool) {
-                (Some(slot), _) => slot.wait_drained(&self.readiness, deadline).await,
-                (None, Some(pool)) => pool.wait_drained(&id, deadline).await,
-                (None, None) => true,
-            };
-            let result = if drained {
-                self.engine
-                    .remove_container(&id)
-                    .await
-                    .map_err(DockerProviderError::from)
-            } else {
-                Err(DockerProviderError::DrainPending(name))
-            };
-            {
-                let mut state = self.state();
-                if result.is_ok() {
-                    if let Some(slot) = slot {
-                        let _ = slot.confirm_removed(&id);
-                    }
-                    state.replicas.remove(&index);
-                } else if pool.is_some() && was_ready {
-                    // Java republishes the surviving ordinary membership on failure.
-                    state
-                        .replicas
-                        .get_mut(&index)
-                        .expect("failed removal remains tracked")
-                        .ready = true;
-                }
-                if let Some(pool) = &pool {
-                    update_ordinary_membership(pool, spec, ordinary_backends(&state.replicas));
-                }
-            }
-            result?;
+            self.drain_and_remove_replica(spec, index, pool.as_deref())
+                .await?;
         }
         Ok(())
+    }
+
+    /// Keep a replica fenced until its outstanding work finishes and the
+    /// Engine confirms removal. The caller serializes mutations of the index.
+    async fn drain_and_remove_replica(
+        &self,
+        spec: &FunctionSpec,
+        index: i32,
+        pool: Option<&ManagedReplicaPool>,
+    ) -> Result<(), DockerProviderError> {
+        let (id, name, slot, was_ready) = {
+            let mut state = self.state();
+            let replica = state
+                .replicas
+                .get_mut(&index)
+                .expect("caller owns scale mutation");
+            let was_ready = std::mem::replace(&mut replica.ready, false);
+            if let Some(slot) = &replica.slot {
+                slot.begin_drain();
+            } else if let Some(pool) = pool {
+                pool.begin_drain(&replica.id);
+            }
+            (
+                replica.id.clone(),
+                replica.name.clone(),
+                replica.slot.clone(),
+                was_ready,
+            )
+        };
+        let deadline = Instant::now() + self.readiness_deadline;
+        let drained = match (&slot, pool) {
+            (Some(slot), _) => slot.wait_drained(&self.readiness, deadline).await,
+            (None, Some(pool)) => pool.wait_drained(&id, deadline).await,
+            (None, None) => true,
+        };
+        let result = if drained {
+            self.engine
+                .remove_container(&id)
+                .await
+                .map_err(DockerProviderError::from)
+        } else {
+            Err(DockerProviderError::DrainPending(name))
+        };
+        {
+            let mut state = self.state();
+            if result.is_ok() {
+                if let Some(slot) = slot {
+                    let _ = slot.confirm_removed(&id);
+                }
+                state.replicas.remove(&index);
+            } else if pool.is_some() && was_ready {
+                // Java republishes the surviving ordinary membership on failure.
+                state
+                    .replicas
+                    .get_mut(&index)
+                    .expect("failed removal remains tracked")
+                    .ready = true;
+            }
+            if let Some(pool) = pool {
+                update_ordinary_membership(pool, spec, ordinary_backends(&state.replicas));
+            }
+        }
+        result
     }
 
     /// Live scale-up. Starts only indexes missing from the actual observed
