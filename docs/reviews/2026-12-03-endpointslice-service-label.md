@@ -1,6 +1,6 @@
 # D25 approvata — notificare anche il servizio precedente
 
-Stato: approvata dall’utente il 2026-12-04. Correzione in preparazione; non ancora verificata nel provider.
+Stato: approvata dall’utente il 2026-12-04. Correzione accettata nella composizione privata del provider: [revisione](2026-12-04-kubernetes-private-provider.md),977 test core passati/1 ignorato. Integrazione pubblica ancora aperta.
 
 La [prova originale](../../tools/java-oracles/k8s-endpointslice-label-change/README.md) compila EndpointSliceWatcher invariato e cattura il suo vero handler con un fixture del DSL/store. Se una slice passa dal servizio A a B, il callback notifica solo B. La vista corrente di A è vuota, ma una cache aggiornata dai callback conserva gli indirizzi precedenti. Il resync simulato continua a notificare solo B. Il provider Java aggiorna solo il pool del servizio notificato: l’impatto sul pool segue dal sorgente, non da un’esecuzione completa del provider.
 

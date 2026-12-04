@@ -6,7 +6,7 @@
 
 **Architecture:** Reuse the existing resource builders, concrete resource manager, generation/capacity ownership and owned catalog transactions. No parallel registry or generic provider framework. Keep provider dependencies outside the normal core. SDKs immutable; Java reference 8a681ff4 for provider, earlier accepted core references unchanged. All execution tests local; no VM.
 
-**Current accepted code:**8584e06, core955 passed/1 ignored; private resource operations, shared token client/retries, compact watch with fast-empty recovery and ordinary Pod pool. Latest reference proofs are in d9a83f4. No public Kubernetes feature yet. Original starting baseline:7400c67.
+**Current accepted checkpoint:**2026-12-04 private provider with D25/D27, core977 passed/1 ignored; private resource operations, shared token client/retries, compact watch with fast-empty recovery and ordinary Pod pool. Latest reference proofs are in d9a83f4. No public Kubernetes feature yet. Original starting baseline:7400c67.
 
 ## Ordered tasks and gates
 
@@ -65,3 +65,5 @@ Bootstrap refresh evidence: [four original Java source-change cases](../../../to
 Management timeout boundary accepted privately:955 core tests/1 ignored, no dependency or SDK changes. [Review](../../reviews/2026-12-03-kubernetes-management-timeouts.md). Next compose resources/watch/pool behind the private provider boundary while bootstrap decisions remain pending; public enablement still requires both lifecycle and bootstrap gates.
 
 Current bounded dispatch: [private provider composition](2026-12-03-kubernetes-private-provider.md), reusing accepted resources/watch/pool with an explicit client. D25/D26 remain pending; public lifecycle/bootstrap gates remain open.
+
+Current dispatch after private provider acceptance: [bootstrap source selection](2026-12-04-kubernetes-bootstrap-sources.md). D25/D26/D27 all approved on2026-12-04; D25/D27 accepted in private composition, D26 implementation next. Earlier pending-decision entries above are historical checkpoints.

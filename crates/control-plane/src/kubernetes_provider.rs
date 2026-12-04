@@ -1,0 +1,479 @@
+//! Test-only private Kubernetes provider composition.
+//!
+//! One explicit namespace, one compact EndpointSlice observer and one
+//! service-to-pool index. This module reuses the accepted resource manager,
+//! resource builder, shared token client, observer and ordinary replica pool;
+//! it does not add a public provider, bootstrap choice, second function
+//! registry or lifecycle authority.
+
+use crate::kubernetes_client::SharedTokenClient;
+use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
+use crate::kubernetes_resource_manager::{
+    KubernetesResourceManager, PartialDeprovision, ReplicaStatus, ResourceOperationError,
+};
+use crate::kubernetes_resources::KubernetesResourceBuilder;
+use crate::managed_replica_pool::{ManagedReplicaLease, ManagedReplicaPool};
+use kube::runtime::watcher;
+use nanofaas_protocol::{ExecutionMode, FunctionSpec};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub(crate) const BACKEND_ID: &str = "k8s";
+const DEFAULT_CONCURRENCY: i32 = 4;
+
+/// Approved D27 correction: compute the product without signed overflow,
+/// cap it to `i32::MAX`, and retain the minimum of one. Endpoint count is
+/// bounded before multiplication so `usize::MAX` is safe; per-Pod limits and
+/// public input validation are unchanged.
+pub(crate) fn pool_global_limit(backends: usize, per_pod: i32) -> usize {
+    let count = backends.min(i32::MAX as usize) as u64;
+    let per_pod = per_pod.max(1) as u64;
+    count.saturating_mul(per_pod).min(i32::MAX as u64).max(1) as usize
+}
+
+fn per_pod_concurrency(spec: &FunctionSpec) -> i32 {
+    spec.concurrency.unwrap_or(DEFAULT_CONCURRENCY).max(1)
+}
+
+fn service_name(function_name: &str) -> String {
+    format!("fn-{function_name}")
+}
+
+fn service_for_spec(spec: &FunctionSpec) -> String {
+    service_name(spec.name.as_deref().unwrap_or_default())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvisionResult {
+    pub(crate) endpoint_url: Option<String>,
+    pub(crate) backend_id: String,
+    pub(crate) effective_execution_mode: ExecutionMode,
+    pub(crate) degradation_reason: Option<String>,
+    pub(crate) deployment_objects: BTreeMap<String, String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ProviderError {
+    Watch(watcher::Error),
+    Resource(ResourceOperationError),
+    Deprovision(PartialDeprovision),
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Watch(error) => write!(formatter, "endpoint slice watch: {error}"),
+            Self::Resource(error) => write!(formatter, "resource operation: {error:?}"),
+            Self::Deprovision(partial) => {
+                formatter.write_str("deprovision incomplete: ")?;
+                let mut first = true;
+                for failure in &partial.failures {
+                    if !first {
+                        formatter.write_str(", ")?;
+                    }
+                    first = false;
+                    formatter.write_str(&failure.resource_id())?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Watch(error) => Some(error),
+            Self::Resource(_) | Self::Deprovision(_) => None,
+        }
+    }
+}
+
+impl From<watcher::Error> for ProviderError {
+    fn from(error: watcher::Error) -> Self {
+        Self::Watch(error)
+    }
+}
+
+impl From<ResourceOperationError> for ProviderError {
+    fn from(error: ResourceOperationError) -> Self {
+        Self::Resource(error)
+    }
+}
+
+impl From<PartialDeprovision> for ProviderError {
+    fn from(error: PartialDeprovision) -> Self {
+        Self::Deprovision(error)
+    }
+}
+
+struct PoolSettings {
+    per_pod: i32,
+}
+
+struct FunctionPods {
+    pool: ManagedReplicaPool,
+    settings: Mutex<PoolSettings>,
+    /// Java's volatile reachable count. Lowered before membership removal and
+    /// raised after installation so status never counts an unreachable pod.
+    backends: AtomicUsize,
+}
+
+impl FunctionPods {
+    fn new(per_pod: i32) -> Self {
+        Self {
+            pool: ManagedReplicaPool::new(),
+            settings: Mutex::new(PoolSettings { per_pod }),
+            backends: AtomicUsize::new(0),
+        }
+    }
+}
+
+struct ProviderState {
+    functions: Mutex<HashMap<String, Arc<FunctionPods>>>,
+    view: Mutex<Option<EndpointSliceView>>,
+    closed: AtomicBool,
+}
+
+impl ProviderState {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn functions(&self) -> MutexGuard<'_, HashMap<String, Arc<FunctionPods>>> {
+        self.functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn is_current(&self, service: &str, pods: &Arc<FunctionPods>) -> bool {
+        self.functions()
+            .get(service)
+            .is_some_and(|current| Arc::ptr_eq(current, pods))
+    }
+
+    /// Reads the current complete shared view, not a callback payload. The
+    /// identity recheck after taking the function lock fences a pool removed
+    /// while this refresh was waiting.
+    fn refresh(&self, service: &str) {
+        if self.is_closed() {
+            return;
+        }
+        let Some(pods) = self.functions().get(service).cloned() else {
+            return;
+        };
+        let settings = pods
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.is_closed() || !self.is_current(service, &pods) {
+            return;
+        }
+        let Some(view) = self
+            .view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        else {
+            return;
+        };
+
+        let backends = view.ready_backends(service);
+        let per_pod = settings.per_pod;
+        let global = pool_global_limit(backends.len(), per_pod);
+        let count = backends.len();
+        let previous = pods.backends.load(Ordering::Acquire);
+        pods.backends.store(previous.min(count), Ordering::Release);
+        pods.pool.update_backends(backends);
+        // The computed limits are always positive; the accepted pool rejects
+        // only zero values, so this cannot fail for this composition.
+        let _ = pods.pool.update_limits(global, per_pod as usize);
+        pods.backends.store(count, Ordering::Release);
+    }
+}
+
+/// Concrete private provider. Lifecycle mutation methods are caller-serialized
+/// by the catalog transaction; this type adds no second lifecycle mutex or
+/// pending-state registry. Admission and watch callbacks are concurrent-safe.
+pub(crate) struct KubernetesProvider {
+    client: SharedTokenClient,
+    namespace: String,
+    resource_manager: KubernetesResourceManager,
+    builder: KubernetesResourceBuilder,
+    observer: Mutex<Option<EndpointSliceObserver>>,
+    state: Arc<ProviderState>,
+}
+
+impl KubernetesProvider {
+    pub(crate) fn new(
+        client: SharedTokenClient,
+        namespace: String,
+        builder: KubernetesResourceBuilder,
+    ) -> Self {
+        let resource_manager = KubernetesResourceManager::new(client.client(), namespace.clone());
+        Self {
+            client,
+            namespace,
+            resource_manager,
+            builder,
+            observer: Mutex::new(None),
+            state: Arc::new(ProviderState {
+                functions: Mutex::new(HashMap::new()),
+                view: Mutex::new(None),
+                closed: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub(crate) fn backend_id(&self) -> &'static str {
+        BACKEND_ID
+    }
+
+    pub(crate) fn is_available(&self) -> bool {
+        true
+    }
+
+    pub(crate) fn supports(spec: &FunctionSpec) -> bool {
+        spec.execution_mode == Some(ExecutionMode::Deployment)
+    }
+
+    pub(crate) async fn provision(
+        &self,
+        spec: &FunctionSpec,
+    ) -> Result<ProvisionResult, ProviderError> {
+        self.ensure_watching().await?;
+        self.resource_manager.provision(&self.builder, spec).await?;
+        self.follow(spec);
+        Ok(self.provision_result(spec))
+    }
+
+    pub(crate) async fn reconcile(
+        &self,
+        spec: &FunctionSpec,
+        desired_replicas: i32,
+        deployment_objects: &BTreeMap<String, String>,
+    ) -> Result<ProvisionResult, ProviderError> {
+        self.ensure_watching().await?;
+        self.resource_manager
+            .reconcile(&self.builder, spec, desired_replicas, deployment_objects)
+            .await?;
+        self.follow(spec);
+        Ok(self.provision_result(spec))
+    }
+
+    pub(crate) async fn update_spec(&self, spec: &FunctionSpec) -> Result<(), ProviderError> {
+        let service = service_for_spec(spec);
+        let Some(pods) = self.state.functions().get(&service).cloned() else {
+            return Ok(());
+        };
+        pods.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .per_pod = per_pod_concurrency(spec);
+        // Apply the local limits before the environment HTTP call; a failed
+        // update leaves the new limits in place for a retry.
+        self.state.refresh(&service);
+        self.resource_manager
+            .update_pod_environment(&self.builder, spec)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn deprovision(&self, function_name: &str) -> Result<(), ProviderError> {
+        // Resources first. A partial delete leaves the pool and its cleanup
+        // handle intact for a retry.
+        self.resource_manager.deprovision(function_name).await?;
+        let pods = self.state.functions().remove(&service_name(function_name));
+        if let Some(pods) = pods {
+            pods.pool.close();
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn set_replicas(
+        &self,
+        function_name: &str,
+        replicas: i32,
+    ) -> Result<(), ProviderError> {
+        self.resource_manager
+            .set_replicas(function_name, replicas)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn replica_status(
+        &self,
+        function_name: &str,
+    ) -> Result<ReplicaStatus, ProviderError> {
+        let deployment = self.resource_manager.replica_status(function_name).await?;
+        let reachable = self
+            .state
+            .functions()
+            .get(&service_name(function_name))
+            .map_or(0, |pods| pods.backends.load(Ordering::Acquire)) as i32;
+        let ready_replicas = deployment
+            .desired_replicas
+            .min(deployment.ready_replicas)
+            .min(reachable);
+        Ok(ReplicaStatus {
+            desired_replicas: deployment.desired_replicas,
+            ready_replicas,
+        })
+    }
+
+    /// Test-only read-only access to the same shared observer view. It does not
+    /// create a second slice store.
+    pub(crate) fn view_for_test(&self) -> Option<EndpointSliceView> {
+        self.state
+            .view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Synchronous admission. The service map is locked only long enough to
+    /// clone the pool handle; the pool performs no HTTP or outer-capacity wait.
+    pub(crate) fn acquire(&self, function_name: &str) -> Option<ManagedReplicaLease> {
+        let pods = self
+            .state
+            .functions()
+            .get(&service_name(function_name))
+            .cloned()?;
+        pods.pool.acquire()
+    }
+
+    /// Idempotent owned shutdown. Pools close before the observer join is
+    /// awaited, so cancellation during the join still leaves every pool closed
+    /// and every watch aborted by the observer's Drop.
+    pub(crate) async fn shutdown(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
+        self.state
+            .view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        self.close_pools_and_clear();
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(observer) = observer {
+            observer.shutdown().await;
+        }
+    }
+
+    async fn ensure_watching(&self) -> Result<(), ProviderError> {
+        // Lifecycle mutation methods are caller-serialized; no provider lock is
+        // held across the observer's initial network list.
+        if let Some(observer) = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            let view = observer.view();
+            let mut current = self
+                .state
+                .view
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if current.is_none() {
+                *current = Some(view);
+            }
+            return Ok(());
+        }
+
+        let weak_state = Arc::downgrade(&self.state);
+        let callback: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |service: &str| {
+            if let Some(state) = weak_state.upgrade() {
+                state.refresh(service);
+            }
+        });
+        let observer =
+            EndpointSliceObserver::start(&self.client, self.namespace.clone(), callback).await?;
+        let view = observer.view();
+        *self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(observer);
+        *self
+            .state
+            .view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(view);
+        Ok(())
+    }
+
+    fn follow(&self, spec: &FunctionSpec) {
+        let service = service_for_spec(spec);
+        let per_pod = per_pod_concurrency(spec);
+        let pods = {
+            let mut functions = self.state.functions();
+            match functions.get(&service) {
+                Some(existing) => Arc::clone(existing),
+                None => {
+                    let pods = Arc::new(FunctionPods::new(per_pod));
+                    functions.insert(service.clone(), Arc::clone(&pods));
+                    pods
+                }
+            }
+        };
+        pods.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .per_pod = per_pod;
+        // Slices listed before this function existed produced no event for it;
+        // read the current complete view now that the pool is installed.
+        self.state.refresh(&service);
+    }
+
+    fn provision_result(&self, spec: &FunctionSpec) -> ProvisionResult {
+        let name = spec.name.as_deref().unwrap_or_default();
+        let resource = format!("fn-{name}");
+        ProvisionResult {
+            endpoint_url: None,
+            backend_id: BACKEND_ID.to_string(),
+            effective_execution_mode: ExecutionMode::Deployment,
+            degradation_reason: None,
+            deployment_objects: BTreeMap::from([
+                ("deployment".to_string(), resource.clone()),
+                ("service".to_string(), resource),
+                ("namespace".to_string(), self.namespace.clone()),
+            ]),
+        }
+    }
+
+    fn close_pools_and_clear(&self) {
+        let pods: Vec<Arc<FunctionPods>> = self
+            .state
+            .functions()
+            .drain()
+            .map(|(_, pods)| pods)
+            .collect();
+        for pods in pods {
+            pods.pool.close();
+        }
+    }
+}
+
+impl Drop for KubernetesProvider {
+    fn drop(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
+        self.state
+            .view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        self.close_pools_and_clear();
+        if let Some(observer) = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            drop(observer);
+        }
+    }
+}

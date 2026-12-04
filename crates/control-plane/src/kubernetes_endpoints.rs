@@ -61,18 +61,23 @@ impl Shared {
             .clear();
     }
 
-    fn apply(&self, key: SliceKey, entry: SliceEntry) {
+    /// Inserts the new entry and returns the previous service label from the
+    /// same map transaction. This lets Apply notify the old service without a
+    /// second lookup or a second slice store.
+    fn apply(&self, key: SliceKey, entry: SliceEntry) -> Option<String> {
         if self.is_closed() {
-            return;
+            return None;
         }
         let mut slices = self
             .slices
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if self.is_closed() {
-            return;
+            return None;
         }
-        slices.insert(key, entry);
+        slices
+            .insert(key, entry)
+            .and_then(|previous| previous.service)
     }
 
     fn delete(&self, key: &SliceKey) {
@@ -207,6 +212,20 @@ fn reconnect_delay(retry_index: u32) -> Duration {
     RECONNECT_BASE * (1u32 << retry_index.min(RECONNECT_MAX_EXPONENT))
 }
 
+/// Read-only handle over the observer's existing compact slice store. Cloning
+/// this view does not create a second store; it shares the same `Arc<Shared>`.
+/// The provider callback reads this current view instead of an event payload.
+#[derive(Clone)]
+pub(crate) struct EndpointSliceView {
+    shared: Arc<Shared>,
+}
+
+impl EndpointSliceView {
+    pub(crate) fn ready_backends(&self, service: &str) -> Vec<String> {
+        self.shared.ready_backends(service)
+    }
+}
+
 /// Private namespace-wide observer. `start` owns one worker and returns only
 /// after the complete initial list has been published. The provider will own
 /// one observer per namespace, not per function.
@@ -268,6 +287,12 @@ impl EndpointSliceObserver {
 
     pub(crate) fn ready_backends(&self, service: &str) -> Vec<String> {
         self.shared.ready_backends(service)
+    }
+
+    pub(crate) fn view(&self) -> EndpointSliceView {
+        EndpointSliceView {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// Cancels the worker, joins it and clears the retained view.
@@ -401,15 +426,20 @@ async fn run(
                             }
                             watcher::Event::Apply(slice) => {
                                 if let Some((key, entry)) = project_slice(&slice, &namespace) {
-                                    // Preserve the original Java notification
-                                    // scope: report only the incoming service
-                                    // label, even when it changed.
-                                    let service = entry.service.clone();
-                                    shared.apply(key, entry);
-                                    if let Some(service) = service
-                                        && !shared.is_closed()
-                                    {
-                                        changed_service(&service);
+                                    let new_service = entry.service.clone();
+                                    let previous_service = shared.apply(key, entry);
+                                    if !shared.is_closed() {
+                                        // D25: a label move invalidates the old
+                                        // service's view first, then reports the
+                                        // new one. Same-service updates notify once.
+                                        if let Some(previous) = previous_service.as_deref()
+                                            && new_service.as_deref() != Some(previous)
+                                        {
+                                            changed_service(previous);
+                                        }
+                                        if let Some(new_service) = new_service.as_deref() {
+                                            changed_service(new_service);
+                                        }
                                     }
                                 }
                             }

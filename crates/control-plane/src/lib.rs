@@ -85,6 +85,13 @@ mod kubernetes_endpoints;
 mod kubernetes_endpointslice_watch_tests;
 
 #[cfg(test)]
+mod kubernetes_provider;
+
+#[cfg(test)]
+#[path = "../tests/support/kubernetes_provider.rs"]
+mod kubernetes_provider_tests;
+
+#[cfg(test)]
 mod managed_replica_pool;
 
 #[cfg(test)]

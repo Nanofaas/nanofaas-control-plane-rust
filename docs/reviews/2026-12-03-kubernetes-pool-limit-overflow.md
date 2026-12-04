@@ -1,6 +1,6 @@
 # D27 — Kubernetes global pool limit arithmetic
 
-Status: approved by the user on 2026-12-04; implementation and verification pending. Java issue [#301](https://github.com/Nanofaas/nanofaas/issues/301).
+Status: approved by the user on 2026-12-04; implemented and independently accepted in the private provider composition; [review](2026-12-04-kubernetes-private-provider.md),977 core tests passed/1 ignored. Public integration remains open. Java issue [#301](https://github.com/Nanofaas/nanofaas/issues/301).
 
 The source-pinned [four-case Java proof](../../tools/java-oracles/k8s-pool-limit-overflow/README.md)
 executes the original pool after evaluating the provider expression. With two

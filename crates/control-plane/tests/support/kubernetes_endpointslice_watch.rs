@@ -812,7 +812,7 @@ async fn delete_reports_the_deleted_objects_service_label() {
 }
 
 #[tokio::test]
-async fn service_label_change_reports_only_the_incoming_service() {
+async fn service_label_change_notifies_old_then_new() {
     let fixture = Fixture::start().await;
     fixture.push_contains(
         "GET",
@@ -821,6 +821,197 @@ async fn service_label_change_reports_only_the_incoming_service() {
             vec![slice_json(
                 "slice-a",
                 Some("old-service"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::new(2));
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        Reply::WatchGatedEvent {
+            event: watch_event(
+                "MODIFIED",
+                slice_json(
+                    "slice-a",
+                    Some("new-service"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.2"], None, None)],
+                ),
+            ),
+            gate: Arc::clone(&gate),
+            hold: Some(Arc::clone(&close)),
+        },
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "old-service") == 1
+    })
+    .await;
+    clear_changes(&changes);
+    // Release the event only after the initial-list callback is recorded.
+    gate.arrive_and_wait().await;
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "old-service") == 1
+            && has_change(&changes, "new-service")
+            && observer.ready_backends("new-service") == vec!["http://10.0.0.2:8080".to_string()]
+    })
+    .await;
+    assert_eq!(
+        changes.lock().unwrap().as_slice(),
+        ["old-service", "new-service"],
+        "D25 notifies the old service before the new one"
+    );
+    assert!(
+        observer.ready_backends("old-service").is_empty(),
+        "the compact store follows the incoming label"
+    );
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn same_service_update_notifies_once() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("service-a"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::new(2));
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        Reply::WatchGatedEvent {
+            event: watch_event(
+                "MODIFIED",
+                slice_json(
+                    "slice-a",
+                    Some("service-a"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.2"], None, None)],
+                ),
+            ),
+            gate: Arc::clone(&gate),
+            hold: Some(Arc::clone(&close)),
+        },
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "service-a") == 1
+    })
+    .await;
+    clear_changes(&changes);
+    // Release the event only after the initial-list callback is recorded.
+    gate.arrive_and_wait().await;
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "service-a") == 1
+            && observer.ready_backends("service-a") == vec!["http://10.0.0.2:8080".to_string()]
+    })
+    .await;
+    assert_eq!(
+        changes.lock().unwrap().as_slice(),
+        ["service-a"],
+        "a same-service update must not duplicate the callback"
+    );
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn label_removal_notifies_only_the_old_service() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                Some("old-service"),
+                "IPv4",
+                vec![endpoint(&["10.0.0.1"], None, None)],
+            )],
+            "1",
+            None,
+        ),
+    );
+    let close = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::new(2));
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        Reply::WatchGatedEvent {
+            event: watch_event(
+                "MODIFIED",
+                slice_json(
+                    "slice-a",
+                    None,
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.2"], None, None)],
+                ),
+            ),
+            gate: Arc::clone(&gate),
+            hold: Some(Arc::clone(&close)),
+        },
+    );
+
+    let shared = shared(base_config(fixture.addr));
+    let (changes, callback) = recorder();
+    let observer = start_observer(&shared, callback).await;
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "old-service") == 1
+    })
+    .await;
+    clear_changes(&changes);
+    // Release the event only after the initial-list callback is recorded.
+    gate.arrive_and_wait().await;
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "old-service") == 1
+            && observer.ready_backends("old-service").is_empty()
+    })
+    .await;
+    assert_eq!(changes.lock().unwrap().as_slice(), ["old-service"]);
+
+    observer.shutdown().await;
+    wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn label_insertion_notifies_only_the_new_service() {
+    let fixture = Fixture::start().await;
+    fixture.push_contains(
+        "GET",
+        "limit=500",
+        list_reply(
+            vec![slice_json(
+                "slice-a",
+                None,
                 "IPv4",
                 vec![endpoint(&["10.0.0.1"], None, None)],
             )],
@@ -849,25 +1040,11 @@ async fn service_label_change_reports_only_the_incoming_service() {
     let shared = shared(base_config(fixture.addr));
     let (changes, callback) = recorder();
     let observer = start_observer(&shared, callback).await;
-
     wait_until(Duration::from_secs(2), || {
-        change_count(&changes, "old-service") == 1
+        observer.ready_backends("new-service") == vec!["http://10.0.0.2:8080".to_string()]
     })
     .await;
-    wait_until(Duration::from_secs(2), || {
-        has_change(&changes, "new-service")
-            && observer.ready_backends("new-service") == vec!["http://10.0.0.2:8080".to_string()]
-    })
-    .await;
-    assert!(
-        observer.ready_backends("old-service").is_empty(),
-        "the compact store follows the incoming label"
-    );
-    assert_eq!(
-        change_count(&changes, "old-service"),
-        1,
-        "Java incoming-service-only notification scope is preserved"
-    );
+    assert_eq!(changes.lock().unwrap().as_slice(), ["new-service"]);
 
     observer.shutdown().await;
     wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;

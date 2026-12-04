@@ -101,6 +101,13 @@ pub(crate) enum Reply {
         delay: Duration,
         hold: Option<Arc<AtomicUsize>>,
     },
+    /// Write watch headers, wait at a test-controlled gate, then write one
+    /// event. Used to deliver a callback only after a function is removed.
+    WatchGatedEvent {
+        event: Value,
+        gate: Arc<Gate>,
+        hold: Option<Arc<AtomicUsize>>,
+    },
 }
 
 /// Barrier for deterministic concurrent stale-token tests.
@@ -491,6 +498,33 @@ async fn respond(
                     reader.get_mut().write_all(chunk.as_bytes()).await?;
                 }
                 tokio::time::sleep(delay).await;
+                if let Some(counter) = hold {
+                    let mut buffer = [0u8; 256];
+                    loop {
+                        match reader.read(&mut buffer).await {
+                            Ok(0) | Err(_) => {
+                                counter.fetch_add(1, Ordering::SeqCst);
+                                return Ok(ConnectionAction::Close);
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                }
+                reader.get_mut().write_all(b"0\r\n\r\n").await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::WatchGatedEvent { event, gate, hold } => {
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await?;
+                gate.arrive_and_wait().await;
+                let mut line = event.to_string();
+                line.push('\n');
+                let chunk = format!("{:x}\r\n{}\r\n", line.len(), line);
+                reader.get_mut().write_all(chunk.as_bytes()).await?;
                 if let Some(counter) = hold {
                     let mut buffer = [0u8; 256];
                     loop {

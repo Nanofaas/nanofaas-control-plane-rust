@@ -12,7 +12,7 @@ Codex: architettura, prioritizzazione, accettazione delle consegne e aggiornamen
 | M1 — Fattibilità e prima slice | accettata con limite di misura documentato | Core EXTERNAL, CLI minima, prime misure | Server EXTERNAL, lifecycle/capacità e CLI verificati; composizione verificata, baseline assoluta accettata; nominale inconclusivo |
 | M2 — Core completo | API/LOCAL, callback, retry, idempotenza, catalogo, compatibilità HTTP e pool con configurazione accettati; limiti edge, verifica dei residui e misura conclusiva aperti | Core compatibile e risorse controllate, con profilo edge esplicito | Completare budget aggregati e riesame compatibilità; carichi keyed/retry e misura release finale |
 | M3 — Queue e controllo carico | in corso: code, timer/profili e concurrency-control a cinque modalità accettati; autoscaler con provider ancora aperto | async/sync queue, scheduler, autoscaler e concurrency-control | Combinazioni valide, switching, fairness, backpressure, no crescita illimitata |
-| M4 — Provider deployment | fondazioni private client/risorse/watch/pool e timeout verificati; composizione provider, bootstrap e lifecycle pubblico ancora aperti ([piano attivo](superpowers/plans/2026-12-03-m4-provider-integration.md)) | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
+| M4 — Provider deployment | composizione privata provider, D25 e D27 accettate; bootstrap e lifecycle pubblico ancora aperti ([piano attivo](superpowers/plans/2026-12-03-m4-provider-integration.md)) | Container locale, Kubernetes, containerd | Contratti provider e failure recovery; runtime reali verificati solo se disponibili |
 | M5 — Moduli restanti e CLI | pianificata | Runtime-config, offload, P2P, forecasting/WASM, metadata e CLI completa | Matrice per modulo, integrazioni, configurazione, metriche e feature escluse |
 | M6 — Distribuzione e accettazione | pianificata | Ricette Rust, OpenAPI composto, packaging, documentazione e verifica finale | Profili riproducibili, compatibilità consumer, prove locali e limiti residui espliciti |
 
@@ -416,3 +416,7 @@ D27 proposta, in attesa: overflow del limite globale del pool Kubernetes, riprod
 D25 approvata: notificare vecchio e nuovo servizio dopo il cambio di etichetta EndpointSlice, una sola volta se identici. D26 approvata: errore esplicito per contesto mancante/inesistente nel kubeconfig non vuoto selezionato; fallback al service account per file assenti/vuoti. Implementazione e verifica separate dall’approvazione. D27 resta in attesa.
 
 D27 approvata il 2026-12-04: prodotto senza overflow e tetto i32::MAX per il limite globale del pool; invariati limiti per Pod, SDK e validazione degli input. Non rimangono decisioni D25–D27 pendenti; implementazioni ancora da accettare.
+
+### 2026-12-04 — composizione privata Kubernetes accettata
+
+977 test core passati/1 ignorato, dipendenze normali e SDK262 invariati. [Revisione](reviews/2026-12-04-kubernetes-private-provider.md). D25 e D27 implementate e verificate; D26 approvata guida il [prossimo bootstrap](superpowers/plans/2026-12-04-kubernetes-bootstrap-sources.md). Nessuna feature pubblica Kubernetes ancora abilitata.

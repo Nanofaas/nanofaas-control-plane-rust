@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-04",
+  "status": "accepted_private_foundation",
+  "source_base": "4d33ec2",
+  "root_run": 13180,
+  "core": {
+    "passed": 977,
+    "failed": 0,
+    "ignored": 1
+  },
+  "focused_provider": 19,
+  "focused_observer": 41,
+  "agent_kubernetes_regressions": 185,
+  "fmt": "passed",
+  "clippy": "passed",
+  "stable_source_hashes": true,
+  "normal_core_dependency_tree": "unchanged",
+  "sdk_checked": 262,
+  "sdk_changed": 0,
+  "sdk_missing": 0,
+  "new_dependencies": 0,
+  "public_provider_enabled": false,
+  "approved_corrections": [
+    "D25",
+    "D27"
+  ],
+  "artifacts": {
+    "before.json": "bba1186156157b82472f950d9af08ad7f6aad50fcbd3ed6fe7e72cfcca7c28a0",
+    "after.json": "bba1186156157b82472f950d9af08ad7f6aad50fcbd3ed6fe7e72cfcca7c28a0",
+    "core.log": "ecd8d5355f1b97641d98e5de07c3759742a902e4ffd66b0195f5cc0ecea30dde",
+    "fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "clippy.log": "e9359b27f25af763597fe58e954705285ea9b588e34d5115be21ebcf3222ebf7",
+    "core-tree.txt": "d3634f8009e790f0d8060484a64b7cddab88b528bfe6ec2f4a20af4f68c4439d"
+  },
+  "reference_oracles": [
+    "tools/java-oracles/ordinary-replica-pool",
+    "tools/java-oracles/k8s-endpointslice-label-change",
+    "tools/java-oracles/k8s-pool-limit-overflow"
+  ],
+  "limits": [
+    "local loopback HTTP/native watcher, no cluster",
+    "private cfg(test), no public provider/catalog/D23 or physical-dispatch integration",
+    "D26 approved, bootstrap not yet implemented",
+    "no Kubernetes binary/RSS claim"
+  ]
+}
