@@ -533,3 +533,12 @@ interrompe l’intera lettura alla scadenza. La correzione del
 esclude dal limite i record senza nomi. L’inventario è compilato solo nei
 test finché il collector P2P non lo richiama.
 [Riproduzione e prove](../tools/java-oracles/k8s-image-inventory-limit/README.md)
+
+### Forecasting nativo
+
+Holt e ARI calcolano una previsione da finestre complete già acquisite.
+L’aggiornamento Holt è condiviso con SOJOURN, che mantiene i propri pesi
+e la propria semantica a un passo. Il port del modulo forecasting deve
+ancora collegare le osservazioni, le generazioni, EWMA, la sorgente oracle
+e la configurazione. Il modello Holt/ARI è per ora compilato solo nei test.
+[Nove casi Java riproducibili](../tools/java-oracles/forecasting-native-models/README.md)

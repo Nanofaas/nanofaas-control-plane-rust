@@ -1,0 +1,49 @@
+# Native forecasting trend models
+
+The probe calls the original `TrendForecastSource` model and interval
+calculation from NanoFaaS Java baseline
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8`. [Versioned results](results.tsv)
+
+The vectors cover damped Holt, interval overlap, the last forecast step,
+ARI with insufficient history, a fitted ramp and the amplitude cap.
+The separate SOJOURN one-step fixture protects the shared Holt update.
+[SOJOURN fixture](../load-forecast/README.md)
+
+Run from the Rust checkout with JDK 25 on PATH and the sibling Java checkout.
+Set `JAVA_ORACLE_CLASSPATH` to SLF4J API 2.0.20.
+
+```sh
+set -eu
+oracle_dir=$(mktemp -d)
+trap 'rm -rf "$oracle_dir"' EXIT
+java_base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+git -C ../nanofaas archive "$java_base" \
+  platform/libs/forecasting-api/src/main/java \
+  platform/modules/forecasting/src/main/java \
+  | tar -xf - -C "$oracle_dir"
+source_path=$(find "$oracle_dir/platform" -path '*/src/main/java' -type d | paste -sd:)
+javac -cp "$JAVA_ORACLE_CLASSPATH" -sourcepath "$source_path" -d "$oracle_dir/classes" \
+  tools/java-oracles/forecasting-native-models/ForecastModelsProbe.java
+java -cp "$oracle_dir/classes:$JAVA_ORACLE_CLASSPATH" \
+  it.unimib.datai.nanofaas.modules.forecasting.ForecastModelsProbe > "$oracle_dir/results.tsv"
+diff -u tools/java-oracles/forecasting-native-models/results.tsv "$oracle_dir/results.tsv"
+cargo test --locked --no-default-features --features async-queue,concurrency-control \
+  -p nanofaas-control-plane --lib forecast
+```
+
+The Rust model takes detached complete windows and has no access to the
+clock, generation ownership or publication. It limits projection to
+4,096 steps. The trend module is compiled for tests. The standalone
+forecasting feature still requires observation and generation wiring,
+EWMA and oracle state, configuration and admin endpoints. The WASM
+feature has a separate execution and resource acceptance.
+
+The observation owner can reuse one set of complete-window counters for
+EWMA and trend state. The Java baseline supplies the same accepted arrivals
+and aligned windows to both sources. A generation change drops its old
+state. The ingress boundary records external invoke and enqueue requests
+after input validation and before service admission. Forwarded requests,
+retries and callbacks do not contribute. A generation observed partway
+through a window starts at the next full window. Capture a detached
+history before calculating a trend so ARI does not hold the observation
+lock. Separate tests will cover those lifecycle properties.

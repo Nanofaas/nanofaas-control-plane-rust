@@ -62,6 +62,12 @@ mod concurrency_governor;
 #[cfg(feature = "runtime-config")]
 mod runtime_config;
 
+#[cfg(test)]
+mod forecast_model;
+
+#[cfg(any(test, feature = "concurrency-control"))]
+mod holt;
+
 #[cfg(all(
     feature = "concurrency-control",
     not(any(feature = "async-queue", feature = "sync-queue"))

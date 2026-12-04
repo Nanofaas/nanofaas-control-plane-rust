@@ -28,9 +28,11 @@ const DEFAULT_HIGH_LOAD_THRESHOLD: f64 = 0.5;
 const DEFAULT_LOW_LOAD_THRESHOLD: f64 = 0.15;
 
 /// Source `LoadForecast` constants.
-const FORECAST_LEVEL_WEIGHT: f64 = 0.5;
-const FORECAST_TREND_WEIGHT: f64 = 0.3;
-const FORECAST_DAMPING: f64 = 0.8;
+const FORECAST_WEIGHTS: crate::holt::HoltWeights = crate::holt::HoltWeights {
+    level: 0.5,
+    trend: 0.3,
+    damping: 0.8,
+};
 
 /// Source `SloDemandEstimator.EXTREME_DECAY`.
 const EXTREME_DECAY: f64 = 1.01;
@@ -344,15 +346,10 @@ pub(crate) fn forecast_next(state: &mut ForecastState, observed_rps: f64) -> f64
         state.level = observed_rps;
         state.trend = 0.0;
     } else {
-        let projected = state.level + FORECAST_DAMPING * state.trend;
-        let level =
-            FORECAST_LEVEL_WEIGHT * observed_rps + (1.0 - FORECAST_LEVEL_WEIGHT) * projected;
-        let trend = FORECAST_TREND_WEIGHT * (level - state.level)
-            + (1.0 - FORECAST_TREND_WEIGHT) * FORECAST_DAMPING * state.trend;
-        state.level = level;
-        state.trend = trend;
+        (state.level, state.trend) =
+            FORECAST_WEIGHTS.update(state.level, state.trend, observed_rps);
     }
-    java_max_zero(state.level + FORECAST_DAMPING * state.trend)
+    java_max_zero(state.level + FORECAST_WEIGHTS.damping * state.trend)
 }
 
 /// Numeric demand without a function name. The caller retains catalog order and maps grants back
