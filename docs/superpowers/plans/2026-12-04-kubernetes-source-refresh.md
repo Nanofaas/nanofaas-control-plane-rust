@@ -158,3 +158,10 @@ headers can be captured through ConfigExt::auth_layer without a Client or
 network transport. This is not plugin compatibility acceptance; see the probe
 README for the exact unverified scopes. Do not mix plugin implementation into
 the current source-backed 401 assignment.
+
+Proactive semantics are now covered separately by six original native Java
+observations in tools/java-oracles/k8s-proactive-refresh: successful reload resets
+the timestamp, empty reload does not, malformed reload fails before the request
+is built, and static/Basic auth bypass reload. These constructor-timestamp probes
+use ages 30/61 seconds and do not claim nanosecond boundary or HTTP integration
+coverage. Implementation remains the task after the current 401 increment.

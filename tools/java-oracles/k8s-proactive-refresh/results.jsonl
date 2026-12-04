@@ -1,0 +1,6 @@
+{"builtHeaders":[["Bearer synthetic-first"]],"case":"fresh","exception":null,"remoteCalls":0}
+{"builtHeaders":[["Bearer synthetic-rotated"],["Bearer synthetic-rotated"]],"case":"expired-reset","exception":null,"remoteCalls":0}
+{"builtHeaders":[["Bearer synthetic-first"],["Bearer synthetic-rotated"]],"case":"empty-then-retry","exception":null,"remoteCalls":0}
+{"builtHeaders":[],"case":"malformed","exception":"org.snakeyaml.engine.v2.exceptions.ParserException","remoteCalls":0}
+{"builtHeaders":[["Bearer synthetic-static"]],"case":"explicit-static","exception":null,"remoteCalls":0}
+{"builtHeaders":[["Basic c3ludGhldGljLXVzZXI6c3ludGhldGljLXBhc3M="]],"case":"basic","exception":null,"remoteCalls":0}
