@@ -147,6 +147,9 @@ Check IPv4 and IPv6 addresses, an absent task versus a failing inspection, and
 distinct evidence of live resources and pending cleanup. Reuse timeout,
 readiness, capacity and catalog orchestration only where they preserve these
 ownership rules. Keep the optional provider graph outside core and Docker.
+The [first adapter review](../../reviews/2026-12-04-containerd-adapter-first-review.md)
+records the rejected-Create regression and the remaining image, CNI and
+recovery requirements before the prototype can be integrated.
 
 The original containerd provider verifies the function-derived prefix but the
 catalog does not record the daemon namespace. The same saved prefix can

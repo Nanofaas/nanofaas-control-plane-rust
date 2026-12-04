@@ -1,0 +1,40 @@
+# Prima revisione dell’adattatore containerd
+
+DeepSeek ha consegnato un prototipo isolato sul client gRPC Rust upstream.
+Dopo le correzioni di compilazione, la prova con socket Unix simulato ha
+riprodotto questo comportamento su `AlreadyExists`.
+
+| Versione | RPC osservate |
+| --- | --- |
+| Prima della correzione | `images.get`, `containers.create`, `tasks.delete`, `snapshots.remove`, `containers.delete` |
+| Dopo la correzione | `images.get`, `containers.create` |
+
+La fixture corretta verifica anche che CNI non riceva una richiesta
+`DEL`. Passano sette prove nel worktree di revisione. Il rifiuto di
+`Create` non conferisce proprietà. In caso di timeout o risposta persa,
+la riconciliazione deve verificare l’identità prima di qualsiasi rimozione.
+La baseline Java usa un riscontro positivo da `containers.create` prima
+di compensare una creazione. Il difetto qui riprodotto riguarda il
+prototipo Rust.
+
+## Condizioni per l’integrazione
+
+- **Creazione.** La prova serve oggi un’immagine già presente e risponde con
+  mount fittizi. Il provider deve effettuare il pull, preservare ENTRYPOINT
+  e CMD dell’immagine e preparare lo snapshot prima di chiederne i mount.
+  La specifica OCI va desunta dall’immagine e dalle proprietà ammesse da
+  NanoFaaS. I test su una stringa JSON non dimostrano l’avvio con crun.
+- **Rete e cleanup.** La fixture fornisce indirizzi statici. Occorre un owner
+  concreto per il namespace di rete, l’attachment CNI e il suo recupero.
+  La pulizia deve seguire le precondizioni reali del runtime e mantenere
+  l’identità degli oggetti rimasti dopo un errore, anche a processo riavviato.
+- **Recovery.** Il prototipo verifica namespace e prefisso in un helper,
+  ma la verifica non è ancora collegata a tutte le mutazioni. La release
+  richiede un’identità persistente verificata prima di inventario o cleanup,
+  inclusi ID, etichette e replica. [Bug Java #317](https://github.com/Nanofaas/nanofaas/issues/317)
+
+Le configurazioni supportate e gli scenari già usati sono nel
+[piano containerd](../superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance).
+Sul sistema di test non è stato trovato un socket containerd utilizzabile.
+Resta versionata la [prova di trasporto in sola lettura](../../tools/containerd-transport-probe/README.md).
+Il codice sperimentale resta isolato finché non soddisfa i contratti sopra.
