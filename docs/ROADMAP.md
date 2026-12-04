@@ -546,3 +546,12 @@ alla sostituzione delle generazioni. Il refresh usa il task già posseduto
 dal control plane. Il codice resta compilato per i test fino alla
 composizione del modulo con sorgente oracle, configurazione e route admin.
 [Casi Java riproducibili](../tools/java-oracles/forecasting-native-models/README.md)
+
+### Raccomandazione dell’autoscaler interno
+
+Il calcolo delle repliche usa le osservazioni delle metriche e il numero
+di repliche pronte. Conserva sia la raccomandazione sia il valore entro
+i limiti configurati. Per ora il calcolo è compilato nei test. Il prossimo
+incremento collega lettura delle metriche, repliche desiderate e pronte
+dello stesso snapshot e protezioni su rollout, cooldown e risveglio.
+[Oracolo Java per i target](../tools/java-oracles/autoscaler-metric-targets/README.md)
