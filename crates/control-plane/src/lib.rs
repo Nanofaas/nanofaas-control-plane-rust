@@ -9,6 +9,11 @@ pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod child_process;
+#[cfg(all(test, unix))]
+mod cli_command;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/cli_command.rs"]
+mod cli_command_tests;
 pub mod config;
 mod generation;
 pub(crate) mod idempotency;

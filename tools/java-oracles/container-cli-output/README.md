@@ -32,3 +32,29 @@ drained: exit=0 bytes=262144
 
 The 1.2 s deadline keeps the failure reproducible. Java's default deadline
 is two minutes. The drained control runs the same large child command.
+
+## Rust checkpoint
+
+The private `cli_command` runner uses `ChildProcess` for direct-child
+ownership. Wait, stdout and stderr are polled concurrently under one deadline.
+Child arguments go directly to the executable. The two output streams are
+captured independently, with up to 1 MiB per stream. Overflow fails the
+command so a caller cannot use a partial listing to authorize removal.
+On cancellation the shared owner kills and reaps the direct child and the
+runner drops the pipe readers. Descendant termination is out of scope for the
+runner.
+
+```sh
+cargo test --locked --offline --no-default-features \
+  -p nanofaas-control-plane --lib cli_command_tests
+```
+
+The 10 local tests cover 300 KiB on each pipe, literal arguments, overflow
+and its exact boundary, a pipe inherited beyond direct-child exit and
+cancellation before a late marker write. The existing real-child reaping
+check still passes in the 24-test Kubernetes exec group. The adapter will
+consume the runner in its separate lifecycle increment.
+
+The control-plane library suite with default features disabled passed 919
+tests with one ignored. Clippy passed with warnings denied, and the scoped
+architecture check passed all 28 Linux Cargo dependency profiles.
