@@ -285,7 +285,90 @@ impl Default for ContainerLocalConfig {
 /// The registry limits are internal provisional bounds for the M1 slice, not
 /// Java parity values. The invocation limits mirror the Java `compat` defaults
 /// and are explicit so capacity behaviour is testable.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg(feature = "forecasting")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForecastProvider {
+    Ewma,
+    Oracle,
+    Holt,
+    Ari,
+}
+
+#[cfg(feature = "forecasting")]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ForecastingConfig {
+    pub enabled: bool,
+    pub node_id: String,
+    pub provider: ForecastProvider,
+    pub alpha: f64,
+    pub window: Duration,
+    pub max_age: Duration,
+    pub max_functions: usize,
+    pub history: usize,
+    pub holt_level: f64,
+    pub holt_trend: f64,
+    pub holt_damping: f64,
+    pub ari_order: usize,
+}
+
+#[cfg(feature = "forecasting")]
+impl Default for ForecastingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            node_id: String::new(),
+            provider: ForecastProvider::Ewma,
+            alpha: 0.5,
+            window: Duration::ZERO,
+            max_age: Duration::ZERO,
+            max_functions: 1000,
+            history: 360,
+            holt_level: 0.4,
+            holt_trend: 0.4,
+            holt_damping: 0.95,
+            ari_order: 6,
+        }
+    }
+}
+
+#[cfg(feature = "forecasting")]
+impl ForecastingConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let unit = |value: f64| value > 0.0 && value <= 1.0;
+        for (property, valid) in [
+            ("node-id", !crate::java_text::java_is_blank(&self.node_id)),
+            (
+                "window",
+                !self.window.is_zero()
+                    && self.window.subsec_nanos() == 0
+                    && u64::try_from(self.window.as_nanos()).is_ok(),
+            ),
+            ("max-age", !self.max_age.is_zero()),
+            ("max-functions", self.max_functions > 0),
+            ("history", (4..=100_000).contains(&self.history)),
+            ("alpha", unit(self.alpha)),
+            ("holt.level", unit(self.holt_level)),
+            ("holt.trend", unit(self.holt_trend)),
+            ("holt.damping", unit(self.holt_damping)),
+            (
+                "ari.order",
+                (1..=64).contains(&self.ari_order) && 2 * self.ari_order + 2 <= self.history,
+            ),
+        ] {
+            if !valid {
+                return Err(ConfigError::InvalidForecasting(property));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(not(feature = "forecasting"), derive(Eq))]
 pub struct Config {
     pub api_listen: SocketAddr,
     pub management_listen: SocketAddr,
@@ -311,6 +394,8 @@ pub struct Config {
     pub rate_max_per_second: i32,
     #[cfg(feature = "runtime-config")]
     pub runtime_config_enabled: bool,
+    #[cfg(feature = "forecasting")]
+    pub forecasting: ForecastingConfig,
     /// `nanofaas.concurrency-control.poll-interval-ms`, normalized to a
     /// positive value (default 5000).
     #[cfg(feature = "concurrency-control")]
@@ -457,6 +542,8 @@ impl Default for Config {
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             #[cfg(feature = "runtime-config")]
             runtime_config_enabled: false,
+            #[cfg(feature = "forecasting")]
+            forecasting: ForecastingConfig::default(),
             #[cfg(feature = "concurrency-control")]
             concurrency_control_poll_interval_ms: DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
             #[cfg(feature = "concurrency-control")]
@@ -534,6 +621,8 @@ pub enum ConfigError {
     },
     ConnectionLimitOutOfRange,
     DurationOutOfRange(&'static str),
+    #[cfg(feature = "forecasting")]
+    InvalidForecasting(&'static str),
     InvalidRetryOrdering,
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     InvalidInitialStrategy,
@@ -552,6 +641,10 @@ impl fmt::Display for ConfigError {
                 formatter,
                 "--experimental-in-memory is volatile and cannot be combined with an explicit catalog path"
             ),
+            #[cfg(feature = "forecasting")]
+            Self::InvalidForecasting(property) => {
+                write!(formatter, "invalid nanofaas.forecasting.{property}")
+            }
             Self::InvalidCatalogPath => formatter.write_str("catalog path must not be empty"),
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
@@ -605,6 +698,8 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        #[cfg(feature = "forecasting")]
+        self.forecasting.validate()?;
         // Volatile mode must not name a catalog file: an explicit path would be
         // ambiguous about whether the process persists anything. The Java
         // default path is tolerated because it is the unmodified default and

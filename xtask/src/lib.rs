@@ -22,6 +22,7 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "concurrency-control",
     #[cfg(unix)]
     "container-deployment-provider",
+    "forecasting",
     "k8s-deployment-provider",
     "runtime-config",
     "sync-queue",
@@ -724,7 +725,7 @@ mod tests {
         let modules = resolve_selection(Some("java-default"), None).unwrap();
         let (buildable, missing) = buildability(&modules);
         assert!(!buildable);
-        assert_eq!(missing.len(), 3);
+        assert_eq!(missing, ["autoscaler", "offload"]);
         assert!(describe_selection(&modules).contains("buildable now: no"));
         let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
         assert_eq!(async_queue, ["async-queue"]);
@@ -743,6 +744,9 @@ mod tests {
         assert!(buildability(&controller_sync).0);
         assert!(resolve_selection(None, Some("concurrency-control")).is_err());
         assert!(resolve_selection(None, Some("autoscaler")).is_err());
+        let forecast = resolve_selection(None, Some("forecasting")).unwrap();
+        assert_eq!(forecast, ["forecasting"]);
+        assert!(buildability(&forecast).0);
         assert!(resolve_selection(None, Some("forecasting-wasm")).is_err());
         assert!(
             resolve_selection(

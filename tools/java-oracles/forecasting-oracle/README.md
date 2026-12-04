@@ -36,5 +36,12 @@ The HTTP test exercises the Rust control-plane router. Trace timestamps use
 the RFC 3339 strings declared in OpenAPI and used by the Java one-shot
 integration test. Jackson's extra numeric epoch and expanded-year
 representations are outside that documented request shape. The adapter uses
-the already locked Jiff package without a timezone database. This dependency
-is test-only until the optional forecasting build is wired.
+the already locked Jiff package without a timezone database. Jiff enters the production graph only when a consumer of it is selected.
+The forecasting profile uses it without pulling in the Kubernetes client.
+
+The following command verifies the feature with the actual control-plane
+binary on loopback. It checks startup validation, OpenAPI and trace uploads.
+
+```sh
+cargo test --locked --no-default-features --features forecasting -p nanofaas-control-plane --test forecasting_profile
+```

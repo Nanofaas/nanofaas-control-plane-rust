@@ -322,6 +322,55 @@ const CONTAINER_INPUTS: &[(&str, &str)] = &[
 #[cfg(not(feature = "container-deployment-provider"))]
 const CONTAINER_INPUTS: &[(&str, &str)] = &[];
 
+#[cfg(feature = "forecasting")]
+const FORECAST_INPUTS: &[(&str, &str)] = &[
+    (
+        "nanofaas.forecasting.enabled",
+        "NANOFAAS_FORECASTING_ENABLED",
+    ),
+    (
+        "nanofaas.forecasting.node-id",
+        "NANOFAAS_FORECASTING_NODEID",
+    ),
+    (
+        "nanofaas.forecasting.provider",
+        "NANOFAAS_FORECASTING_PROVIDER",
+    ),
+    ("nanofaas.forecasting.window", "NANOFAAS_FORECASTING_WINDOW"),
+    (
+        "nanofaas.forecasting.max-age",
+        "NANOFAAS_FORECASTING_MAXAGE",
+    ),
+    ("nanofaas.forecasting.alpha", "NANOFAAS_FORECASTING_ALPHA"),
+    (
+        "nanofaas.forecasting.max-functions",
+        "NANOFAAS_FORECASTING_MAXFUNCTIONS",
+    ),
+    (
+        "nanofaas.forecasting.history",
+        "NANOFAAS_FORECASTING_HISTORY",
+    ),
+    (
+        "nanofaas.forecasting.holt.level",
+        "NANOFAAS_FORECASTING_HOLT_LEVEL",
+    ),
+    (
+        "nanofaas.forecasting.holt.trend",
+        "NANOFAAS_FORECASTING_HOLT_TREND",
+    ),
+    (
+        "nanofaas.forecasting.holt.damping",
+        "NANOFAAS_FORECASTING_HOLT_DAMPING",
+    ),
+    (
+        "nanofaas.forecasting.ari.order",
+        "NANOFAAS_FORECASTING_ARI_ORDER",
+    ),
+];
+
+#[cfg(not(feature = "forecasting"))]
+const FORECAST_INPUTS: &[(&str, &str)] = &[];
+
 fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
     SUPPORTED_INPUTS
         .iter()
@@ -331,6 +380,7 @@ fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain(CONTROLLER_INPUTS.iter().copied())
         .chain(PROVIDER_INPUTS.iter().copied())
         .chain(CONTAINER_INPUTS.iter().copied())
+        .chain(FORECAST_INPUTS.iter().copied())
 }
 
 /// Inventory keys recognized but not implemented in this increment. They fail
@@ -842,6 +892,10 @@ fn apply_canonical_value(
         "nanofaas.admin.runtime-config.enabled" => {
             state.config.runtime_config_enabled = value.eq_ignore_ascii_case("true");
         }
+        #[cfg(feature = "forecasting")]
+        property if property.starts_with("nanofaas.forecasting.") => {
+            apply_forecasting(property, value, source, &mut state.config.forecasting)?;
+        }
         "nanofaas.rate.max-per-second" => {
             // Java `RateLimiter.maxPerSecond` is a primitive `int` with no
             // constructor validation: zero and negative values are accepted
@@ -1109,6 +1163,68 @@ fn apply_canonical_value(
         }
     }
     state.explicit.insert(property);
+    Ok(())
+}
+
+#[cfg(feature = "forecasting")]
+fn apply_forecasting(
+    property: &str,
+    value: &str,
+    source: &str,
+    config: &mut crate::config::ForecastingConfig,
+) -> Result<(), String> {
+    use crate::config::{ForecastProvider, ForecastingConfig};
+    let defaults = ForecastingConfig::default();
+    let number = |default| {
+        if value.is_empty() {
+            Ok(default)
+        } else {
+            value
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| format!("{source} requires a number"))
+        }
+    };
+    let count = |default| {
+        if value.is_empty() {
+            Ok(default)
+        } else {
+            usize::try_from(parse_int(source, value)?)
+                .map_err(|_| format!("{source} requires a nonnegative integer"))
+        }
+    };
+    match property {
+        "nanofaas.forecasting.enabled" => config.enabled = value.eq_ignore_ascii_case("true"),
+        "nanofaas.forecasting.node-id" => config.node_id = value.to_owned(),
+        "nanofaas.forecasting.provider" => {
+            config.provider = match value.trim().to_ascii_lowercase().as_str() {
+                "" | "ewma" => ForecastProvider::Ewma,
+                "oracle" => ForecastProvider::Oracle,
+                "holt" => ForecastProvider::Holt,
+                "ari" => ForecastProvider::Ari,
+                "holt_wasm" | "holt-wasm" => {
+                    return Err(format!("{source} requires forecasting-wasm"));
+                }
+                _ => return Err(format!("{source} requires ewma, oracle, holt or ari")),
+            };
+        }
+        "nanofaas.forecasting.window" => {
+            config.window = parse_positive_duration(source, value, Duration::ZERO)?
+        }
+        "nanofaas.forecasting.max-age" => {
+            config.max_age = parse_positive_duration(source, value, Duration::ZERO)?
+        }
+        "nanofaas.forecasting.alpha" => config.alpha = number(defaults.alpha)?,
+        "nanofaas.forecasting.max-functions" => {
+            config.max_functions = count(defaults.max_functions)?
+        }
+        "nanofaas.forecasting.history" => config.history = count(defaults.history)?,
+        "nanofaas.forecasting.holt.level" => config.holt_level = number(defaults.holt_level)?,
+        "nanofaas.forecasting.holt.trend" => config.holt_trend = number(defaults.holt_trend)?,
+        "nanofaas.forecasting.holt.damping" => config.holt_damping = number(defaults.holt_damping)?,
+        "nanofaas.forecasting.ari.order" => config.ari_order = count(defaults.ari_order)?,
+        _ => return Err(format!("unrecognized forecasting property {property}")),
+    }
     Ok(())
 }
 

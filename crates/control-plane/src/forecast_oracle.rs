@@ -33,20 +33,13 @@ pub(crate) enum OracleStatus {
     Stale,
 }
 
-/// Detached result of a query. `provider` is fixed for this oracle source and
-/// exposed for the later HTTP DTO mapping.
+/// Detached result of an oracle query.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OracleSnapshot {
     pub(crate) status: OracleStatus,
     pub(crate) rate: Option<f64>,
     pub(crate) revision: u64,
     pub(crate) produced_at: Option<i128>,
-}
-
-impl OracleSnapshot {
-    pub(crate) fn provider(&self) -> &'static str {
-        PROVIDER
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,7 +474,6 @@ mod tests {
         assert_eq!(old.status, OracleStatus::Available);
         assert_eq!(old.rate, Some(10.0));
         assert_eq!(old.revision, 1);
-        assert_eq!(old.provider(), PROVIDER);
 
         store
             .replace(

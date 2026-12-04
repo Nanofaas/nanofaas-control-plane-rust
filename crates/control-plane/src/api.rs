@@ -100,7 +100,7 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "forecasting"))]
     let router = if let Some(oracle) = state.forecast_oracle() {
         router.merge(crate::forecast_oracle_http::routes(Arc::clone(oracle)))
     } else {
@@ -517,13 +517,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Err(_) => return bad_request(),
     };
 
-    #[cfg(test)]
-    if !headers
-        .keys()
-        .any(|name| name.as_str().starts_with("x-nanofaas-offload-"))
-    {
-        state.record_forecast_arrival(&name);
-    }
     let (dispatch, generation) = match state.dispatch_lookup(&name) {
         DispatchLookup::Available(dispatch, generation) => (dispatch, generation),
         DispatchLookup::Unavailable { name, reason } => {
@@ -535,6 +528,14 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         } => return function_removal_pending(&name, &remaining_resources),
         DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
+
+    #[cfg(any(test, feature = "forecasting"))]
+    if !headers
+        .keys()
+        .any(|name| name.as_str().starts_with("x-nanofaas-offload-"))
+    {
+        state.record_forecast_arrival(&name, generation);
+    }
 
     // Java `isBlank`: an absent or blank header follows the unkeyed path. The
     // nonblank contents are the key, byte for byte (D11 pair identity).
@@ -1036,10 +1037,6 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         Ok(maps) => maps,
         Err(_) => return bad_request(),
     };
-    #[cfg(test)]
-    if !headers.contains_key("x-nanofaas-offload-hop") {
-        state.record_forecast_arrival(&name);
-    }
     let (dispatch, generation) = match state.dispatch_lookup(&name) {
         DispatchLookup::Available(dispatch, generation) => (dispatch, generation),
         DispatchLookup::Unavailable { name, reason } => {
@@ -1051,6 +1048,11 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         } => return function_removal_pending(&name, &remaining_resources),
         DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
+    #[cfg(any(test, feature = "forecasting"))]
+    if !headers.contains_key("x-nanofaas-offload-hop") {
+        state.record_forecast_arrival(&name, generation);
+    }
+
     #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
     {
         let _ = (metadata, dispatch, generation, headers);

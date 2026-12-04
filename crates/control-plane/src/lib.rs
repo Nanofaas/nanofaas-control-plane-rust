@@ -62,16 +62,16 @@ mod concurrency_governor;
 #[cfg(feature = "runtime-config")]
 mod runtime_config;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "forecasting"))]
 mod forecast_model;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "forecasting"))]
 mod forecast_observations;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "forecasting"))]
 mod forecast_oracle;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "forecasting"))]
 mod forecast_oracle_http;
 
 #[cfg(test)]
@@ -80,7 +80,7 @@ mod scaling_decision;
 #[cfg(test)]
 mod scaling_observation;
 
-#[cfg(any(test, feature = "concurrency-control"))]
+#[cfg(any(test, feature = "concurrency-control", feature = "forecasting"))]
 mod holt;
 
 #[cfg(all(

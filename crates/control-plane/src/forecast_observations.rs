@@ -29,6 +29,10 @@ pub(crate) enum ForecastStatus {
     Stale,
 }
 
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "Consumed by the offload module when it is wired")
+)]
 pub(crate) struct ForecastEstimate {
     pub(crate) status: ForecastStatus,
     pub(crate) rate: Option<f64>,
@@ -142,11 +146,11 @@ impl ForecastObservations {
         }
     }
 
-    pub(crate) fn record(&mut self, generation: &FunctionGeneration, at: i128, now: i128) {
+    pub(crate) fn record(&mut self, name: &str, generation: u64, at: i128, now: i128) {
         let Some(series) = self
             .series
-            .get_mut(&generation.function)
-            .filter(|series| series.generation == generation.id)
+            .get_mut(name)
+            .filter(|series| series.generation == generation)
         else {
             return;
         };
@@ -298,8 +302,8 @@ mod tests {
         let replacement = generation("echo", 2);
         let mut source = source(0.5, 1);
         source.reconcile(std::slice::from_ref(&first), &[], seconds(1));
-        source.record(&first, seconds(2), seconds(2));
-        source.record(&first, seconds(10), seconds(10));
+        source.record(&first.function, first.id, seconds(2), seconds(2));
+        source.record(&first.function, first.id, seconds(10), seconds(10));
         let mut actual = vec![
             ("first_incomplete", ewma(&mut source, &first, 10)),
             ("first_complete", ewma(&mut source, &first, 20)),
@@ -307,8 +311,13 @@ mod tests {
             ("empty_window", ewma(&mut source, &first, 30)),
         ];
         source.reconcile(std::slice::from_ref(&replacement), &[], seconds(31));
-        source.record(&first, seconds(41), seconds(41));
-        source.record(&replacement, seconds(41), seconds(41));
+        source.record(&first.function, first.id, seconds(41), seconds(41));
+        source.record(
+            &replacement.function,
+            replacement.id,
+            seconds(41),
+            seconds(41),
+        );
         actual.push(("retired", ewma(&mut source, &first, 50)));
         actual.push(("replacement", ewma(&mut source, &replacement, 50)));
 
@@ -345,7 +354,7 @@ mod tests {
         let mut source = source(0.001, 1);
         source.reconcile(std::slice::from_ref(&function), &[], 0);
         for _ in 0..100 {
-            source.record(&function, seconds(1), seconds(1));
+            source.record(&function.function, function.id, seconds(1), seconds(1));
         }
         let trend = ForecastModel::Trend(TrendModel::Holt(HoltWeights {
             level: 1.0,
@@ -376,13 +385,13 @@ mod tests {
         let overflow = generation("other", 2);
         let mut source = source(0.5, 1);
         source.reconcile(&[first.clone(), overflow.clone()], &[], 0);
-        source.record(&first, seconds(1), seconds(1));
-        source.record(&overflow, seconds(1), seconds(1));
+        source.record(&first.function, first.id, seconds(1), seconds(1));
+        source.record(&overflow.function, overflow.id, seconds(1), seconds(1));
         source.reconcile(&[], &["echo"], seconds(5));
         assert_eq!(ewma(&mut source, &first, 10).rate, Some(0.1));
         assert_eq!(ewma(&mut source, &overflow, 10).rate, None);
         source.reconcile(std::slice::from_ref(&overflow), &[], seconds(10));
-        source.record(&overflow, seconds(11), seconds(11));
+        source.record(&overflow.function, overflow.id, seconds(11), seconds(11));
         assert_eq!(ewma(&mut source, &first, 20).rate, None);
         assert_eq!(ewma(&mut source, &overflow, 20).rate, Some(0.1));
     }

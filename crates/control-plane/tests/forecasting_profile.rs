@@ -1,0 +1,51 @@
+#![cfg(all(unix, feature = "forecasting"))]
+
+mod common;
+use common::process::{ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
+use common::request;
+use std::time::Duration;
+
+const TRACE: &str = "/v1/admin/forecasting/trace";
+
+#[tokio::test]
+async fn forecasting_trace_is_served_by_the_opt_in_binary() {
+    let (api, management) = free_addr_pair();
+    let mut args = volatile_args(api, management);
+    args.extend([
+        "--nanofaas.forecasting.enabled=true".into(),
+        "--nanofaas.forecasting.node-id=edge".into(),
+        "--nanofaas.forecasting.window=10s".into(),
+        "--nanofaas.forecasting.max-age=1m".into(),
+        "--nanofaas.forecasting.provider=oracle".into(),
+    ]);
+    let mut child = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+
+    let document = request(api, "GET", "/openapi.yaml", &[], &[]).await.json();
+    assert_eq!(
+        document["paths"][TRACE]["get"]["operationId"],
+        "getForecastTraceSummary"
+    );
+    let empty = request(api, "GET", TRACE, &[], &[]).await;
+    assert_eq!(empty.status, 200);
+    assert_eq!(empty.json()["revision"], 0);
+    let response = request(
+        api, "PUT", TRACE,
+        &[("Content-Type".into(), "application/json".into()), ("If-Match".into(), "0".into())],
+        br#"{"schemaVersion":1,"nodeId":"edge","revision":1,"provider":"oracle","producedAt":"2026-10-04T12:00:00Z","entries":[]}"#,
+    ).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["revision"], 1);
+
+    child.sigterm();
+    let output = child.wait(Duration::from_secs(5)).await;
+    assert!(output.status.success());
+}
+
+#[tokio::test]
+async fn forecasting_requires_node_window_and_max_age_before_binding() {
+    let mut child = ServerProcess::spawn(&["--nanofaas.forecasting.enabled=true".into()], &[]);
+    let output = child.wait(Duration::from_secs(5)).await;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("nanofaas.forecasting.node-id"));
+}

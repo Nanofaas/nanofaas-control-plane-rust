@@ -37,10 +37,10 @@ cargo test --locked --no-default-features --features async-queue,concurrency-con
 
 The Rust model takes detached complete windows and has no access to the
 clock, generation ownership or publication. It limits projection to
-4,096 steps. The observation path runs in the router tests. The standalone
-forecasting feature still requires oracle state, configuration and admin
-endpoints. The WASM feature has a separate execution and resource
-acceptance.
+4,096 steps. The observation path runs in the router tests. The optional
+forecasting build starts observations and exposes the Oracle trace admin
+route when enabled. Runtime selection and the one-shot offload consumer
+remain open. The WASM feature has separate execution and resource acceptance.
 
 The observation owner can reuse one set of complete-window counters for
 EWMA and trend state. The Java baseline supplies the same accepted arrivals

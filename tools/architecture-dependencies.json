@@ -11,6 +11,7 @@
     "build-metadata",
     "concurrency-control",
     "container-deployment-provider",
+    "forecasting",
     "k8s-deployment-provider",
     "runtime-config",
     "sync-queue"
@@ -18,7 +19,10 @@
   "requires_any": {"concurrency-control": ["async-queue", "sync-queue"]},
   "provider_packages": {
     "container-deployment-provider": ["reqwest"],
+    "forecasting": ["jiff", "jiff-core"],
     "k8s-deployment-provider": [
+      "jiff",
+      "jiff-core",
       "kube",
       "kube-client",
       "kube-core",
@@ -30,6 +34,8 @@
     "bollard",
     "containerd-client",
     "docker-api",
+    "jiff",
+    "jiff-core",
     "kube",
     "kube-client",
     "kube-core",

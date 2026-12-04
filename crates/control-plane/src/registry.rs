@@ -1022,7 +1022,7 @@ impl Registry {
     }
 
     /// One coherent list of the identities currently visible to callers.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "forecasting"))]
     pub(crate) fn forecast_generations(&self) -> Vec<crate::generation::FunctionGeneration> {
         self.functions
             .values()
