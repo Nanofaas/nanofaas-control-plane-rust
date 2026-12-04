@@ -26,10 +26,14 @@ python3 tools/java-oracles/k8s-exec-refresh/run.py \
   --output /tmp/new-exec-refresh-replay
 ```
 
-Multiple JAR directories are accepted. The runner verifies driver/results/JAR
+Multiple JAR directories are accepted. Include the official Maven artifact
+`org.slf4j:slf4j-simple:2.0.20` in one directory (archive SHA-256
+`8e701404786a4f87219d39d4853c86dfe4e86ae99376a39749df6c08e75022e0`).
+This logging binding is a harness dependency, not a product dependency.
+The runner verifies driver/results/JAR
 hashes, compiles in a fresh directory, sanitizes Kubernetes/Java-option/proxy
 environment overrides and compares canonical JSON. It uses no .local files.
-Provenance records zero original application sources and the 16 supplied JARs;
+Provenance records zero original application sources and the 17 supplied JARs;
 this is not a claim that every class in those JARs was loaded or exercised.
 
 Root result SHA-256:
@@ -39,11 +43,28 @@ Together with tools/kubernetes-native-auth-probe, these observations rule out
 assuming identical exec behavior from native Rust auth-layer capture: expired
 tokens can run twice there, and certificate output is not exposed as a header.
 Original source additionally shows a different token/certificate precedence.
-No Java bug is established merely by these differences; no issue is filed for
-them. A future executor must preserve the evidenced contract or justify a
-demonstrated defect before changing it.
+These credential-selection differences alone do not establish Java bugs. A
+future executor must preserve the evidenced contract or justify a demonstrated
+defect before changing it.
 
-Unverified: initial NanoFaaS factory wiring for these five cases, timed or401
+## Confirmed credential exposure through logging
+
+The nonzero-exit case exposes the entire synthetic ExecCredential JSON at WARN,
+including `status.token`, twice: initial parsing and explicit refresh. Original
+KubeConfigUtils logs the merged process output on a nonzero exit, then still
+parses and accepts its valid token. The other cases exit successfully. With the
+official SLF4J Simple binding, the runner asserts exactly two credential-bearing
+warnings and saves stderr separately. Authentication code remains the original
+Fabric8 binary. This is a demonstrated logging defect, distinct from exec
+selection/expiry differences. All reproduced credentials are synthetic.
+Tracked as [NanoFaaS #303](https://github.com/Nanofaas/nanofaas/issues/303) and
+D29 in the Rust port's review/decision record.
+
+Rust must not log raw exec stdout/stderr or unredacted credential objects, even
+when preserving Java's acceptance of valid output after a nonzero exit. The
+future exec integration must include a negative assertion on captured logs.
+
+Unverified: initial NanoFaaS factory wiring for these five cases, timed or 401
 refresh integration, valid certificate-only mTLS, environment/working-directory
 and command-path behavior, cancellation, output limits, OIDC/auth-provider,
 malformed JSON/apiVersion and cross-platform shell execution. The explicit-file

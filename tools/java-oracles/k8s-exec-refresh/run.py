@@ -98,6 +98,14 @@ def main():
         for line in result.stdout.decode().splitlines()
     ).encode()
     (output / "results.jsonl").write_bytes(canonical)
+    credential_logs = [
+        line for line in result.stderr.decode().splitlines()
+        if 'WARN io.fabric8.kubernetes.client.internal.KubeConfigUtils - ' in line
+        and '"token":"synthetic-token"' in line
+    ]
+    assert len(credential_logs) == provenance["credential_log_lines"], (
+        "Original credential logging outcome differs", len(credential_logs)
+    )
     (output / "runtime.log").write_bytes(result.stderr)
     assert canonical == (bundle / "results.jsonl").read_bytes(), "Original outcome differs"
     print(
@@ -107,6 +115,7 @@ def main():
                 "sha256": digest(canonical),
                 "original_sources": len(provenance["original_sources"]),
                 "external_jars": len(jars),
+                "credential_log_lines": len(credential_logs),
             }
         )
     )

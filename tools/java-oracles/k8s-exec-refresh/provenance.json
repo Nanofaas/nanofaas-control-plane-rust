@@ -66,10 +66,15 @@
     {
       "name": "jackson-dataformat-yaml-3.1.8.jar",
       "sha256": "d9af45708a554b36a79eff6ca3f6740bffb5a1e9e64294dd91aff329996917a4"
+    },
+    {
+      "name": "slf4j-simple-2.0.20.jar",
+      "sha256": "8e701404786a4f87219d39d4853c86dfe4e86ae99376a39749df6c08e75022e0"
     }
   ],
   "driver_sha256": "19673fb893976e225b9028950e579157a0919fa4af5e28cfb94209cee88b3ee2",
   "results_sha256": "a8f056cf2e90fd79e50cf87f6e9975b24ae6e62ad5bbfaa716c03837c1947175",
   "observations": 5,
-  "harness_dependency_note": "Original Fabric8 8.0.0 Config parsing and explicit-file refresh with pinned dependency JARs; no NanoFaaS application sources, HTTP send, TLS handshake or full Gradle dependency resolution."
+  "harness_dependency_note": "Original Fabric8 8.0.0 Config parsing and explicit-file refresh with pinned dependency JARs; no NanoFaaS application sources, HTTP send, TLS handshake or full Gradle dependency resolution. SLF4J Simple 2.0.20 is an official test-only logging binding exposing the original warning sink; it does not replace authentication code.",
+  "credential_log_lines": 2
 }

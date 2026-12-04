@@ -440,3 +440,8 @@ Il [bootstrap privato D26/D28](reviews/2026-12-04-bootstrap-single-snapshot-root
 Estrazione privata delle credenziali accettata: [revisione indipendente](reviews/2026-12-04-kubernetes-credential-extraction.md), 1.058 test core passati/uno ignorato, SDK invariati. Riusa selezione e parsing del bootstrap, senza nuovi proprietari o dipendenze normali.
 
 Anche il [refresh privato su HTTP 401](reviews/2026-12-04-kubernetes-source-facade-root-review.md) è accettato: 1.075 test core passati/uno ignorato, 17 prove mirate nella verifica finale, fmt/Clippy e controlli architetturali superati. Conserva il trasporto TLS, pubblica le credenziali in un unico stato e disabilita retry nativi concorrenti. Prossimo incremento: refresh preventivo dopo oltre 60 secondi; plugin e provider pubblico restano aperti.
+
+D29: [nessuna credenziale exec nei log](reviews/2026-12-04-exec-credential-logging.md).
+Difetto Java riprodotto e segnalato nella [issue #303](https://github.com/Nanofaas/nanofaas/issues/303).
+La correzione Rust rientra nell'autorizzazione permanente sui bug dimostrati;
+sarà verificata nell'integrazione exec, ancora da implementare. Nessuna modifica SDK.
