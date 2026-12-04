@@ -25,8 +25,79 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
 
+#[cfg(test)]
+use k8s_openapi::api::core::v1::Pod;
+#[cfg(test)]
+use kube::api::Preconditions;
+
 const SERVICE_ABSENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVICE_ABSENCE_POLL: Duration = Duration::from_millis(100);
+
+#[cfg(test)]
+async fn wait_for_image(
+    pods: &Api<Pod>,
+    name: &str,
+    uid: &str,
+) -> Result<(), ImageValidationError> {
+    loop {
+        if let Some(pod) = pods
+            .get_opt(name)
+            .await
+            .map_err(ImageValidationError::Kubernetes)?
+        {
+            if pod.metadata.uid.as_deref() != Some(uid) {
+                return Err(ImageValidationError::InvalidIdentity);
+            }
+            if let Some(status) = pod.status {
+                let states = status
+                    .container_statuses
+                    .iter()
+                    .flatten()
+                    .filter_map(|status| status.state.as_ref());
+                if status.phase.as_deref().is_some_and(|phase| {
+                    phase.eq_ignore_ascii_case("Running") || phase.eq_ignore_ascii_case("Succeeded")
+                }) || states
+                    .clone()
+                    .any(|state| state.running.is_some() || state.terminated.is_some())
+                {
+                    return Ok(());
+                }
+                for waiting in states.filter_map(|state| state.waiting.as_ref()) {
+                    let reason = waiting.reason.as_deref().unwrap_or_default();
+                    let message = waiting.message.as_deref().unwrap_or_default();
+                    let detail = message.to_lowercase();
+                    if ["not found", "manifest unknown", "name unknown"]
+                        .iter()
+                        .any(|text| detail.contains(text))
+                        || reason.eq_ignore_ascii_case("InvalidImageName")
+                        || reason.eq_ignore_ascii_case("ErrImageNeverPull")
+                    {
+                        return Err(ImageValidationError::NotFound);
+                    }
+                    if [
+                        "pull access denied",
+                        "authentication required",
+                        "unauthorized",
+                        "denied",
+                    ]
+                    .iter()
+                    .any(|text| detail.contains(text))
+                    {
+                        return Err(ImageValidationError::AuthRequired);
+                    }
+                    if reason.eq_ignore_ascii_case("ErrImagePull")
+                        || reason.eq_ignore_ascii_case("ImagePullBackOff")
+                    {
+                        return Err(ImageValidationError::RegistryUnavailable(format!(
+                            "{reason}: {message}"
+                        )));
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
 
 /// The three resources the Kubernetes provider owns for a function, in the
 /// order Java deprovisions them.
@@ -149,12 +220,72 @@ pub(crate) struct KubernetesResourceManager {
     namespace: String,
 }
 
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) enum ImageValidationError {
+    Kubernetes(kube::Error),
+    InvalidIdentity,
+    NotFound,
+    AuthRequired,
+    RegistryUnavailable(String),
+}
+
 impl KubernetesResourceManager {
     pub(crate) fn new(client: Client, namespace: impl Into<String>) -> Self {
         Self {
             client,
             namespace: namespace.into(),
         }
+    }
+
+    /// Validate within the caller's owned registration. A rejected or ambiguous
+    /// create cannot authorize cleanup. A successful response names a Pod UID
+    /// that must match both observations and the delete precondition.
+    #[cfg(test)]
+    pub(crate) async fn validate_image(
+        &self,
+        builder: &KubernetesResourceBuilder,
+        spec: &FunctionSpec,
+    ) -> Result<(), ImageValidationError> {
+        let pods = Api::<Pod>::namespaced(self.client.clone(), &self.namespace);
+        let response = pods
+            .create(&PostParams::default(), &builder.validation_pod(spec))
+            .await
+            .map_err(ImageValidationError::Kubernetes)?;
+        let name = response
+            .metadata
+            .name
+            .filter(|name| !name.is_empty())
+            .ok_or(ImageValidationError::InvalidIdentity)?;
+        let uid = response
+            .metadata
+            .uid
+            .filter(|uid| !uid.is_empty())
+            .ok_or(ImageValidationError::InvalidIdentity)?;
+        let result =
+            tokio::time::timeout(Duration::from_secs(20), wait_for_image(&pods, &name, &uid))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ImageValidationError::RegistryUnavailable(
+                        "Timed out waiting for image pull".to_string(),
+                    ))
+                });
+        let params = DeleteParams {
+            preconditions: Some(Preconditions {
+                uid: Some(uid),
+                resource_version: None,
+            }),
+            ..DeleteParams::default()
+        };
+        if let Err(error) = pods.delete(&name, &params).await
+            && !matches!(&error, kube::Error::Api(error) if error.code == 404)
+        {
+            eprintln!(
+                "Failed to delete image validation pod {}/{}: {error}",
+                self.namespace, name
+            );
+        }
+        result
     }
 
     /// Creates or patches Deployment, headless Service and, for HPA strategy,

@@ -52,6 +52,40 @@ impl KubernetesResourceBuilder {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn validation_pod(&self, spec: &FunctionSpec) -> k8s_openapi::api::core::v1::Pod {
+        k8s_openapi::api::core::v1::Pod {
+            metadata: ObjectMeta {
+                generate_name: Some("imgval-".to_string()),
+                labels: Some(BTreeMap::from([
+                    ("app".to_string(), APP_LABEL.to_string()),
+                    (
+                        "nanofaas.io/purpose".to_string(),
+                        "image-validation".to_string(),
+                    ),
+                    (
+                        "nanofaas.io/function".to_string(),
+                        spec.name.clone().unwrap_or_default(),
+                    ),
+                ])),
+                ..ObjectMeta::default()
+            },
+            spec: Some(PodSpec {
+                containers: vec![Container {
+                    name: "validate".to_string(),
+                    image: spec.image.clone(),
+                    image_pull_policy: Some(self.image_pull_policy.clone()),
+                    ..Container::default()
+                }],
+                image_pull_secrets: image_pull_secrets(spec),
+                restart_policy: Some("Never".to_string()),
+                termination_grace_period_seconds: Some(0),
+                ..PodSpec::default()
+            }),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn deployment(&self, spec: &FunctionSpec) -> Result<Deployment, BuildError> {
         let name = spec.name.clone().unwrap_or_default();
         let labels = labels(&name);

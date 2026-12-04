@@ -510,3 +510,15 @@ server Rust locale. Una quinta prova HTTP verifica che il cambio con lavoro
 pendente preservi la coda e che l’invocazione parta una sola volta. Resta
 aperta la risposta HTTP in caso di rifiuto interno del motore.
 [Contratto e riproduzione](superpowers/plans/2026-12-04-runtime-config.md)
+
+### Validazione immagini Kubernetes
+
+Riprodotto il [bug Java #319](https://github.com/Nanofaas/nanofaas/issues/319)
+con il validatore originale e Fabric8 su loopback. Il prototipo Rust non
+invia DELETE dopo un POST fallito e usa l’UID confermato dal server come
+precondizione di cleanup. Il client è quello del provider esistente.
+Passano 35 prove locali del gestore, incluse quattro sulla validazione.
+Il codice è ancora compilato solo nei test. Il passo successivo collega la
+validazione alla registrazione DEPLOYMENT, al mapping degli errori HTTP e
+alla configurazione della stessa pull policy usata dal Deployment.
+[Riproduzione e perimetro](../tools/java-oracles/k8s-image-validation-create-conflict/README.md)

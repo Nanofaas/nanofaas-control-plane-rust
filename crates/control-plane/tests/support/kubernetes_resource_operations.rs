@@ -18,10 +18,10 @@ use nanofaas_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::kubernetes_http_fixture::{Fixture, RecordedRequest, Reply};
 use crate::deployment_result::ReplicaStatus;
+use crate::kubernetes_http_fixture::{Fixture, RecordedRequest, Reply};
 use crate::kubernetes_resource_manager::{
-    DeprovisionFailure, KubernetesResourceManager, OwnedResourceKind,
+    DeprovisionFailure, ImageValidationError, KubernetesResourceManager, OwnedResourceKind,
     ResourceOperationError,
 };
 use crate::kubernetes_resources::{BuildError, KubernetesResourceBuilder};
@@ -39,6 +39,135 @@ const HPA_PATH: &str = "/apis/autoscaling/v2/namespaces/edge-ns/horizontalpodaut
 const SCALE_PATH: &str = "/apis/apps/v1/namespaces/edge-ns/deployments/fn-echo/scale";
 
 const BACKGROUND_DELETE_BODY: &[u8] = br#"{"propagationPolicy":"Background"}"#;
+const PODS: &str = "/api/v1/namespaces/edge-ns/pods";
+const VALIDATION_POD: &str = "/api/v1/namespaces/edge-ns/pods/imgval-echo";
+
+#[tokio::test]
+async fn image_validation_create_conflict_never_deletes_the_existing_pod() {
+    let fixture = Fixture::start().await;
+    fixture.push("POST", PODS, Reply::Status(409));
+    let result = manager(fixture.addr)
+        .validate_image(&builder(), &spec(ScalingStrategy::Internal, 1, 3))
+        .await;
+    assert!(
+        matches!(result, Err(ImageValidationError::Kubernetes(kube::Error::Api(error))) if error.code == 409)
+    );
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path(), PODS);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn image_validation_cleans_up_only_the_acknowledged_pod_uid() {
+    let fixture = Fixture::start().await;
+    let pod = json!({
+        "apiVersion":"v1","kind":"Pod","metadata":{"name":"imgval-echo","uid":"original"}
+    });
+    fixture.push("POST", PODS, Reply::Json(201, pod.clone()));
+    let mut waiting = pod;
+    waiting["status"] = json!({
+        "containerStatuses":[{
+            "name":"validate", "image":"nanofaas/echo:1", "imageID":"",
+            "ready":false, "restartCount":0,
+            "state":{"waiting":{"reason":"ErrImagePull","message":"manifest unknown"}}
+        }]
+    });
+    fixture.push("GET", VALIDATION_POD, Reply::Json(200, waiting));
+    fixture.push("DELETE", VALIDATION_POD, Reply::Status(409));
+    let mut function = spec(ScalingStrategy::Internal, 1, 3);
+    function.image_pull_secrets = Some(vec![None, Some("  edge-registry  ".into())]);
+    let result = manager(fixture.addr)
+        .validate_image(
+            &KubernetesResourceBuilder::new(None, Some("Never")),
+            &function,
+        )
+        .await;
+    assert!(matches!(result, Err(ImageValidationError::NotFound)));
+    let requests = fixture.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "DELETE"]
+    );
+    assert_eq!(
+        requests[0].json()["spec"]["containers"][0]["imagePullPolicy"],
+        "Never"
+    );
+    assert_eq!(
+        requests[0].json()["spec"]["imagePullSecrets"],
+        json!([{"name":"edge-registry"}])
+    );
+    assert_eq!(requests[2].json()["preconditions"]["uid"], "original");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn image_validation_does_not_consume_a_replacement_pod_status() {
+    let fixture = Fixture::start().await;
+    let created = json!({
+        "apiVersion":"v1","kind":"Pod","metadata":{"name":"imgval-echo","uid":"original"}
+    });
+    fixture.push("POST", PODS, Reply::Json(201, created.clone()));
+    let mut running = created;
+    running["status"] = json!({"phase":"Running"});
+    let manager = manager(fixture.addr);
+    let builder = builder();
+    let function = spec(ScalingStrategy::Internal, 1, 3);
+
+    fixture.push("GET", VALIDATION_POD, Reply::Json(200, running.clone()));
+    assert!(manager.validate_image(&builder, &function).await.is_ok());
+    running["metadata"]["uid"] = json!("replacement");
+    fixture.push(
+        "POST",
+        PODS,
+        Reply::Json(
+            201,
+            json!({
+                "apiVersion":"v1","kind":"Pod","metadata":{"name":"imgval-echo","uid":"original"}
+            }),
+        ),
+    );
+    fixture.push("GET", VALIDATION_POD, Reply::Json(200, running));
+    let result = manager.validate_image(&builder, &function).await;
+    assert!(matches!(result, Err(ImageValidationError::InvalidIdentity)));
+    assert_eq!(
+        fixture.requests()[5].json()["preconditions"]["uid"],
+        "original"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn image_validation_reports_a_pull_error_after_uid_guarded_cleanup() {
+    let fixture = Fixture::start().await;
+    let mut pod = json!({
+        "apiVersion":"v1","kind":"Pod","metadata":{"name":"imgval-echo","uid":"original"}
+    });
+    fixture.push("POST", PODS, Reply::Json(201, pod.clone()));
+    pod["status"] = json!({
+        "containerStatuses":[{
+            "name":"validate", "image":"nanofaas/echo:1", "imageID":"",
+            "ready":false, "restartCount":0,
+            "state":{"waiting":{"reason":"ErrImagePull","message":"registry timed out"}}
+        }]
+    });
+    fixture.push("GET", VALIDATION_POD, Reply::Json(200, pod));
+    let result = manager(fixture.addr)
+        .validate_image(&builder(), &spec(ScalingStrategy::Internal, 1, 3))
+        .await;
+    assert!(
+        matches!(result, Err(ImageValidationError::RegistryUnavailable(message)) if message == "ErrImagePull: registry timed out")
+    );
+    assert_eq!(
+        fixture.requests()[2].json()["preconditions"]["uid"],
+        "original"
+    );
+    fixture.shutdown().await;
+}
 
 fn spec(strategy: ScalingStrategy, min_replicas: i32, max_replicas: i32) -> FunctionSpec {
     FunctionSpec {
