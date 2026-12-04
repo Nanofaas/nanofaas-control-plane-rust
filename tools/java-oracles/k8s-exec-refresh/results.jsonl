@@ -1,0 +1,5 @@
+{"case":"no-expiry","certificateSelected":false,"initialExecutions":1,"initialToken":"synthetic-token","refreshedToken":"synthetic-token","totalAfterRefresh":2}
+{"case":"expired","certificateSelected":false,"initialExecutions":1,"initialToken":"synthetic-token","refreshedToken":"synthetic-token","totalAfterRefresh":2}
+{"case":"malformed-expiry","certificateSelected":false,"initialExecutions":1,"initialToken":"synthetic-token","refreshedToken":"synthetic-token","totalAfterRefresh":2}
+{"case":"token-and-certificate","certificateSelected":false,"initialExecutions":1,"initialToken":"synthetic-token","refreshedToken":"synthetic-token","totalAfterRefresh":2}
+{"case":"nonzero-exit","certificateSelected":false,"initialExecutions":1,"initialToken":"synthetic-token","refreshedToken":"synthetic-token","totalAfterRefresh":2}
