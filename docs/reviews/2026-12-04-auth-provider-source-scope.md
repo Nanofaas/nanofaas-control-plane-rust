@@ -77,3 +77,24 @@ ten-second margin. This is authorized by the standing demonstrated-bug policy.
 No additional JWT/signature-validation framework is required for an outgoing
 refresh hint. Status: correction required for the upcoming OIDC increment,
 not implemented or accepted yet; SDKs unchanged.
+
+## D33 — absent OIDC CA uses the client default trust
+
+Root reproduced the original resolver with its JDK HTTP client and a loopback
+issuer, then replayed the versioned runner. With refresh enabled and no provider
+or fallback CA, Java throws NullPointerException at Base64.Decoder.decode before
+any request. With an explicit empty CA string the same harness completes GET
+discovery and POST exchange and updates in-memory id/refresh tokens. With no
+refresh token it returns the original token without HTTP or error.
+
+Evidence: `tools/java-oracles/k8s-oidc-refresh`, three cases, 16 pinned original
+JARs, no modified original source. Reported
+[Java #307](https://github.com/Nanofaas/nanofaas/issues/307).
+
+For Rust, absence of both CA sources must preserve client default/system trust,
+not decode a null value. A supplied invalid bundle is a separate condition;
+the empty-string control is not a requested trust-policy change. This fixes the
+demonstrated crash under standing authorization and adds no insecure fallback.
+The probe covers real local HTTP and in-memory token publication, not TLS
+verification or on-disk persistence. Those remain acceptance requirements for
+the future OIDC integration. Correction is recorded, not implemented yet.
