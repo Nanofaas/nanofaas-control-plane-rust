@@ -8,6 +8,8 @@ use crate::config::{Config, ConfigError};
 use crate::docker_lifecycle::DockerLifecycle;
 #[cfg(test)]
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
+#[cfg(test)]
+use crate::forecast_oracle::OracleForecastStore;
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
@@ -217,6 +219,7 @@ struct AppStateInner {
 #[cfg(test)]
 struct ForecastIngress {
     observations: Mutex<ForecastObservations>,
+    oracle: Arc<OracleForecastStore>,
     epoch_nanos: fn() -> i128,
 }
 
@@ -289,15 +292,17 @@ impl AppState {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_forecast_observations(
+    pub(crate) fn with_forecasting(
         mut self,
         observations: ForecastObservations,
+        oracle: Arc<OracleForecastStore>,
         epoch_nanos: fn() -> i128,
     ) -> Self {
         Arc::get_mut(&mut self.inner)
             .expect("unpublished application state")
             .forecast = Some(ForecastIngress {
             observations: Mutex::new(observations),
+            oracle,
             epoch_nanos,
         });
         self
@@ -552,6 +557,14 @@ impl AppState {
                 forecast: None,
             }),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forecast_oracle(&self) -> Option<&Arc<OracleForecastStore>> {
+        self.inner
+            .forecast
+            .as_ref()
+            .map(|forecast| &forecast.oracle)
     }
 
     #[cfg(test)]

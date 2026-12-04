@@ -97,6 +97,8 @@ serde-saphyr = { version = "=2.2.0", optional = true }
 futures-util = { version = "0.3.34", optional = true }
 
 [dev-dependencies]
+# Forecast trace wire fixtures need nanosecond RFC 3339. Jiff is already locked through kube.
+jiff = { version = "=0.2.46", default-features = false, features = ["std"] }
 # SHA-256 for the local container identity contract. Already locked through Rustls.
 aws-lc-rs = { version = "=1.19.0", default-features = false }
 # Already locked through kube; direct dev dependency for ExposeSecret in the

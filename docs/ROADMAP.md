@@ -557,7 +557,11 @@ Lo store Oracle pubblica una traccia immutabile con revisione crescente e
 scarta la sostituzione concorrente con revisione superata. Conserva una sola
 copia indicizzata delle righe. Le verifiche controllano anche età, intervalli
 completi e isolamento per funzione e generazione. Lo store è compilato nei
-test in attesa di configurazione e collegamento alle route.
+test. GET e PUT sono esercitati tramite il router Rust con il modulo
+abilitato nella fixture. Le prove verificano riepilogo, precisione dei
+timestamp, errore sulla revisione obsoleta, limite di 8 MiB e revisione
+intatta dopo il rifiuto. Rimane il collegamento alla configurazione del
+binario.
 [Confronto con Java](../tools/java-oracles/forecasting-oracle/README.md)
 
 ### Raccomandazione dell’autoscaler interno

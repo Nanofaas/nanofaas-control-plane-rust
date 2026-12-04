@@ -31,3 +31,10 @@ and the 100,000-entry limit. DeepSeek contributed the initial store. Independent
 review repaired two shadowed test helpers and simplified the row index to one
 sorted vector per function. Lookups borrow their keys and skip earlier rows
 using binary search.
+
+The HTTP test exercises the Rust control-plane router. Trace timestamps use
+the RFC 3339 strings declared in OpenAPI and used by the Java one-shot
+integration test. Jackson's extra numeric epoch and expanded-year
+representations are outside that documented request shape. The adapter uses
+the already locked Jiff package without a timezone database. This dependency
+is test-only until the optional forecasting build is wired.

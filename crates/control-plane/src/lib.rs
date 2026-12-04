@@ -72,6 +72,9 @@ mod forecast_observations;
 mod forecast_oracle;
 
 #[cfg(test)]
+mod forecast_oracle_http;
+
+#[cfg(test)]
 mod scaling_decision;
 
 #[cfg(test)]

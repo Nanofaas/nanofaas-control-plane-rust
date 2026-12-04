@@ -100,6 +100,12 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
+    #[cfg(test)]
+    let router = if let Some(oracle) = state.forecast_oracle() {
+        router.merge(crate::forecast_oracle_http::routes(Arc::clone(oracle)))
+    } else {
+        router
+    };
     let router = router.with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on
@@ -2485,7 +2491,13 @@ mod tests {
         })
         .await
         .unwrap()
-        .with_forecast_observations(observations, || 0);
+        .with_forecasting(
+            observations,
+            Arc::new(
+                crate::forecast_oracle::OracleForecastStore::new(Duration::from_secs(10)).unwrap(),
+            ),
+            || 0,
+        );
         let app = router(state.clone());
         let register = Request::post("/v1/functions")
             .header("content-type", "application/json")
