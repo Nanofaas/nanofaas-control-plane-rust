@@ -250,6 +250,8 @@ pub(crate) enum PoolError {
     TlsHandshakeTimeout,
     InvalidMaintenanceInterval,
     Closed,
+    #[cfg(test)]
+    AdmissionRefused,
     PendingLimit,
     Timeout,
     Connect(String),
@@ -273,6 +275,8 @@ impl fmt::Display for PoolError {
                 formatter.write_str("maintenance interval must be positive")
             }
             Self::Closed => formatter.write_str("connection pool is closed"),
+            #[cfg(test)]
+            Self::AdmissionRefused => formatter.write_str("request admission refused"),
             Self::PendingLimit => formatter.write_str("pending acquire queue is full"),
             Self::Timeout => formatter.write_str("pending acquire timed out"),
             Self::Connect(message) => write!(formatter, "TCP connection failed: {message}"),
@@ -1382,6 +1386,7 @@ impl Lease {
     /// Sends one request with the canonical body moved into a tracked
     /// `Full<Bytes>`. The upload witness is coupled to the body's actual owner
     /// rather than set optimistically by the caller.
+    #[cfg(test)]
     pub(crate) async fn exchange<F, Fut, T>(
         &mut self,
         request: Request<Bytes>,

@@ -181,7 +181,9 @@ async fn register(
         }
     };
 
-    if let Some(refusal) = capability_refusal(&resolved) {
+    if !state.has_managed_provider()
+        && let Some(refusal) = capability_refusal(&resolved)
+    {
         return (StatusCode::NOT_IMPLEMENTED, Json(refusal)).into_response();
     }
 
@@ -862,8 +864,7 @@ async fn resolve_keyed_lookup(
 /// LOCAL retains the exact raw input lexeme as the identity output: it never
 /// builds an upstream body, reads caller headers for forwarding, or touches the
 /// registered endpoint. EXTERNAL keeps the accepted serialized upstream body.
-/// DEPLOYMENT cannot reach this point: registration refuses it and restored
-/// records stay unavailable, so no mode is silently inferred.
+/// Managed and external HTTP attempts use the same upstream request envelope.
 fn dispatch_input(
     dispatch: &DispatchSpec,
     input: &RawValue,
@@ -875,10 +876,11 @@ fn dispatch_input(
             let owned = RawValue::from_string(input.get().to_string()).map_err(|_| ())?;
             Ok(DispatchInput::Local(Arc::from(owned)))
         }
-        ExecutionMode::External => upstream_body(input, metadata, filtered_caller_headers(headers))
-            .map(|body| DispatchInput::External(body.into()))
-            .map_err(|_| ()),
-        ExecutionMode::Deployment => Err(()),
+        ExecutionMode::External | ExecutionMode::Deployment => {
+            upstream_body(input, metadata, filtered_caller_headers(headers))
+                .map(|body| DispatchInput::External(body.into()))
+                .map_err(|_| ())
+        }
     }
 }
 
@@ -2238,6 +2240,12 @@ fn mutation_error_response(error: MutationError) -> Response {
         MutationError::Registry(RegistryError::InvalidUpdate { message }) => {
             api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &message)
         }
+        #[cfg(test)]
+        MutationError::Provider => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "An unexpected error occurred",
+        ),
         MutationError::Busy => {
             let mut response = api_error(
                 StatusCode::SERVICE_UNAVAILABLE,

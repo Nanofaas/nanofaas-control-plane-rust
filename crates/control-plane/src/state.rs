@@ -7,6 +7,8 @@ use crate::config::{Config, ConfigError};
 use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
+#[cfg(test)]
+use crate::kubernetes_provider::KubernetesProvider;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
@@ -196,6 +198,26 @@ impl AppState {
     /// bound. The blocking load runs on `spawn_blocking`; the async reactor is
     /// never used for filesystem I/O.
     pub async fn new(config: Config) -> Result<Self, AppStateError> {
+        Self::build(
+            config,
+            #[cfg(test)]
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_managed_provider(
+        config: Config,
+        provider: Arc<KubernetesProvider>,
+    ) -> Result<Self, AppStateError> {
+        Self::build(config, Some(provider)).await
+    }
+
+    async fn build(
+        config: Config,
+        #[cfg(test)] provider: Option<Arc<KubernetesProvider>>,
+    ) -> Result<Self, AppStateError> {
         let config = config.normalized();
         config.validate()?;
 
@@ -224,6 +246,39 @@ impl AppState {
                     .map_err(|error| AppStateError::Registry(error.to_string()))?
             }
         };
+        #[cfg(test)]
+        let mut restore_pending = Vec::new();
+        #[cfg(test)]
+        if let (Some(provider), Some(storage)) = (&provider, &catalog) {
+            let names = registry.recovery_names_for(provider.backend_id());
+            if !names.is_empty() {
+                for name in names {
+                    let mut entry = registry
+                        .recovery_entry(&name)
+                        .expect("known recovery record");
+                    match crate::catalog_coordinator::reconcile_entry(provider, &mut entry).await {
+                        Ok(()) => {
+                            registry
+                                .replace_entry(&name, entry, config.max_registry_bytes)
+                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                        }
+                        Err(error) => {
+                            registry.mark_restore_failed(&name, error.to_string());
+                            let generation = registry
+                                .generation(&name)
+                                .expect("known recovery generation");
+                            restore_pending.push((name, generation));
+                        }
+                    }
+                }
+                let storage = storage.clone();
+                let entries = registry.catalog_entries();
+                tokio::task::spawn_blocking(move || storage.save(&entries, catalog_limits))
+                    .await
+                    .map_err(|error| AppStateError::Catalog(error.to_string()))?
+                    .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+            }
+        }
         // Only AVAILABLE restored specs own capacity and address references.
         // Hidden unavailable recovery records stay hidden and get no dispatch
         // capacity. Install happens before any listener is bound.
@@ -250,6 +305,14 @@ impl AppState {
             Arc::clone(&capacity),
         )
         .map_err(|_| AppStateError::ClientBuild)?;
+        #[cfg(test)]
+        let invocation = {
+            let mut invocation = invocation;
+            Arc::get_mut(&mut invocation)
+                .expect("unpublished invocation state")
+                .managed_provider = provider.clone();
+            invocation
+        };
         for function in restored_available {
             invocation
                 .pool()
@@ -258,9 +321,14 @@ impl AppState {
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         let queue = QueueRuntime::start(&invocation, Arc::clone(&capacity), &config)
             .map_err(|error| AppStateError::Queue(error.to_string()))?;
-        let catalog = catalog.map(|catalog| {
+        let needs_coordinator = catalog.is_some();
+        #[cfg(test)]
+        let needs_coordinator = needs_coordinator || provider.is_some();
+        let catalog = needs_coordinator.then(|| {
             CatalogCoordinator::new(
                 catalog,
+                #[cfg(test)]
+                provider,
                 catalog_limits,
                 Arc::clone(&registry),
                 config.max_registry_bytes,
@@ -270,6 +338,10 @@ impl AppState {
                 Arc::clone(&capacity),
             )
         });
+        #[cfg(test)]
+        if let Some(catalog) = &catalog {
+            catalog.start_restore_retries(restore_pending, std::time::Duration::from_secs(30));
+        }
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
@@ -287,6 +359,17 @@ impl AppState {
                 rate_limiter: RateLimiter::now(),
             }),
         })
+    }
+
+    pub(crate) fn has_managed_provider(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.inner.invocation.managed_provider.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 
     pub fn config(&self) -> &Config {
@@ -1110,18 +1193,17 @@ mod tests {
         wait_until(|| pause.has_entered(), "the owned save to start").await;
 
         state.begin_shutdown();
-        let joiner = {
-            let state = state.clone();
-            tokio::spawn(async move { state.join_catalog_mutations().await })
-        };
-        // The join must not return while the accepted save is paused.
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(!joiner.is_finished(), "shutdown abandoned an accepted save");
+        let mut first_join = Box::pin(state.join_catalog_mutations());
+        assert!(futures_util::poll!(&mut first_join).is_pending());
+        drop(first_join);
+        let mut resumed_join = Box::pin(state.join_catalog_mutations());
+        assert!(futures_util::poll!(&mut resumed_join).is_pending());
+        assert!(matches!(
+            state.register_function(resolved("late")).await,
+            Err(MutationError::Closed)
+        ));
         pause.release();
-        joiner
-            .await
-            .expect("join task")
-            .expect("accepted mutation must finish");
+        resumed_join.await.expect("accepted mutation must finish");
         caller.await.expect("caller task").expect("registration");
         assert!(state.get_function("shutdown").is_some());
         assert!(

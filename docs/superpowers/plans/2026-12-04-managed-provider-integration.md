@@ -12,7 +12,7 @@ Tokio and HTTP transport. No new framework, crate or provider trait is needed.
 ../../reviews/2026-12-04-public-provider-integration-map.md,
 ../../architecture/README.md and the approved D23 review.
 
-Status: prepared by root; execution follows acceptance of removal-pending-state.
+Status: private managed lifecycle accepted. Physical dispatch and recovery integration are under review.
 DeepSeek implements bounded tasks at xhigh; root independently reviews each.
 This plan does not authorize OIDC or additional Fabric8 parity work.
 
@@ -36,13 +36,13 @@ api.rs and the existing kubernetes_provider.rs; focused support tests. Keep
 production optional-feature enablement for Task 3; task-specific test wiring
 must be explicit and must not claim public support.
 
-- [ ] Add failing local tests for the lifecycle ordering below, using the real
+- [x] Add failing local tests for the lifecycle ordering below, using the real
   concrete KubernetesProvider against existing loopback resource/watch fixtures.
   Avoid a fake generic provider trait or an imitation transaction implementation.
-- [ ] Extend the existing coordinator with optional persistence for a composed
+- [x] Extend the existing coordinator with optional persistence for a composed
   managed provider. When installed, ALL writers of its clone/swap registry use
   this same owner. Provider-absent volatile core retains its direct path.
-- [ ] REGISTER: validate duplicate/capacity before writes; provision, apply
+- [x] REGISTER: validate duplicate/capacity before writes; provision, apply
   returned metadata, durable save, visible publication. A precommit save failure
   requires deprovision compensation; partial compensation retains an unavailable
   cleanup record. Do not lose that record if a second persistence attempt fails.
@@ -50,10 +50,10 @@ must be explicit and must not claim public support.
   itself before any successful ProvisionResult: remote writes may already exist.
   Reuse provider metadata construction for the recovery handle; test actual
   create/fail/failed-cleanup requests rather than assuming every Err is clean.
-- [ ] PATCH: commit changed spec before remote update, keep a minimal volatile
+- [x] PATCH: commit changed spec before remote update, keep a minimal volatile
   pending-application flag on the existing record, clear on successful apply.
   An identical healthy PATCH stays local; identical pending PATCH reapplies.
-- [ ] DELETE: hide and retire the generation before teardown. Attempt all
+- [x] DELETE: hide and retire the generation before teardown. Attempt all
   resource deletions. Partial cleanup retains recovery and returns D23/409;
   a repeated DELETE resumes cleanup. Complete teardown precedes durable delete.
   A precommit save failure requires reconcile before restoring availability;
@@ -62,15 +62,47 @@ must be explicit and must not claim public support.
   never reinstall the retired id beside retained draining permits. Hold an old
   physical permit across failed-delete/reconcile and prove its later release
   cannot debit the restored generation; old attempts stay fenced.
-- [ ] Accepted work outlives HTTP caller cancellation. No std mutex spans I/O.
+- [x] Accepted work outlives HTTP caller cancellation. No std mutex spans I/O.
   Shutdown closes mutation admission and joins accepted work before final
   provider shutdown. Share existing handles without ownership cycles; adapt
   concrete shutdown borrowing only as needed, with cancellation tests.
-- [ ] Test mixed managed/EXTERNAL concurrent register, PATCH and DELETE while
+- [x] Test mixed managed/EXTERNAL concurrent register, PATCH and DELETE while
   provider I/O is gated: no stale snapshot overwrite, lost generation or capacity.
   Test cancellation at remote-write/save boundaries and actual partial cleanup.
-- [ ] Freeze after focused checks; root reviews source and runs core/catalog
+- [x] Freeze after focused checks; root reviews source and runs core/catalog
   failure-injection tests. Do not enable the public feature yet.
+
+### Task 1 acceptance
+
+Local workspace core run: 1263 passed, zero failed, three ignored. Architecture
+source and dependency checks passed for the private build. The mixed-transaction
+test gates Kubernetes I/O while EXTERNAL mutations queue. Fault injection covers
+failed compensation and hidden rollback recovery. Feature-enabled production
+startup, SDK execution against that binary and footprint remain Task 3 work.
+
+- `api_partial_delete_blocks_patch_and_invocation_until_delete_retry` registers
+  via the private application-state constructor, drives DELETE/PATCH/invoke
+  through the Axum router, checks the exact remaining resource and verifies
+  both teardown request sequences on loopback.
+- `catalog_size_refusal_compensates_provisioned_resources` exercises a real
+  bounded catalog after successful provisioning and checks remote cleanup.
+  It also keeps the provider alive while application shutdown closes its watch.
+- `api_patch_replays_failed_application_once` drives three identical router
+  requests in memory, checks the committed timeout after each response, and
+  counts upstream PATCH requests (one, two, two).
+- `delete_of_restored_foreign_backend_never_calls_kubernetes` starts with a
+  containerd-owned durable record and an installed Kubernetes provider. DELETE
+  preserves the catalog bytes and generates zero Kubernetes requests.
+- `restoration_rebuilds_public_metadata_and_charges_the_restored_record`
+  verifies the registry's response, byte charge and fresh identity after a
+  detached recovery record changes.
+- `failed_delete_save_reconciles_with_fresh_generation_and_fences_old_permit`
+  injects a precommit storage failure after teardown, observes successful
+  reconcile and a new active generation, holds a replacement permit while
+  releasing the old one and checks counters on each generation.
+- `managed_patch_commits_durable_spec_before_failed_remote_apply` and
+  `managed_patch_precommit_failure_does_not_touch_provider` check both sides
+  of the durable publication boundary against actual Kubernetes requests.
 
 ## Task 2 — dispatch and startup recovery
 
@@ -102,6 +134,31 @@ counter, asserting the result and zero outbound requests.
   DELETE followed by restart. The marker is volatile: reconciliation may recreate
   resources, matching the accepted schema; no durable delete intent is promised.
 - [ ] Freeze and root-review lifecycle/lease ownership and local runtime evidence.
+
+Private startup verification: `startup_reconciles_saved_replica_target_and_retains_failed_sibling`
+loads two durable records before capacity installation. It observes a Deployment
+create with the recorded target of three replicas, verifies the healthy function's
+saved timeout, and verifies that the record with mismatched resource identifiers
+stays hidden and persisted. `timed_restore_retry_recovers_survivor_without_recreating_deleted_function`
+then exercises the timer independently: two functions fail their first
+reconcile, one is deleted before expiry, and the survivor alone is retried
+and published to disk. The timer submits through the existing bounded
+mutation owner and rechecks the saved generation and availability there.
+Private wiring uses the Java default of 30 seconds; public interval parsing
+belongs to the enabled-feature configuration.
+
+`router_invokes_discovered_replica_over_http` installs the provider privately,
+then uses the real API router to register, invoke and delete. One saturated
+replica yields 503 and zero backend requests. Releasing it allows exactly one
+POST to the discovered runtime path. The provider resolves the Pod address on
+the NanoFaaS runtime port 8080. Holding the only HTTP connection then retiring
+the generation before remote teardown completes produces the pre-send refusal
+without a second backend request. The test selects the shared sync queue when
+that feature is enabled. `queued_callback_holds_replica_until_backend_response`
+checks the async queue separately: an actual callback makes its output readable
+while the backend still holds the HTTP response, and the per-pod reservation
+becomes available only after that response. Endpoint withdrawal with the
+function generation still active and feature-enabled binary startup remain open.
 
 ## Task 3 — usable optional feature and release check
 

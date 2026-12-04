@@ -90,6 +90,25 @@ impl std::error::Error for ProviderError {
     }
 }
 
+impl ProviderError {
+    /// Resources known to remain after a partial remote write/cleanup. `None`
+    /// means no remote write reached the resource manager or cleanup succeeded.
+    pub(crate) fn cleanup_resources(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Deprovision(partial) => Some(partial.remaining_resources()),
+            Self::Resource(ResourceOperationError::ProvisionRollback {
+                cleanup_failures, ..
+            }) => Some(
+                cleanup_failures
+                    .iter()
+                    .map(|failure| failure.resource_id())
+                    .collect(),
+            ),
+            Self::Watch(_) | Self::Resource(_) => None,
+        }
+    }
+}
+
 impl From<watcher::Error> for ProviderError {
     fn from(error: watcher::Error) -> Self {
         Self::Watch(error)
@@ -346,7 +365,7 @@ impl KubernetesProvider {
     /// Idempotent owned shutdown. Pools close before the observer join is
     /// awaited, so cancellation during the join still leaves every pool closed
     /// and every watch aborted by the observer's Drop.
-    pub(crate) async fn shutdown(&mut self) {
+    pub(crate) async fn shutdown(&self) {
         self.state.closed.store(true, Ordering::Release);
         self.state
             .view
@@ -427,6 +446,12 @@ impl KubernetesProvider {
         // Slices listed before this function existed produced no event for it;
         // read the current complete view now that the pool is installed.
         self.state.refresh(&service);
+    }
+
+    /// Recovery metadata for a failed provision that may have written remote
+    /// resources. Uses the same object-name derivation as successful results.
+    pub(crate) fn recovery_result(&self, spec: &FunctionSpec) -> ProvisionResult {
+        self.provision_result(spec)
     }
 
     fn provision_result(&self, spec: &FunctionSpec) -> ProvisionResult {

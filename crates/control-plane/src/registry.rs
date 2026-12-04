@@ -54,12 +54,15 @@ pub(crate) enum Unavailable {
 }
 
 impl Unavailable {
-    fn application(reason: String, managed: bool) -> Self {
-        Self::Application { reason, managed }
+    pub(crate) fn application(reason: String, managed: bool) -> Self {
+        Self::Application {
+            reason: bounded_reason(&reason),
+            managed,
+        }
     }
 
     #[cfg(test)]
-    fn removal_pending(resources: impl IntoIterator<Item = String>) -> Self {
+    pub(crate) fn removal_pending(resources: impl IntoIterator<Item = String>) -> Self {
         Self::RemovalPending {
             remaining_resources: resources
                 .into_iter()
@@ -106,6 +109,11 @@ pub(crate) struct RegisteredFunction {
     /// generation can never debit a replacement's counters.
     pub(crate) generation: u64,
     pub(crate) unavailable: Option<Unavailable>,
+    /// Volatile marker: the durable spec was committed but the managed provider
+    /// has not acknowledged it. Never serialized; used only to reapply an
+    /// identical PATCH while the provider application remains pending.
+    #[cfg(test)]
+    pub(crate) pending_update: bool,
 }
 
 impl RegisteredFunction {
@@ -344,6 +352,8 @@ impl Registry {
                     response,
                     bytes: entry_bytes,
                     generation,
+                    #[cfg(test)]
+                    pending_update: false,
                 },
             );
             registry.bytes = total_bytes;
@@ -391,36 +401,62 @@ impl Registry {
         max_functions: usize,
         max_registry_bytes: usize,
     ) -> Result<FunctionResponse, RegistryError> {
-        // Java FunctionService.register calls requireNotPendingRemoval before
-        // the duplicate check: an unavailable recovery record reserves its name
-        // and answers 409 FUNCTION_APPLICATION_PENDING, not 409 already-exists.
+        self.register_entry(
+            CatalogEntry::new(spec.to_function_spec(), None),
+            max_functions,
+            max_registry_bytes,
+        )
+    }
+
+    /// Preflight duplicate/pending/count checks before provider I/O.
+    pub(crate) fn validate_register(
+        &self,
+        name: &str,
+        max_functions: usize,
+    ) -> Result<(), RegistryError> {
         if let Some(unavailable) = self
             .functions
-            .get(&spec.name)
+            .get(name)
             .and_then(|function| function.unavailable.as_ref())
         {
             return Err(match unavailable {
                 Unavailable::Application { reason, .. } => RegistryError::Pending {
-                    name: spec.name.clone(),
+                    name: name.to_string(),
                     reason: reason.clone(),
                 },
                 Unavailable::RemovalPending {
                     remaining_resources,
                 } => RegistryError::RemovalPending {
-                    name: spec.name.clone(),
+                    name: name.to_string(),
                     remaining_resources: remaining_resources.clone(),
                 },
             });
         }
-        if self.functions.contains_key(&spec.name) {
+        if self.functions.contains_key(name) {
             return Err(RegistryError::Duplicate);
         }
-        let entry = CatalogEntry::new(spec.to_function_spec(), None);
-        let response = response_for(&entry);
-        let entry_bytes = retained_bytes(&response);
         if self.functions.len() >= max_functions {
             return Err(RegistryError::CountCapacity);
         }
+        Ok(())
+    }
+
+    /// Inserts a provider-translated managed entry after preflight validation.
+    pub(crate) fn register_entry(
+        &mut self,
+        entry: CatalogEntry,
+        max_functions: usize,
+        max_registry_bytes: usize,
+    ) -> Result<FunctionResponse, RegistryError> {
+        let name = entry
+            .spec
+            .name
+            .clone()
+            .filter(|name| !java_is_blank(name))
+            .ok_or(RegistryError::NotFound)?;
+        self.validate_register(&name, max_functions)?;
+        let response = response_for(&entry);
+        let entry_bytes = retained_bytes(&response);
         let total_bytes = self
             .bytes
             .checked_add(entry_bytes)
@@ -430,17 +466,192 @@ impl Registry {
         }
         let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
         self.functions.insert(
-            spec.name.clone(),
+            name,
             RegisteredFunction {
                 entry,
                 response: response.clone(),
                 bytes: entry_bytes,
                 generation,
                 unavailable: None,
+                #[cfg(test)]
+                pending_update: false,
             },
         );
         self.bytes = total_bytes;
         Ok(response)
+    }
+
+    /// Replaces a reserved candidate entry with authoritative provider metadata
+    /// while preserving its preallocated generation and visible identity.
+    #[cfg(test)]
+    pub(crate) fn replace_entry(
+        &mut self,
+        name: &str,
+        entry: CatalogEntry,
+        max_registry_bytes: usize,
+    ) -> Result<FunctionResponse, RegistryError> {
+        let existing = self.functions.get(name).ok_or(RegistryError::NotFound)?;
+        let response = response_for(&entry);
+        let entry_bytes = retained_bytes(&response);
+        let total_bytes = self
+            .bytes
+            .checked_sub(existing.bytes)
+            .and_then(|bytes| bytes.checked_add(entry_bytes))
+            .ok_or(RegistryError::ByteCapacity)?;
+        if total_bytes > max_registry_bytes {
+            return Err(RegistryError::ByteCapacity);
+        }
+        let generation = existing.generation;
+        self.functions.insert(
+            name.to_string(),
+            RegisteredFunction {
+                entry,
+                response: response.clone(),
+                bytes: entry_bytes,
+                generation,
+                unavailable: None,
+                pending_update: false,
+            },
+        );
+        self.bytes = total_bytes;
+        Ok(response)
+    }
+
+    /// Retains a recovery record after a partial register rollback. This is a
+    /// recovery handle, not a dispatchable function; it must not be dropped for
+    /// byte pressure.
+    #[cfg(test)]
+    pub(crate) fn insert_unavailable_recovery(
+        &mut self,
+        entry: CatalogEntry,
+        marker: Unavailable,
+    ) -> Result<FunctionResponse, RegistryError> {
+        let name = entry
+            .spec
+            .name
+            .clone()
+            .filter(|name| !java_is_blank(name))
+            .ok_or(RegistryError::NotFound)?;
+        if self.functions.contains_key(&name) {
+            return Err(RegistryError::Duplicate);
+        }
+        let response = response_for(&entry);
+        let marker_bytes = marker.removal_pending_bytes();
+        let entry_bytes = retained_bytes(&response).saturating_add(marker_bytes);
+        let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
+        self.functions.insert(
+            name,
+            RegisteredFunction {
+                entry,
+                response: response.clone(),
+                bytes: entry_bytes,
+                generation,
+                unavailable: Some(marker),
+                pending_update: false,
+            },
+        );
+        self.bytes = self.bytes.saturating_add(entry_bytes);
+        Ok(response)
+    }
+
+    /// Hides and removes a record for an owned DELETE transaction. The caller
+    /// retains the returned recovery entry and must restore or persist it.
+    #[cfg(test)]
+    pub(crate) fn detach(&mut self, name: &str) -> Option<RegisteredFunction> {
+        let function = self.functions.remove(name)?;
+        self.bytes = self.bytes.saturating_sub(function.bytes);
+        Some(function)
+    }
+
+    /// Restores a detached record with a fresh generation. Reusing the retired
+    /// generation could alias draining capacity state and let an old permit
+    /// debit the restored record.
+    #[cfg(test)]
+    pub(crate) fn restore_detached(
+        &mut self,
+        mut function: RegisteredFunction,
+        unavailable: Option<Unavailable>,
+    ) -> Result<u64, RegistryError> {
+        let name = function.response.name.clone();
+        let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
+        let marker_bytes = unavailable
+            .as_ref()
+            .map_or(0, Unavailable::removal_pending_bytes);
+        function.response = response_for(&function.entry);
+        function.bytes = retained_bytes(&function.response).saturating_add(marker_bytes);
+        function.generation = generation;
+        function.unavailable = unavailable;
+        function.pending_update = false;
+        self.bytes = self.bytes.saturating_add(function.bytes);
+        self.functions.insert(name, function);
+        Ok(generation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pending_update(&mut self, name: &str, pending: bool) -> bool {
+        let Some(function) = self.functions.get_mut(name) else {
+            return false;
+        };
+        function.pending_update = pending;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_update(&self, name: &str) -> Option<bool> {
+        self.functions
+            .get(name)
+            .map(|function| function.pending_update)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recovery_names_for(&self, backend: &str) -> Vec<String> {
+        self.functions
+            .iter()
+            .filter(|(_, function)| {
+                function.response.effective_execution_mode == ExecutionMode::Deployment
+                    && function.response.deployment_backend.as_deref() == Some(backend)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_restore_entry(
+        &self,
+        name: &str,
+        generation: u64,
+    ) -> Option<CatalogEntry> {
+        let record = self.functions.get(name)?;
+        (record.generation == generation
+            && matches!(
+                record.unavailable,
+                Some(Unavailable::Application { managed: true, .. })
+            ))
+        .then(|| record.entry.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_restore_failed(&mut self, name: &str, reason: String) {
+        if let Some(record) = self.functions.get_mut(name) {
+            record.unavailable = Some(Unavailable::application(reason, true));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deployment_backend(&self, name: &str) -> Option<&str> {
+        self.functions
+            .get(name)?
+            .entry
+            .deployment_metadata
+            .deployment_backend
+            .as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recovery_entry(&self, name: &str) -> Option<CatalogEntry> {
+        self.functions
+            .get(name)
+            .map(|function| function.entry.clone())
     }
 
     /// Applies a PATCH to an available function, preserving its incarnation.
@@ -506,6 +717,8 @@ impl Registry {
                 bytes: entry_bytes,
                 generation,
                 unavailable: None,
+                #[cfg(test)]
+                pending_update: false,
             },
         );
         self.bytes = total_bytes;

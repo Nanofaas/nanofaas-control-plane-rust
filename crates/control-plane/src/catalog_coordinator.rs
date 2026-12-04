@@ -19,17 +19,26 @@
 //!   Readiness reports DOWN.
 
 use crate::capacity::CapacityRegistry;
-use crate::catalog::{Catalog, CatalogLimits, CatalogRejection, CatalogSaveError};
+#[cfg(test)]
+use crate::catalog::DeploymentMetadata;
+use crate::catalog::{Catalog, CatalogEntry, CatalogLimits, CatalogRejection, CatalogSaveError};
 use crate::config::FunctionDefaults;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
+#[cfg(test)]
+use crate::registry::Unavailable;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
+#[cfg(test)]
+use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
+
+#[cfg(test)]
+use crate::kubernetes_provider::{KubernetesProvider, ProvisionResult};
 
 /// Bound on accepted-but-not-finished catalog mutations. Each pending task
 /// holds one parsed command; only the task that owns the serialization lock
@@ -50,6 +59,10 @@ pub(crate) enum MutationError {
     SaveFailed(String),
     /// The rename happened but the parent sync failed. The process fails closed.
     CommitUncertain(String),
+    /// A concrete managed-provider operation failed. This is not a transport
+    /// retry category; the coordinator has already applied any compensation.
+    #[cfg(test)]
+    Provider,
 }
 
 impl From<RegistryError> for MutationError {
@@ -73,6 +86,11 @@ enum Mutation {
     Update {
         name: String,
         request: FunctionUpdateRequest,
+    },
+    #[cfg(test)]
+    RetryRestore {
+        name: String,
+        generation: u64,
     },
     Remove {
         name: String,
@@ -98,10 +116,25 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
+    #[cfg(test)]
+    restore_timer: Option<JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl Drop for CoordinatorInner {
+    fn drop(&mut self) {
+        if let Some(timer) = &self.restore_timer {
+            timer.abort();
+        }
+    }
 }
 
 pub(crate) struct CatalogCoordinator {
-    catalog: Catalog,
+    /// `None` is the provider-enabled in-memory profile: the same owned
+    /// mutation/serialization owner runs, but no durable save is attempted.
+    catalog: Option<Catalog>,
+    #[cfg(test)]
+    managed_provider: Option<Arc<KubernetesProvider>>,
     limits: CatalogLimits,
     registry: Arc<Mutex<Registry>>,
     max_registry_bytes: usize,
@@ -129,7 +162,8 @@ impl CatalogCoordinator {
     // parameter struct would add a parallel abstraction for one call site.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        catalog: Catalog,
+        catalog: Option<Catalog>,
+        #[cfg(test)] managed_provider: Option<Arc<KubernetesProvider>>,
         limits: CatalogLimits,
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,
@@ -140,6 +174,8 @@ impl CatalogCoordinator {
     ) -> Arc<Self> {
         Arc::new(Self {
             catalog,
+            #[cfg(test)]
+            managed_provider,
             limits,
             registry,
             max_registry_bytes,
@@ -223,25 +259,80 @@ impl CatalogCoordinator {
         self.lock_inner().failed
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_restore_retries(
+        self: &Arc<Self>,
+        mut pending: Vec<(String, u64)>,
+        interval: Duration,
+    ) {
+        if pending.is_empty() {
+            return;
+        }
+        let owner = Arc::downgrade(self);
+        self.lock_inner().restore_timer = Some(tokio::spawn(async move {
+            while !pending.is_empty() {
+                tokio::time::sleep(interval).await;
+                let Some(owner) = owner.upgrade() else { return };
+                let mut next = Vec::new();
+                for (name, generation) in pending {
+                    match owner
+                        .submit(Mutation::RetryRestore {
+                            name: name.clone(),
+                            generation,
+                        })
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(MutationError::Closed | MutationError::CommitUncertain(_)) => return,
+                        Err(_) => next.push((name, generation)),
+                    }
+                }
+                pending = next;
+            }
+        }));
+    }
+
     pub(crate) fn begin_shutdown(&self) {
-        self.lock_inner().closed = true;
+        let mut inner = self.lock_inner();
+        inner.closed = true;
+        #[cfg(test)]
+        if let Some(timer) = &inner.restore_timer {
+            timer.abort();
+        }
     }
 
     /// Stops accepting mutations and joins every accepted owned task. Returns
     /// an error if a task panicked; all tasks are still joined first.
     pub(crate) async fn join(&self) -> Result<(), String> {
-        let tasks = {
-            let mut inner = self.lock_inner();
-            inner.closed = true;
-            std::mem::take(&mut inner.tasks)
-        };
+        self.begin_shutdown();
+        // Every accepted task owns one permit. Draining all of them also fences
+        // a second shutdown caller if the first join future was cancelled.
+        let _drained = self
+            .admission
+            .acquire_many(MAX_PENDING_MUTATIONS as u32)
+            .await
+            .expect("mutation semaphore is never closed");
+        let tasks = std::mem::take(&mut self.lock_inner().tasks);
+        #[cfg(test)]
+        let timer = self.lock_inner().restore_timer.take();
         let mut failure = None;
+        #[cfg(test)]
+        if let Some(timer) = timer
+            && let Err(error) = timer.await
+            && !error.is_cancelled()
+        {
+            failure = Some(format!("restore timer failed: {error}"));
+        }
         for handle in tasks {
             if let Err(error) = handle.await
                 && failure.is_none()
             {
                 failure = Some(format!("catalog mutation task failed: {error}"));
             }
+        }
+        #[cfg(test)]
+        if let Some(provider) = &self.managed_provider {
+            provider.shutdown().await;
         }
         match failure {
             Some(error) => Err(error),
@@ -253,11 +344,6 @@ impl CatalogCoordinator {
         self: &Arc<Self>,
         mutation: Mutation,
     ) -> Result<MutationOutcome, MutationError> {
-        let permit = self
-            .admission
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| MutationError::Busy)?;
         let (sender, receiver) = oneshot::channel();
         {
             let mut inner = self.lock_inner();
@@ -267,6 +353,11 @@ impl CatalogCoordinator {
             if inner.closed {
                 return Err(MutationError::Closed);
             }
+            let permit = self
+                .admission
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| MutationError::Busy)?;
             // Reap completed owned tasks on the mutation path itself. The
             // admission semaphore already bounds live tasks; this keeps the
             // shutdown join set from retaining one handle per completed
@@ -288,11 +379,38 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
+        #[cfg(test)]
+        if let Mutation::RetryRestore { name, generation } = &mutation {
+            return self.retry_restore(name, *generation).await;
+        }
+        #[cfg(test)]
+        if let Some(provider) = &self.managed_provider {
+            match mutation {
+                Mutation::Register(spec) if spec.execution_mode == ExecutionMode::Deployment => {
+                    return self.run_managed_register(*spec, provider).await;
+                }
+                Mutation::Update { ref name, request }
+                    if self.lock_registry().deployment_backend(name)
+                        == Some(provider.backend_id()) =>
+                {
+                    return self.run_managed_update(name, request, provider).await;
+                }
+                Mutation::Remove { ref name }
+                    if self.lock_registry().deployment_backend(name)
+                        == Some(provider.backend_id()) =>
+                {
+                    return self.run_managed_remove(name, provider).await;
+                }
+                _ => {}
+            }
+        }
 
         // Retry retirement is part of the owned delete transaction. Capture the
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
+            #[cfg(test)]
+            Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
             Mutation::Remove { name } => Some(name.clone()),
             Mutation::Register(_) | Mutation::Update { .. } => None,
         };
@@ -323,6 +441,8 @@ impl CatalogCoordinator {
                         Planned::NoChange(response)
                     }
                 }
+                #[cfg(test)]
+                Mutation::RetryRestore { .. } => unreachable!("handled under the serial lock"),
                 Mutation::Remove { name } => match candidate.remove(&name)? {
                     Some(response) => Planned::Removed(response),
                     None => Planned::NotFound,
@@ -348,60 +468,7 @@ impl CatalogCoordinator {
         }
 
         let entries = candidate.catalog_entries();
-        let catalog = self.catalog.clone();
-        let limits = self.limits;
-        #[cfg(test)]
-        let fault = self
-            .test_fault
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        #[cfg(test)]
-        let pause = self
-            .test_pause
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-
-        let save = tokio::task::spawn_blocking(move || {
-            // The storage fault hooks are thread-local. They must be armed on
-            // this blocking thread; arming them on the caller's thread would
-            // not carry across spawn_blocking.
-            #[cfg(test)]
-            {
-                if let Some(point) = fault {
-                    crate::catalog::test_hooks::arm(point);
-                }
-                if let Some(pause) = pause {
-                    pause.wait();
-                }
-            }
-            catalog.save(&entries, limits)
-        })
-        .await;
-
-        match save {
-            Ok(Ok(())) => {}
-            Ok(Err(CatalogSaveError::CommitUncertain(error))) => {
-                self.mark_failed();
-                return Err(MutationError::CommitUncertain(error.to_string()));
-            }
-            Ok(Err(CatalogSaveError::NotCommitted(error))) => {
-                return Err(MutationError::SaveFailed(error.to_string()));
-            }
-            Ok(Err(CatalogSaveError::Rejected(rejection))) => {
-                return Err(map_rejection(rejection));
-            }
-            Err(join_error) => {
-                // A panicking blocking task may have completed the rename
-                // before the panic. The stage is unknown, so it cannot promise
-                // that the old catalog is intact: fail closed as uncertain.
-                self.mark_failed();
-                return Err(MutationError::CommitUncertain(format!(
-                    "catalog save task failed: {join_error}"
-                )));
-            }
-        }
+        self.save_optional(entries).await?;
 
         // Visible commit is atomic under the registry lock and happens only
         // after the durable publication succeeded. Capacity install/retire is
@@ -483,6 +550,355 @@ impl CatalogCoordinator {
         outcome
     }
 
+    #[cfg(test)]
+    async fn run_managed_register(
+        &self,
+        spec: ResolvedFunctionSpec,
+        provider: &KubernetesProvider,
+    ) -> Result<MutationOutcome, MutationError> {
+        let name = spec.name.clone();
+        let function_spec = spec.to_function_spec();
+        let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec));
+        let mut candidate = self.lock_registry().clone();
+        candidate.register_entry(
+            recovery.clone(),
+            self.limits.max_functions,
+            self.max_registry_bytes,
+        )?;
+        let generation = candidate
+            .generation(&name)
+            .expect("registered candidate has an identity");
+        let result = match provider.provision(&function_spec).await {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(resources) = error.cleanup_resources() {
+                    self.retain_register_recovery(recovery, resources).await?;
+                }
+                return Err(MutationError::Provider);
+            }
+        };
+        let commit = async {
+            let response = candidate.replace_entry(
+                &name,
+                managed_entry(&spec, &result),
+                self.max_registry_bytes,
+            )?;
+            self.save_optional(candidate.catalog_entries()).await?;
+            Ok(response)
+        }
+        .await;
+        let response = match commit {
+            Ok(response) => response,
+            Err(error @ MutationError::CommitUncertain(_)) => return Err(error),
+            Err(error) => {
+                if let Err(cleanup) = provider.deprovision(&name).await
+                    && let Some(resources) = cleanup.cleanup_resources()
+                {
+                    self.retain_register_recovery(recovery, resources).await?;
+                }
+                return Err(error);
+            }
+        };
+        self.publish_managed(candidate, &response, generation);
+        Ok(MutationOutcome::Function(response))
+    }
+
+    #[cfg(test)]
+    fn publish_managed(
+        &self,
+        mut candidate: Registry,
+        response: &FunctionResponse,
+        generation: u64,
+    ) {
+        let opened = {
+            let mut registry = self.lock_registry();
+            let candidate_generation = FunctionGeneration::new(&response.name, generation)
+                .expect("validated generation is positive and nonblank");
+            let (chosen, did_open) = self.capacity.install_generation(
+                &response.name,
+                candidate_generation,
+                response.concurrency,
+                response.queue_size,
+            );
+            candidate.set_generation(&response.name, chosen.id);
+            *registry = candidate;
+            did_open
+        };
+        self.invocation
+            .pool()
+            .set_reference(&response.name, response.endpoint_url.as_deref());
+        if opened {
+            self.capacity.notify_capacity_available(&response.name);
+        }
+    }
+
+    #[cfg(test)]
+    async fn retry_restore(
+        &self,
+        name: &str,
+        generation: u64,
+    ) -> Result<MutationOutcome, MutationError> {
+        let Some(mut entry) = self.lock_registry().pending_restore_entry(name, generation) else {
+            return Ok(MutationOutcome::NotFound);
+        };
+        let provider = self
+            .managed_provider
+            .as_ref()
+            .expect("restore timer requires provider");
+        if let Err(error) = reconcile_entry(provider, &mut entry).await {
+            self.lock_registry()
+                .mark_restore_failed(name, error.to_string());
+            return Err(MutationError::Provider);
+        }
+        let mut candidate = self.lock_registry().clone();
+        let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
+        self.save_optional(candidate.catalog_entries()).await?;
+        self.publish_managed(candidate, &response, generation);
+        Ok(MutationOutcome::Function(response))
+    }
+
+    #[cfg(test)]
+    async fn retain_register_recovery(
+        &self,
+        entry: CatalogEntry,
+        resources: Vec<String>,
+    ) -> Result<(), MutationError> {
+        let marker = Unavailable::removal_pending(resources);
+        let entries = {
+            let mut registry = self.lock_registry();
+            if registry.insert_unavailable_recovery(entry, marker).is_err() {
+                drop(registry);
+                self.mark_failed();
+                return Err(MutationError::CommitUncertain(
+                    "managed recovery record could not be retained".to_string(),
+                ));
+            }
+            registry.catalog_entries()
+        };
+        self.save_recovery(entries).await
+    }
+
+    /// The caller already retained the recovery record in memory. A failed
+    /// precommit write leaves that record usable; an uncertain commit takes
+    /// precedence over the original provider failure.
+    #[cfg(test)]
+    async fn save_recovery(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {
+        match self.save_optional(entries).await {
+            Err(error @ MutationError::CommitUncertain(_)) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    async fn run_managed_update(
+        &self,
+        name: &str,
+        request: FunctionUpdateRequest,
+        provider: &KubernetesProvider,
+    ) -> Result<MutationOutcome, MutationError> {
+        let mut candidate = self.lock_registry().clone();
+        let UpdateResult { response, changed } = candidate.update(
+            name,
+            &request,
+            self.function_defaults,
+            self.max_lifetime,
+            self.max_registry_bytes,
+        )?;
+        let pending = candidate.pending_update(name).unwrap_or(false);
+
+        let entry = candidate
+            .recovery_entry(name)
+            .ok_or(MutationError::NotFound)?;
+        if !changed {
+            if pending {
+                provider
+                    .update_spec(&entry.spec)
+                    .await
+                    .map_err(|_| MutationError::Provider)?;
+                self.lock_registry().set_pending_update(name, false);
+            }
+            return Ok(MutationOutcome::Function(response));
+        }
+
+        self.save_optional(candidate.catalog_entries()).await?;
+        let mut opened = false;
+        {
+            let mut registry = self.lock_registry();
+            let candidate_generation = registry
+                .generation(name)
+                .map(|id| FunctionGeneration::new(name, id))
+                .transpose()
+                .map_err(|_| MutationError::Registry(RegistryError::GenerationExhausted))?;
+            if let Some(candidate_generation) = candidate_generation {
+                let (chosen, did_open) = self.capacity.install_generation(
+                    name,
+                    candidate_generation,
+                    response.concurrency,
+                    response.queue_size,
+                );
+                candidate.set_generation(name, chosen.id);
+                opened = did_open;
+            }
+            candidate.set_pending_update(name, true);
+            *registry = candidate;
+        }
+        self.invocation
+            .pool()
+            .set_reference(name, response.endpoint_url.as_deref());
+        if opened {
+            self.capacity.notify_capacity_available(name);
+        }
+        provider
+            .update_spec(&entry.spec)
+            .await
+            .map_err(|_| MutationError::Provider)?;
+        self.lock_registry().set_pending_update(name, false);
+        Ok(MutationOutcome::Function(response))
+    }
+
+    #[cfg(test)]
+    async fn run_managed_remove(
+        &self,
+        name: &str,
+        provider: &KubernetesProvider,
+    ) -> Result<MutationOutcome, MutationError> {
+        let detached = {
+            let mut registry = self.lock_registry();
+            let Some(record) = registry.detach(name) else {
+                return Ok(MutationOutcome::NotFound);
+            };
+            let generation = FunctionGeneration::new(name, record.generation)
+                .expect("detached generation is positive and nonblank");
+            self.capacity.retire_generation(&generation);
+            record
+        };
+        self.invocation.pool().remove_reference(name);
+        self.invocation.retire_function(name);
+
+        if let Err(error) = provider.deprovision(name).await {
+            if let Some(resources) = error.cleanup_resources() {
+                let marker = Unavailable::removal_pending(resources.clone());
+                let _generation = self
+                    .lock_registry()
+                    .restore_detached(detached, Some(marker))?;
+                let entries = self.lock_registry().catalog_entries();
+                self.save_recovery(entries).await?;
+                return Err(MutationError::Registry(RegistryError::RemovalPending {
+                    name: name.to_string(),
+                    remaining_resources: resources,
+                }));
+            }
+            self.restore_available(name, detached)?;
+            return Err(MutationError::Provider);
+        }
+
+        let entries = self.lock_registry().catalog_entries();
+        match self.save_optional(entries).await {
+            Ok(()) => Ok(MutationOutcome::Removed(detached.response)),
+            Err(error @ MutationError::CommitUncertain(_)) => Err(error),
+            Err(error) => {
+                let mut detached = detached;
+                match reconcile_entry(provider, &mut detached.entry).await {
+                    Ok(()) => {
+                        self.restore_available(name, detached)?;
+                        let entries = self.lock_registry().catalog_entries();
+                        self.save_recovery(entries).await?;
+                    }
+                    Err(error) => {
+                        let marker = Unavailable::application(error.to_string(), true);
+                        let _generation = self
+                            .lock_registry()
+                            .restore_detached(detached, Some(marker))?;
+                        let entries = self.lock_registry().catalog_entries();
+                        self.save_recovery(entries).await?;
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn restore_available(
+        &self,
+        name: &str,
+        record: crate::registry::RegisteredFunction,
+    ) -> Result<(), MutationError> {
+        let (opened, endpoint) = {
+            let mut registry = self.lock_registry();
+            let id = registry.restore_detached(record, None)?;
+            let response = registry
+                .get(name)
+                .expect("just restored available function");
+            let generation = FunctionGeneration::new(name, id)
+                .expect("restored generation is positive and nonblank");
+            let (chosen, opened) = self.capacity.install_generation(
+                name,
+                generation,
+                response.concurrency,
+                response.queue_size,
+            );
+            registry.set_generation(name, chosen.id);
+            (opened, response.endpoint_url)
+        };
+        self.invocation
+            .pool()
+            .set_reference(name, endpoint.as_deref());
+        if opened {
+            self.capacity.notify_capacity_available(name);
+        }
+        Ok(())
+    }
+
+    async fn save_optional(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {
+        let Some(catalog) = self.catalog.clone() else {
+            return Ok(());
+        };
+        let limits = self.limits;
+        #[cfg(test)]
+        let fault = self
+            .test_fault
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        #[cfg(test)]
+        let pause = self
+            .test_pause
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let save = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            {
+                if let Some(point) = fault {
+                    crate::catalog::test_hooks::arm(point);
+                }
+                if let Some(pause) = pause {
+                    pause.wait();
+                }
+            }
+            catalog.save(&entries, limits)
+        })
+        .await;
+        match save {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(CatalogSaveError::CommitUncertain(error))) => {
+                self.mark_failed();
+                Err(MutationError::CommitUncertain(error.to_string()))
+            }
+            Ok(Err(CatalogSaveError::NotCommitted(error))) => {
+                Err(MutationError::SaveFailed(error.to_string()))
+            }
+            Ok(Err(CatalogSaveError::Rejected(rejection))) => Err(map_rejection(rejection)),
+            Err(join_error) => {
+                self.mark_failed();
+                Err(MutationError::CommitUncertain(format!(
+                    "catalog save task failed: {join_error}"
+                )))
+            }
+        }
+    }
+
     fn mark_failed(&self) {
         {
             let mut inner = self.lock_inner();
@@ -539,6 +955,44 @@ fn map_rejection(rejection: CatalogRejection) -> MutationError {
         | CatalogRejection::TooLarge { .. }
         | CatalogRejection::Serialize(_) => MutationError::SaveFailed(format!("{rejection}")),
     }
+}
+
+#[cfg(test)]
+fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> CatalogEntry {
+    let mut function_spec = spec.to_function_spec();
+    function_spec.endpoint_url = result.endpoint_url.clone();
+    let metadata = DeploymentMetadata {
+        requested_execution_mode: Some(spec.execution_mode),
+        effective_execution_mode: Some(result.effective_execution_mode),
+        deployment_backend: Some(result.backend_id.clone()),
+        degradation_reason: result.degradation_reason.clone(),
+        effective_endpoint_url: result.endpoint_url.clone(),
+        deployment_objects: result.deployment_objects.clone(),
+        desired_replicas: None,
+    };
+    CatalogEntry::new(function_spec, Some(metadata))
+}
+
+#[cfg(test)]
+pub(crate) async fn reconcile_entry(
+    provider: &KubernetesProvider,
+    entry: &mut CatalogEntry,
+) -> Result<(), crate::kubernetes_provider::ProviderError> {
+    let metadata = &entry.deployment_metadata;
+    let result = provider
+        .reconcile(
+            &entry.spec,
+            metadata.desired_replicas.unwrap_or(1),
+            &metadata.deployment_objects,
+        )
+        .await?;
+    entry.spec.endpoint_url = result.endpoint_url.clone();
+    entry.deployment_metadata.effective_execution_mode = Some(result.effective_execution_mode);
+    entry.deployment_metadata.deployment_backend = Some(result.backend_id);
+    entry.deployment_metadata.degradation_reason = result.degradation_reason;
+    entry.deployment_metadata.effective_endpoint_url = result.endpoint_url;
+    entry.deployment_metadata.deployment_objects = result.deployment_objects;
+    Ok(())
 }
 
 /// Test-only pause inside the blocking save. It lets a test observe an owned

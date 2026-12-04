@@ -26,7 +26,8 @@ async fn capacity_notification_releases_the_catalog_transaction_lock() {
     let invocation = InvocationShared::new(crate::Config::default()).unwrap();
     let capacity = Arc::clone(invocation.capacity());
     let coordinator = CatalogCoordinator::new(
-        Catalog::new(scratch.0.join("functions.json")),
+        Some(Catalog::new(scratch.0.join("functions.json"))),
+        None,
         CatalogLimits {
             max_functions: 8,
             max_bytes: 1024 * 1024,

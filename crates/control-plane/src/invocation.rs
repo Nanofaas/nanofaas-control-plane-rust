@@ -1097,6 +1097,8 @@ pub(crate) enum PreparedQueuedAttempt {
 
 pub struct InvocationShared {
     config: Config,
+    #[cfg(test)]
+    pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
     backoff: RetryBackoff,
     gate: Arc<dyn GenerationGate>,
     capacity: Arc<CapacityRegistry>,
@@ -1280,6 +1282,8 @@ impl InvocationShared {
         let inner = InvocationInner::new(&config);
         Ok(Arc::new(Self {
             config,
+            #[cfg(test)]
+            managed_provider: None,
             backoff,
             gate,
             capacity,
@@ -3851,7 +3855,7 @@ fn spawn_queued_attempt(
             &grant_ownership.name,
             crate::capacity::ApplicationMetric::Dispatch,
         );
-        let answer = dispatch(&shared, attempt_context).await;
+        let answer = dispatch(&shared, attempt_context, lease.generation()).await;
         drop(physical_input);
         drop(lease);
         drop(grant_ownership);
@@ -3915,7 +3919,7 @@ fn spawn_attempt(
                 // The guard stays alive across the whole transport future:
                 // timeout, cancellation and a failed submission all drop the
                 // request before this guard is released.
-                let answer = dispatch(&shared, attempt_context).await;
+                let answer = dispatch(&shared, attempt_context, slot.generation()).await;
                 drop(input_reference);
                 drop(slot);
                 answer
@@ -4144,7 +4148,11 @@ fn local_answer(input: Arc<RawValue>) -> TerminalAnswer {
     }
 }
 
-async fn dispatch(shared: &Arc<InvocationShared>, context: AttemptContext) -> TerminalAnswer {
+async fn dispatch(
+    shared: &Arc<InvocationShared>,
+    context: AttemptContext,
+    _generation: &FunctionGeneration,
+) -> TerminalAnswer {
     match context.spec.execution_mode {
         ExecutionMode::Local => match context.input {
             DispatchInput::Local(input) => local_answer(input),
@@ -4154,27 +4162,63 @@ async fn dispatch(shared: &Arc<InvocationShared>, context: AttemptContext) -> Te
                 Some(500),
             ),
         },
-        ExecutionMode::External => {
-            let timeout_ms = context.spec.timeout_ms.max(1);
-            let timeout = Duration::from_millis(timeout_ms as u64);
-            match tokio::time::timeout(timeout, dispatch_attempt(shared, context)).await {
-                Err(_) => TerminalAnswer::error(
-                    "EXTERNAL_TIMEOUT",
-                    format!("External request timed out after {timeout_ms}ms"),
-                    Some(504),
-                ),
-                Ok(Ok(answer)) => answer,
-                Ok(Err(message)) => TerminalAnswer::error("EXTERNAL_ERROR", message, Some(502)),
+        ExecutionMode::External => dispatch_http(shared, context, || Ok(())).await,
+        ExecutionMode::Deployment => {
+            #[cfg(test)]
+            if let Some(provider) = &shared.managed_provider {
+                let generation = _generation;
+                let active = || {
+                    shared
+                        .capacity
+                        .is_active_id(&generation.function, generation.id)
+                };
+                let reservation = if active() {
+                    provider.acquire(&generation.function)
+                } else {
+                    None
+                };
+                let Some(mut replica) = reservation else {
+                    return TerminalAnswer::error(
+                        "RUNTIME_HANDLER_SATURATED",
+                        "No admissible managed replica".into(),
+                        Some(503),
+                    );
+                };
+                let mut context = context;
+                context.spec.endpoint_url = Some(replica.endpoint_url());
+                return dispatch_http(shared, context, || {
+                    if active() && replica.mark_dispatched() {
+                        Ok(())
+                    } else {
+                        Err(PoolError::AdmissionRefused)
+                    }
+                })
+                .await;
             }
+            TerminalAnswer::error(
+                "EXECUTION_MODE_UNAVAILABLE",
+                "DEPLOYMENT dispatch requires a managed provider".into(),
+                Some(501),
+            )
         }
-        // A DEPLOYMENT function is never available in this build: registration
-        // refuses it and restored records stay unavailable. Reaching this branch
-        // is an internal invariant failure, not a silent EXTERNAL fallback.
-        ExecutionMode::Deployment => TerminalAnswer::error(
-            "EXECUTION_MODE_UNAVAILABLE",
-            "DEPLOYMENT dispatch requires a managed provider".to_string(),
-            Some(501),
+    }
+}
+
+async fn dispatch_http(
+    shared: &Arc<InvocationShared>,
+    context: AttemptContext,
+    before_send: impl FnOnce() -> Result<(), PoolError>,
+) -> TerminalAnswer {
+    let timeout_ms = context.spec.timeout_ms.max(1);
+    let timeout = Duration::from_millis(timeout_ms as u64);
+    match tokio::time::timeout(timeout, dispatch_attempt(shared, context, before_send)).await {
+        Err(_) => TerminalAnswer::error(
+            "EXTERNAL_TIMEOUT",
+            format!("External request timed out after {timeout_ms}ms"),
+            Some(504),
         ),
+        Ok(Ok(answer)) => answer,
+        Ok(Err(message)) => TerminalAnswer::error("EXTERNAL_ERROR", message, Some(502)),
     }
 }
 
@@ -4189,6 +4233,7 @@ struct WireResponse {
 async fn dispatch_attempt(
     shared: &Arc<InvocationShared>,
     context: AttemptContext,
+    before_send: impl FnOnce() -> Result<(), PoolError>,
 ) -> Result<TerminalAnswer, String> {
     let AttemptContext {
         execution_id,
@@ -4246,7 +4291,7 @@ async fn dispatch_attempt(
     let request = builder.body(body).map_err(|error| error.to_string())?;
 
     let exchange = lease
-        .exchange(request, |response| async move {
+        .exchange_if(request, before_send, |response| async move {
             // A Retry-After HTTP date is a wire wall time. Anchor it to the
             // monotonic clock at header receipt, before collecting the body: a
             // slow body must not shorten the upstream hint.
@@ -4335,6 +4380,12 @@ fn pool_failure(
     timeout_ms: i32,
 ) -> Result<TerminalAnswer, String> {
     match error {
+        #[cfg(test)]
+        PoolError::AdmissionRefused => Ok(TerminalAnswer::error(
+            "RUNTIME_HANDLER_SATURATED",
+            "Managed target no longer admissible".into(),
+            Some(503),
+        )),
         PoolError::PendingLimit => Ok(TerminalAnswer::error(
             "RUNTIME_HANDLER_SATURATED",
             format!(

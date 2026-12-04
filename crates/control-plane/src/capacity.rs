@@ -1732,7 +1732,6 @@ pub(crate) struct DispatchLease {
 }
 
 impl DispatchLease {
-    #[cfg(test)]
     pub(crate) fn generation(&self) -> &FunctionGeneration {
         &self.generation
     }

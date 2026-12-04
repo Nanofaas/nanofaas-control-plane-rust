@@ -106,3 +106,24 @@ fn removal_pending_root_replacement_is_bounded_and_does_not_accumulate() {
     assert_eq!(registry.stats().functions, 1);
     assert_eq!(registry.catalog_entries(), vec![entry]);
 }
+
+#[test]
+fn restoration_rebuilds_public_metadata_and_charges_the_restored_record() {
+    let entry = managed_entry();
+    let mut registry = Registry::restore(vec![entry], 4, 64 * 1024).unwrap();
+    let mut detached = registry.detach("pending-root").unwrap();
+    let old_generation = detached.generation;
+    detached
+        .entry
+        .deployment_metadata
+        .deployment_objects
+        .insert("service".into(), "longer-reconciled-service-name".into());
+    let expected = crate::registry::response_for(&detached.entry);
+    let restored = registry.restore_detached(detached, None).unwrap();
+    assert_ne!(restored, old_generation);
+    assert_eq!(registry.get("pending-root"), Some(expected.clone()));
+    assert_eq!(
+        registry.stats().bytes,
+        crate::registry::retained_bytes(&expected)
+    );
+}

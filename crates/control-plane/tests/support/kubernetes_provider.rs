@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use futures_util::poll;
 use k8s_openapi::api::apps::v1::DeploymentStatus;
-use kube::Config;
+use kube::Config as KubeConfig;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec, RuntimeMode};
 use serde_json::{Value, json};
 
@@ -40,8 +40,8 @@ const SERVICE_PATH: &str = "/api/v1/namespaces/probe/services/fn-echo";
 const HPA_PATH: &str = "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-echo";
 const SCALE_PATH: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-echo/scale";
 
-fn config(addr: SocketAddr) -> Config {
-    let mut config = Config::new(format!("http://{addr}").parse().expect("fixture URL"));
+fn config(addr: SocketAddr) -> KubeConfig {
+    let mut config = KubeConfig::new(format!("http://{addr}").parse().expect("fixture URL"));
     config.default_namespace = NAMESPACE.to_string();
     config.connect_timeout = Some(Duration::from_secs(2));
     config.write_timeout = Some(Duration::from_secs(2));
@@ -334,7 +334,7 @@ async fn initial_list_backends_are_acquirable_after_provision() {
     );
     let spec = spec(Some(4), Some(30_000));
     provision_replies(&fixture, &spec);
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     let result = tokio::time::timeout(Duration::from_secs(3), provider.provision(&spec))
         .await
@@ -408,7 +408,7 @@ async fn management_client_composes_watch_with_resource_retries_and_shutdown() {
         DEPLOYMENT_PATH,
         Reply::Json(200, deployment_json(&spec, 1, 1, 1, 1)),
     );
-    let mut provider = management_provider(&fixture);
+    let provider = management_provider(&fixture);
 
     provider
         .provision(&spec)
@@ -466,7 +466,7 @@ async fn identity_and_set_replicas_use_the_accepted_resource_manager() {
         DEPLOYMENT_PATH,
         Reply::Json(200, deployment_json(&spec, 3, 1, 1, 1)),
     );
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     assert_eq!(provider.backend_id(), BACKEND_ID);
     assert!(provider.is_available());
@@ -518,7 +518,7 @@ async fn failed_provision_does_not_follow() {
     let spec = spec(Some(4), Some(30_000));
     fixture.push("GET", DEPLOYMENT_PATH, Reply::Status(404));
     fixture.push("POST", DEPLOYMENT_COLLECTION, Reply::Status(500));
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     let error = provider
         .provision(&spec)
@@ -540,7 +540,7 @@ async fn watcher_failure_precedes_resource_writes() {
     let fixture = Fixture::start().await;
     fixture.push_contains("GET", "endpointslices?&labelSelector", Reply::Status(403));
     let spec = spec(Some(4), Some(30_000));
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     let error = tokio::time::timeout(Duration::from_secs(2), provider.provision(&spec))
         .await
@@ -589,7 +589,7 @@ async fn readiness_update_changes_pool_and_replica_status() {
         DEPLOYMENT_PATH,
         Reply::Json(200, deployment_json(&spec, 2, 2, 1, 1)),
     );
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider.provision(&spec).await.expect("provision succeeds");
     wait_for_watch(&fixture, 1).await;
@@ -670,7 +670,7 @@ async fn label_move_invalidates_both_service_pools() {
     let spec_b = spec_for("b", Some(4), Some(30_000));
     provision_replies(&fixture, &spec_a);
     provision_replies(&fixture, &spec_b);
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider
         .provision(&spec_a)
@@ -737,7 +737,7 @@ async fn reconcile_preserves_pool_ownership() {
     );
     fixture.set_method_reply("GET", SERVICE_PATH, Reply::Json(200, service_json(&spec)));
     fixture.set_method_reply("GET", HPA_PATH, Reply::Status(404));
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider.provision(&spec).await.expect("provision succeeds");
     let mut held = provider.acquire(FUNCTION).expect("initial lease");
@@ -780,7 +780,7 @@ async fn failed_environment_update_keeps_new_per_pod_limit() {
         Reply::Json(200, deployment_json(&initial, 1, 1, 1, 1)),
     );
     fixture.set_method_reply("PATCH", DEPLOYMENT_PATH, Reply::Status(500));
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider
         .provision(&initial)
@@ -811,7 +811,7 @@ async fn failed_environment_update_keeps_new_per_pod_limit() {
 #[tokio::test]
 async fn update_spec_for_unfollowed_function_is_noop() {
     let fixture = Fixture::start().await;
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
     provider
         .update_spec(&spec(Some(2), Some(120_000)))
         .await
@@ -844,7 +844,7 @@ async fn partial_deprovision_keeps_pool_then_successful_retry_removes_it() {
     fixture.push("DELETE", HPA_PATH, Reply::Status(200));
     fixture.push("DELETE", SERVICE_PATH, Reply::Status(200));
     fixture.push("DELETE", DEPLOYMENT_PATH, Reply::Status(200));
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider.provision(&spec).await.expect("provision succeeds");
     let mut lease = provider
@@ -928,7 +928,7 @@ async fn removed_entry_callback_does_not_recreate_a_pool() {
     fixture.push("DELETE", HPA_PATH, Reply::Status(200));
     fixture.push("DELETE", SERVICE_PATH, Reply::Status(200));
     fixture.push("DELETE", DEPLOYMENT_PATH, Reply::Status(200));
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider.provision(&spec).await.expect("provision succeeds");
     wait_for_watch(&fixture, 1).await;
@@ -972,7 +972,7 @@ async fn outstanding_lease_release_after_shutdown_is_safe_and_repeated_shutdown_
     );
     let spec = spec(Some(4), Some(30_000));
     provision_replies(&fixture, &spec);
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider.provision(&spec).await.expect("provision succeeds");
     let mut lease = provider.acquire(FUNCTION).expect("lease before shutdown");
@@ -1042,7 +1042,7 @@ async fn cancelled_shutdown_closes_watch_and_keeps_client_usable() {
         DEPLOYMENT_PATH,
         Reply::Json(200, deployment_json(&spec, 1, 1, 1, 1)),
     );
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
 
     provider.provision(&spec).await.expect("provision succeeds");
     wait_for_watch(&fixture, 1).await;
@@ -1088,7 +1088,7 @@ async fn default_and_minimum_limits_are_independent_of_outer_capacity() {
     );
     let spec = spec(None, Some(30_000));
     provision_replies(&fixture, &spec);
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
     provider.provision(&spec).await.expect("provision succeeds");
 
     let mut leases = Vec::new();
@@ -1133,7 +1133,7 @@ async fn zero_concurrency_is_clamped_to_one() {
     );
     let spec = spec(Some(0), Some(30_000));
     provision_replies(&fixture, &spec);
-    let mut provider = provider(&fixture);
+    let provider = provider(&fixture);
     provider.provision(&spec).await.expect("provision succeeds");
 
     let mut lease = provider.acquire(FUNCTION).expect("one slot");
@@ -1190,7 +1190,7 @@ async fn corrected_pool_limit_rows_match_actual_admission() {
         );
         let spec = spec(Some(per_pod), Some(30_000));
         provision_replies(&fixture, &spec);
-        let mut provider = provider(&fixture);
+        let provider = provider(&fixture);
         provider.provision(&spec).await.expect("provision succeeds");
 
         let mut first = provider.acquire(FUNCTION).expect("first admission");
@@ -1211,3 +1211,6 @@ async fn corrected_pool_limit_rows_match_actual_admission() {
         fixture.shutdown().await;
     }
 }
+
+#[path = "managed_lifecycle.rs"]
+mod managed_lifecycle;
