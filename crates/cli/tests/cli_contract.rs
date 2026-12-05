@@ -49,6 +49,108 @@ paths:
     put: {}
 ";
 
+#[test]
+fn function_test_runs_sorted_json_cases_and_reports_mixed_results() {
+    let home = TempDir::new();
+    let payloads = home.path().join("cases");
+    home.write("cases/data/value.JSON", "{\"count\":7}");
+    home.write("cases/data/blob", "\u{0001}\u{0002}\u{0003}");
+    home.write("cases/data/plain.txt", "a line\n");
+    home.write(
+        "cases/40-text.json",
+        r#"{"input":"@data/plain.txt","expected":null}"#,
+    );
+    home.write("cases/30-platform.json", r#"{"input":0,"expected":null}"#);
+    home.write("cases/20-error.json", r#"{"input":null,"expected":null}"#);
+    home.write("cases/15-float.json", r#"{"input":0,"expected":1}"#);
+    home.write("cases/10-base64.json", r#"{"input":"@data/blob","input-encoding":"BASE64","expected":"ok","expectedStatusCode":202}"#);
+    home.write("cases/01-json.json", r#"{"description":"JSON reference","input":"@data/value.JSON","expected":{"a":[1.00],"b":true},"expectedStatusCode":"201"}"#);
+    home.write("cases/ignore.JSON", "not a case");
+    home.write("cases/subdir.json/ignored.json", "not a case");
+    let server = FakeServer::start(vec![
+        FakeResponse::body(
+            201,
+            br#"{"status":"success","output":{"b":true,"a":[1.0]}}"#.to_vec(),
+        )
+        .header("X-NanoFaaS-Function-Status", "true"),
+        FakeResponse::json(200, json!({"status":"success","output":"ok"})),
+        FakeResponse::body(200, br#"{"status":"success","output":1.0}"#.to_vec()),
+        FakeResponse::json(
+            200,
+            json!({"status":"error","error":{"code":"FAILED","message":"fixture"}}),
+        ),
+        FakeResponse::new(502),
+        FakeResponse::json(200, json!({"status":"success","output":null})),
+    ]);
+    let run = run_cli(
+        &[
+            "fn",
+            "test",
+            "echo",
+            "--payloads",
+            payloads.to_str().unwrap(),
+            "--timeout-ms=123",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 1);
+    assert!(run.stderr.is_empty());
+    assert!(
+        run.stdout
+            .starts_with("✅ 01-json.json - JSON reference\n❌ 10-base64.json")
+    );
+    assert!(run.stdout.contains("expected http status: 202"));
+    assert!(run.stdout.contains("❌ 15-float.json - 15-float.json"));
+    assert!(run.stdout.contains("status: error"));
+    assert!(run.stdout.contains("30-platform.json - invocation failed"));
+    assert!(
+        run.stdout
+            .ends_with("✅ 40-text.json - 40-text.json\n2 passed, 4 failed\n")
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 6);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.header("x-timeout-ms") == Some("123"))
+    );
+    assert_eq!(requests[0].json()["input"], json!({"count":7}));
+    assert_eq!(requests[1].json()["input"], "AQID");
+    assert_eq!(requests[5].json()["input"], "a line\n");
+}
+
+#[test]
+fn function_test_resolves_references_from_a_bare_payload_path() {
+    let home = TempDir::new();
+    home.write("case.json", r#"{"input":"@input.txt","expected":"same"}"#);
+    home.write("input.txt", "same");
+    let server = FakeServer::start(vec![FakeResponse::json(
+        200,
+        json!({"status":"success","output":"same"}),
+    )]);
+    let run = run_cli_at(
+        &[
+            "fn",
+            "test",
+            "echo",
+            "--payloads=case.json",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+        Some(home.path()),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(run.stdout, "✅ case.json - case.json\n1 passed, 0 failed\n");
+    assert_eq!(server.requests()[0].json()["input"], "same");
+}
+
 #[cfg(unix)]
 #[test]
 fn deploy_uses_manifest_paths_and_ordered_arguments_before_applying() {
@@ -851,9 +953,22 @@ fn run_cli(
     stdin_data: Option<&[u8]>,
     home: &Path,
 ) -> RunResult {
+    run_cli_at(args, envs, stdin_data, home, None)
+}
+
+fn run_cli_at(
+    args: &[&str],
+    envs: &[(&str, Option<&str>)],
+    stdin_data: Option<&[u8]>,
+    home: &Path,
+    directory: Option<&Path>,
+) -> RunResult {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nanofaas"));
     command.env_clear();
     command.env("HOME", home);
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
     for (key, value) in envs {
         match value {
             Some(value) => command.env(key, value),

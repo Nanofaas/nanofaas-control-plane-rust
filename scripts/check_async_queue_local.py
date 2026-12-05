@@ -474,8 +474,16 @@ def check_cli(binary, root, cli):
         assert completed['status'] == 'success' and completed['output'] == {'seen': {'job': 42}}, completed
         until(lambda: drained(management))
         assert count[0] == 1, count
+        (root / 'contract-input.json').write_text('{"job":43}')
+        (root / 'case.json').write_text(json.dumps({
+            'input': '@contract-input.json', 'expected': {'seen': {'job': 43}},
+        }))
+        assert run('fn', 'test', 'work', '--payloads', 'case.json').endswith('1 passed, 0 failed\n')
+        until(lambda: drained(management))
+        assert count[0] == 2, count
         return {'case': 'cli-deploy-enqueue-and-get', 'status': completed['status'],
-                'upstreamCalls': count[0], 'buildMetadata': info['capabilities']['buildMetadata']}
+                'upstreamCalls': 1, 'contractCasesPassed': 1,
+                'buildMetadata': info['capabilities']['buildMetadata']}
 
 
 if __name__ == '__main__':

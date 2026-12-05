@@ -81,6 +81,26 @@ NANOFAAS_CLI_BINARY="$PWD/target/debug/nanofaas" \
   binary_kubeconfig_runs_managed_function_in_both_catalog_modes
 ```
 
+## Function contract tests
+
+`nanofaas fn test <name> --payloads <path>` invokes a function with one
+JSON case or the immediate `.json` files in a directory sorted by filename.
+Each case requires `input` and `expected` and can specify
+`expectedStatusCode` (default `200`). Input can reference a file with
+`@path`. References are relative to the case directory and can supply
+JSON, UTF-8 text or bytes encoded as Base64 using `input-encoding: base64`.
+
+The CLI reports each case and returns exit 1 if any invocation or comparison
+fails. It compares JSON objects independently of field order and follows
+Jackson's distinction between integral and floating-point values. The
+case and each referenced file use the CLI's existing 16 MiB per-file limit.
+
+A bare case filename such as `case.json` resolves input references from the
+current directory. This corrects [Java issue #328](https://github.com/Nanofaas/nanofaas/issues/328).
+The [Java oracle](../../tools/java-oracles/cli-payload-relative-path/run.sh)
+runs the unchanged reference resolver with a local input file. The CLI
+process check exercises the corrected case against a real control plane.
+
 ## Workspace
 
 - `crates/cli` — package `nanofaas-cli`, binary `nanofaas`.
@@ -106,8 +126,8 @@ NANOFAAS_CLI_BINARY="$PWD/target/debug/nanofaas" \
 
 The initial M1 slice rejected the following as invalid CLI usage (exit 2):
 
-- Unsupported commands (`controlplane`, `fn update`,
-  `fn test`, `fn replicas`, `exec watch`, …).
+- Unsupported commands in that initial slice included `controlplane` and
+  `exec watch`.
 - Any unknown option or extra positional argument.
 
 ## Configuration and endpoint precedence

@@ -3,6 +3,7 @@ mod config;
 mod deploy;
 mod execution;
 mod function_management;
+mod function_test;
 mod input;
 mod runtime_config;
 mod spec;
@@ -41,6 +42,7 @@ Subcommands:
   delete   Delete a function by name.
   update   Update mutable fields from a YAML or JSON patch.
   replicas Get or set the replica count of a managed function.
+  test     Run JSON contract payloads against a function.
 ";
 
 const HELP_APPLY: &str = "\
@@ -91,6 +93,11 @@ Usage: nanofaas fn replicas get <name>
 ";
 const HELP_REPLICAS_SET: &str = "\
 Usage: nanofaas fn replicas set <name> <replicas>
+";
+const HELP_FN_TEST: &str = "\
+Usage: nanofaas fn test <name> --payloads <path> [--timeout-ms <millis>]
+
+Run a JSON case or the JSON cases in a directory.
 ";
 
 const HELP_INVOKE: &str = "\
@@ -177,6 +184,7 @@ enum State {
     FnReplicas,
     FnReplicasGet,
     FnReplicasSet,
+    FnTest,
     Invoke,
     Enqueue,
     Exec,
@@ -217,6 +225,11 @@ enum Command {
         name: String,
     },
     FunctionManagement(function_management::Command),
+    FnTest {
+        name: String,
+        payloads: PathBuf,
+        timeout_ms: Option<i64>,
+    },
     Invoke {
         name: String,
         data: String,
@@ -312,6 +325,13 @@ fn run() -> Result<i32, CliError> {
         Command::FunctionManagement(command) => {
             run_http(&globals, |client| function_management::run(client, command))
         }
+        Command::FnTest {
+            name,
+            payloads,
+            timeout_ms,
+        } => run_http(&globals, |client| async move {
+            function_test::run(client, &name, &payloads, timeout_ms).await
+        }),
         Command::Invoke {
             name,
             data,
@@ -448,6 +468,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut idempotency_key: Option<String> = None;
     let mut name: Option<String> = None;
     let mut replicas: Option<i32> = None;
+    let mut payloads: Option<PathBuf> = None;
     let mut execution_id: Option<String> = None;
     let mut watch = false;
     let mut watch_interval = "PT1S".to_string();
@@ -501,6 +522,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "delete" => state = State::FnDelete,
                     "update" => state = State::FnUpdate,
                     "replicas" => state = State::FnReplicas,
+                    "test" => state = State::FnTest,
                     _ => {
                         return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'")));
                     }
@@ -575,6 +597,26 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     replicas = Some(argument.parse().map_err(|_| {
                         CliError::Usage(format!("Invalid replica count: '{argument}'"))
                     })?);
+                } else {
+                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                }
+            }
+            State::FnTest => {
+                if argument == "--payloads" {
+                    payloads = Some(PathBuf::from(take_value(args, &mut index, argument)?));
+                    continue;
+                } else if let Some(value) = argument.strip_prefix("--payloads=") {
+                    payloads = Some(PathBuf::from(value));
+                } else if argument == "--timeout-ms" {
+                    let value = take_value(args, &mut index, argument)?;
+                    timeout_ms = Some(parse_timeout(&value)?);
+                    continue;
+                } else if let Some(value) = argument.strip_prefix("--timeout-ms=") {
+                    timeout_ms = Some(parse_timeout(value)?);
+                } else if argument.starts_with('-') {
+                    return Err(unknown_option(argument));
+                } else if name.is_none() {
+                    name = Some(argument.clone());
                 } else {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
@@ -764,6 +806,18 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }),
             })
         }
+        State::FnTest => Ok(Parsed {
+            globals,
+            command: Command::FnTest {
+                name: name.ok_or_else(|| {
+                    CliError::Usage("Missing required parameter: '<name>'".to_owned())
+                })?,
+                payloads: payloads.ok_or_else(|| {
+                    CliError::Usage("Missing required option: '--payloads'".to_owned())
+                })?,
+                timeout_ms,
+            },
+        }),
         State::Invoke | State::Enqueue => {
             let Some(name) = name else {
                 return Err(CliError::Usage(
@@ -894,6 +948,7 @@ fn help_for(state: State) -> &'static str {
         State::FnReplicas => HELP_REPLICAS,
         State::FnReplicasGet => HELP_REPLICAS_GET,
         State::FnReplicasSet => HELP_REPLICAS_SET,
+        State::FnTest => HELP_FN_TEST,
         State::Invoke => HELP_INVOKE,
         State::Enqueue => HELP_ENQUEUE,
         State::Exec => HELP_EXEC,
