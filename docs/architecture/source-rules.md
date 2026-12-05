@@ -1,4 +1,4 @@
-# Source-boundary rules (version 14)
+# Source-boundary rules (version 15)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -7,6 +7,8 @@ imports and facade re-exports remain forbidden.
 Version 14 lets that facade privately import and call the existing local
 runtime readiness and address helpers. The catalog coordinator reaches
 them through the facade.
+Version 15 also allows the application state to import the containerd facade
+privately to install the configured provider.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -33,7 +35,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
-| `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other flat internal modules. The serialized `catalog_coordinator` may privately import `containerd_lifecycle` through `use` only; direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
+| `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other flat internal modules. The application `state` and serialized `catalog_coordinator` may privately import `containerd_lifecycle` through `use` only. Direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
 | `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
 | `numeric-leaf-boundary` | `src/{flow_units,forecast_model,holt,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `forecast_model → holt`, `offload_solver → java_text` and `scaling_decision → java_text`. External Cargo edges are outside this source rule. |
 | `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |

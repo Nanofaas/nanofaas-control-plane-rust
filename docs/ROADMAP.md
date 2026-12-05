@@ -76,11 +76,12 @@ e conferma che la replica conserva PID e raggiungibilità HTTP. Il
 lifecycle CNI del control plane recupera dal record durevole la
 configurazione di ADD e libera l’indirizzo anche dopo una modifica dei
 file CNI. La fixture integrata avvia il task nel namespace preparato
-da Rust e verifica la richiesta HTTP verso il registry. Il catalogo
-conserva e verifica il record privato di un tentativo, compresa la fase
-e i percorsi distinti per la cache CNI e lo stato del runtime. Il
-coordinatore deve ancora usare quel record per registrazione, ripristino
-e dispatch prima di esporre il provider.
+da Rust e verifica la richiesta HTTP verso il registry. La composizione
+privata verifica registrazione e invocazione dalle API con l’SDK Rust
+originale. Il recupero dei dati della replica dal catalogo è provato
+dopo il riavvio del daemon. Prima di esporre il provider restano da
+collegare il ripristino all’avvio del control plane, la cancellazione
+dalle API e il lifecycle con più repliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

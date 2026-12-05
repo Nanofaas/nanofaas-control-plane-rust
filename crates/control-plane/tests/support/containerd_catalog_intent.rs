@@ -226,6 +226,158 @@ impl Drop for SavePause {
     }
 }
 
+/// Drive one ordinary registration and invocation through the real app router.
+/// The published catalog entry is the cleanup identity; no provider handle is
+/// exposed to the application modules.
+pub(crate) async fn verify_http_dispatch(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let catalog_path = fixture.join("http-dispatch.json");
+    let name = "http-containerd";
+    let state = crate::AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: catalog_path.clone(),
+            ..Config::default()
+        },
+        Arc::clone(&config),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(state.clone());
+
+    let registration = serde_json::to_vec(&json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": 30_000,
+        "concurrency": 1,
+    }))
+    .unwrap();
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/v1/functions")
+                .header("content-type", "application/json")
+                .body(Body::from(registration))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 201, "{}", String::from_utf8_lossy(&body));
+    let registered: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(registered["name"], name);
+    assert_eq!(registered["requestedExecutionMode"], "DEPLOYMENT");
+    assert_eq!(registered["effectiveExecutionMode"], "DEPLOYMENT");
+    assert_eq!(registered["deploymentBackend"], CONTAINERD_BACKEND_ID);
+    let endpoint = registered["endpointUrl"].as_str().unwrap();
+    assert!(endpoint.starts_with("http://") && endpoint.ends_with(":8080/invoke"));
+    assert!(
+        registered["deploymentObjects"]
+            .get(CONTAINERD_ATTEMPT_RECORD_KEY)
+            .is_none()
+    );
+
+    let seed = 23;
+    let invocation = serde_json::to_vec(&json!({
+        "input": {"iterations": 0, "working_set_bytes": 0, "seed": seed}
+    }))
+    .unwrap();
+    let response = router
+        .oneshot(
+            Request::post(format!("/v1/functions/{name}:invoke"))
+                .header("content-type", "application/json")
+                .body(Body::from(invocation))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+    let invoked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(invoked["status"], "success");
+    assert_eq!(invoked["output"], seed);
+    let execution_id = invoked["executionId"].as_str().unwrap();
+    let base = endpoint.strip_suffix("/invoke").unwrap();
+    let receipt = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(config.timeout)
+        .build()
+        .unwrap()
+        .get(format!("{base}/runtime/executions/{execution_id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(receipt["executionId"], execution_id);
+    assert_eq!(receipt["dispatchAttempt"], "1");
+    assert_eq!(receipt["state"], "RELEASED");
+
+    // The durable catalog owns the exact attempt identity. Clean up through the
+    // private facade until the owned DELETE route exists.
+    let entries = Catalog::new(catalog_path.clone()).load(LIMITS).unwrap();
+    let [entry]: [crate::catalog::CatalogEntry; 1] = entries.try_into().unwrap();
+    assert_eq!(entry.spec.name.as_deref(), Some(name));
+    assert_eq!(
+        entry.spec.endpoint_url.as_deref(),
+        Some(endpoint),
+        "the published catalog must retain the endpoint dispatch used"
+    );
+    let published = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(published.phase, AttemptPhase::Published);
+    let namespace = config.location.namespace.parse().unwrap();
+    let task = Task::new(&namespace, &published.identity.container_id).unwrap();
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    cleanup_catalog_attempt(
+        &config,
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .await
+    .unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    assert!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    std::fs::remove_file(&catalog_path).unwrap();
+}
+
 /// Drives a real owned registration to the final save with a healthy replica.
 pub(crate) async fn verify_registration(
     fixture: &Path,

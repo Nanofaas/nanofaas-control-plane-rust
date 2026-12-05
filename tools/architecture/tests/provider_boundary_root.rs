@@ -130,6 +130,8 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/invocation.rs", "src/docker_lifecycle.rs"),
             ("src/invocation.rs", "src/docker_provider.rs"),
             ("src/registry.rs", "src/containerd_recovery.rs"),
+            ("src/state.rs", "src/containerd_lifecycle.rs"),
+            ("src/state.rs", "src/containerd_recovery.rs"),
             ("src/state.rs", "src/docker_engine.rs"),
             ("src/state.rs", "src/docker_runtime.rs"),
         ])
@@ -160,6 +162,21 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
     assert!(
         coordinator_edges.contains(&("src/containerd_recovery.rs", ImportKind::Use)),
         "the coordinator must not import the containerd recovery codec directly"
+    );
+    let containerd_state_edges: BTreeSet<_> = result.rules[0]
+        .violations
+        .iter()
+        .filter(|violation| {
+            violation.source == "src/state.rs" && violation.target.starts_with("src/containerd_")
+        })
+        .map(|violation| (violation.target.as_str(), violation.kind))
+        .collect();
+    assert_eq!(
+        containerd_state_edges,
+        BTreeSet::from([
+            ("src/containerd_lifecycle.rs", ImportKind::PubUse),
+            ("src/containerd_recovery.rs", ImportKind::Use),
+        ])
     );
     assert!(!result.passed());
 }

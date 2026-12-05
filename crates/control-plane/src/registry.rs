@@ -347,7 +347,7 @@ pub(crate) struct ControlSnapshot {
     pub(crate) control: Option<ConcurrencyControlConfig>,
 }
 
-/// The only parts of a registered function an EXTERNAL dispatch needs.
+/// The function settings carried into an invocation attempt.
 ///
 /// Keeping this separate from `FunctionResponse` means an invocation does not
 /// clone the resolved command, environment or nested resource configuration
@@ -364,6 +364,9 @@ pub struct DispatchSpec {
     /// Per-function pending-work cap; the engine applies `max(1, queue_size)`.
     pub queue_size: i32,
     pub endpoint_url: Option<String>,
+    /// True for a published deployment owned by the private containerd provider.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) containerd_deployment: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1241,6 +1244,9 @@ impl Registry {
                         max_retries: function.response.max_retries,
                         queue_size: function.response.queue_size,
                         endpoint_url: function.response.endpoint_url.clone(),
+                        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+                        containerd_deployment: function.response.deployment_backend.as_deref()
+                            == Some(CONTAINERD_BACKEND_ID),
                     },
                     function.generation,
                 ),

@@ -4,6 +4,8 @@ use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 #[cfg(feature = "concurrency-control")]
 use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::containerd_lifecycle::ContainerdConfig;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
 #[cfg(test)]
@@ -289,6 +291,8 @@ impl AppState {
             container_provider,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             container_callback,
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            None,
         )
         .await
     }
@@ -304,6 +308,8 @@ impl AppState {
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            None,
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
             None,
         )
         .await
@@ -343,6 +349,29 @@ impl AppState {
             None,
             Some(provider),
             callback_url,
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            None,
+        )
+        .await
+    }
+
+    /// Private test composition for the ordinary containerd path. The same
+    /// coordinator owns registration and the same invocation owner dispatches
+    /// the published endpoint. No production flag or recipe selects it.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) async fn new_with_containerd_provider(
+        config: Config,
+        containerd: Arc<ContainerdConfig>,
+    ) -> Result<Self, AppStateError> {
+        Self::build(
+            config,
+            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            None,
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            None,
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            None,
+            Some(containerd),
         )
         .await
     }
@@ -356,6 +385,9 @@ impl AppState {
         container_provider: Option<Arc<DockerLifecycle>>,
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         container_callback: Option<String>,
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))] containerd: Option<
+            Arc<ContainerdConfig>,
+        >,
     ) -> Result<Self, AppStateError> {
         let config = config.normalized();
         config.validate()?;
@@ -516,6 +548,14 @@ impl AppState {
                 .managed_container = container_provider.clone();
             invocation
         };
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        let invocation = {
+            let mut invocation = invocation;
+            Arc::get_mut(&mut invocation)
+                .expect("unpublished invocation state")
+                .containerd_selected = containerd.is_some();
+            invocation
+        };
         for function in restored_available {
             invocation
                 .pool()
@@ -529,6 +569,8 @@ impl AppState {
         let needs_coordinator = needs_coordinator || provider.is_some();
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         let needs_coordinator = needs_coordinator || container_provider.is_some();
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        let needs_coordinator = needs_coordinator || containerd.is_some();
         let catalog = needs_coordinator.then(|| {
             CatalogCoordinator::new(
                 catalog,
@@ -539,7 +581,7 @@ impl AppState {
                 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
                 container_callback,
                 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-                None,
+                containerd,
                 catalog_limits,
                 Arc::clone(&registry),
                 config.max_registry_bytes,
@@ -804,7 +846,12 @@ impl AppState {
         #[cfg(not(any(all(test, unix), feature = "container-deployment-provider")))]
         let docker = false;
 
-        kubernetes || docker
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        let containerd = self.inner.invocation.containerd_selected;
+        #[cfg(not(all(test, feature = "containerd-backend", target_os = "linux")))]
+        let containerd = false;
+
+        kubernetes || docker || containerd
     }
 
     pub fn config(&self) -> &Config {

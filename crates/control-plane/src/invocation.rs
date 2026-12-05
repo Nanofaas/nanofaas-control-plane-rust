@@ -1136,6 +1136,11 @@ pub struct InvocationShared {
     pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
     pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
+    /// The private containerd composition installs a marker, not a provider
+    /// handle: registration already published the endpoint, so dispatch only
+    /// admits a positively identified containerd deployment.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) containerd_selected: bool,
     /// State installs a weak edge because the catalog owns invocation retirement.
     #[cfg(any(
         feature = "k8s-deployment-provider",
@@ -1332,6 +1337,8 @@ impl InvocationShared {
             managed_provider: None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             managed_container: None,
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            containerd_selected: false,
             #[cfg(any(
                 feature = "k8s-deployment-provider",
                 all(
@@ -4401,6 +4408,27 @@ async fn dispatch(
                             .ok_or(PoolError::AdmissionRefused);
                     }
                     mark().then_some(()).ok_or(PoolError::AdmissionRefused)
+                })
+                .await;
+            }
+            // Registration already launched the owned task, waited for HTTP
+            // readiness and published this exact endpoint. Dispatch admits only
+            // a deployment whose catalog backend identifies the installed
+            // containerd provider; it never treats a generic DEPLOYMENT
+            // endpoint as trusted.
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            if shared.containerd_selected
+                && context.spec.containerd_deployment
+                && context.spec.endpoint_url.is_some()
+            {
+                let generation = _generation;
+                let active = || {
+                    shared
+                        .capacity
+                        .is_active_id(&generation.function, generation.id)
+                };
+                return dispatch_http(shared, context, || {
+                    active().then_some(()).ok_or(PoolError::AdmissionRefused)
                 })
                 .await;
             }

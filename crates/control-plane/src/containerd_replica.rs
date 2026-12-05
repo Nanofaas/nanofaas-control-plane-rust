@@ -1261,10 +1261,20 @@ async fn product_launch_on_native_daemon() {
         tokio::spawn(async move {
             crate::containerd_catalog_intent_tests::verify_registration(
                 &fixture,
-                registration_config,
+                registration_config.clone(),
                 image_id,
             )
             .await;
+            if std::env::var_os("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS")
+                .is_some_and(|path| !path.is_empty())
+            {
+                crate::containerd_catalog_intent_tests::verify_http_dispatch(
+                    &fixture,
+                    registration_config,
+                    "registry.invalid/nanofaas/probe:sdk",
+                )
+                .await;
+            }
         })
         .await
         .unwrap();

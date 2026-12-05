@@ -289,14 +289,13 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
 }
 
 /// Only the owners that compose, serialize lifecycle or dispatch attempts may
-/// reference a concrete provider facade. Containerd is narrower: its private
-/// lifecycle is reachable only from the serialized coordinator and only through
-/// a private import. Direct codec access and re-exports stay forbidden.
+/// reference a concrete provider facade. Application state and the serialized
+/// coordinator reach containerd through private imports of its facade.
 fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
     matches!(
         (file_stem(source), file_stem(target), kind),
         (
-            "catalog_coordinator",
+            "state" | "catalog_coordinator",
             "containerd_lifecycle",
             ImportKind::Use
         ) | (

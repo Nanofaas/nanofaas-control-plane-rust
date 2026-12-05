@@ -1,6 +1,42 @@
 //! Retry expiry, answer sharing and ownership regression checks.
 use super::*;
 
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[tokio::test]
+async fn containerd_dispatch_requires_selection_and_a_published_containerd_deployment() {
+    let generation = FunctionGeneration::new("probe", 1).unwrap();
+    for (selected, owned) in [(true, false), (false, true)] {
+        let mut shared = InvocationShared::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .unwrap();
+        Arc::get_mut(&mut shared).unwrap().containerd_selected = selected;
+        let context = AttemptContext {
+            execution_id: "probe".to_owned(),
+            attempt: 1,
+            spec: DispatchSpec {
+                execution_mode: ExecutionMode::Deployment,
+                timeout_ms: 500,
+                concurrency: 1,
+                max_retries: 0,
+                queue_size: 1,
+                endpoint_url: Some("http://127.0.0.1:1/invoke".to_owned()),
+                containerd_deployment: owned,
+            },
+            input: DispatchInput::External(Bytes::from_static(br#"{"input":0}"#)),
+            idempotency_header: None,
+            trace_id: None,
+        };
+        let answer = dispatch(&shared, context, &generation).await;
+        assert_eq!(answer.status_code, Some(501));
+        assert_eq!(
+            answer.error.unwrap().code.as_deref(),
+            Some("EXECUTION_MODE_UNAVAILABLE")
+        );
+    }
+}
+
 fn expired_record() -> Arc<InvocationShared> {
     let shared = InvocationShared::new(Config {
         experimental_in_memory: true,
@@ -161,6 +197,8 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
             max_retries: 0,
             queue_size: 100,
             endpoint_url: Some(format!("http://{}/invoke", listener.local_addr().unwrap())),
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            containerd_deployment: false,
         },
         generation: 1,
         input: DispatchInput::External(Bytes::from_static(br#"{"input":0}"#)),

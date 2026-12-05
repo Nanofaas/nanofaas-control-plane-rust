@@ -246,8 +246,7 @@ il task, lascia la funzione indisponibile e blocca le mutazioni. Il record
 sul disco ha la stessa identità del tentativo pendente.
 
 Questa integrazione è compilata per i test della feature containerd. Il
-dispatch dalle API del control plane e il recupero del catalogo al riavvio
-restano da collegare.
+recupero del catalogo durante l’avvio del control plane resta da collegare.
 
 ## Osservazione di una replica esistente
 
@@ -292,6 +291,21 @@ ldd "$workload" |
 NANOFAAS_NATIVE_ONE_SHOT_ROOTFS="$rootfs" \
   sh tools/containerd-transport-probe/tests/native-delegated.sh "$containerd"
 ```
+
+### Dispatch ordinario dalle API
+
+Con `NANOFAAS_NATIVE_CONTROL_PLANE=1` e la stessa rootfs, la fixture
+delegata chiama le API sul router del control plane. Il POST di
+registrazione restituisce 201 con modalità `DEPLOYMENT` e backend
+`containerd`. L’invocazione usa l’endpoint pubblicato dal coordinatore
+e restituisce 200 con output 23. Il runtime originale restituisce una
+ricevuta `RELEASED` associata allo stesso identificatore di esecuzione.
+Il test usa il record del catalogo per rimuovere il task dopo il drain.
+
+Il dispatch ordinario richiede la selezione di containerd, una
+registrazione pubblicata per quel backend e una generazione attiva.
+Restano da collegare la cancellazione dalle API, il recupero automatico
+all’avvio e l’ammissione one-shot del provider.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
