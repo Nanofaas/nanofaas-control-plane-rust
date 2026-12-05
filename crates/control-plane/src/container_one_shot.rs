@@ -199,6 +199,12 @@ impl OneShotReplica {
         ) && self.0.release(&dispatch)
     }
 
+    /// An unsent reservation and a sent lease both own the slot.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.0.lock().phase, Phase::Idle)
+    }
+
     pub(crate) fn routable(&self) -> bool {
         !self.0.lock().draining
     }

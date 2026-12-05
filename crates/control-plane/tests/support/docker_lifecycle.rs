@@ -971,3 +971,199 @@ async fn docker_one_shot_discards_a_probe_after_re_registration() {
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn docker_one_shot_pause_preserves_leases_and_rejects_stale_resume() {
+    use crate::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for incarnation in ["process-a", "process-b"] {
+        runtime.push("GET", "/health", Reply::Status(200));
+        runtime.push(
+            "GET",
+            "/runtime/status",
+            Reply::Json(200, one_shot_status(incarnation, 0)),
+        );
+    }
+    let lifecycle = manager(&fake, &runtime).await;
+    for name in ["echo-a", "echo-b"] {
+        lifecycle
+            .provision(&spec(name, true), 1, None)
+            .await
+            .unwrap();
+    }
+
+    let reserved = lifecycle.acquire("echo-a", "reserved", 1).unwrap();
+    let first = lifecycle.pause_one_shot_admission("echo-a").unwrap();
+    let other = lifecycle.pause_one_shot_admission("echo-b").unwrap();
+    assert!(lifecycle.acquire("echo-a", "new", 1).is_none());
+    assert_eq!(
+        lifecycle
+            .replica_status("echo-a", 1)
+            .await
+            .unwrap()
+            .ready_replicas,
+        0
+    );
+    assert!(!lifecycle.resume_one_shot_admission("echo-a", &other, RetainOccupied));
+    assert!(!lifecycle.resume_one_shot_admission("echo-a", &first, RequireIdle));
+    assert!(lifecycle.resume_one_shot_admission("echo-a", &first, RetainOccupied));
+    assert!(lifecycle.acquire("echo-a", "new", 1).is_none());
+    drop(reserved);
+
+    let mut dispatched = lifecycle.acquire("echo-a", "sent", 1).unwrap();
+    assert!(dispatched.mark_dispatched());
+    drop(dispatched);
+    let superseded = lifecycle.pause_one_shot_admission("echo-a").unwrap();
+    let latest = lifecycle.pause_one_shot_admission("echo-a").unwrap();
+    assert!(!lifecycle.resume_one_shot_admission("echo-a", &first, RetainOccupied));
+    assert!(!lifecycle.resume_one_shot_admission("echo-a", &superseded, RetainOccupied));
+    assert!(!lifecycle.resume_one_shot_admission("echo-a", &latest, RequireIdle));
+    assert!(lifecycle.resume_one_shot_admission("echo-a", &latest, RetainOccupied));
+    assert!(!lifecycle.resume_one_shot_admission("echo-a", &latest, RetainOccupied));
+    assert!(lifecycle.acquire("echo-a", "new", 1).is_none());
+    assert!(lifecycle.resume_one_shot_admission("echo-b", &other, RequireIdle));
+    assert!(lifecycle.acquire("echo-b", "new", 1).is_some());
+    runtime.push(
+        "GET",
+        "/runtime/executions/sent",
+        Reply::Json(
+            200,
+            json!({
+                "state": "RELEASED", "incarnation": "process-a", "executionId": "sent",
+                "dispatchAttempt": "1", "handlerStarted": true, "occupancySeconds": 0.1
+            }),
+        ),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while lifecycle.acquire("echo-a", "after-release", 1).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the original physical receipt releases the retained slot");
+    lifecycle.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
+    use crate::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for incarnation in ["process-a", "process-b"] {
+        runtime.push("GET", "/health", Reply::Status(200));
+        runtime.push(
+            "GET",
+            "/runtime/status",
+            Reply::Json(200, one_shot_status(incarnation, 0)),
+        );
+    }
+    let lifecycle = manager(&fake, &runtime).await;
+    let function = spec("echo", true);
+    lifecycle.provision(&function, 1, None).await.unwrap();
+    let old = lifecycle.pause_one_shot_admission("echo").unwrap();
+    lifecycle.set_replicas(&function, 2, None).await.unwrap();
+    assert!(!lifecycle.resume_one_shot_admission("echo", &old, RetainOccupied));
+    assert!(lifecycle.acquire("echo", "new", 1).is_none());
+    let current = lifecycle.pause_one_shot_admission("echo").unwrap();
+    assert!(lifecycle.resume_one_shot_admission("echo", &current, RequireIdle));
+    assert!(lifecycle.acquire("echo", "new", 1).is_some());
+    lifecycle.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_pause_invalidates_in_flight_ready_observation() {
+    use crate::docker_provider::ResumeAdmission::RequireIdle;
+    use crate::kubernetes_http_fixture::Gate;
+    use std::{sync::Arc, time::Duration};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status("process-a", 0)),
+    );
+    let lifecycle = Arc::new(manager(&fake, &runtime).await);
+    lifecycle
+        .provision(&spec("echo", true), 1, None)
+        .await
+        .unwrap();
+    let gate = Arc::new(Gate::new(2));
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, one_shot_status("process-a", 0))),
+        },
+    );
+    let in_flight = {
+        let lifecycle = Arc::clone(&lifecycle);
+        tokio::spawn(async move { lifecycle.replica_status("echo", 1).await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime
+            .requests()
+            .iter()
+            .filter(|request| request.path() == "/runtime/status")
+            .count()
+            < 2
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let pause = lifecycle.pause_one_shot_admission("echo").unwrap();
+    assert!(lifecycle.resume_one_shot_admission("echo", &pause, RequireIdle));
+    gate.arrive_and_wait().await;
+    assert!(in_flight.await.unwrap().is_none());
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status("process-a", 0)),
+    );
+    assert_eq!(
+        lifecycle
+            .replica_status("echo", 1)
+            .await
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+    lifecycle.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}

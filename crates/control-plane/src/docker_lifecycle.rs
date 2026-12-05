@@ -22,6 +22,8 @@ use crate::container_one_shot::{OneShotLease, enabled_for};
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 use crate::docker_engine::DockerEngineClient;
+#[cfg(test)]
+use crate::docker_provider::{AdmissionPause, ResumeAdmission};
 use crate::docker_provider::{BACKEND_ID, DockerProvider, DockerProviderError, OrdinaryLease};
 use crate::java_text::java_is_blank;
 
@@ -347,6 +349,22 @@ impl DockerLifecycle {
         provider
             .update_spec(spec, desired_replicas, rollout, callback_url)
             .await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_one_shot_admission(&self, function: &str) -> Option<AdmissionPause> {
+        self.existing(function)?.pause_admission()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resume_one_shot_admission(
+        &self,
+        function: &str,
+        token: &AdmissionPause,
+        mode: ResumeAdmission,
+    ) -> bool {
+        self.existing(function)
+            .is_some_and(|provider| provider.resume_admission(token, mode))
     }
 
     pub(crate) fn has_one_shot_profile(spec: &FunctionSpec) -> bool {

@@ -719,6 +719,11 @@ può essere ammesso in locale o rifiutato, senza un secondo hop.
 [Confronto con il selettore Java](../tools/java-oracles/one-shot-route-picker/README.md)
 
 
+Il provider Docker ha una pausa reversibile dell’ammissione one-shot,
+esercitata nei test con token per l’insieme corrente delle repliche.
+Il passaggio tra pausa e riapertura invalida osservazioni in corso.
+[Prove di pausa e riapertura](testing/one-shot-docker-admission-pause.md)
+
 ### Vicini P2P
 
 La tabella Rust applica soglia RTT, mediana su nove campioni,

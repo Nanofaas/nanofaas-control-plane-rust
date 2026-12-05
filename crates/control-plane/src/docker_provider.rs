@@ -191,8 +191,27 @@ enum ObservedPhase {
     RemovalPending(Vec<PendingReplica>),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Admission {
+    epoch: u64,
+    paused: bool,
+}
+
+#[cfg(test)]
+pub(crate) struct AdmissionPause {
+    epoch: u64,
+    slots: Vec<std::sync::Weak<OneShotReplica>>,
+}
+
+#[cfg(test)]
+pub(crate) enum ResumeAdmission {
+    RequireIdle,
+    RetainOccupied,
+}
+
 struct ObservedState {
     replicas: BTreeMap<i32, ObservedReplica>,
+    admission: Admission,
     phase: ObservedPhase,
     /// Derived ordinary admission membership. One-shot functions never
     /// allocate a pool. A pool is retained across removal and explicitly
@@ -210,6 +229,7 @@ impl Default for ObservedState {
     fn default() -> Self {
         Self {
             replicas: BTreeMap::new(),
+            admission: Admission::default(),
             phase: ObservedPhase::Vacant,
             pool: None,
             function_timeout: DEFAULT_FUNCTION_TIMEOUT,
@@ -530,7 +550,7 @@ impl DockerProvider {
             return None;
         }
         let state = self.state();
-        if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+        if state.admission.paused || !matches!(state.phase, ObservedPhase::Ready { .. }) {
             return None;
         }
         // Finish the function-wide duplicate check before trying any slot.
@@ -1190,6 +1210,53 @@ impl DockerProvider {
         target
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_admission(&self) -> Option<AdmissionPause> {
+        let mut state = self.state();
+        if !self.one_shot || !matches!(state.phase, ObservedPhase::Ready { .. }) {
+            return None;
+        }
+        let epoch = crate::generation::allocate()?;
+        let slots = state
+            .replicas
+            .values()
+            .filter_map(|replica| replica.slot.as_ref().map(Arc::downgrade))
+            .collect();
+        state.admission = Admission {
+            epoch,
+            paused: true,
+        };
+        Some(AdmissionPause { epoch, slots })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resume_admission(&self, token: &AdmissionPause, mode: ResumeAdmission) -> bool {
+        let mut state = self.state();
+        if !matches!(state.phase, ObservedPhase::Ready { .. })
+            || !state.admission.paused
+            || state.admission.epoch != token.epoch
+        {
+            return false;
+        }
+        let mut current = state
+            .replicas
+            .values()
+            .filter_map(|replica| replica.slot.as_ref());
+        if !current
+            .clone()
+            .map(Arc::as_ptr)
+            .eq(token.slots.iter().map(std::sync::Weak::as_ptr))
+            || current.any(|slot| {
+                !slot.routable()
+                    || (matches!(mode, ResumeAdmission::RequireIdle) && !slot.is_idle())
+            })
+        {
+            return false;
+        }
+        state.admission.paused = false;
+        true
+    }
+
     fn routed_one_shot_slots(state: &ObservedState) -> impl Iterator<Item = &Arc<OneShotReplica>> {
         state
             .replicas
@@ -1220,12 +1287,21 @@ impl DockerProvider {
             return Some(self.replica_status(desired_replicas));
         }
 
-        let snapshot: Vec<_> = {
+        let (snapshot, admission): (Vec<_>, _) = {
             let state = self.state();
             if !matches!(state.phase, ObservedPhase::Ready { .. }) {
                 return None;
             }
-            Self::routed_one_shot_slots(&state).cloned().collect()
+            if state.admission.paused {
+                return Some(ReplicaStatus {
+                    desired_replicas,
+                    ready_replicas: 0,
+                });
+            }
+            (
+                Self::routed_one_shot_slots(&state).cloned().collect(),
+                state.admission,
+            )
         };
         let ready_replicas = tokio::time::timeout(self.readiness_deadline, async {
             let mut ready = 0;
@@ -1241,12 +1317,13 @@ impl DockerProvider {
         let same_slots = Self::routed_one_shot_slots(&state)
             .map(Arc::as_ptr)
             .eq(snapshot.iter().map(Arc::as_ptr));
-        (matches!(state.phase, ObservedPhase::Ready { .. }) && same_slots).then_some(
-            ReplicaStatus {
+        (matches!(state.phase, ObservedPhase::Ready { .. })
+            && same_slots
+            && admission == state.admission)
+            .then_some(ReplicaStatus {
                 desired_replicas,
                 ready_replicas,
-            },
-        )
+            })
     }
 
     /// Fences observed admission and removes every tracked replica through the

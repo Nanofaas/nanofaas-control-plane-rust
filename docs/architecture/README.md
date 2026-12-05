@@ -51,6 +51,12 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `deployment_result` | Provisioning outcome and observed replica counts | Plain values from the provider. The catalog coordinator owns durable desired state and the provider owns observations |
 | `child_process` | Start, wait for and reap an owned subprocess | One concrete owner per child. Callers own pipe capture, parsing and deadlines |
 
+The Docker provider owns the one-shot admission pause under the provider
+lock. A pause capability identifies one slot membership. A sent lease
+remains owned by its physical slot across pause and retained resume.
+An observation that spans a pause is dropped even if admission is
+open when the probe completes.
+
 Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition
 root may declare private provider modules; re-exporting provider details is
