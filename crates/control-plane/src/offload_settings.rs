@@ -117,6 +117,18 @@ pub(crate) struct OneShotConfigurationStore {
 }
 
 impl OneShotConfigurationStore {
+    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn with_revision(&self, revision: i64, run: impl FnOnce() -> bool) -> bool {
+        let current = self
+            .current
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        current
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.revision == revision)
+            && run()
+    }
+
     pub(crate) fn snapshot(&self) -> Option<Arc<Snapshot>> {
         self.current
             .lock()

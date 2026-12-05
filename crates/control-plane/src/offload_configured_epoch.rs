@@ -41,6 +41,7 @@ impl Budget {
 }
 
 pub(crate) struct ConfiguredEpoch {
+    configuration: Arc<Snapshot>,
     coordinator: EpochCoordinator,
     forecasts: BTreeMap<String, f64>,
     started: Instant,
@@ -52,7 +53,7 @@ pub(crate) struct ConfiguredEpoch {
 impl ConfiguredEpoch {
     pub(crate) fn begin(
         input: PreparedEpoch,
-        snapshot: &Snapshot,
+        snapshot: &Arc<Snapshot>,
         epoch: i64,
         incarnation: String,
         peers: Arc<BTreeMap<String, String>>,
@@ -162,6 +163,7 @@ impl ConfiguredEpoch {
         )
         .ok_or(StartError::Invalid)?;
         Ok(Self {
+            configuration: Arc::clone(snapshot),
             coordinator,
             forecasts,
             started,
@@ -209,8 +211,10 @@ impl ConfiguredEpoch {
             && self.coordinator.acknowledge(peer, position, bytes)
     }
 
-    pub(crate) fn into_activation(self) -> (EpochCoordinator, BTreeMap<String, f64>) {
-        (self.coordinator, self.forecasts)
+    pub(crate) fn into_activation(
+        self,
+    ) -> (EpochCoordinator, BTreeMap<String, f64>, Arc<Snapshot>) {
+        (self.coordinator, self.forecasts, self.configuration)
     }
 }
 

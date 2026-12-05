@@ -1561,12 +1561,12 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         calibrated.matches_calibrated_input(serde_json::from_str(r#"{"a":1,"b":3}"#).unwrap()),
         Ok(false)
     );
-    let capture = |snapshot| {
+    let capture = |snapshot: &crate::offload_settings::Snapshot| {
         state
             .freeze_one_shot_inputs(snapshot, "edge", start, end)
             .unwrap()
     };
-    let begin = |snapshot, epoch, started| {
+    let begin = |snapshot: &Arc<_>, epoch, started| {
         ConfiguredEpoch::begin(
             capture(snapshot),
             snapshot,
@@ -1676,7 +1676,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(captured.len(), 10);
     assert!(Arc::ptr_eq(&captured[1], &captured[2]));
     let last_request = captured.last().unwrap();
-    let (mut neighbor_coordinator, _) = neighbor.into_activation();
+    let (mut neighbor_coordinator, _, _) = neighbor.into_activation();
     let mut neighbor_ready = neighbor_coordinator.take_readiness(None).unwrap();
     assert!(neighbor_ready.install_local(&BTreeMap::new()));
     let neighbor_packet: Arc<[u8]> = neighbor_ready
@@ -1684,7 +1684,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         .unwrap()
         .unwrap()
         .into();
-    let (coordinator, forecasts) = configured.into_activation();
+    let (coordinator, forecasts, configuration) = configured.into_activation();
     assert_eq!(coordinator.auction().envelope("", "").revision, 1);
     let allocation = coordinator.auction().final_allocations().next().unwrap();
     assert_eq!(allocation.identity.version, image);
@@ -1705,7 +1705,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         peer_timeout,
     );
     lifecycle
-        .stage(&state, coordinator, forecasts, false)
+        .stage(&state, coordinator, forecasts, false, Some(configuration))
         .await
         .unwrap();
     assert_eq!(
@@ -1793,7 +1793,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(report.desired_replicas, report.ready_replicas);
     assert_eq!(report.ready_replicas["f"], 1);
     state.attach_offload_ingress(crate::offload_invocation::OffloadIngress::new(
-        Arc::clone(&selected),
+        Arc::clone(state.offload_inputs()),
         lifecycle.route_view(),
         None,
     ));
@@ -2002,7 +2002,8 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
                 &state,
                 negotiate_echo(target.id, 1, 1, "other", Instant::now(), period),
                 forecasts.clone(),
-                false
+                false,
+                None,
             )
             .await
             .is_err()
@@ -2013,6 +2014,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
             negotiate_echo(target.id, 1, 1, "session", Instant::now(), period),
             forecasts.clone(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2031,6 +2033,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
                 negotiate_echo(target.id, 2, 2, "session", Instant::now(), period),
                 forecasts.clone(),
                 false,
+                None,
             )
             .await
             .is_err()
@@ -2057,6 +2060,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
             negotiate_echo(target.id, 2, 2, "session", Instant::now(), period),
             forecasts,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2104,6 +2108,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
                 negotiate_echo(target.id, 2, 3, "session", Instant::now(), period),
                 BTreeMap::from([("echo".to_owned(), 4.0)]),
                 false,
+                None,
             )
             .await
             .is_err()
@@ -2207,7 +2212,7 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         )
     };
     service
-        .stage(negotiate(1), forecasts.clone(), false)
+        .stage(negotiate(1), forecasts.clone(), false, None)
         .await
         .unwrap();
     assert!(service.activate("wrong-session", 1).await.is_err());
@@ -2251,7 +2256,10 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
     assert_eq!(fake.requests().len(), 7);
 
-    service.stage(negotiate(2), forecasts, false).await.unwrap();
+    service
+        .stage(negotiate(2), forecasts, false, None)
+        .await
+        .unwrap();
     assert!(service.activate("session", 1).await.is_err());
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
     assert!(service.shutdown().await.is_err());
@@ -2318,7 +2326,7 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
         )
     };
     epochs
-        .stage(&state, negotiate(1, 1), forecasts.clone(), false)
+        .stage(&state, negotiate(1, 1), forecasts.clone(), false, None)
         .await
         .unwrap();
     epochs.activate_local(&state, "session", 1).await.unwrap();
@@ -2326,7 +2334,7 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
 
     epochs
-        .stage(&state, negotiate(2, 2), forecasts.clone(), false)
+        .stage(&state, negotiate(2, 2), forecasts.clone(), false, None)
         .await
         .unwrap();
     let pause = TestPause::new();
@@ -2354,7 +2362,7 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
 
     assert!(matches!(
         epochs
-            .stage(&state, negotiate(3, 1), forecasts.clone(), false)
+            .stage(&state, negotiate(3, 1), forecasts.clone(), false, None)
             .await,
         Err(ActuationError::Mutation(_))
     ));
@@ -2370,7 +2378,7 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
     let release_pause = TestPause::new();
     state.arm_catalog_pause(Arc::clone(&release_pause));
     {
-        let stage = epochs.stage(&state, negotiate(3, 1), forecasts.clone(), false);
+        let stage = epochs.stage(&state, negotiate(3, 1), forecasts.clone(), false, None);
         tokio::pin!(stage);
         tokio::select! {
             outcome = &mut stage => panic!("staging ended before release save: {outcome:?}"),
@@ -2385,7 +2393,7 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
     release_pause.release();
     assert!(blocked);
     epochs
-        .stage(&state, negotiate(3, 1), forecasts, false)
+        .stage(&state, negotiate(3, 1), forecasts, false, None)
         .await
         .unwrap();
     assert_eq!(fake.requests().len(), 5);

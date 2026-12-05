@@ -8,10 +8,10 @@ use serde_json::value::RawValue;
 use crate::generation::FunctionGeneration;
 use crate::offload_epoch_lifecycle::{InvocationRoute, RouteView};
 use crate::offload_router::Origin;
-use crate::offload_settings::Snapshot;
+use crate::offload_settings::OneShotConfigurationStore;
 
 pub(crate) struct OffloadIngress {
-    snapshot: Arc<Snapshot>,
+    configurations: Arc<OneShotConfigurationStore>,
     routes: RouteView,
     local_origin: Option<String>,
 }
@@ -39,26 +39,41 @@ pub struct CloudForward {
 pub struct RouteFence {
     routes: RouteView,
     revision: i64,
-    epoch: Option<i64>,
+    phase: FencePhase,
+}
+
+#[derive(Clone)]
+enum FencePhase {
+    Epoch(i64),
+    Idle(Arc<OneShotConfigurationStore>),
+}
+
+impl FencePhase {
+    fn wire_epoch(&self) -> i64 {
+        match self {
+            Self::Epoch(epoch) => *epoch,
+            Self::Idle(_) => 0,
+        }
+    }
 }
 
 impl std::fmt::Debug for RouteFence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RouteFence")
             .field("revision", &self.revision)
-            .field("epoch", &self.epoch)
+            .field("epoch", &self.phase.wire_epoch())
             .finish()
     }
 }
 
 impl OffloadIngress {
     pub(crate) fn new(
-        snapshot: Arc<Snapshot>,
+        configurations: Arc<OneShotConfigurationStore>,
         routes: RouteView,
         local_origin: Option<(&str, &str)>,
     ) -> Self {
         Self {
-            snapshot,
+            configurations,
             routes,
             local_origin: local_origin.map(|(node, incarnation)| format!("{node}@{incarnation}")),
         }
@@ -66,7 +81,10 @@ impl OffloadIngress {
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn manages(&self, name: &str) -> bool {
-        self.snapshot.settings.functions.contains_key(name)
+        [self.routes.configuration(), self.configurations.snapshot()]
+            .into_iter()
+            .flatten()
+            .any(|snapshot| snapshot.settings.functions.contains_key(name))
     }
 
     pub(crate) fn select(
@@ -76,7 +94,14 @@ impl OffloadIngress {
         input: &RawValue,
         headers: &HeaderMap,
     ) -> Result<Option<IngressRoute>, RouteRefusal> {
-        let Some(function) = self.snapshot.settings.functions.get(name) else {
+        let Some(snapshot) = self
+            .routes
+            .configuration()
+            .or_else(|| self.configurations.snapshot())
+        else {
+            return Ok(None);
+        };
+        let Some(function) = snapshot.settings.functions.get(name) else {
             return Ok(None);
         };
         let generation = i64::try_from(generation).map_err(|_| RouteRefusal::Calibration)?;
@@ -92,7 +117,7 @@ impl OffloadIngress {
         {
             return Err(RouteRefusal::Unavailable);
         }
-        let revision = self.snapshot.revision;
+        let revision = snapshot.revision;
         let selected = self.routes.select(
             name,
             generation,
@@ -101,14 +126,14 @@ impl OffloadIngress {
             &BTreeMap::new(),
             Some(revision),
         );
-        let fence = |epoch| RouteFence {
+        let fence = |phase| RouteFence {
             routes: self.routes.clone(),
             revision,
-            epoch,
+            phase,
         };
         let (origin, epoch, local_first) = match selected {
             Ok(Some(InvocationRoute::Local(epoch))) => {
-                return Ok(Some(IngressRoute::Local(fence(Some(epoch)))));
+                return Ok(Some(IngressRoute::Local(fence(FencePhase::Epoch(epoch)))));
             }
             Ok(Some(
                 route @ (InvocationRoute::Cloud(epoch) | InvocationRoute::LocalThenCloud(epoch)),
@@ -121,7 +146,7 @@ impl OffloadIngress {
                     .ok_or(RouteRefusal::Unavailable)?;
                 (
                     origin,
-                    Some(epoch),
+                    FencePhase::Epoch(epoch),
                     matches!(route, InvocationRoute::LocalThenCloud(_)),
                 )
             }
@@ -131,12 +156,16 @@ impl OffloadIngress {
                     .with_no_plan(|| self.local_origin.clone())
                     .flatten()
                     .ok_or(RouteRefusal::Unavailable)?;
-                (origin, None, false)
+                (
+                    origin,
+                    FencePhase::Idle(Arc::clone(&self.configurations)),
+                    false,
+                )
             }
             _ => return Err(RouteRefusal::Unavailable),
         };
         let cloud = CloudForward::new(
-            &self.snapshot.settings.cloud_uri,
+            &snapshot.settings.cloud_uri,
             name,
             &origin,
             fence(epoch),
@@ -174,7 +203,7 @@ impl CloudForward {
         );
         headers.insert(
             "x-nanofaas-offload-epoch",
-            HeaderValue::from_str(&fence.epoch.unwrap_or(0).to_string()).ok()?,
+            HeaderValue::from_str(&fence.phase.wire_epoch().to_string()).ok()?,
         );
         headers.insert(
             "x-nanofaas-offload-assignment",
@@ -219,8 +248,14 @@ impl CloudForward {
 
 impl RouteFence {
     pub(crate) fn admit(&self, target: &FunctionGeneration, mark: impl FnOnce() -> bool) -> bool {
-        let Some(epoch) = self.epoch else {
-            return self.routes.with_no_plan(mark) == Some(true);
+        let epoch = match &self.phase {
+            FencePhase::Epoch(epoch) => *epoch,
+            FencePhase::Idle(configurations) => {
+                return self
+                    .routes
+                    .with_no_plan(|| configurations.with_revision(self.revision, mark))
+                    == Some(true);
+            }
         };
         i64::try_from(target.id).is_ok_and(|generation| {
             self.routes
@@ -364,7 +399,7 @@ fn cloud_forward_excludes_transport_and_client_identity_headers() {
     let fence = RouteFence {
         routes,
         revision: 1,
-        epoch: Some(7),
+        phase: FencePhase::Epoch(7),
     };
     let mut caller = HeaderMap::new();
     for (header, value) in [

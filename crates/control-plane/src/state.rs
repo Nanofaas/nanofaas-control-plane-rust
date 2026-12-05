@@ -236,7 +236,7 @@ struct AppStateInner {
     #[cfg(feature = "offload-profile-api")]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-    offload_inputs: crate::offload_settings::OneShotConfigurationStore,
+    offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
@@ -607,7 +607,7 @@ impl AppState {
                 #[cfg(feature = "offload-profile-api")]
                 offload_profiles: Arc::default(),
                 #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-                offload_inputs: crate::offload_settings::OneShotConfigurationStore::default(),
+                offload_inputs: Arc::default(),
                 #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
@@ -630,6 +630,13 @@ impl AppState {
         self.inner.offload_invocation.get()
     }
 
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn offload_inputs(
+        &self,
+    ) -> &Arc<crate::offload_settings::OneShotConfigurationStore> {
+        &self.inner.offload_inputs
+    }
+
     #[cfg(feature = "offload-profile-api")]
     pub(crate) fn offload_profiles(&self) -> &Arc<crate::service_profiles::ServiceProfileStore> {
         &self.inner.offload_profiles
@@ -645,7 +652,7 @@ impl AppState {
     {
         use crate::offload_epoch_input::{InputError, validate_calibration};
         use crate::offload_settings::SettingsError;
-        let store = &self.inner.offload_inputs;
+        let store = self.offload_inputs();
         if expected
             != store
                 .snapshot()

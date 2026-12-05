@@ -117,6 +117,12 @@ Prima del piano attivo, la rotta usa l’identità locale e l’epoca
 del piano, la verifica al dispatch rifiuta il riferimento precedente
 e le nuove richieste seguono il piano. Durante il drain non partono
 nuovi invii cloud.
+
+La stessa prova cambia l’URI cloud fra le revisioni 1 e 2.
+Verifica che una scelta senza piano basata sulla revisione 1
+venga rifiutata se tenta l’invio dopo la modifica. Un piano
+ancora valido mantiene la revisione 1 e il relativo URI. Alla
+scadenza del piano la selezione usa l’URI della revisione 2.
 Verifica che il proprio identificativo rimanga nella risposta
 pubblica e che l’identificativo del destinatario sia riportato a
 parte. La ripetizione con la stessa chiave legge il risultato

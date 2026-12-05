@@ -32,6 +32,7 @@ struct Stage {
     coordinator: EpochCoordinator,
     forecasts: BTreeMap<String, f64>,
     local_fallback: bool,
+    configuration: Option<Arc<crate::offload_settings::Snapshot>>,
     reply: oneshot::Sender<Result<(), ActuationError>>,
 }
 
@@ -92,6 +93,7 @@ impl LogicalEpochService {
         coordinator: EpochCoordinator,
         forecasts: BTreeMap<String, f64>,
         local_fallback: bool,
+        configuration: Option<Arc<crate::offload_settings::Snapshot>>,
     ) -> Result<(), ActuationError> {
         let (reply, result) = oneshot::channel();
         self.commands
@@ -99,6 +101,7 @@ impl LogicalEpochService {
                 coordinator,
                 forecasts,
                 local_fallback,
+                configuration,
                 reply,
             })))
             .await
@@ -187,9 +190,9 @@ impl Owner {
                     }
                 },
                 Some(incoming) = self.inbound.recv() => {
-                    if let Some((epoch, _)) = self.lifecycle.active.as_ref() {
+                    if let Some(epoch) = self.lifecycle.active.as_ref().map(|active| active.epoch) {
                         self.lifecycle.receive_readiness(
-                            &self.state, &self.session, *epoch, incoming, peers_current(),
+                            &self.state, &self.session, epoch, incoming, peers_current(),
                         );
                     } else {
                         let _ = incoming.reply.send(Receipt::Rejected);
@@ -204,12 +207,19 @@ impl Owner {
             coordinator,
             forecasts,
             local_fallback,
+            configuration,
             reply,
         } = stage;
         let epoch = coordinator.logical_identity().map(|(_, epoch)| epoch);
         let result = self
             .lifecycle
-            .stage(&self.state, coordinator, forecasts, local_fallback)
+            .stage(
+                &self.state,
+                coordinator,
+                forecasts,
+                local_fallback,
+                configuration,
+            )
             .await;
         if result.is_ok() {
             let epoch = epoch.expect("staged a logical epoch");

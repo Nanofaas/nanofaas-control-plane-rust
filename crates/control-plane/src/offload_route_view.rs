@@ -6,6 +6,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::offload_auction_state::Assignment;
 use crate::offload_router::{Origin, PlanRouter, Route, RouteError};
+use crate::offload_settings::Snapshot;
 
 pub(super) enum RoutePublication {
     Idle,
@@ -15,8 +16,9 @@ pub(super) enum RoutePublication {
         revision: i64,
         deadline: Instant,
         generations: BTreeMap<String, i64>,
+        configuration: Option<Arc<Snapshot>>,
     },
-    Active(Arc<PlanRouter>),
+    Active(Arc<PlanRouter>, Option<Arc<Snapshot>>),
 }
 
 #[derive(Clone)]
@@ -48,7 +50,7 @@ impl RouteView {
         let owner_open = self.0.has_changed().is_ok();
         let published = self.0.borrow();
         match &*published {
-            RoutePublication::Active(router) if owner_open && !router.logical_expired() => {
+            RoutePublication::Active(router, _) if owner_open && !router.logical_expired() => {
                 if revision.is_some_and(|expected| router.plan().local.revision != expected) {
                     return Err(RouteError::NoActivePlan);
                 }
@@ -68,6 +70,7 @@ impl RouteView {
                 revision: transition_revision,
                 deadline,
                 generations,
+                ..
             } if owner_open && Instant::now() < *deadline => {
                 if revision.is_some_and(|expected| *transition_revision != expected) {
                     return Err(RouteError::NoActivePlan);
@@ -96,6 +99,16 @@ impl RouteView {
         }
     }
 
+    pub(crate) fn configuration(&self) -> Option<Arc<Snapshot>> {
+        match &*self.0.borrow() {
+            RoutePublication::Active(router, configuration) if !router.logical_expired() => {
+                configuration.clone()
+            }
+            RoutePublication::Transition { configuration, .. } => configuration.clone(),
+            _ => None,
+        }
+    }
+
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     pub(crate) fn with_no_plan<T>(&self, access: impl FnOnce() -> T) -> Option<T> {
         if self.0.has_changed().is_err() {
@@ -104,7 +117,7 @@ impl RouteView {
         let publication = self.0.borrow();
         let idle = match &*publication {
             RoutePublication::Idle => true,
-            RoutePublication::Active(router) => router.logical_expired(),
+            RoutePublication::Active(router, _) => router.logical_expired(),
             RoutePublication::Draining | RoutePublication::Transition { .. } => false,
         };
         idle.then(access)
@@ -123,7 +136,7 @@ impl RouteView {
             return None;
         }
         let published = self.0.borrow();
-        let RoutePublication::Active(router) = &*published else {
+        let RoutePublication::Active(router, _) = &*published else {
             return None;
         };
         let plan = router.plan();
@@ -145,8 +158,10 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
         revision: 1,
         deadline: Instant::now() + std::time::Duration::from_secs(60),
         generations: BTreeMap::from([("f".into(), 1)]),
+        configuration: None,
     });
     let view = RouteView(current);
+    assert!(view.configuration().is_none());
     let select = || view.select("f", 1, Origin::Original, 0.0, &BTreeMap::new(), None);
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
     drop(owner);
@@ -187,7 +202,7 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     use crate::offload_auction_state::RoundEnvelope;
     use crate::offload_invocation::{IngressRoute, OffloadIngress, RouteRefusal};
     use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
-    use crate::offload_settings::{OneShotSettings, Snapshot};
+    use crate::offload_settings::OneShotSettings;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -267,16 +282,21 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
         .capacity()
         .try_acquire_direct("f", 1)
         .unwrap();
-    let mut settings = OneShotSettings::decode(include_bytes!(
-        "../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
-    ))
-    .unwrap();
-    settings.cloud_uri = format!("http://{}/edge/", cloud.addr);
-    let calibrated = settings.functions.get_mut("f").unwrap();
-    calibrated.generation = generation as i64;
-    calibrated.input_hash =
-        "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777".into();
-    let version = calibrated.image_digest.clone();
+    let settings = |prefix| {
+        let mut settings = OneShotSettings::decode(include_bytes!(
+            "../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
+        ))
+        .unwrap();
+        settings.cloud_uri = format!("http://{}/{prefix}/", cloud.addr);
+        let calibrated = settings.functions.get_mut("f").unwrap();
+        calibrated.generation = generation as i64;
+        calibrated.input_hash =
+            "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777".into();
+        settings
+    };
+    let store = state.offload_inputs();
+    let snapshot = store.replace(0, settings("edge"), true, true).unwrap();
+    let version = snapshot.settings.functions["f"].image_digest.clone();
     let router = |local_first, expiry| {
         PlanRouter::new(
             RoutingPlan {
@@ -315,10 +335,6 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
         .unwrap()
     };
     let (owner, current) = watch::channel(RoutePublication::Idle);
-    let snapshot = Arc::new(Snapshot {
-        revision: 1,
-        settings,
-    });
     let select = |ingress: &OffloadIngress| {
         ingress.select(
             "f",
@@ -327,12 +343,16 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
             &axum::http::HeaderMap::new(),
         )
     };
-    let unidentified = OffloadIngress::new(Arc::clone(&snapshot), RouteView(current.clone()), None);
+    let unidentified = OffloadIngress::new(Arc::clone(store), RouteView(current.clone()), None);
     assert!(matches!(
         select(&unidentified),
         Err(RouteRefusal::Unavailable)
     ));
-    let ingress = OffloadIngress::new(snapshot, RouteView(current), Some(("edge", "edge-run")));
+    let ingress = OffloadIngress::new(
+        Arc::clone(store),
+        RouteView(current),
+        Some(("edge", "edge-run")),
+    );
     let Some(IngressRoute::Cloud(idle)) = select(&ingress).unwrap() else {
         panic!("expected cloud without an active plan");
     };
@@ -343,6 +363,7 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
         revision: 1,
         deadline: Instant::now() + Duration::from_secs(30),
         generations: BTreeMap::from([("f".into(), generation as i64)]),
+        configuration: Some(Arc::clone(&snapshot)),
     });
     assert!(matches!(select(&ingress), Ok(Some(IngressRoute::Local(_)))));
     let target = crate::generation::FunctionGeneration::new("f", generation).unwrap();
@@ -351,10 +372,10 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
             .fence
             .admit(&target, || panic!("idle route survived transition"))
     );
-    owner.send_replace(RoutePublication::Active(Arc::new(router(
-        false,
-        Instant::now(),
-    ))));
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(router(false, Instant::now())),
+        Some(Arc::clone(&snapshot)),
+    ));
     assert!(matches!(select(&ingress), Ok(Some(IngressRoute::Cloud(_)))));
     owner.send_replace(RoutePublication::Idle);
     state.attach_offload_ingress(ingress);
@@ -384,10 +405,14 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
         serde_json::from_slice(&to_bytes(replay.into_body(), 8192).await.unwrap()).unwrap();
     assert_eq!(replay["executionId"], response["executionId"]);
 
-    owner.send_replace(RoutePublication::Active(Arc::new(router(
-        false,
-        Instant::now() + Duration::from_secs(30),
-    ))));
+    store.replace(1, settings("new-cloud"), true, true).unwrap();
+    assert!(!idle.fence.admit(&target, || panic!(
+        "idle route survived configuration change"
+    )));
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(router(false, Instant::now() + Duration::from_secs(30))),
+        Some(Arc::clone(&snapshot)),
+    ));
     assert!(
         !idle
             .fence
@@ -402,10 +427,10 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| request.path() == path));
     assert_eq!(requests[0].json()["input"], json!({"a":1,"b":2}));
-    owner.send_replace(RoutePublication::Active(Arc::new(router(
-        true,
-        Instant::now() + Duration::from_secs(30),
-    ))));
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(router(true, Instant::now() + Duration::from_secs(30))),
+        Some(Arc::clone(&snapshot)),
+    ));
     // With a queue, retain the first ticket while its replica capacity is
     // occupied. A second request is refused before the queue owns it.
     #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
@@ -456,6 +481,19 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     let requests = cloud.requests();
     assert_eq!(requests.len(), 4);
     assert_eq!(requests[3].path(), local_path);
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(router(true, Instant::now())),
+        Some(snapshot),
+    ));
+    let Some(IngressRoute::Cloud(current)) = select(state.offload_ingress().unwrap()).unwrap()
+    else {
+        panic!("expired plan must use the current configuration");
+    };
+    assert!(
+        current
+            .endpoint
+            .ends_with("/new-cloud/v1/functions/f:invoke")
+    );
     owner.send_replace(RoutePublication::Draining);
     assert_eq!(
         invoke("draining-key").await.unwrap().status(),

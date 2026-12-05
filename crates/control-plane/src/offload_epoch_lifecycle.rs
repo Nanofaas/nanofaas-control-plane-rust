@@ -22,6 +22,7 @@ use crate::offload_coordinator::{ClosedAuction, EpochCoordinator};
 use crate::offload_readiness::Readiness;
 use crate::offload_round_inbox::Receipt;
 use crate::offload_router::PlanRouter;
+use crate::offload_settings::Snapshot;
 
 struct Pending {
     epoch: i64,
@@ -30,6 +31,13 @@ struct Pending {
     forecasts: BTreeMap<String, f64>,
     local_fallback: bool,
     activating: bool,
+    configuration: Option<Arc<Snapshot>>,
+}
+
+struct Active {
+    epoch: i64,
+    actuation: EpochActuation,
+    configuration: Option<Arc<Snapshot>>,
 }
 
 pub(crate) struct LogicalEpochs {
@@ -40,7 +48,7 @@ pub(crate) struct LogicalEpochs {
     latest: Option<i64>,
     last_closed: Option<ClosedAuction>,
     pending: Option<Pending>,
-    active: Option<(i64, EpochActuation)>,
+    active: Option<Active>,
     previous: Option<EpochActuation>,
     draining: bool,
     routes: watch::Sender<RoutePublication>,
@@ -76,6 +84,7 @@ impl LogicalEpochs {
         mut coordinator: EpochCoordinator,
         forecasts: BTreeMap<String, f64>,
         local_fallback: bool,
+        configuration: Option<Arc<Snapshot>>,
     ) -> Result<(), ActuationError> {
         let (session, epoch) = coordinator
             .logical_identity()
@@ -86,7 +95,7 @@ impl LogicalEpochs {
             || self
                 .active
                 .as_ref()
-                .is_some_and(|(_, actuation)| actuation.readiness_open())
+                .is_some_and(|active| active.actuation.readiness_open())
             || self
                 .pending
                 .as_ref()
@@ -103,6 +112,11 @@ impl LogicalEpochs {
         let (auction, receipts) = coordinator
             .into_closed_auction()
             .ok_or(ActuationError::Phase)?;
+        if configuration.as_ref().is_some_and(|configuration| {
+            configuration.revision != auction.envelope("", "").revision
+        }) {
+            return Err(ActuationError::Phase);
+        }
         if let Some(expired) = self.pending.as_mut().filter(|pending| pending.activating) {
             // The catalog owns accepted mutations even if the activation waiter
             // was cancelled. Keep its retirement target until release succeeds.
@@ -124,6 +138,7 @@ impl LogicalEpochs {
             forecasts,
             local_fallback,
             activating: false,
+            configuration,
         });
         self.last_closed = Some(receipts);
         self.latest = Some(epoch);
@@ -144,7 +159,7 @@ impl LogicalEpochs {
     }
 
     pub(crate) fn router(&self) -> Option<&PlanRouter> {
-        self.active.as_ref()?.1.router().map(Arc::as_ref)
+        self.active.as_ref()?.actuation.router().map(Arc::as_ref)
     }
 
     pub(crate) fn route_view(&self) -> RouteView {
@@ -155,10 +170,13 @@ impl LogicalEpochs {
         let published = self
             .active
             .as_ref()
-            .and_then(|(_, actuation)| actuation.router())
-            .map_or(RoutePublication::Idle, |router| {
-                RoutePublication::Active(Arc::clone(router))
-            });
+            .and_then(|active| {
+                Some(RoutePublication::Active(
+                    Arc::clone(active.actuation.router()?),
+                    active.configuration.clone(),
+                ))
+            })
+            .unwrap_or(RoutePublication::Idle);
         self.routes.send_replace(published);
     }
 
@@ -176,7 +194,7 @@ impl LogicalEpochs {
         if self
             .active
             .as_ref()
-            .is_some_and(|(active, _)| *active == epoch)
+            .is_some_and(|active| active.epoch == epoch)
         {
             return Ok(());
         }
@@ -201,10 +219,11 @@ impl LogicalEpochs {
                 .final_allocations()
                 .map(|row| (row.function.to_owned(), row.identity.generation))
                 .collect(),
+            configuration: pending.configuration.clone(),
         });
-        if let Some((_, mut old)) = self.active.take() {
-            old.withdraw();
-            self.previous = Some(old);
+        if let Some(mut old) = self.active.take() {
+            old.actuation.withdraw();
+            self.previous = Some(old.actuation);
         }
         let forecasts = pending
             .forecasts
@@ -220,7 +239,11 @@ impl LogicalEpochs {
             return Err(error);
         }
         let pending = self.pending.take().expect("activated pending epoch");
-        self.active = Some((epoch, pending.actuation));
+        self.active = Some(Active {
+            epoch,
+            actuation: pending.actuation,
+            configuration: pending.configuration,
+        });
         self.publish_active();
         Ok(())
     }
@@ -245,8 +268,8 @@ impl LogicalEpochs {
     fn active_for(&mut self, session: &str, epoch: i64) -> Option<&mut EpochActuation> {
         self.active
             .as_mut()
-            .filter(|(active, _)| !self.draining && session == self.session && *active == epoch)
-            .map(|(_, actuation)| actuation)
+            .filter(|active| !self.draining && session == self.session && active.epoch == epoch)
+            .map(|active| &mut active.actuation)
     }
 
     /// Clean up replicas that the successor did not take, after the handoff.
@@ -268,15 +291,15 @@ impl LogicalEpochs {
     pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
         self.draining = true;
         self.routes.send_replace(RoutePublication::Draining);
-        if let Some((_, active)) = &mut self.active {
-            active.withdraw();
+        if let Some(active) = &mut self.active {
+            active.actuation.withdraw();
         }
         if let Some(pending) = &mut self.pending {
             pending.actuation.retire(state).await?;
             self.pending = None;
         }
-        if let Some((_, active)) = &mut self.active {
-            active.retire(state).await?;
+        if let Some(active) = &mut self.active {
+            active.actuation.retire(state).await?;
             self.active = None;
         }
         self.retire_previous(state).await?;

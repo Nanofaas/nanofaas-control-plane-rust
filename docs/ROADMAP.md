@@ -860,8 +860,19 @@ l’ammissione diretta, la coda per funzione e quella sincrona.
 Senza un piano pronto, la stessa rotta cloud usa epoca `0` se
 l’identità locale è disponibile. Il dispatch ricontrolla la vista
 prima dell’invio e rifiuta una rotta inattiva superata dall’attivazione
-o dal drain. Restano l’invio ai peer e il collegamento al servizio
-di produzione.
+o dal drain. Il piano attivo conserva la revisione acquisita
+dall’asta, anche se cambia l’indirizzo cloud nella configurazione
+corrente. Alla scadenza del piano il fallback legge la revisione
+corrente e la ricontrolla al dispatch. Restano l’invio ai peer e
+il collegamento al servizio di produzione.
+
+Il collegamento operativo parte da `PUT /v1/admin/offload/one-shot/config`
+con `If-Match` e dalla preparazione V2 manuale. Il servizio dovrà
+congelare sessione, anchor e periodo quando prende in carico la
+preparazione, conservare il perimetro delle funzioni fino al rilascio
+e usare il catalogo esistente per verificare la generazione. Le
+ricette usano la coppia di comandi prepare/activate e il controllo
+di stato per osservare la revisione e il piano installato.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`
