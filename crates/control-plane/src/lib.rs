@@ -133,6 +133,8 @@ mod p2p_neighbors;
 mod p2p_settings;
 #[cfg(test)]
 mod p2p_state_file;
+#[cfg(test)]
+mod p2p_vivaldi;
 
 #[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]

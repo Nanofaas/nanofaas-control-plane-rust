@@ -1104,3 +1104,8 @@ Restano da collegare la persistenza e l’API al servizio P2P del binario.
 Il codec delle misure P2P, per ora nei test, conserva i 32 byte
 big-endian di Java e scarta risposte con dimensioni, coordinate o
 errore fuori specifica prima di applicare la misura.
+
+Il calcolo Vivaldi nei test aggiorna posizione ed errore nello stesso
+passaggio. L’oracolo Java conferma i bit di un aggiornamento con direzione
+misurata. La convergenza di tre nodi e la separazione tra nodi coincidenti
+sono verificate con fixture indipendenti dal trasporto.
