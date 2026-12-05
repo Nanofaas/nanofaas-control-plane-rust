@@ -1,0 +1,91 @@
+//! Verify the ordinary offload HTTP hop between two local processes.
+#![cfg(unix)]
+
+mod common;
+
+use common::process::{ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
+use common::{FakeUpstream, FakeUpstreamConfig, request};
+use serde_json::{Value, json};
+use std::{path::PathBuf, time::Duration};
+
+#[tokio::test]
+#[ignore = "requires an explicitly assembled ordinary-offload binary"]
+async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_hop() {
+    let binary = PathBuf::from(std::env::var_os("NANOFAAS_TEST_OFFLOAD_BINARY").unwrap());
+    let (api, management) = free_addr_pair();
+    let (remote_api, remote_management) = free_addr_pair();
+    let mut origin = ServerProcess::spawn_binary(&binary, &volatile_args(api, management), &[]);
+    let mut remote =
+        ServerProcess::spawn_binary(&binary, &volatile_args(remote_api, remote_management), &[]);
+    wait_until_ready(management).await;
+    wait_until_ready(remote_management).await;
+
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"target":"remote"}"#.to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let content_type = [("Content-Type".into(), "application/json".into())];
+    let register = |name, enabled| {
+        json!({
+            "name": name, "image": "unused", "executionMode": "LOCAL", "maxRetries": 0,
+            "offload": {"enabled": enabled, "mode": "ALWAYS", "targetUrl": format!("http://{remote_api}/")}
+        })
+    };
+    let remote_spec = |name| {
+        json!({
+            "name": name, "image": "unused", "executionMode": "EXTERNAL", "maxRetries": 0,
+            "endpointUrl": upstream.url()
+        })
+    };
+    for (name, enabled) in [("echo", true), ("local", false)] {
+        for (addr, spec) in [
+            (api, register(name, enabled)),
+            (remote_api, remote_spec(name)),
+        ] {
+            let response = request(
+                addr,
+                "POST",
+                "/v1/functions",
+                &content_type,
+                &serde_json::to_vec(&spec).unwrap(),
+            )
+            .await;
+            assert_eq!(response.status, 201, "{}", response.text());
+        }
+    }
+
+    let mut headers = content_type.to_vec();
+    headers.push(("X-Test-Application".into(), "pass-through".into()));
+    let input = br#"{"input":{"target":"local"}}"#;
+    let forwarded = request(api, "POST", "/v1/functions/echo:invoke", &headers, input).await;
+    assert_eq!(forwarded.status, 200, "{}", forwarded.text());
+    assert_eq!(forwarded.json()["output"], json!({"target":"remote"}));
+    let captured = upstream.requests();
+    assert_eq!(captured.len(), 1);
+    let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(body["headers"]["x-test-application"], "pass-through");
+
+    headers.push(("X-NanoFaaS-Offload-Hop".into(), "1".into()));
+    let arrived_by_hop = request(api, "POST", "/v1/functions/echo:invoke", &headers, input).await;
+    let explicitly_disabled = request(
+        api,
+        "POST",
+        "/v1/functions/local:invoke",
+        &content_type,
+        input,
+    )
+    .await;
+    for response in [arrived_by_hop, explicitly_disabled] {
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(response.json()["output"], json!({"target":"local"}));
+    }
+    assert_eq!(upstream.requests().len(), 1);
+
+    origin.sigterm();
+    remote.sigterm();
+    assert!(origin.wait(Duration::from_secs(5)).await.status.success());
+    assert!(remote.wait(Duration::from_secs(5)).await.status.success());
+    upstream.shutdown().await;
+}

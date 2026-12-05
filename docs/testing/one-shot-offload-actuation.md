@@ -477,3 +477,29 @@ nuovo percorso dovrà lasciare quella scelta al proprietario dell’epoca
 quando riceve il primo comando valido. Dopodiché la stessa identità deve
 fissare configurazione, replay e attivazione, inclusi i comandi tardivi.
 L’integrazione dell’owner è in lavorazione con DeepSeek.
+
+## Offload ordinario
+
+La baseline Java usa lo stesso gateway per il piano one-shot e per la
+politica ordinaria. In modalità ordinaria, una funzione con `mode: ALWAYS`
+può inoltrare subito l’invocazione se il modulo è abilitato e ha un
+`targetUrl` valido. Il target della funzione ha precedenza su quello
+globale. La pressione della coda sincrona può far inoltrare anche un rifiuto
+`DEPTH` o `EST_WAIT`, ma `TIMEOUT` resta una risposta locale. Per le
+richieste già inoltrate l’esecuzione resta locale. Il ramo remoto non
+consuma uno slot di replica locale e completa attraverso il proprietario
+dell’esecuzione già ammessa.
+
+La fixture `offload_eager_process` avvia due control plane su loopback.
+Il primo ha una funzione LOCAL con `ALWAYS`, il secondo espone la stessa
+funzione tramite un upstream che risponde con un valore distinto. La
+prova controlla anche un header applicativo, il percorso locale con
+`enabled: false` e il rifiuto di un secondo inoltro. Sulla release Rust
+`2f9652d` la prima invocazione restituisce il valore locale. Questo
+percorso è indipendente dai peer e dal ciclo one-shot.
+
+```sh
+NANOFAAS_TEST_OFFLOAD_BINARY="$binary" \
+  cargo test --locked --offline --no-default-features \
+    -p nanofaas-control-plane --test offload_eager_process -- --ignored
+```
