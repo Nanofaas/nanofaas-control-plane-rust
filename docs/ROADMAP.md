@@ -683,8 +683,16 @@ L'invocazione attende `observedGeneration` corrente e poi raggiunge il
 runtime senza ulteriori scritture a `/scale`. La prova gira con
 `k8s-deployment-provider` da solo e insieme ad `autoscaler,sync-queue`.
 
-Restano aperti la condivisione delle letture concorrenti, il limite di età
-delle osservazioni, le metriche e `xtask`.
+Le invocazioni concorrenti in attesa della stessa transizione Kubernetes
+condividono la GET al Deployment e verificano l'EndpointSlice corrente.
+Ogni invocazione conserva la propria scadenza. Se scade il chiamante che
+esegue la GET, quello in attesa può riprendere la lettura. Le prove
+`binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness`
+e `binary_kubernetes_wake_up_uses_the_configured_deadline` tengono aperta
+la GET per esercitare entrambi i percorsi.
+
+Restano aperti il limite di età delle osservazioni riutilizzabili tra poll,
+le metriche e `xtask`.
 
 ### Offload one-shot
 

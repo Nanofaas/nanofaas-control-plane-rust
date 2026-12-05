@@ -205,6 +205,15 @@ impl WakeUpTransition {
     pub(crate) fn awaiting_ready(self) -> bool {
         matches!(self, Self::AwaitingReady(_))
     }
+
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    pub(crate) fn id(self) -> u64 {
+        match self {
+            #[cfg(feature = "autoscaler")]
+            Self::Scaling(id) => id,
+            Self::AwaitingReady(id) => id,
+        }
+    }
 }
 
 impl RegisteredFunction {

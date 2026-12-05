@@ -150,6 +150,16 @@ struct FunctionPods {
     /// Java's volatile reachable count. Lowered before membership removal and
     /// raised after installation so status never counts an unreachable pod.
     backends: AtomicUsize,
+    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+    readiness_probe: tokio::sync::Mutex<Option<ReadinessProbe>>,
+}
+
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[derive(Clone, Copy)]
+struct ReadinessProbe {
+    transition: u64,
+    completed: tokio::time::Instant,
+    deployment_ready: bool,
 }
 
 impl FunctionPods {
@@ -158,6 +168,8 @@ impl FunctionPods {
             pool: ManagedReplicaPool::new(),
             settings: Mutex::new(PoolSettings { per_pod }),
             backends: AtomicUsize::new(0),
+            #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+            readiness_probe: tokio::sync::Mutex::new(None),
         }
     }
 }
@@ -406,6 +418,42 @@ impl KubernetesProvider {
             desired_replicas: deployment.desired_replicas,
             ready_replicas,
         })
+    }
+
+    /// Share a Deployment GET with concurrent callers for the same transition.
+    /// The caller doing I/O owns the lock, so cancellation releases it and a
+    /// waiter can take over. A later poll starts a new GET.
+    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+    pub(crate) async fn wake_up_ready(&self, function: &str, transition: u64) -> bool {
+        let service = service_name(function);
+        let Some(pods) = self.state.functions().get(&service).cloned() else {
+            return false;
+        };
+        let started = tokio::time::Instant::now();
+        let deployment_ready = {
+            let mut probe = pods.readiness_probe.lock().await;
+            if let Some(result) = *probe
+                && result.transition == transition
+                && result.completed >= started
+            {
+                result.deployment_ready
+            } else {
+                let deployment_ready = self
+                    .resource_manager
+                    .replica_status(function)
+                    .await
+                    .is_ok_and(|status| status.desired_replicas > 0 && status.ready_replicas > 0);
+                *probe = Some(ReadinessProbe {
+                    transition,
+                    completed: tokio::time::Instant::now(),
+                    deployment_ready,
+                });
+                deployment_ready
+            }
+        };
+        deployment_ready
+            && self.state.is_current(&service, &pods)
+            && pods.backends.load(Ordering::Acquire) > 0
     }
 
     /// Test-only read-only access to the same shared observer view. It does not

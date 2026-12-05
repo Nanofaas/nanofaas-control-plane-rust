@@ -4378,20 +4378,20 @@ async fn reserve_managed<T>(
                     .wake_up_target(generation)
                     .ok_or(ManagedReplicaError::WakeUpUnavailable)?;
                 if desired > 0
-                    && pending.is_none_or(|wake| wake.awaiting_ready())
-                    && wake_up_provider_ready(shared, generation).await
+                    && let Some(wake) = pending
+                    && wake.awaiting_ready()
+                    && wake_up_provider_ready(shared, generation, wake).await
                     && active()
                 {
-                    if let Some(wake) = pending {
-                        catalog.confirm_wake_up(generation, wake);
-                    }
-                    if catalog
+                    catalog.confirm_wake_up(generation, wake);
+                }
+                if active()
+                    && catalog
                         .wake_up_target(generation)
                         .is_some_and(|(desired, pending)| desired > 0 && pending.is_none())
-                        && let Some(replica) = acquire()
-                    {
-                        return Ok(replica);
-                    }
+                    && let Some(replica) = acquire()
+                {
+                    return Ok(replica);
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 tokio::time::sleep(
@@ -4422,20 +4422,16 @@ async fn reserve_managed<T>(
 async fn wake_up_provider_ready(
     shared: &InvocationShared,
     generation: &FunctionGeneration,
+    wake: crate::registry::WakeUpTransition,
 ) -> bool {
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     if let Some(provider) = &shared.managed_provider {
         return provider
-            .replica_status(&generation.function)
-            .await
-            .is_ok_and(|status| {
-                // The provider requires a current Deployment observation and
-                // reachable EndpointSlices, both for the active desired target.
-                status.desired_replicas > 0 && status.ready_replicas > 0
-            });
+            .wake_up_ready(&generation.function, wake.id())
+            .await;
     }
     // Docker publishes ordinary acquisition only after its readiness probe.
-    let _ = (shared, generation);
+    let _ = (shared, generation, wake);
     true
 }
 

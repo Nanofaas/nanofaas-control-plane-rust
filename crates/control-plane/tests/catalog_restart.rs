@@ -1576,7 +1576,7 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     args.push(format!("--nanofaas.scaling.poll-interval-ms={poll_ms}"));
     if case == KubernetesWakeCase::Timeout {
         args.extend([
-            "--nanofaas.deployment.wakeup.timeout=750ms".into(),
+            "--nanofaas.deployment.wakeup.timeout=1500ms".into(),
             "--nanofaas.deployment.wakeup.poll-interval=25ms".into(),
         ]);
     }
@@ -1631,7 +1631,24 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     .expect("wake-up rejected stale readiness and polled again");
     assert!(runtime.paths().is_empty());
 
+    let deployment_reads = || {
+        kube.requests()
+            .iter()
+            .filter(|request| request.method == "GET" && request.path() == DEPLOYMENT)
+            .count()
+    };
     if case == KubernetesWakeCase::Timeout {
+        let before = deployment_reads();
+        kube.push("GET", DEPLOYMENT, Reply::Hold);
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first caller took ownership of the held probe");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let second = tokio::spawn(invoke());
         let response = tokio::time::timeout(Duration::from_secs(3), first)
             .await
             .expect("wake-up must use the configured timeout instead of the default")
@@ -1645,11 +1662,37 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             "DEPLOYMENT_WAKE_UP_TIMEOUT"
         );
         assert!(runtime.paths().is_empty());
+        kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+        let response = tokio::time::timeout(WAIT, second).await.unwrap().unwrap();
+        assert_eq!(response.json()["status"], "success", "{response:?}");
+        assert_eq!(runtime.paths(), ["/invoke"]);
         stop(process).await;
         kube.shutdown().await;
         return;
     }
 
+    let shared_probe = if case == KubernetesWakeCase::Readiness {
+        let held = Arc::new(Gate::new(2));
+        let before = deployment_reads();
+        kube.push(
+            "GET",
+            DEPLOYMENT,
+            Reply::Gate {
+                gate: Arc::clone(&held),
+                response: Box::new(Reply::Json(200, deployment(2, 2, 1, 1))),
+            },
+        );
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first invocation started its next readiness probe");
+        Some((held, deployment_reads()))
+    } else {
+        None
+    };
     let mut second = tokio::spawn(invoke());
     let premature = tokio::time::timeout(Duration::from_millis(600), &mut second).await;
     assert!(
@@ -1658,9 +1701,26 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     );
     assert!(runtime.paths().is_empty());
     kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+    if let Some((held, reads)) = &shared_probe {
+        assert_eq!(
+            deployment_reads(),
+            *reads,
+            "both invocations must share the held GET"
+        );
+        tokio::time::timeout(WAIT, held.arrive_and_wait())
+            .await
+            .unwrap();
+    }
     for result in [first, second] {
         let response = tokio::time::timeout(WAIT, result).await.unwrap().unwrap();
         assert_eq!(response.json()["status"], "success", "{response:?}");
+    }
+    if let Some((_, reads)) = shared_probe {
+        assert_eq!(
+            deployment_reads(),
+            reads,
+            "both invocations use the same result"
+        );
     }
     assert_eq!(runtime.paths(), ["/invoke", "/invoke"]);
     let puts: Vec<_> = kube
