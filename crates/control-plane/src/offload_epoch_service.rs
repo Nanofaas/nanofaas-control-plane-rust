@@ -24,6 +24,12 @@ mod clock_health;
 pub(crate) use clock_health::ClockHealth;
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_epoch_events.rs"]
+mod epoch_events;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+use epoch_events::{EventLog, Sample};
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_prepare_service.rs"]
 mod prepare_service;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
@@ -88,7 +94,7 @@ struct ActivationSlot {
     request: watch::Receiver<bool>,
     outcome: watch::Sender<Option<Outcome>>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    peers: Option<prepare_service::PeerFence>,
+    preparation: Option<prepare_service::PreparedAuction>,
 }
 
 struct Stage {
@@ -140,6 +146,8 @@ pub(crate) struct LogicalEpochService {
     state: AppState,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     clock: Arc<ClockHealth>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    events: Arc<EventLog>,
 }
 
 impl LogicalEpochService {
@@ -167,6 +175,8 @@ impl LogicalEpochService {
         });
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
         let status_state = state.clone();
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let events = Arc::new(EventLog::new(10_000));
         let owner = Owner {
             session: session.clone(),
             lifecycle,
@@ -177,6 +187,10 @@ impl LogicalEpochService {
             slot: None,
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             administration: admin,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            node_id: Arc::from(status_state.config().forecasting.node_id.as_str()),
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            events: Arc::clone(&events),
         };
         Self {
             session,
@@ -192,6 +206,8 @@ impl LogicalEpochService {
             state: status_state,
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             clock: Arc::new(clock),
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            events,
         }
     }
 
@@ -277,6 +293,10 @@ struct Owner {
     slot: Option<ActivationSlot>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     administration: watch::Sender<Administration>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    node_id: Arc<str>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    events: Arc<EventLog>,
 }
 
 impl Owner {
@@ -290,12 +310,24 @@ impl Owner {
             tokio::select! {
                 biased;
                 Some(epoch) = requested(&mut self.slot) => {
-                    let result = self.activate(epoch, &send, &peers_current).await;
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-                    self.administration.send_modify(|status| {
-                        status.state = result.as_ref().map_or("FAILED", |item| item.status.as_str());
-                    });
+                    let started = tokio::time::Instant::now();
+                    let result = self.activate(epoch, &send, &peers_current).await;
                     let slot = self.slot.as_ref().expect("requested staged epoch");
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    {
+                        let status = result.as_ref().map_or("FAILED", |item| item.status.as_str());
+                        if let Some(preparation) = &slot.preparation {
+                            self.record_event(
+                                epoch,
+                                &preparation.incarnation,
+                                status,
+                                status != "PREPARED",
+                                preparation.elapsed + started.elapsed(),
+                            );
+                        }
+                        self.administration.send_modify(|admin| admin.state = status);
+                    }
                     slot.outcome.send_replace(Some(result.map(Arc::new).map_err(ActivationFailure::new)));
                 }
                 command = self.inbox.recv() => match command {
@@ -325,6 +357,26 @@ impl Owner {
                 }
             }
         }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    fn record_event(
+        &self,
+        epoch: i64,
+        incarnation: &Arc<str>,
+        status: &'static str,
+        censored: bool,
+        elapsed: std::time::Duration,
+    ) {
+        self.events.record(Sample {
+            epoch,
+            node_id: Arc::clone(&self.node_id),
+            incarnation: Arc::clone(incarnation),
+            status,
+            censored,
+            elapsed,
+            at: jiff::Timestamp::now(),
+        });
     }
 
     async fn drain(&mut self) -> Result<(), ActuationError> {
@@ -437,7 +489,7 @@ impl Owner {
                 request: request_rx,
                 outcome,
                 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-                peers: None,
+                preparation: None,
             });
             self.published.send_replace(Some(ActivationTicket {
                 epoch,
@@ -460,7 +512,11 @@ impl Owner {
         P: Fn() -> bool,
     {
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-        let slot_peers = self.slot.as_ref().and_then(|slot| slot.peers.clone());
+        let slot_peers = self
+            .slot
+            .as_ref()
+            .and_then(|slot| slot.preparation.as_ref())
+            .map(|preparation| preparation.peers.clone());
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
         let peers_current = || {
             peers_current()

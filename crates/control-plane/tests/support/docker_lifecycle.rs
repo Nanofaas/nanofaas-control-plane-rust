@@ -1537,6 +1537,13 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     settings["memoryCapacityMiB"] = if local_fallback { 1 } else { 8 }.into();
     settings["flowQuantum"] = 0.1.into();
     settings["functions"]["f"]["generation"] = generation.into();
+    let get_events = |suffix: &str| {
+        admin.clone().oneshot(
+            Request::get(format!("/v1/admin/offload/one-shot/epochs/{suffix}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
     let get_status = || {
         admin.clone().oneshot(
             Request::get("/v1/admin/offload/one-shot/status")
@@ -1668,6 +1675,59 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     assert_eq!(activated["plan"]["revision"], 1);
     assert_eq!(activated["plan"]["localFallback"], local_fallback);
     assert_eq!(activated["readyReplicas"]["f"], 1);
+    let page = get_events("0/events?limit=1").await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(page.into_body(), 8192).await.unwrap();
+    let raw: BTreeMap<String, Box<serde_json::value::RawValue>> =
+        serde_json::from_slice(&bytes).unwrap();
+    let digest =
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, raw["entries"].get().as_bytes());
+    let expected_hash = format!(
+        "sha256:{}",
+        digest
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let page: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(page["schemaVersion"], 1);
+    assert_eq!(page["contentHash"], expected_hash);
+    let negotiated = &page["entries"][0];
+    assert_eq!(negotiated["cursor"], 1);
+    assert_eq!(negotiated["event"]["status"], "NEGOTIATED");
+    assert_eq!(negotiated["event"]["censored"], true);
+    assert_eq!(negotiated["event"]["nodeId"], "edge");
+    assert_eq!(negotiated["event"]["incarnation"], "edge-run");
+    assert_eq!(negotiated["event"]["correlationId"], "edge:0");
+    assert_eq!(
+        negotiated["operationalNanos"],
+        negotiated["event"]["monotonicOffsetNanos"]
+    );
+    let next = data(get_events("0/events?after=1").await.unwrap()).await;
+    assert_eq!(next["entries"][0]["cursor"], 2);
+    assert_eq!(next["entries"][0]["event"]["status"], "PREPARED");
+    assert_eq!(next["entries"][0]["event"]["censored"], false);
+    assert_eq!(
+        data(post(0, "activate", Value::Null).await.unwrap()).await,
+        activated
+    );
+    assert_eq!(
+        data(get_events("0/events?after=1").await.unwrap()).await,
+        next
+    );
+    assert_eq!(
+        data(get_events("1/events").await.unwrap()).await["entries"],
+        json!([])
+    );
+    assert_eq!(
+        get_events("0/events?limit=1001").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get_events("0/events?after=-1").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
     if local_fallback {
         assert_eq!(
             service.route_view().select(
@@ -1730,6 +1790,10 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     let interrupted = data(interrupted.unwrap()).await;
     assert_eq!(interrupted["status"], "FAILED");
     assert_eq!(interrupted["reason"], "PEER_CHANGED");
+    let failed = data(get_events("1/events").await.unwrap()).await;
+    assert_eq!(failed["entries"][0]["cursor"], 3);
+    assert_eq!(failed["entries"][0]["event"]["status"], "FAILED");
+    assert_eq!(failed["entries"][0]["event"]["censored"], true);
 
     let staged = data(post(1, "prepare", window(1)).await.unwrap()).await;
     assert_eq!(staged["status"], "NEGOTIATED");
@@ -1772,6 +1836,10 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         StatusCode::CONFLICT
     );
     assert_eq!(data(get_status().await.unwrap()).await["revision"], 2);
+    let released_events = data(get_events("1/events?after=4").await.unwrap()).await;
+    assert_eq!(released_events["entries"][0]["cursor"], 5);
+    assert_eq!(released_events["entries"][0]["event"]["status"], "FAILED");
+    assert_eq!(released_events["entries"][0]["event"]["censored"], true);
     service.shutdown().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;

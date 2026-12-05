@@ -216,3 +216,37 @@ valido, il tentativo concorrente con la negoziazione, la lease
 in corso, il successivo rilascio e il replay. La fixture con
 salvataggio del catalogo sospeso verifica la risposta durante
 l’attivazione. Peer e Docker Engine sono simulati in locale.
+
+
+## Eventi di epoca
+
+`GET /v1/admin/offload/one-shot/epochs/{epoch}/events` restituisce
+`schemaVersion`, `contentHash` ed `entries`. Il cursore è crescente
+per il nodo e l’archivio in memoria conserva al massimo 10.000 eventi.
+`after` è esclusivo e vale 0 per default. `limit` vale 100 per default
+e accetta da 1 a 1000 voci. Il digest SHA-256 copre i byte JSON esatti
+di `entries`.
+
+Il task della sessione registra le fasi accettate della negoziazione
+e dell’attivazione V2 manuale prima di pubblicare l’esito. Solo una
+attivazione `PREPARED` produce un campione completo. Il tempo del
+campione somma il lavoro di negoziazione e, quando presente, quello
+di attivazione. L’attesa fra le due chiamate resta fuori dalla misura.
+Un replay dell’attivazione riusa l’esito e lascia invariata la pagina.
+
+DeepSeek via Claude Code `--effort xhigh` ha preparato la coda
+limitata e la fixture per l’eviction. Il file originale aveva SHA-256
+`f619febb11eb39a686961ee8396f8d7fdf1faea9bda8833c309934956ec9adec`.
+Codex ha rivisto l’ordine
+di append ed eviction, ha collegato il lifecycle e ha tenuto
+la serializzazione fuori dal lock. La fixture HTTP simula Docker
+Engine e i peer, verifica handshake V2, cursori, digest ed esiti.
+Il confronto dei byte usa un record con timestamp `.120Z` serializzato
+con Jackson 3.1.8 e il layout di `EpochEventStore` del commit Java
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8`. La prova riguarda quella
+fixture e il router locale.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib offload_
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib docker_one_shot
+```

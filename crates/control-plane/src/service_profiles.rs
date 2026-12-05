@@ -331,7 +331,7 @@ fn valid_digest(value: &str) -> bool {
         .is_some_and(|hex| lowercase_hex(hex, 64))
 }
 
-fn content_hash(body: &[u8]) -> String {
+pub(crate) fn content_hash(body: &[u8]) -> String {
     let mut hash = String::with_capacity(71);
     hash.push_str("sha256:");
     for value in digest(&SHA256, body).as_ref() {

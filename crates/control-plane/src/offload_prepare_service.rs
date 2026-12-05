@@ -28,6 +28,12 @@ pub(super) struct PeerFence {
     members: Members,
 }
 
+pub(super) struct PreparedAuction {
+    pub(super) peers: PeerFence,
+    pub(super) incarnation: Arc<str>,
+    pub(super) elapsed: Duration,
+}
+
 impl PeerFence {
     pub(super) fn current(&self) -> bool {
         (self.membership)() == self.members
@@ -69,26 +75,42 @@ impl Owner {
             permit,
             reply,
         } = command;
+        let started = Instant::now();
         let result = self
             .prepare_epoch(
                 &session,
                 epoch,
                 window,
-                (incarnation, membership),
+                (incarnation.clone(), membership),
                 send,
                 peers_current,
             )
             .await;
-        self.administration.send_modify(|status| {
-            if status.busy {
-                status.busy = false;
-                status.state = if result.is_ok() {
-                    "NEGOTIATED"
-                } else {
-                    "FAILED"
-                };
-            }
+        let elapsed = started.elapsed();
+        let incarnation: Arc<str> = incarnation.into();
+        let result = result.map(|(desired, peers)| {
+            self.slot
+                .as_mut()
+                .expect("installed activation slot")
+                .preparation = Some(PreparedAuction {
+                peers,
+                incarnation: Arc::clone(&incarnation),
+                elapsed,
+            });
+            desired
         });
+        if self.administration.borrow().busy {
+            let status = if result.is_ok() {
+                "NEGOTIATED"
+            } else {
+                "FAILED"
+            };
+            self.record_event(epoch, &incarnation, status, true, elapsed);
+            self.administration.send_modify(|admin| {
+                admin.busy = false;
+                admin.state = status;
+            });
+        }
         drop(permit);
         let _ = reply.send(result);
     }
@@ -101,7 +123,7 @@ impl Owner {
         transport: (String, Membership),
         send: &S,
         peers_current: &impl Fn() -> bool,
-    ) -> Result<BTreeMap<String, i32>, PrepareError>
+    ) -> Result<(BTreeMap<String, i32>, PeerFence), PrepareError>
     where
         S: Fn(String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
@@ -208,7 +230,6 @@ impl Owner {
         self.install_stage(coordinator, forecasts, local_fallback, Some(snapshot))
             .await
             .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
-        self.slot.as_mut().expect("installed activation slot").peers = Some(peers);
-        Ok(desired)
+        Ok((desired, peers))
     }
 }

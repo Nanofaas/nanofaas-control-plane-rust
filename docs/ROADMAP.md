@@ -904,6 +904,11 @@ i risultati ripetibili dell’epoca e conserva il vincolo di
 monotonicità. [Prove locali](testing/one-shot-offload-actuation.md#rilascio-amministrativo)
 e [riproduzione Java #332](../tools/java-oracles/one-shot-drain-activation/README.md).
 
+`GET .../epochs/{epoch}/events` espone gli esiti della negoziazione
+e dell’attivazione V2 manuale. Conserva fino a 10.000 eventi per nodo
+con cursore crescente, pagine limitate e digest dell’array restituito.
+[Contratto e prove locali](testing/one-shot-offload-actuation.md#eventi-di-epoca).
+
 Restano il trasporto operativo, la diagnostica per assegnazione
 e le modalità V1 e pianificata.
 

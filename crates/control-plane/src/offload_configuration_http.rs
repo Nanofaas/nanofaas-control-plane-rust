@@ -4,15 +4,17 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
+    extract::{Path, RawQuery, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use serde::Serialize;
+use serde_json::value::{RawValue, to_raw_value};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
 use super::clock_health::ClockSample;
+use super::epoch_events::{Entry, EventLog};
 use super::prepare_service::{Members, Membership, PeerContact, Prepare, PrepareError};
 use super::{
     ActivationFailure, ActivationTicket, Administration, ClockHealth, Command, Configure,
@@ -24,6 +26,7 @@ use crate::offload_epoch_lifecycle::RouteView;
 use crate::offload_profile_http::{conflict, document, invalid, json_revision, require_json};
 use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
 use crate::offload_settings::{LogicalWindow, MAX_BYTES, OneShotSettings};
+use crate::service_profiles::content_hash;
 
 #[derive(Clone)]
 struct Admin {
@@ -37,6 +40,7 @@ struct Admin {
     routes: RouteView,
     state: AppState,
     clock: Arc<ClockHealth>,
+    events: Arc<EventLog>,
 }
 
 impl LogicalEpochService {
@@ -48,6 +52,10 @@ impl LogicalEpochService {
         Router::new()
             .route("/v1/admin/offload/one-shot/config", put(replace))
             .route("/v1/admin/offload/one-shot/status", get(status))
+            .route(
+                "/v1/admin/offload/one-shot/epochs/{epoch}/events",
+                get(events),
+            )
             .route("/v1/admin/offload/one-shot/clock-health", put(clock_health))
             .route(
                 "/v1/admin/offload/one-shot/drain-and-release",
@@ -72,8 +80,136 @@ impl LogicalEpochService {
                 routes: self.route_view(),
                 state: self.state.clone(),
                 clock: Arc::clone(&self.clock),
+                events: Arc::clone(&self.events),
             })
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventPage {
+    schema_version: u8,
+    content_hash: String,
+    entries: Box<RawValue>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventEntry<'a> {
+    cursor: i64,
+    event: Event<'a>,
+    operational_nanos: u128,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Event<'a> {
+    schema_version: u8,
+    node_id: &'a str,
+    incarnation: &'a str,
+    epoch: i64,
+    round: u8,
+    r#type: &'static str,
+    monotonic_offset_nanos: u128,
+    at: String,
+    status: &'static str,
+    censored: bool,
+    correlation_id: String,
+}
+
+impl<'a> From<&'a Entry> for EventEntry<'a> {
+    fn from(entry: &'a Entry) -> Self {
+        let sample = &entry.sample;
+        let nanos = sample.elapsed.as_nanos();
+        let subsecond = sample.at.subsec_nanosecond();
+        // Instant emits fractional seconds in groups of three digits.
+        let precision = if subsecond == 0 {
+            0
+        } else if subsecond % 1_000_000 == 0 {
+            3
+        } else if subsecond % 1_000 == 0 {
+            6
+        } else {
+            9
+        };
+        Self {
+            cursor: entry.cursor,
+            event: Event {
+                schema_version: 1,
+                node_id: &sample.node_id,
+                incarnation: &sample.incarnation,
+                epoch: sample.epoch,
+                round: 0,
+                r#type: "epoch",
+                monotonic_offset_nanos: nanos,
+                at: format!("{:.precision$}", sample.at),
+                status: sample.status,
+                censored: sample.censored,
+                correlation_id: format!("{}:{}", sample.node_id, sample.epoch),
+            },
+            operational_nanos: nanos,
+        }
+    }
+}
+
+async fn events(
+    State(admin): State<Admin>,
+    Path(epoch): Path<i64>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let params = || url::form_urlencoded::parse(query.as_deref().unwrap_or("").as_bytes());
+    let after = params()
+        .find(|(key, _)| key == "after")
+        .filter(|(_, value)| !value.is_empty())
+        .map_or_else(|| Ok(0), |(_, value)| value.parse::<i64>());
+    let limit = params()
+        .find(|(key, _)| key == "limit")
+        .filter(|(_, value)| !value.is_empty())
+        .map_or_else(|| Ok(100), |(_, value)| value.parse::<usize>());
+    let (Ok(after), Ok(limit @ 1..=1000)) = (after, limit) else {
+        return invalid("invalid event page");
+    };
+    if after < 0 {
+        return invalid("invalid event page");
+    }
+    let entries = admin.events.page(epoch, after, limit);
+    let entries = entries
+        .iter()
+        .map(|entry| EventEntry::from(entry.as_ref()))
+        .collect::<Vec<_>>();
+    let Ok(entries) = to_raw_value(&entries) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    Json(EventPage {
+        schema_version: 1,
+        content_hash: content_hash(entries.get().as_bytes()),
+        entries,
+    })
+    .into_response()
+}
+
+#[test]
+fn offload_event_entries_match_jackson_wire() {
+    let entry = Entry {
+        cursor: 5,
+        sample: super::epoch_events::Sample {
+            epoch: 2,
+            node_id: "edge".into(),
+            incarnation: "run".into(),
+            status: "NEGOTIATED",
+            censored: true,
+            elapsed: std::time::Duration::from_nanos(11),
+            at: "2026-12-01T10:00:00.120Z".parse().unwrap(),
+        },
+    };
+    let entries = to_raw_value(&[EventEntry::from(&entry)]).unwrap();
+    // Jackson 3.1.8 JsonMapper with the pinned EpochEventStore record layout.
+    let java = concat!(
+        r#"[{"cursor":5,"event":{"schemaVersion":1,"nodeId":"edge","incarnation":"run","#,
+        r#""epoch":2,"round":0,"type":"epoch","monotonicOffsetNanos":11,"at":"2026-12-01T10:00:00.120Z","#,
+        r#""status":"NEGOTIATED","censored":true,"correlationId":"edge:2"},"operationalNanos":11}]"#,
+    );
+    assert_eq!(entries.get(), java);
 }
 
 async fn drain_and_release(State(admin): State<Admin>) -> Response {
