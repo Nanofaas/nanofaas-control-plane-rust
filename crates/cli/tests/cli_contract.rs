@@ -3450,3 +3450,188 @@ fn real_invocation_and_status_roundtrip() {
     assert_eq!(requests[0].header("x-dispatch-attempt"), Some("1"));
     assert_eq!(requests[0].header("x-execution-id"), Some(id));
 }
+
+#[cfg(unix)]
+#[test]
+fn local_image_preflight_and_identity_fail_before_any_http_request() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempDir::new();
+    let runtime = home.write(
+        "bin/docker",
+        r#"#!/bin/sh
+if [ "$1" = image ]; then
+    printf 'inspect\n' >> "$TEST_LOG"
+    [ "$TEST_INSPECT" != absent ] || exit 1
+    printf '%s\n' "$TEST_INSPECT"
+    exit 0
+fi
+printf 'build\n' >> "$TEST_LOG"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --iidfile ]; then
+        shift
+        if [ "$TEST_ID" != absent ]; then
+            printf '%s\n' "$TEST_ID" > "$1"
+        fi
+        exit 0
+    fi
+    shift
+done
+exit 9
+"#,
+    );
+    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = home.path().join("bin");
+    let server = FakeServer::start(vec![]);
+    let endpoint = server.url();
+    let manifest = "name: echo\nimage: example/echo:1\nx-cli:\n  build:\n    context: .\n";
+    let immutable = format!("sha256:{}", "a".repeat(64));
+    let different = format!("sha256:{}", "b".repeat(64));
+    let oversized = format!("{immutable}{}", " ".repeat(128));
+    for (spec, reported, inspected, actions, message) in [
+        (
+            manifest.to_owned(),
+            "absent",
+            "absent",
+            "",
+            "requires x-cli.build.push: false",
+        ),
+        (
+            format!("{manifest}    push: false\nexecutionMode: EXTERNAL\n"),
+            "absent",
+            "absent",
+            "",
+            "requires executionMode DEPLOYMENT",
+        ),
+        (
+            format!("{manifest}    push: false\n"),
+            "absent",
+            "absent",
+            "build\n",
+            "did not write the local image ID",
+        ),
+        (
+            format!("{manifest}    push: false\n"),
+            "invalid",
+            "absent",
+            "build\n",
+            "did not report a full sha256 image ID",
+        ),
+        (
+            format!("{manifest}    push: false\n"),
+            oversized.as_str(),
+            "absent",
+            "build\n",
+            "local image ID is too long",
+        ),
+        (
+            format!("{manifest}    push: false\n"),
+            immutable.as_str(),
+            "absent",
+            "build\ninspect\n",
+            "is not available in the local docker image store",
+        ),
+        (
+            format!("{manifest}    push: false\n"),
+            immutable.as_str(),
+            different.as_str(),
+            "build\ninspect\n",
+            "does not match the local docker image ID",
+        ),
+    ] {
+        let file = home.write("function.yaml", &spec);
+        let log = home.write("commands.txt", "");
+        let run = run_cli(
+            &[
+                "deploy",
+                "-f",
+                file.to_str().unwrap(),
+                "--endpoint",
+                &endpoint,
+                "--local-image",
+            ],
+            &[
+                ("PATH", path.to_str()),
+                ("TEST_LOG", log.to_str()),
+                ("TEST_ID", Some(reported)),
+                ("TEST_INSPECT", Some(inspected)),
+                ("TMPDIR", home.path().to_str()),
+            ],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+        assert_eq!(std::fs::read_to_string(log).unwrap(), actions);
+    }
+    assert_eq!(server.request_count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn local_image_build_owns_a_private_iidfile_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempDir::new();
+    let runtime = home.write(
+        "bin/docker",
+        r#"#!/bin/sh
+if [ "$1" = image ]; then
+    printf '%s\n' "$TEST_ID"
+    exit 0
+fi
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --iidfile ]; then
+        shift
+        printf '%s\n' "$1" > "$TEST_LOG"
+        (/usr/bin/stat -c '%a' "${1%/*}" 2>/dev/null || /usr/bin/stat -f '%Lp' "${1%/*}") >> "$TEST_LOG"
+        printf '%s\n' "$TEST_ID" > "$1"
+        exit 0
+    fi
+    shift
+done
+exit 9
+"#,
+    );
+    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = home.write(
+        "function.yaml",
+        "name: echo\nimage: example/echo:1\nx-cli:\n  build:\n    context: .\n    push: false\n",
+    );
+    let log = home.write("image-id-location.txt", "");
+    let keep = home.write("sibling.txt", "keep");
+    let bin = home.path().join("bin");
+    let image_id = format!("sha256:{}", "a".repeat(64));
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", &image_id),
+    )]);
+    let run = run_cli(
+        &[
+            "deploy",
+            "-f",
+            file.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+            "--local-image",
+        ],
+        &[
+            ("PATH", bin.to_str()),
+            ("TEST_LOG", log.to_str()),
+            ("TEST_ID", Some(&image_id)),
+            ("TMPDIR", home.path().to_str()),
+        ],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    let logged = std::fs::read_to_string(log).unwrap();
+    let mut lines = logged.lines();
+    let iidfile = Path::new(lines.next().expect("build used an iidfile"));
+    let directory = iidfile.parent().unwrap();
+    assert_eq!(directory.parent(), Some(home.path()));
+    assert_eq!(lines.next(), Some("700"));
+    assert!(!directory.exists(), "image-ID directory was not removed");
+    assert_eq!(std::fs::read_to_string(keep).unwrap(), "keep");
+    assert_eq!(server.requests()[0].json()["image"], json!(image_id));
+}

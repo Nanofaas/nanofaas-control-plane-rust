@@ -55,10 +55,16 @@ Options:
 ";
 
 const HELP_DEPLOY: &str = "\
-Usage: nanofaas deploy -f <path> [--runtime docker|podman] [--replace]
+Usage: nanofaas deploy -f <path> [--runtime docker|podman] [--local-image] [--replace]
 
 Builds the image using x-cli.build in the function spec, then applies the spec.
 Docker uses --push by default. Set x-cli.build.push to false for Podman.
+
+--local-image opts in to a shared local Docker or Podman image store for a
+container-local server. It requires x-cli.build.push: false and executionMode
+DEPLOYMENT (the default). The CLI verifies the full sha256:<digest> from
+the build's --iidfile in the shared store and applies that immutable ID.
+The default deploy applies the recipe's tag and follows its push policy.
 ";
 
 const HELP_LIST: &str = "\
@@ -216,6 +222,7 @@ enum Command {
         file: PathBuf,
         runtime: String,
         replace: bool,
+        local_image: bool,
     },
     FnList,
     FnGet {
@@ -286,7 +293,12 @@ fn run() -> Result<i32, CliError> {
             file,
             runtime,
             replace,
-        } => apply_spec(&globals, deploy::build(&file, &runtime)?, replace),
+            local_image,
+        } => apply_spec(
+            &globals,
+            deploy::build(&file, &runtime, local_image)?,
+            replace,
+        ),
         Command::FnList => run_http(&globals, |client| async move {
             let functions = client
                 .list_functions()
@@ -461,6 +473,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut state = State::Root;
     let mut file: Option<PathBuf> = None;
     let mut replace = false;
+    let mut local_image = false;
     let mut runtime = "docker".to_owned();
     let mut data: Option<String> = None;
     let mut timeout_ms: Option<i64> = None;
@@ -555,6 +568,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     continue;
                 } else if matches!(state, State::Deploy) && argument.starts_with("--runtime=") {
                     runtime = argument["--runtime=".len()..].to_string();
+                } else if matches!(state, State::Deploy) && argument == "--local-image" {
+                    local_image = true;
+                } else if matches!(state, State::Deploy) && argument.starts_with("--local-image=") {
+                    local_image = argument["--local-image=".len()..].parse().map_err(|_| {
+                        CliError::Usage(format!("Invalid value for '--local-image': '{argument}'"))
+                    })?;
                 } else if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 } else if !matches!(state, State::FnApply | State::Deploy) && name.is_none() {
@@ -750,6 +769,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                         file,
                         runtime,
                         replace,
+                        local_image,
                     },
                     _ => {
                         let name = name.ok_or_else(|| {

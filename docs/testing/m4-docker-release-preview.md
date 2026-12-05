@@ -130,3 +130,16 @@ export NANOFAAS_NATIVE_ONE_SHOT_BINARY="$sources/target/debug/one-shot-workload"
 sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane /percorso/docker
 sh scripts/test-docker-native.sh - target/debug/nanofaas-control-plane /percorso/podman
 ```
+
+## Immagine locale dal comando deploy
+
+`nanofaas deploy -f function.yaml --runtime docker --local-image`
+usa lo store immagini condiviso con il provider `container-local`.
+È disponibile anche `--runtime podman`. Il manifest deve indicare
+`x-cli.build.push: false` e usare `DEPLOYMENT`, anche per default.
+La CLI verifica l’ID completo dell’immagine appena costruita nello
+store selezionato e applica quello stesso ID. Senza il flag si applicano
+il tag e la politica di pubblicazione del manifest.
+
+La prova nativa con entrambi i runtime ha eseguito il workload SDK
+originale e rimosso la funzione. [Revisione e test](../reviews/2026-12-05-local-deploy-candidate.md)

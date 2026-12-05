@@ -15,19 +15,19 @@ disposable Linux namespaces. The test command is
 SDK workload. The latest candidate includes argument parsing; a previous
 partial snapshot could not compile until the parser set the new field.
 
-## Remaining acceptance
+## Accepted revision
 
-- **Temporary ID ownership.** The current builder chooses a path directly
-  under the shared temporary directory and removes any preexisting file
-  before running the build. Use a directory exclusively created by this
-  invocation, with restrictive permissions on Unix, and clean only that
-  directory. Read the expected small ID with a bounded input.
-- **Versioned coverage still pending.** An independent candidate fixture
-  rejected six cases with zero HTTP calls. Push enabled and EXTERNAL mode
-  stopped before invoking the runtime. Missing and malformed IDs stopped
-  after build. A failed inspect and an ID mismatch stopped after inspect.
-  Carry these assertions into the candidate's normal suite and repeat
-  Docker and Podman after the final revision.
+The integration review gave each invocation an exclusively created
+temporary directory with mode 0700 on Unix. The build writes its ID
+inside that directory. The CLI bounds the read, verifies that the exact
+ID is present in the selected store and releases the temporary directory
+on return. The regression test checked the private directory, removal
+and the immutable ID sent to the server. Seven failure cases verified
+no HTTP apply, including oversized ID output. A successful build without
+the opt-in continues to use the recipe tag and normal push policy.
 
-The shared-store premise is explicit in the new help. The server and SDKs
-do not need changes for this CLI increment.
+All 90 CLI contract tests passed, including the two real core-process
+tests. The final CLI was tested again with Docker Engine 20.10.24 and
+Buildx 0.13.1, and with Podman 4.3.1. Both isolates built the original
+workload, accepted the immutable image ID, ran the unchanged SDK and
+deleted the function. Runtime and SDK files were untouched.

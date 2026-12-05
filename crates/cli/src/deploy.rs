@@ -1,16 +1,19 @@
 use crate::CliError;
 use crate::input::normalize_path;
 use crate::spec::{Spec, decode_spec, read_spec_document};
+use nanofaas_protocol::ExecutionMode;
 use serde_json::Value;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) fn build(file: &Path, runtime: &str) -> Result<Spec, CliError> {
+pub(crate) fn build(file: &Path, runtime: &str, local_image: bool) -> Result<Spec, CliError> {
     let mut document = read_spec_document(file)?;
     let recipe = document
         .as_object_mut()
         .and_then(|object| object.remove("x-cli"));
-    let desired = decode_spec(file, document)?;
+    let mut desired = decode_spec(file, document)?;
     let image = desired
         .image
         .as_deref()
@@ -41,6 +44,19 @@ pub(crate) fn build(file: &Path, runtime: &str) -> Result<Spec, CliError> {
     let dockerfile =
         normalize_path(context.join(text(build, "dockerfile").as_deref().unwrap_or("Dockerfile")));
     let push = build.get("push").and_then(boolean).unwrap_or(true);
+    if local_image {
+        if push {
+            return Err(CliError::Runtime(
+                "--local-image requires x-cli.build.push: false".to_owned(),
+            ));
+        }
+        if desired.execution_mode.unwrap_or(ExecutionMode::Deployment) != ExecutionMode::Deployment
+        {
+            return Err(CliError::Runtime(
+                "--local-image requires executionMode DEPLOYMENT".to_owned(),
+            ));
+        }
+    }
 
     let mut command = Command::new(runtime);
     let operation = match runtime {
@@ -65,7 +81,15 @@ pub(crate) fn build(file: &Path, runtime: &str) -> Result<Spec, CliError> {
         }
     };
 
+    let iid_directory = local_image.then(LocalImageDirectory::create).transpose()?;
+    let iidfile = iid_directory
+        .as_ref()
+        .map(|directory| directory.0.join("iid"));
+
     command.args(["--tag", image]);
+    if let Some(path) = &iidfile {
+        command.arg("--iidfile").arg(path);
+    }
     if let Some(platform) = text(build, "platform") {
         command.args(["--platform", &platform]);
     }
@@ -89,7 +113,101 @@ pub(crate) fn build(file: &Path, runtime: &str) -> Result<Spec, CliError> {
             "{operation} failed with {failure}"
         )));
     }
+    if let Some(path) = &iidfile {
+        desired.image = Some(verify_local_image(runtime, path)?);
+    }
     Ok(desired)
+}
+
+fn verify_local_image(runtime: &str, iidfile: &Path) -> Result<String, CliError> {
+    const MAX_ID_BYTES: u64 = 128;
+    let mut raw = String::new();
+    std::fs::File::open(iidfile)
+        .and_then(|file| file.take(MAX_ID_BYTES + 1).read_to_string(&mut raw))
+        .map_err(|error| {
+            CliError::Runtime(format!(
+                "{runtime} did not write the local image ID to {}: {error}",
+                iidfile.display()
+            ))
+        })?;
+    if raw.len() as u64 > MAX_ID_BYTES {
+        return Err(CliError::Runtime("local image ID is too long".to_owned()));
+    }
+    let requested = full_image_id(&raw, "local image ID")?;
+
+    let output = Command::new(runtime)
+        .args(["image", "inspect", "--format", "{{.Id}}", &requested])
+        .output()
+        .map_err(|error| {
+            CliError::Runtime(format!(
+                "Failed to inspect local image {requested} with {runtime}: {error}"
+            ))
+        })?;
+    if !output.status.success() {
+        let failure = output.status.code().map_or_else(
+            || output.status.to_string(),
+            |code| format!("exit code {code}"),
+        );
+        return Err(CliError::Runtime(format!(
+            "Built image {requested} is not available in the local {runtime} image store \
+             ({runtime} image inspect failed with {failure})"
+        )));
+    }
+    let inspected = full_image_id(
+        std::str::from_utf8(&output.stdout)
+            .unwrap_or_default()
+            .trim(),
+        &format!("{runtime} image inspect"),
+    )?;
+    if inspected != requested {
+        return Err(CliError::Runtime(format!(
+            "Built image ID {requested} does not match the local {runtime} image ID {inspected}"
+        )));
+    }
+    Ok(requested)
+}
+
+fn full_image_id(raw: &str, source: &str) -> Result<String, CliError> {
+    let text = raw.trim();
+    let hex = text.strip_prefix("sha256:").unwrap_or(text);
+    if hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
+    } else {
+        Err(CliError::Runtime(format!(
+            "{source} did not report a full sha256 image ID: '{text}'"
+        )))
+    }
+}
+
+struct LocalImageDirectory(PathBuf);
+
+impl LocalImageDirectory {
+    fn create() -> Result<Self, CliError> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("nanofaas-image-id-{}-{stamp}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|error| {
+            CliError::Runtime(format!(
+                "Cannot create image-ID directory {}: {error}",
+                path.display()
+            ))
+        })?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for LocalImageDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn text(object: &Value, field: &str) -> Option<String> {
