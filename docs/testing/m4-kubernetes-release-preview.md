@@ -107,3 +107,15 @@ NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
   --features autoscaler,sync-queue,k8s-deployment-provider -p nanofaas-control-plane \
   --test catalog_restart binary_kubernetes_scale_zero_round_trip -- --ignored
 ```
+
+### Release check after containerd scaling
+
+The Kubernetes autoscaler recipe at `2f81c3e306e0500fc1a11397e29615274dde6572` produced an
+18,685,080-byte executable. Its manifest recorded the three requested
+modules as its effective module list. The release executable's SHA-256
+was `9c2756049e8d8d04ebeeb8e13c22ed65da110ae4bf8b1dd894c9ccecc9b0889f`.
+
+The five regular binary cases in the command above passed on loopback.
+The explicitly enabled scale-to-zero test passed in 62.33 seconds.
+It uses the production autoscaler idle window and a simulated Kubernetes
+API in the local test process.
