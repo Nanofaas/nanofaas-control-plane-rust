@@ -30,12 +30,14 @@ use std::{
 use nanofaas_containerd_transport_probe::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
     MountedUserError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
-    TaskError, TaskStatus, compose_oci_spec_any, release_scratch_mountpoint,
+    TaskError, TaskObservation, TaskStatus, compose_oci_spec_any, release_scratch_mountpoint,
     resolve_user_in_overlayfs_mount,
 };
 use nanofaas_protocol::ResourceSpec;
 
-use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
+use crate::containerd_cni_lifecycle::{
+    NetworkError, NetworkRequest, attach, recover_address, release,
+};
 use crate::containerd_resources::{ContainerdResourceError, oci_resource_settings};
 
 const SNAPSHOTTER: &str = "overlayfs";
@@ -335,7 +337,7 @@ pub(crate) enum CleanupFailure {
     Task(TaskError),
     /// Deletion succeeded but the task remained observable afterwards.
     TaskStillPresent,
-    /// The task reported a state this bounded step cannot quiesce.
+    /// The task reported a state this lifecycle cannot handle.
     UnsupportedStatus(TaskStatus),
 }
 
@@ -354,10 +356,7 @@ impl fmt::Display for CleanupFailure {
                 out.write_str("task deletion was acknowledged but the task is still observable")
             }
             Self::UnsupportedStatus(status) => {
-                write!(
-                    out,
-                    "task state {status:?} is not handled by this cleanup step"
-                )
+                write!(out, "task state {status:?} is unsupported for this attempt")
             }
         }
     }
@@ -405,21 +404,10 @@ async fn quiesce_owned_task(
     .map_err(CleanupFailure::Metadata)?;
     let task = Task::new(&namespace, request.container_id).map_err(CleanupFailure::Task)?;
 
-    let owned = record
-        .observe_owned(client, request.timeout)
-        .await
-        .map_err(CleanupFailure::Metadata)?
-        .is_some();
-    let Some(observation) = task
-        .observe(client, request.timeout)
-        .await
-        .map_err(CleanupFailure::Task)?
+    let Some(observation) = owned_task_status(client, &record, &task, request.timeout).await?
     else {
         return Ok(());
     };
-    if !owned {
-        return Err(CleanupFailure::MetadataAbsentTaskPresent);
-    }
 
     let delete = match observation.status {
         TaskStatus::Created | TaskStatus::Stopped => true,
@@ -443,6 +431,27 @@ async fn quiesce_owned_task(
         Ok(Some(_)) => Err(CleanupFailure::TaskStillPresent),
         Err(error) => Err(CleanupFailure::Task(error)),
     }
+}
+
+async fn owned_task_status(
+    client: &Client,
+    record: &ContainerRecord<'_>,
+    task: &Task<'_>,
+    timeout: Duration,
+) -> Result<Option<TaskObservation>, CleanupFailure> {
+    let owned = record
+        .observe_owned(client, timeout)
+        .await
+        .map_err(CleanupFailure::Metadata)?
+        .is_some();
+    let observation = task
+        .observe(client, timeout)
+        .await
+        .map_err(CleanupFailure::Task)?;
+    if observation.is_some() && !owned {
+        return Err(CleanupFailure::MetadataAbsentTaskPresent);
+    }
+    Ok(observation)
 }
 
 /// Releases the runtime artifacts after the caller has confirmed task absence
@@ -505,6 +514,8 @@ pub(crate) enum AttemptError {
     Attach(NetworkError),
     Scratch(io::Error),
     Launch(LaunchError),
+    ObserveTask(CleanupFailure),
+    ObserveNetwork(NetworkError),
     Quiesce(CleanupFailure),
     ReleaseNetwork(NetworkError),
     ReleaseArtifacts(CleanupFailure),
@@ -520,6 +531,10 @@ impl fmt::Display for AttemptError {
             Self::Attach(error) => write!(out, "containerd network attachment failed ({error})"),
             Self::Scratch(error) => write!(out, "containerd scratch operation failed ({error})"),
             Self::Launch(error) => write!(out, "{error}"),
+            Self::ObserveTask(error) => write!(out, "containerd task observation failed ({error})"),
+            Self::ObserveNetwork(error) => {
+                write!(out, "containerd network observation failed ({error})")
+            }
             Self::Quiesce(error) => write!(out, "containerd task quiescence failed ({error})"),
             Self::ReleaseNetwork(error) => {
                 write!(out, "containerd network release failed ({error})")
@@ -534,10 +549,14 @@ impl fmt::Display for AttemptError {
 impl std::error::Error for AttemptError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Attach(error) | Self::ReleaseNetwork(error) => Some(error),
+            Self::Attach(error) | Self::ObserveNetwork(error) | Self::ReleaseNetwork(error) => {
+                Some(error)
+            }
             Self::Scratch(error) => Some(error),
             Self::Launch(error) => Some(error),
-            Self::Quiesce(error) | Self::ReleaseArtifacts(error) => Some(error),
+            Self::ObserveTask(error) | Self::Quiesce(error) | Self::ReleaseArtifacts(error) => {
+                Some(error)
+            }
             Self::IdentityMismatch | Self::InvalidNamespacePath => None,
         }
     }
@@ -586,6 +605,56 @@ pub(crate) async fn begin_attempt(
         address: attached.address,
         pid,
     })
+}
+
+/// Inspect an owned attempt for startup adoption without changing runtime state.
+/// A stopped or absent task needs reconciliation. An observation failure or
+/// an unverified attachment cannot authorize replacement or dispatch.
+pub(crate) async fn observe_running_attempt(
+    client: &Client,
+    network: &NetworkRequest<'_>,
+    request: CleanupRequest<'_>,
+) -> Result<Option<StartedAttempt>, AttemptError> {
+    validate_attempt(
+        network,
+        request.namespace,
+        request.container_id,
+        request.owner,
+    )?;
+    let namespace = request
+        .namespace
+        .parse()
+        .map_err(|_| AttemptError::ObserveTask(CleanupFailure::InvalidNamespace))?;
+    let record = ContainerRecord::new(
+        &namespace,
+        request.container_id,
+        request.snapshot_id,
+        request.owner,
+    )
+    .map_err(|error| AttemptError::ObserveTask(CleanupFailure::Metadata(error)))?;
+    let task = Task::new(&namespace, request.container_id)
+        .map_err(|error| AttemptError::ObserveTask(CleanupFailure::Task(error)))?;
+    let Some(observation) = owned_task_status(client, &record, &task, request.timeout)
+        .await
+        .map_err(AttemptError::ObserveTask)?
+    else {
+        return Ok(None);
+    };
+    match observation.status {
+        TaskStatus::Created | TaskStatus::Stopped => Ok(None),
+        TaskStatus::Running => {
+            let address = recover_address(network)
+                .await
+                .map_err(AttemptError::ObserveNetwork)?;
+            Ok(Some(StartedAttempt {
+                address,
+                pid: observation.pid,
+            }))
+        }
+        status => Err(AttemptError::ObserveTask(
+            CleanupFailure::UnsupportedStatus(status),
+        )),
+    }
 }
 
 /// Retries cleanup against the same durable attempt. Each stage must
@@ -987,6 +1056,34 @@ async fn product_launch_on_native_daemon() {
             (live_started.pid, TaskStatus::Running)
         );
         std::fs::remove_file(&config_path).unwrap();
+        let expected = cleanup_request(live_request.token);
+        assert_eq!(
+            observe_running_attempt(&client, &live_request, expected)
+                .await
+                .unwrap(),
+            Some(live_started)
+        );
+        let foreign = NetworkRequest {
+            token: [5; 16],
+            ..live_request
+        };
+        assert!(matches!(
+            observe_running_attempt(&client, &foreign, cleanup_request(foreign.token)).await,
+            Err(AttemptError::ObserveTask(CleanupFailure::Metadata(
+                MetadataError::OwnershipMismatch
+            )))
+        ));
+        let other_directory = dir.join("other-live-network-state");
+        let displaced = NetworkRequest {
+            state_directory: &other_directory,
+            ..live_request
+        };
+        assert!(matches!(
+            observe_running_attempt(&client, &displaced, expected).await,
+            Err(AttemptError::ObserveNetwork(
+                NetworkError::NamespaceNotMounted
+            ))
+        ));
         cleanup_attempt(
             &client,
             &live_request,
@@ -997,6 +1094,12 @@ async fn product_launch_on_native_daemon() {
         .await
         .unwrap();
         assert!(task.observe(&client, timeout).await.unwrap().is_none());
+        assert!(
+            observe_running_attempt(&client, &live_request, expected)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(!live_request.namespace_path().exists());
         assert!(matches!(
             store.read_owned(&live_request.attempt_key(), namespace, id),

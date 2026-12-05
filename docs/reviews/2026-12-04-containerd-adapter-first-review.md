@@ -237,6 +237,15 @@ La prossima prova deve usare la normale mutazione gestita dal coordinatore
 per salvataggio iniziale, avvio, readiness e pubblicazione finale, anche
 quando il chiamante si disconnette durante il salvataggio.
 
+## Osservazione di una replica esistente
+
+La prova con cgroup delegati osserva senza mutazioni una replica in
+esecuzione. Verifica PID e indirizzo dopo aver rimosso la configurazione
+CNI operativa. Il token estraneo e il percorso di un namespace privo di
+mount producono errori distinti. Dopo la pulizia, la stessa osservazione
+conferma l’assenza del task. Il coordinatore di startup potrà usare questo
+riscontro prima di verificare la readiness della replica.
+
 ## SDK Rust originale nel task containerd
 
 La fixture delegata ha avviato il binario `one-shot-workload` compilato con

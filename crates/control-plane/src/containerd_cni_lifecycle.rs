@@ -82,6 +82,7 @@ pub(crate) enum NetworkError {
     },
     Address(io::Error),
     NoAddress,
+    NamespaceNotMounted,
     NamespaceWithoutReceipt,
     Del(CniError),
     Blocking(io::Error),
@@ -182,6 +183,26 @@ pub(crate) async fn attach(request: &NetworkRequest<'_>) -> Result<AttachedNetwo
     }
 }
 
+/// Read the address of an owned, existing attachment from its durable receipt.
+/// The operator's current network configuration is only needed for ADD.
+pub(crate) async fn recover_address(request: &NetworkRequest<'_>) -> Result<IpAddr, NetworkError> {
+    request.validate()?;
+    let (record, _) = load_receipt(request).await?;
+    let path = request.namespace_path();
+    if !request
+        .target(Some(path.clone()))?
+        .namespace_mounted()
+        .await
+        .map_err(NetworkError::Namespace)?
+    {
+        return Err(NetworkError::NamespaceNotMounted);
+    }
+    let result = record.add_result.as_ref().ok_or(NetworkError::NoAddress)?;
+    first_task_address(result, &path, request.interface)
+        .map_err(NetworkError::Address)?
+        .ok_or(NetworkError::NoAddress)
+}
+
 /// Releases one attempt's network after the caller has confirmed its task is
 /// absent. The saved receipt is the only source for the DEL configuration.
 pub(crate) async fn release(request: &NetworkRequest<'_>) -> Result<(), NetworkError> {
@@ -247,6 +268,7 @@ impl fmt::Display for NetworkError {
             ),
             Self::Address(error) => write!(out, "invalid CNI address result ({error})"),
             Self::NoAddress => out.write_str("CNI ADD returned no task address"),
+            Self::NamespaceNotMounted => out.write_str("the owned CNI namespace is not mounted"),
             Self::NamespaceWithoutReceipt => {
                 out.write_str("CNI namespace path exists without an attachment receipt")
             }
@@ -267,7 +289,10 @@ impl std::error::Error for NetworkError {
             Self::Receipt(error) => Some(error),
             Self::AddNotRecorded { receipt, .. } => Some(receipt),
             Self::Address(error) | Self::Blocking(error) => Some(error),
-            Self::InvalidRequest(_) | Self::NoAddress | Self::NamespaceWithoutReceipt => None,
+            Self::InvalidRequest(_)
+            | Self::NoAddress
+            | Self::NamespaceNotMounted
+            | Self::NamespaceWithoutReceipt => None,
         }
     }
 }
