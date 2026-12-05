@@ -1690,7 +1690,10 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         ),
         peer_timeout,
     );
-    lifecycle.stage(coordinator, forecasts, false).unwrap();
+    lifecycle
+        .stage(&state, coordinator, forecasts, false)
+        .await
+        .unwrap();
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
@@ -1871,18 +1874,22 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     assert!(
         epochs
             .stage(
+                &state,
                 negotiate_echo(target.id, 1, 1, "other", Instant::now(), period),
                 forecasts.clone(),
                 false
             )
+            .await
             .is_err()
     );
     epochs
         .stage(
+            &state,
             negotiate_echo(target.id, 1, 1, "session", Instant::now(), period),
             forecasts.clone(),
             false,
         )
+        .await
         .unwrap();
     assert!(epochs.router().is_none());
     assert_eq!(
@@ -1895,10 +1902,12 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     assert!(
         epochs
             .stage(
+                &state,
                 negotiate_echo(target.id, 2, 2, "session", Instant::now(), period),
                 forecasts.clone(),
                 false,
             )
+            .await
             .is_err()
     );
     tokio::time::pause();
@@ -1918,10 +1927,12 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
 
     epochs
         .stage(
+            &state,
             negotiate_echo(target.id, 2, 2, "session", Instant::now(), period),
             forecasts,
             false,
         )
+        .await
         .unwrap();
     assert_route(&epochs, Route::Cloud);
     assert_eq!(fake.requests().len(), 4);
@@ -1951,10 +1962,12 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     assert!(
         epochs
             .stage(
+                &state,
                 negotiate_echo(target.id, 2, 3, "session", Instant::now(), period),
                 BTreeMap::from([("echo".to_owned(), 4.0)]),
                 false,
             )
+            .await
             .is_err()
     );
     assert!(epochs.retire_previous(&state).await.is_err());
@@ -1969,6 +1982,144 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     assert!(epochs.drain(&state).await.is_err());
     assert!(epochs.router().is_none());
     drop(occupied);
+    epochs.drain(&state).await.unwrap();
+    assert_eq!(fake.requests().len(), 9);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_prepare() {
+    use crate::catalog_coordinator::TestPause;
+    use crate::offload_actuation::ActuationError;
+    use crate::offload_epoch_lifecycle::LogicalEpochs;
+    use crate::{AppState, Config};
+    use std::{collections::BTreeMap, sync::Arc, time::Duration};
+    use tokio::time::Instant;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204), // release the expired candidate's inherited replica
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204), // final drain
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for replica in ["process-a", "process-a", "process-b", "process-b"] {
+        installed_runtime(&runtime, replica);
+    }
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let mut function = spec("echo", true);
+    function.concurrency = Some(2);
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    let budget = Duration::from_secs(2);
+    let mut epochs = LogicalEpochs::new("session".into(), Duration::from_secs(30), budget, budget);
+    let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
+    let negotiate = |epoch, replicas| {
+        negotiate_echo(
+            target.id,
+            replicas,
+            epoch,
+            "session",
+            Instant::now(),
+            Duration::from_secs(60),
+        )
+    };
+    epochs
+        .stage(&state, negotiate(1, 1), forecasts.clone(), false)
+        .await
+        .unwrap();
+    epochs.activate_local(&state, "session", 1).await.unwrap();
+    epochs.finish(&state, "session", 1).unwrap();
+    let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
+
+    epochs
+        .stage(&state, negotiate(2, 2), forecasts.clone(), false)
+        .await
+        .unwrap();
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    {
+        let activate = epochs.activate_local(&state, "session", 2);
+        tokio::pin!(activate);
+        tokio::select! {
+            outcome = &mut activate => panic!("activation ended before catalog save: {outcome:?}"),
+            () = async {
+                while !pause.has_entered() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+    let route_withdrawn = epochs.router().is_none();
+    let dispatch_paused = !capacity.can_dispatch(&target);
+    tokio::time::pause();
+    tokio::time::advance(budget).await;
+    tokio::time::resume();
+    pause.release();
+    assert!(route_withdrawn);
+    assert!(dispatch_paused);
+
+    assert!(matches!(
+        epochs
+            .stage(&state, negotiate(3, 1), forecasts.clone(), false)
+            .await,
+        Err(ActuationError::Mutation(_))
+    ));
+    assert!(epochs.activate_local(&state, "session", 3).await.is_err());
+    assert!(!capacity.can_dispatch(&target));
+    assert_eq!(
+        fake.requests().len(),
+        4,
+        "release waits for the in-flight invocation"
+    );
+
+    drop(occupied);
+    let release_pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&release_pause));
+    {
+        let stage = epochs.stage(&state, negotiate(3, 1), forecasts.clone(), false);
+        tokio::pin!(stage);
+        tokio::select! {
+            outcome = &mut stage => panic!("staging ended before release save: {outcome:?}"),
+            () = async {
+                while !release_pause.has_entered() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+    let blocked = epochs.activate_local(&state, "session", 3).await.is_err();
+    release_pause.release();
+    assert!(blocked);
+    epochs
+        .stage(&state, negotiate(3, 1), forecasts, false)
+        .await
+        .unwrap();
+    assert_eq!(fake.requests().len(), 5);
+    assert_eq!(fake.requests()[4].method, "DELETE");
+    assert!(epochs.activate_local(&state, "session", 2).await.is_err());
+    epochs.activate_local(&state, "session", 3).await.unwrap();
+    epochs.finish(&state, "session", 3).unwrap();
+    assert!(epochs.router().is_some());
+    assert!(capacity.can_dispatch(&target));
+    assert_eq!(fake.requests().len(), 8);
     epochs.drain(&state).await.unwrap();
     assert_eq!(fake.requests().len(), 9);
     state.join_shutdown().await.unwrap();

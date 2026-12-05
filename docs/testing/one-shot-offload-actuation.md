@@ -73,3 +73,11 @@ per le due unità. Il driver è compilato nei test locali.
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api --lib offload_
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api --lib docker_one_shot
 ```
+
+La prova `docker_one_shot_successor_retires_expired_candidate_after_cancelled_prepare`
+interrompe l’attesa durante un salvataggio già preso in carico dal
+catalogo. L’invocazione in corso impedisce la prima pulizia. Dopo
+la sua conclusione, anche la cancellazione dell’attesa di rilascio
+lascia il catalogo responsabile del comando. Il nuovo tentativo
+osserva una sola rimozione fisica, attiva il successore e verifica
+che l’epoca ritirata non possa riaprire le ammissioni.

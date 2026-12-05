@@ -800,9 +800,12 @@ prenotata e il compratore lascia il traffico senza conferma al percorso
 cloud. Il piano locale già pubblicato può essere finalizzato dopo il
 budget di preparazione. Le ricevute restano valide fino alla scadenza
 dell’epoca. Lo scambio è ancora eseguito nei test, tramite un adattatore
-locale, senza il servizio P2P di produzione. Prima di collegare la
-schedulazione automatica, occorre ritirare e liberare un candidato la
-cui preparazione scade dopo aver già richiesto mutazioni al catalogo.
+locale, senza il servizio P2P di produzione. Una nuova candidatura
+fa ritirare una preparazione scaduta, anche dopo la cancellazione
+dell’attesa. Il catalogo conferma il rilascio prima che il successore
+possa essere registrato. La prova mantiene un’invocazione in corso
+durante il primo tentativo, cancella il secondo attendente a salvataggio
+avviato e verifica il rilascio e l’attivazione successiva.
 [Lifecycle e comandi di verifica](testing/one-shot-offload-actuation.md)
 
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e

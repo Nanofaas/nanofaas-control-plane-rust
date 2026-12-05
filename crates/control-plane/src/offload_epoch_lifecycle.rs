@@ -56,9 +56,11 @@ impl LogicalEpochs {
         }
     }
 
-    /// Accept a finished negotiation. No capacity or published route changes here.
-    pub(crate) fn stage(
+    /// Accept a finished negotiation, releasing any expired partial activation first.
+    /// Successful and still-preparing epochs keep their existing handoff rules.
+    pub(crate) async fn stage(
         &mut self,
+        state: &AppState,
         mut coordinator: EpochCoordinator,
         forecasts: BTreeMap<String, f64>,
         local_fallback: bool,
@@ -76,15 +78,33 @@ impl LogicalEpochs {
             || self
                 .pending
                 .as_ref()
-                .is_some_and(|pending| pending.activating)
+                .is_some_and(|pending| pending.activating && pending.actuation.accepts_activation())
         {
             return Err(ActuationError::Phase);
         }
+        let activation_deadline = coordinator
+            .logical_timing()
+            .ok_or(ActuationError::Phase)?
+            .activation;
         let actuation = EpochActuation::from_logical_auction(&mut coordinator, self.drain_grace)
             .ok_or(ActuationError::Phase)?;
         let (auction, receipts) = coordinator
             .into_closed_auction()
             .ok_or(ActuationError::Phase)?;
+        if let Some(expired) = self.pending.as_mut().filter(|pending| pending.activating) {
+            // The catalog owns accepted mutations even if the activation waiter
+            // was cancelled. Keep its retirement target until release succeeds.
+            expired.actuation.retire(state).await?;
+            self.pending = None;
+        }
+        if self.active.is_none() {
+            // A partial activation withdrew the old route. Release its remaining
+            // replicas too, including on retry after a previous release failed.
+            self.retire_previous(state).await?;
+        }
+        if tokio::time::Instant::now() >= activation_deadline {
+            return Err(ActuationError::Phase);
+        }
         self.pending = Some(Pending {
             epoch,
             actuation,
