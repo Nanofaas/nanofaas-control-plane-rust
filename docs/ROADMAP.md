@@ -660,8 +660,13 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness
 ```
 
-Restano da verificare il ciclo completo fino a zero sul processo Kubernetes
-simulato, la readiness iniziale dopo ripristino, la condivisione delle letture
+La prova `binary_kubernetes_scale_zero_round_trip` usa la stessa fixture e
+attende il vero intervallo di inattività. Conferma la sequenza `/scale`
+`1, 0, 1`, i target persistenti e la riuscita dell'invocazione successiva.
+Per eseguirla, sostituire il filtro del comando precedente con
+`binary_kubernetes_scale_zero_round_trip -- --ignored`.
+
+Restano da verificare la readiness iniziale dopo ripristino, la condivisione delle letture
 concorrenti, la configurazione Java del risveglio, le metriche e `xtask`.
 
 ### Offload one-shot
