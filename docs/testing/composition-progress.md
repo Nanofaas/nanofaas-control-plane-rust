@@ -291,8 +291,20 @@ an explicitly Rust component.
 "$NANOLAB_PYTHON" -B tools/nanolab-oracles/distribution_identity.py
 ```
 
-Exercise a local Rust launch and a local image assembly before claiming
-NanoLab coverage for those workflows.
+The local-process probe starts the core release independently on the NanoLab
+API and management ports inside a loopback-only Linux namespace. NanoLab
+`d9f768b3` accepted its own management readiness check, then its HTTP
+contract parser read a 200 response with a successful LOCAL invocation and
+the original JSON payload. The built-in NanoLab launcher still points to
+the Java JAR. The probe exercises readiness and the HTTP parser, distinct
+from the built-in launcher, packaging or end-to-end recipe workflow.
+
+```sh
+# Set SERVER_BINARY to the absolute path of the Rust core release.
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  PYTHONPATH="$PWD/scripts" exec "$1" -B tools/nanolab-oracles/local_control_plane.py \
+    --server-binary "$2"' sh "$NANOLAB_PYTHON" "$SERVER_BINARY"
+```
 
 The local release build of `recipes/core.yaml` at
 `9f0fd2109e3b480521d019aadd3164cdb027346b` produced a 7,576,376-byte
