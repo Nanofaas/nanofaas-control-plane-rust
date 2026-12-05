@@ -1358,6 +1358,14 @@ async fn queued_callback_holds_replica_until_backend_response() {
     let mut initial = spec(Some(1), Some(30_000));
     initial.max_retries = Some(0);
     provision_replies(&fixture, &initial);
+    // When initial readiness is enabled, the Deployment confirmation is a
+    // separate read from provisioning and must agree with the EndpointSlice.
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+    fixture.push(
+        "GET",
+        &deployment_path_for(&resource_name(&initial)),
+        Reply::Json(200, deployment_json(&initial, 1, 1, 1, 1)),
+    );
     let config = Config {
         experimental_in_memory: true,
         ..Config::default()
