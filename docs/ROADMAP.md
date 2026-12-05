@@ -857,8 +857,11 @@ archiviato e un 503 produce una sola richiesta. Il fallback
 diretto o la coda rifiuta il ticket per capacità o attesa stimata.
 Un ticket accettato resta locale. Le prove locali esercitano
 l’ammissione diretta, la coda per funzione e quella sincrona.
-Restano l’invio ai peer, l’uso in assenza di piano pronto e il
-collegamento al servizio di produzione.
+Senza un piano pronto, la stessa rotta cloud usa epoca `0` se
+l’identità locale è disponibile. Il dispatch ricontrolla la vista
+prima dell’invio e rifiuta una rotta inattiva superata dall’attivazione
+o dal drain. Restano l’invio ai peer e il collegamento al servizio
+di produzione.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

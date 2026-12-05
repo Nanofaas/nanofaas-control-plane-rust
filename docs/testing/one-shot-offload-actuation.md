@@ -112,6 +112,11 @@ e verifica che la selezione cessi al termine della finestra di grazia.
 
 La prova `offload_cloud_dispatch_and_direct_fallback_keep_origin_id`
 invia HTTP al cloud simulato con l’unico slot locale occupato.
+Prima del piano attivo, la rotta usa l’identità locale e l’epoca
+`0`. L’assenza di identità rifiuta la rotta. Dopo la pubblicazione
+del piano, la verifica al dispatch rifiuta il riferimento precedente
+e le nuove richieste seguono il piano. Durante il drain non partono
+nuovi invii cloud.
 Verifica che il proprio identificativo rimanga nella risposta
 pubblica e che l’identificativo del destinatario sia riportato a
 parte. La ripetizione con la stessa chiave legge il risultato

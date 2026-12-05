@@ -267,7 +267,7 @@ impl LogicalEpochs {
 
     pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
         self.draining = true;
-        self.routes.send_replace(RoutePublication::Idle);
+        self.routes.send_replace(RoutePublication::Draining);
         if let Some((_, active)) = &mut self.active {
             active.withdraw();
         }

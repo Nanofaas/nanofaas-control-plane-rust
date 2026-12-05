@@ -13,6 +13,7 @@ use crate::offload_settings::Snapshot;
 pub(crate) struct OffloadIngress {
     snapshot: Arc<Snapshot>,
     routes: RouteView,
+    local_origin: Option<String>,
 }
 
 #[derive(Debug)]
@@ -38,7 +39,7 @@ pub struct CloudForward {
 pub struct RouteFence {
     routes: RouteView,
     revision: i64,
-    epoch: i64,
+    epoch: Option<i64>,
 }
 
 impl std::fmt::Debug for RouteFence {
@@ -51,8 +52,16 @@ impl std::fmt::Debug for RouteFence {
 }
 
 impl OffloadIngress {
-    pub(crate) fn new(snapshot: Arc<Snapshot>, routes: RouteView) -> Self {
-        Self { snapshot, routes }
+    pub(crate) fn new(
+        snapshot: Arc<Snapshot>,
+        routes: RouteView,
+        local_origin: Option<(&str, &str)>,
+    ) -> Self {
+        Self {
+            snapshot,
+            routes,
+            local_origin: local_origin.map(|(node, incarnation)| format!("{node}@{incarnation}")),
+        }
     }
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -97,8 +106,10 @@ impl OffloadIngress {
             revision,
             epoch,
         };
-        match selected {
-            Ok(Some(InvocationRoute::Local(epoch))) => Ok(Some(IngressRoute::Local(fence(epoch)))),
+        let (origin, epoch, local_first) = match selected {
+            Ok(Some(InvocationRoute::Local(epoch))) => {
+                return Ok(Some(IngressRoute::Local(fence(Some(epoch)))));
+            }
             Ok(Some(
                 route @ (InvocationRoute::Cloud(epoch) | InvocationRoute::LocalThenCloud(epoch)),
             )) => {
@@ -108,21 +119,35 @@ impl OffloadIngress {
                         format!("{}@{}", plan.sender, plan.incarnation)
                     })
                     .ok_or(RouteRefusal::Unavailable)?;
-                let cloud = CloudForward::new(
-                    &self.snapshot.settings.cloud_uri,
-                    name,
-                    &origin,
-                    fence(epoch),
-                    headers,
+                (
+                    origin,
+                    Some(epoch),
+                    matches!(route, InvocationRoute::LocalThenCloud(_)),
                 )
-                .ok_or(RouteRefusal::Unavailable)?;
-                Ok(Some(match route {
-                    InvocationRoute::LocalThenCloud(_) => IngressRoute::LocalThenCloud(cloud),
-                    _ => IngressRoute::Cloud(cloud),
-                }))
             }
-            _ => Err(RouteRefusal::Unavailable),
-        }
+            Ok(None) => {
+                let origin = self
+                    .routes
+                    .with_no_plan(|| self.local_origin.clone())
+                    .flatten()
+                    .ok_or(RouteRefusal::Unavailable)?;
+                (origin, None, false)
+            }
+            _ => return Err(RouteRefusal::Unavailable),
+        };
+        let cloud = CloudForward::new(
+            &self.snapshot.settings.cloud_uri,
+            name,
+            &origin,
+            fence(epoch),
+            headers,
+        )
+        .ok_or(RouteRefusal::Unavailable)?;
+        Ok(Some(if local_first {
+            IngressRoute::LocalThenCloud(cloud)
+        } else {
+            IngressRoute::Cloud(cloud)
+        }))
     }
 }
 
@@ -149,7 +174,7 @@ impl CloudForward {
         );
         headers.insert(
             "x-nanofaas-offload-epoch",
-            HeaderValue::from_str(&fence.epoch.to_string()).ok()?,
+            HeaderValue::from_str(&fence.epoch.unwrap_or(0).to_string()).ok()?,
         );
         headers.insert(
             "x-nanofaas-offload-assignment",
@@ -194,14 +219,15 @@ impl CloudForward {
 
 impl RouteFence {
     pub(crate) fn admit(&self, target: &FunctionGeneration, mark: impl FnOnce() -> bool) -> bool {
+        let Some(epoch) = self.epoch else {
+            return self.routes.with_no_plan(mark) == Some(true);
+        };
         i64::try_from(target.id).is_ok_and(|generation| {
-            self.routes.with_active(
-                &target.function,
-                generation,
-                self.revision,
-                self.epoch,
-                |_| mark(),
-            ) == Some(true)
+            self.routes
+                .with_active(&target.function, generation, self.revision, epoch, |_| {
+                    mark()
+                })
+                == Some(true)
         })
     }
 }
@@ -338,7 +364,7 @@ fn cloud_forward_excludes_transport_and_client_identity_headers() {
     let fence = RouteFence {
         routes,
         revision: 1,
-        epoch: 7,
+        epoch: Some(7),
     };
     let mut caller = HeaderMap::new();
     for (header, value) in [

@@ -9,6 +9,7 @@ use crate::offload_router::{Origin, PlanRouter, Route, RouteError};
 
 pub(super) enum RoutePublication {
     Idle,
+    Draining,
     Transition {
         epoch: i64,
         revision: i64,
@@ -96,6 +97,20 @@ impl RouteView {
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn with_no_plan<T>(&self, access: impl FnOnce() -> T) -> Option<T> {
+        if self.0.has_changed().is_err() {
+            return None;
+        }
+        let publication = self.0.borrow();
+        let idle = match &*publication {
+            RoutePublication::Idle => true,
+            RoutePublication::Active(router) => router.logical_expired(),
+            RoutePublication::Draining | RoutePublication::Transition { .. } => false,
+        };
+        idle.then(access)
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     pub(crate) fn with_active<T>(
         &self,
         function: &str,
@@ -170,7 +185,7 @@ async fn offload_function_queue_pressure_falls_back_before_accepting_a_ticket() 
 async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     use crate::kubernetes_http_fixture::{Fixture, Reply};
     use crate::offload_auction_state::RoundEnvelope;
-    use crate::offload_invocation::OffloadIngress;
+    use crate::offload_invocation::{IngressRoute, OffloadIngress, RouteRefusal};
     use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
     use crate::offload_settings::{OneShotSettings, Snapshot};
     use axum::{
@@ -262,7 +277,7 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     calibrated.input_hash =
         "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777".into();
     let version = calibrated.image_digest.clone();
-    let router = |local_first| {
+    let router = |local_first, expiry| {
         PlanRouter::new(
             RoutingPlan {
                 local: RoundEnvelope {
@@ -295,18 +310,53 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
                 )]),
             },
             local_first,
-            Some(Instant::now() + Duration::from_secs(30)),
+            Some(expiry),
         )
         .unwrap()
     };
-    let (owner, current) = watch::channel(RoutePublication::Active(Arc::new(router(false))));
-    let ingress = OffloadIngress::new(
-        Arc::new(Snapshot {
-            revision: 1,
-            settings,
-        }),
-        RouteView(current),
+    let (owner, current) = watch::channel(RoutePublication::Idle);
+    let snapshot = Arc::new(Snapshot {
+        revision: 1,
+        settings,
+    });
+    let select = |ingress: &OffloadIngress| {
+        ingress.select(
+            "f",
+            generation,
+            serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap(),
+            &axum::http::HeaderMap::new(),
+        )
+    };
+    let unidentified = OffloadIngress::new(Arc::clone(&snapshot), RouteView(current.clone()), None);
+    assert!(matches!(
+        select(&unidentified),
+        Err(RouteRefusal::Unavailable)
+    ));
+    let ingress = OffloadIngress::new(snapshot, RouteView(current), Some(("edge", "edge-run")));
+    let Some(IngressRoute::Cloud(idle)) = select(&ingress).unwrap() else {
+        panic!("expected cloud without an active plan");
+    };
+    assert_eq!(idle.headers["x-nanofaas-offload-epoch"], "0");
+    assert_eq!(idle.headers["x-nanofaas-offload-origin"], "edge@edge-run");
+    owner.send_replace(RoutePublication::Transition {
+        epoch: 7,
+        revision: 1,
+        deadline: Instant::now() + Duration::from_secs(30),
+        generations: BTreeMap::from([("f".into(), generation as i64)]),
+    });
+    assert!(matches!(select(&ingress), Ok(Some(IngressRoute::Local(_)))));
+    let target = crate::generation::FunctionGeneration::new("f", generation).unwrap();
+    assert!(
+        !idle
+            .fence
+            .admit(&target, || panic!("idle route survived transition"))
     );
+    owner.send_replace(RoutePublication::Active(Arc::new(router(
+        false,
+        Instant::now(),
+    ))));
+    assert!(matches!(select(&ingress), Ok(Some(IngressRoute::Cloud(_)))));
+    owner.send_replace(RoutePublication::Idle);
     state.attach_offload_ingress(ingress);
     let invoke = |key| {
         app.clone().oneshot(
@@ -334,6 +384,15 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
         serde_json::from_slice(&to_bytes(replay.into_body(), 8192).await.unwrap()).unwrap();
     assert_eq!(replay["executionId"], response["executionId"]);
 
+    owner.send_replace(RoutePublication::Active(Arc::new(router(
+        false,
+        Instant::now() + Duration::from_secs(30),
+    ))));
+    assert!(
+        !idle
+            .fence
+            .admit(&target, || panic!("idle route survived activation"))
+    );
     let unavailable = invoke("other-key").await.unwrap();
     assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
     let unavailable: Value =
@@ -343,7 +402,10 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| request.path() == path));
     assert_eq!(requests[0].json()["input"], json!({"a":1,"b":2}));
-    owner.send_replace(RoutePublication::Active(Arc::new(router(true))));
+    owner.send_replace(RoutePublication::Active(Arc::new(router(
+        true,
+        Instant::now() + Duration::from_secs(30),
+    ))));
     // With a queue, retain the first ticket while its replica capacity is
     // occupied. A second request is refused before the queue owns it.
     #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
@@ -394,6 +456,17 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     let requests = cloud.requests();
     assert_eq!(requests.len(), 4);
     assert_eq!(requests[3].path(), local_path);
+    owner.send_replace(RoutePublication::Draining);
+    assert_eq!(
+        invoke("draining-key").await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(
+        !idle
+            .fence
+            .admit(&target, || panic!("idle route survived drain"))
+    );
+    assert_eq!(cloud.requests().len(), 4);
     drop(owner);
     state.begin_shutdown();
     state.join_shutdown().await.unwrap();

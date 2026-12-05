@@ -1795,6 +1795,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     state.attach_offload_ingress(crate::offload_invocation::OffloadIngress::new(
         Arc::clone(&selected),
         lifecycle.route_view(),
+        None,
     ));
     let crate::offload_invocation::IngressRoute::Local(fence) = state
         .offload_ingress()
