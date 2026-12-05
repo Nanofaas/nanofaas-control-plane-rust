@@ -1,4 +1,4 @@
-"""Invoke the actual Java Lite word-stats installation from the Rust core."""
+"""Invoke the original word-stats workload from the Rust core."""
 from contextlib import ExitStack
 from pathlib import Path
 import sys
@@ -24,7 +24,7 @@ with ExitStack() as processes:
         [install], {**env, 'CALLBACK_URL': f'http://127.0.0.1:{port}/v1/internal/executions'},
         function, '/health',
     ))
-    name = 'word-stats-lite'
+    name = 'word-stats-probe'
     status, registered = request(api, 'POST', '/v1/functions', {
         'name': name, 'image': 'unused', 'executionMode': 'EXTERNAL',
         'maxRetries': 0, 'endpointUrl': f'{base}/invoke',
@@ -32,12 +32,12 @@ with ExitStack() as processes:
     assert status == 201, (status, registered)
     status, result = request(api, 'POST', f'/v1/functions/{name}:invoke',
                              {'input': {'text': 'Mela pera mela', 'topN': 2}},
-                             {'X-Trace-Id': 'gradle-word-stats'})
+                             {'X-Trace-Id': 'recipe-word-stats'})
     assert status == 200 and result['status'] == 'success' and result['output'] == expected, (status, result)
     with changed:
         callback_path = f"/v1/internal/executions/{result['executionId']}:complete"
         assert changed.wait_for(lambda: any(r['path'] == callback_path for r in records), timeout=5)
         record = next(r for r in records if r['path'] == callback_path)
-    assert record['status'] == 204 and record['attempt'] == '1' and record['trace'] == 'gradle-word-stats', record
+    assert record['status'] == 204 and record['attempt'] == '1' and record['trace'] == 'recipe-word-stats', record
     assert record['body']['output'] == expected, record
-print('producer=gradle-installDist invocation=200 wordCount=3 callback=204 tracePreserved=true')
+print('invocation=200 wordCount=3 callback=204 tracePreserved=true')
