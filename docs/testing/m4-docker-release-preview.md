@@ -143,3 +143,54 @@ il tag e la politica di pubblicazione del manifest.
 
 La prova nativa con entrambi i runtime ha eseguito il workload SDK
 originale e rimosso la funzione. [Revisione e test](../reviews/2026-12-05-local-deploy-candidate.md)
+
+## Autoscaler con container reali
+
+La prova usa l'artefatto Linux x86-64 GNU a nove moduli del commit
+`2c10861`, costruito con il comando del
+[profilo Docker combinato](composition-progress.md#combined-docker-queues-and-forecasting-release).
+Il binario pesa 12.474.296 byte e ha SHA-256
+`c2923a5c16e07b41bcb540a5790e0a61662f65380c58664d38c66451ad2b0dc9`.
+La funzione usa l'[immagine originale dello SDK Rust](composition-progress.md#original-rust-sdk-image-for-the-one-shot-recipes)
+per ID immutabile e viene invocata in modalità ordinaria. Il test esegue
+la strategia `INTERNAL` con minimo zero, massimo tre e target di una
+richiesta al secondo. Il poll è impostato a 250 ms e la finestra di
+inattività rimane quella di produzione, pari a 60 secondi.
+
+La sonda verifica il numero desiderato e pronto tramite l'API e controlla
+gli ID dei container nel runtime. La registrazione lascia zero repliche.
+La prima invocazione risveglia la funzione; il traffico la porta a tre
+repliche pronte. In seguito il runtime rimuove tutte e tre le repliche.
+Una nuova invocazione crea un container con un nuovo ID e completa la
+richiesta. Il DELETE risponde 204 e il control plane si arresta con
+codice 0.
+
+Per Docker Engine avviare l'immagine del control plane nel daemon
+isolato come nella [prova local-demo](composition-progress.md#exact-local-demo-profile-with-the-original-function-images),
+aggiungendo `--nanofaas.scaling.poll-interval-ms=250`. Caricare nel
+runtime locale l'archivio della funzione e impostare `WORKLOAD_IMAGE_ID`
+sull'ID immutabile, con prefisso `sha256:`. Eseguire la sonda nel
+namespace di rete del daemon con `DOCKER_HOST` sul socket di test.
+
+```sh
+python3 -B tools/java-oracles/recipe-producer/check_managed_docker_autoscaler.py \
+  "$ip" "$WORKLOAD_IMAGE_ID"
+```
+
+La stessa sonda passa con Docker Engine 20.10.24 e Podman 4.3.1. Dopo
+aver raggiunto tre repliche, Docker è tornato a zero in 60,71 s e
+Podman in 61,48 s. Il picco RSS del processo Rust è stato rispettivamente
+11.060 KiB e 10.092 KiB in queste prove brevi. Il campione esclude gli
+SDK e i runtime container.
+
+Con Podman avviare lo stesso binario direttamente nel namespace di rete
+del runtime isolato, su `127.0.0.1:28080` e `127.0.0.1:28081`. Usare un
+ambiente esplicito, deselezionare `DOCKER_HOST` e impostare
+`--nanofaas.container-local.runtime-adapter=$podman_adapter` oltre
+all'intervallo di polling indicato sopra. Il comando Podman di caricamento,
+il control plane e la sonda devono usare lo stesso storage temporaneo.
+
+```sh
+python3 -B tools/java-oracles/recipe-producer/check_managed_docker_autoscaler.py \
+  127.0.0.1 "$WORKLOAD_IMAGE_ID" --runtime-executable "$podman_adapter"
+```
