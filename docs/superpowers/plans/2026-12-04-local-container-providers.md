@@ -246,9 +246,12 @@ deployment record. Readiness can open admission only once the final catalog
 commit succeeds. If the preparatory commit is uncertain, make no runtime
 calls before reconciliation. If a rollback leaves resources, keep the same
 attempt and leave admission closed.
-Record the resolved overlayfs parent chain ID before preparing the
-snapshot. Its ownership check includes the parent, and a mutable image
-tag may resolve differently when a later process completes cleanup.
+Resolve and unpack the image before saving the attempt. This populates
+containerd’s shared image cache and supplies the overlayfs parent chain ID.
+Persist that parent with the attempt before creating its lease, snapshot,
+network namespace or task. The snapshot ownership check includes the
+parent, and a mutable image tag may resolve differently when a later
+process completes cleanup.
 
 Create the network namespace at an attempt-specific path in the private
 state directory. The native CNI fixture attaches and detaches real plugins
