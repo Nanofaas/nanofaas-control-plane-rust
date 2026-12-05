@@ -16,30 +16,21 @@ exec unshare --user --map-root-user --mount --propagation private --net \
 repo=$1
 export NANOFAAS_NATIVE_CNI=$2
 state=$(mktemp -d /tmp/nanofaas-native-cni.XXXXXX)
-netns=nanofaas-cni-check
-isolated_run=
+netns="$state/netns"
 cleanup() {
     status=$?
-    if [ -n "$isolated_run" ]; then
-        if [ -e "/run/netns/$netns" ]; then
-            ip netns delete "$netns" || status=1
-        fi
-        if mountpoint -q /run/netns; then
-            umount /run/netns || status=1
-        fi
-        umount /run || status=1
+    if mountpoint -q "$netns"; then
+        umount "$netns" || exit 1
     fi
-    if mountpoint -q "$state"; then umount "$state" || status=1; fi
+    rm -f "$netns"
     rmdir "$state"
     exit "$status"
 }
 trap cleanup EXIT
-mount -t tmpfs -o size=1m tmpfs "$state"
-mount --bind "$state" /run
-isolated_run=1
 ip link set lo up
-ip netns add "$netns"
-export NANOFAAS_NATIVE_NETNS="/run/netns/$netns"
+touch "$netns"
+unshare --net="$netns" -- true
+export NANOFAAS_NATIVE_NETNS="$netns"
 cd "$repo"
 cargo test --locked --offline -p nanofaas-control-plane --lib native_cni_chain -- --ignored --nocapture
 ISOLATED
