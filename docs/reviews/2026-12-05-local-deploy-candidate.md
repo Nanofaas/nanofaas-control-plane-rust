@@ -22,10 +22,12 @@ partial snapshot could not compile until the parser set the new field.
   before running the build. Use a directory exclusively created by this
   invocation, with restrictive permissions on Unix, and clean only that
   directory. Read the expected small ID with a bounded input.
-- **New contract fixtures.** The passing CLI suite predates this option.
-  Exercise pre-build rejection for incompatible recipe settings and prove
-  that an absent, malformed or mismatched ID stops before any HTTP apply.
-  Repeat the Docker and Podman tests after the final revision.
+- **Versioned coverage still pending.** An independent candidate fixture
+  rejected six cases with zero HTTP calls. Push enabled and EXTERNAL mode
+  stopped before invoking the runtime. Missing and malformed IDs stopped
+  after build. A failed inspect and an ID mismatch stopped after inspect.
+  Carry these assertions into the candidate's normal suite and repeat
+  Docker and Podman after the final revision.
 
 The shared-store premise is explicit in the new help. The server and SDKs
 do not need changes for this CLI increment.
