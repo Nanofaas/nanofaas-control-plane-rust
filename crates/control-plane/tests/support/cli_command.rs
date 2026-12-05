@@ -71,6 +71,23 @@ async fn argv_is_exact_without_shell_expansion() {
 }
 
 #[tokio::test]
+async fn feeds_plugin_input_while_draining_its_output() {
+    let mut spec = shell(
+        "test \"$CNI_COMMAND\" = ADD || exit 4; \
+         head -c 131072 /dev/zero >&2; cat",
+    );
+    spec.env.push(("CNI_COMMAND".into(), "ADD".into()));
+    let input = vec![b'x'; 131_072];
+    spec.stdin = Some(input.clone());
+    spec.timeout = Duration::from_secs(5);
+
+    let output = run(&spec).await.expect("full-duplex plugin exchange");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, input);
+    assert_eq!(output.stderr, vec![0; 131_072]);
+}
+
+#[tokio::test]
 async fn deadline_covers_pipes_inherited_after_the_direct_child_exits() {
     let mut spec = shell("sleep 1 & exit 0");
     spec.timeout = Duration::from_millis(100);
