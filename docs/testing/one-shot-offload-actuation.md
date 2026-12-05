@@ -503,3 +503,22 @@ NANOFAAS_TEST_OFFLOAD_BINARY="$binary" \
   cargo test --locked --offline --no-default-features \
     -p nanofaas-control-plane --test offload_eager_process -- --ignored
 ```
+
+La fixture `offload_pressure_process` trattiene una chiamata fisica
+nel runtime locale e occupa un unico posto nella coda sincrona. Uno
+stesso overflow via hop precedente e un’attesa in coda scaduta devono
+restare risposte locali. L’overflow senza hop deve raggiungere il
+control plane remoto, mantenere il contesto di esecuzione per il
+replay idempotente e lasciare intatti lo slot fisico e la coda locali.
+Il chiamante verifica l’header `X-NanoFaaS-Offloaded` nella risposta.
+
+La release combinata `2debe3a` restituisce 429 `depth` al ramo
+che deve inoltrare. Nella stessa esecuzione passano i controlli di
+429 `depth` per un hop ricevuto e 429 `timeout` per l’attesa scaduta.
+Il caso `EST_WAIT` resta una prova distinta dell’integrazione.
+
+```sh
+NANOFAAS_TEST_OFFLOAD_BINARY="$binary" \
+  cargo test --locked --offline --no-default-features \
+    -p nanofaas-control-plane --test offload_pressure_process -- --ignored
+```
