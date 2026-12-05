@@ -703,10 +703,9 @@ la GET per esercitare entrambi i percorsi.
 `xtask` può comporre `autoscaler` con almeno una coda secondo il descriptor
 Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
 con la coda sincrona produce binario e manifest. Rimane un'anteprima.
-Restano aperti i due gauge del coordinatore Java per protezione e operazioni
-tracciate. Il caso in cui la prima lettura fallisce senza un campione
-positivo resta da confrontare con l'errore immediato di Java al primo
-tentativo di lettura. Rust oggi riprova entro la scadenza del chiamante.
+Il caso in cui la prima lettura fallisce senza un campione positivo resta
+da confrontare con l'errore immediato di Java al primo tentativo di lettura.
+Rust oggi riprova entro la scadenza del chiamante.
 [Manifest, prova locale e misura dell'anteprima](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
 Dalla prima decisione valida, Prometheus espone raccomandazione, target
@@ -724,6 +723,14 @@ binario Kubernetes verificano un valore di uno con due chiamanti sullo
 stesso risveglio, ancora uno dopo la scadenza del primo e zero quando
 termina l'ultimo. La prova del core verifica che la famiglia sia assente
 quando nessun provider gestito è attivo.
+
+Lo stesso scrape espone `deployment_wakeup_protected_functions`, che conta
+le generazioni protette da una lease di dispatch mentre attendono readiness,
+e `deployment_wakeup_tracked_generations`, che include anche scale-up di
+risveglio e riduzioni automatiche in corso. L'unione conta una generazione
+una volta. La prova `binary_kubernetes_scale_zero_round_trip` sospende il
+PUT a zero e osserva una generazione tracciata e zero protette. I gauge
+tornano a zero a lavoro concluso.
 
 La prova `binary_kubeconfig_runs_managed_function_in_both_catalog_modes`
 osserva zero GET aggiuntive per un campione ancora valido e una GET fallita

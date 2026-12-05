@@ -97,6 +97,17 @@ pub(crate) struct CapacitySnapshot {
     pub(crate) can_dispatch: bool,
 }
 
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct DeploymentWakeUpMetrics {
+    pub(crate) waiting: usize,
+    pub(crate) tracked: usize,
+}
+
 /// Fixed application scalar counters owned by the capacity generation. They
 /// exist independently of queue modules: the core build registers, retires and
 /// exports them too. `retry` and the four outcome counters are
@@ -303,6 +314,12 @@ struct CapacityState {
         feature = "container-deployment-provider"
     ))]
     wake_up_waiters: usize,
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    wake_up_mutation: bool,
 }
 
 impl CapacityState {
@@ -354,6 +371,12 @@ impl CapacityState {
                 feature = "container-deployment-provider"
             ))]
             wake_up_waiters: 0,
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
+            wake_up_mutation: false,
         }
     }
 
@@ -1852,16 +1875,50 @@ impl CapacityRegistry {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    pub(crate) fn deployment_wakeups_in_flight(&self) -> usize {
-        self.inner
-            .entries()
-            .values()
-            .filter(|entry| {
-                entry.current.as_ref().is_some_and(|current| {
-                    current.phase.admits_new_work() && current.wake_up_waiters > 0
-                })
-            })
-            .count()
+    pub(crate) fn deployment_wake_up_metrics(&self) -> DeploymentWakeUpMetrics {
+        let entries = self.inner.entries();
+        let mut metrics = DeploymentWakeUpMetrics::default();
+        for current in entries.values().filter_map(|entry| entry.current.as_ref()) {
+            if current.phase.admits_new_work() {
+                let waiting = current.wake_up_waiters > 0;
+                metrics.waiting += usize::from(waiting);
+                metrics.tracked += usize::from(waiting || current.wake_up_mutation);
+            }
+        }
+        metrics
+    }
+
+    /// Marks the catalog worker's actual wake-up or downscale operation for metrics.
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn track_wake_up_mutation<'a>(
+        &'a self,
+        generation: &'a FunctionGeneration,
+    ) -> Option<WakeUpMutation<'a>> {
+        let mut entries = self.inner.entries();
+        let entry = entries.get_mut(&generation.function)?;
+        let current = entry.current.as_mut()?;
+        if !entry.lifecycle_owned
+            || current.generation != *generation
+            || !current.phase.admits_new_work()
+        {
+            return None;
+        }
+        debug_assert!(
+            !current.wake_up_mutation,
+            "catalog mutations must be serialized"
+        );
+        current.wake_up_mutation = true;
+        Some(WakeUpMutation {
+            capacity: self,
+            generation,
+        })
     }
 
     /// Pause dispatch only when the live generation owns no dispatch leases.
@@ -1951,6 +2008,40 @@ impl Drop for WakeUpWaiter<'_> {
             && current.generation == *self.generation
         {
             current.wake_up_waiters -= 1;
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+pub(crate) struct WakeUpMutation<'a> {
+    capacity: &'a CapacityRegistry,
+    generation: &'a FunctionGeneration,
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+impl Drop for WakeUpMutation<'_> {
+    fn drop(&mut self) {
+        let mut entries = self.capacity.inner.entries();
+        if let Some(current) = entries
+            .get_mut(&self.generation.function)
+            .and_then(|entry| entry.current.as_mut())
+            && current.generation == *self.generation
+        {
+            current.wake_up_mutation = false;
         }
     }
 }
@@ -2093,19 +2184,65 @@ mod application_metric_tests {
         let old_waiter = registry.track_wake_up(&first).unwrap();
         let concurrent_waiter = registry.track_wake_up(&first).unwrap();
         let other_waiter = registry.track_wake_up(&other).unwrap();
-        assert_eq!(registry.deployment_wakeups_in_flight(), 2);
+        assert_eq!(registry.deployment_wake_up_metrics().waiting, 2);
         drop(concurrent_waiter);
-        assert_eq!(registry.deployment_wakeups_in_flight(), 2);
+        assert_eq!(registry.deployment_wake_up_metrics().waiting, 2);
 
         registry.retire_generation(&first);
-        assert_eq!(registry.deployment_wakeups_in_flight(), 1);
+        assert_eq!(registry.deployment_wake_up_metrics().waiting, 1);
         registry.install_generation("echo", replacement.clone(), 20, 100);
         let new_waiter = registry.track_wake_up(&replacement).unwrap();
         drop(old_waiter);
-        assert_eq!(registry.deployment_wakeups_in_flight(), 2);
+        assert_eq!(registry.deployment_wake_up_metrics().waiting, 2);
         drop(other_waiter);
         drop(new_waiter);
-        assert_eq!(registry.deployment_wakeups_in_flight(), 0);
+        assert_eq!(
+            registry.deployment_wake_up_metrics(),
+            DeploymentWakeUpMetrics::default()
+        );
+    }
+
+    #[cfg(feature = "autoscaler")]
+    #[test]
+    fn wake_up_mutation_stays_tracked_without_waiters() {
+        let registry = CapacityRegistry::new();
+        let first = generation("echo", 1);
+        let replacement = generation("echo", 2);
+        registry.install_generation("echo", first.clone(), 20, 100);
+        let mutation = registry.track_wake_up_mutation(&first).unwrap();
+        let waiter = registry.track_wake_up(&first).unwrap();
+        assert_eq!(
+            registry.deployment_wake_up_metrics(),
+            DeploymentWakeUpMetrics {
+                waiting: 1,
+                tracked: 1
+            }
+        );
+        drop(waiter);
+        assert_eq!(
+            registry.deployment_wake_up_metrics(),
+            DeploymentWakeUpMetrics {
+                waiting: 0,
+                tracked: 1
+            }
+        );
+
+        registry.retire_generation(&first);
+        registry.install_generation("echo", replacement.clone(), 20, 100);
+        let new_mutation = registry.track_wake_up_mutation(&replacement).unwrap();
+        drop(mutation);
+        assert_eq!(
+            registry.deployment_wake_up_metrics(),
+            DeploymentWakeUpMetrics {
+                waiting: 0,
+                tracked: 1
+            }
+        );
+        drop(new_mutation);
+        assert_eq!(
+            registry.deployment_wake_up_metrics(),
+            DeploymentWakeUpMetrics::default()
+        );
     }
 
     #[test]

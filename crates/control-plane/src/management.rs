@@ -94,11 +94,24 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         feature = "container-deployment-provider"
     ))]
     if state.has_managed_provider() {
+        let wake_up = state.invocation().capacity().deployment_wake_up_metrics();
         gauge(
             &mut output,
             "deployment_wakeups_in_flight",
             "Managed deployment generations with a wake-up in progress.",
-            state.invocation().capacity().deployment_wakeups_in_flight(),
+            wake_up.waiting,
+        );
+        gauge(
+            &mut output,
+            "deployment_wakeup_protected_functions",
+            "Function generations a wake-up protects from scale-down.",
+            wake_up.waiting,
+        );
+        gauge(
+            &mut output,
+            "deployment_wakeup_tracked_generations",
+            "Function generations with wake-up or scale-down state in progress.",
+            wake_up.tracked,
         );
     }
     #[cfg(all(

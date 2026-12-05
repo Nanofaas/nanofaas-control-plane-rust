@@ -142,6 +142,12 @@ The Cargo manifests and build guards determine which artifacts can be built.
   with any guards. A guard releases on readiness, timeout or cancellation and
   can only debit the original generation. Waiting for an available slot after
   readiness does not extend the gauge's lifetime.
+  The same snapshot exports wake-up protection and tracked generations.
+  Waiting invocations already own the dispatch leases that protect them from
+  scale-to-zero. The serial catalog worker marks the lifetime of a wake-up
+  resize or an automatic downscale, including its provider write. Tracked
+  generations are the union of active waiters and these mutations. The marker
+  never participates in admission or scale decisions.
 - Automatic scale-to-zero pauses dispatch under the capacity mutex only when
   no lease belongs to the sampled generation. The catalog then checks logical
   execution reservations. An owned pause spans the save and provider operation

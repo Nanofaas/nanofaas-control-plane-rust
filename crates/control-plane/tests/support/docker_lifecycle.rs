@@ -849,9 +849,11 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     let second = catalog.wake_up_target(&current).unwrap().1.unwrap();
     assert!(second.awaiting_ready());
     assert_ne!(first, second);
-    catalog.confirm_wake_up(&current, first);
+    catalog.confirm_wake_up(&current, first, || true);
     assert_eq!(catalog.wake_up_target(&current), Some((1, Some(second))));
-    catalog.confirm_wake_up(&current, second);
+    catalog.confirm_wake_up(&current, second, || false);
+    assert_eq!(catalog.wake_up_target(&current), Some((1, Some(second))));
+    catalog.confirm_wake_up(&current, second, || true);
     assert_eq!(catalog.wake_up_target(&current), Some((1, None)));
     assert_eq!(fake.requests().len(), 16);
 

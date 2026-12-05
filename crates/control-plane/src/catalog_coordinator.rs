@@ -1328,7 +1328,7 @@ impl CatalogCoordinator {
         let provider = self.managed_backend().ok_or_else(|| {
             MutationError::Unsupported("no managed provider is available for scaling".into())
         })?;
-        let (response, snapshot, spec) = {
+        let (response, snapshot, spec, _generation_id) = {
             let registry = self.lock_registry();
             let record = registry.replica_target(name)?;
             let response = record.response.clone();
@@ -1337,8 +1337,25 @@ impl CatalogCoordinator {
                 return Ok(MutationOutcome::Function(response));
             }
             let snapshot = (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
-            (response, snapshot, record.entry.spec.clone())
+            (
+                response,
+                snapshot,
+                record.entry.spec.clone(),
+                record.generation,
+            )
         };
+        #[cfg(feature = "autoscaler")]
+        let generation = matches!(
+            source,
+            ScaleSource::WakeUp(_) | ScaleSource::Autoscaler { scale_up: false }
+        )
+        .then(|| {
+            FunctionGeneration::new(name, _generation_id).expect("registered function generation")
+        });
+        #[cfg(feature = "autoscaler")]
+        let _tracked = generation
+            .as_ref()
+            .and_then(|generation| self.capacity.track_wake_up_mutation(generation));
         if expires_at.is_some_and(|deadline| deadline <= Instant::now()) {
             return Err(MutationError::Provider);
         }
