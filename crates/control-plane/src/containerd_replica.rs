@@ -1284,12 +1284,16 @@ async fn product_launch_on_native_daemon() {
                 let delete_fixture = fixture.clone();
                 let delete_config = registration_config.clone();
                 tokio::spawn(async move {
-                    crate::containerd_catalog_intent_tests::verify_multi_replica_delete(
-                        &delete_fixture,
-                        delete_config,
-                        sdk,
-                    )
-                    .await;
+                    use crate::catalog::test_hooks::FaultPoint;
+                    for fault in [FaultPoint::AfterFileSync, FaultPoint::AfterRename] {
+                        crate::containerd_catalog_intent_tests::verify_multi_replica_delete(
+                            &delete_fixture,
+                            delete_config.clone(),
+                            sdk,
+                            fault,
+                        )
+                        .await;
+                    }
                 })
                 .await
                 .unwrap();

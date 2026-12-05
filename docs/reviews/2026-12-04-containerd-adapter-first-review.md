@@ -425,6 +425,11 @@ dell’indice 2 come pendente. Ripristinata la ricevuta, DELETE restituisce 204 
 record. La fixture conserva un record estraneo malformato. Verifica
 anche DELETE di una funzione registrata con zero repliche.
 
+Un guasto dopo il rename restituisce 503 con esito incerto e lascia
+entrambi i task in esecuzione. Ricreando lo stato del control plane,
+l’avvio rilegge l’intento duraturo e rimuove entrambi i task, le
+ricevute CNI e il record della funzione, conservando il record estraneo.
+
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
 salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione

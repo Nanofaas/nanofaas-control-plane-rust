@@ -1398,6 +1398,7 @@ pub(crate) async fn verify_multi_replica_delete(
     fixture: &Path,
     config: Arc<ContainerdConfig>,
     image: &str,
+    fault: FaultPoint,
 ) {
     use axum::body::Body;
     use axum::http::Request;
@@ -1510,7 +1511,7 @@ pub(crate) async fn verify_multi_replica_delete(
         )
     };
 
-    state.arm_catalog_fault(FaultPoint::AfterFileSync);
+    state.arm_catalog_fault(fault);
     let write_failed = delete().await.unwrap();
     assert_eq!(write_failed.status().as_u16(), 503);
     let body = axum::body::to_bytes(write_failed.into_body(), 64 * 1024)
@@ -1548,6 +1549,40 @@ pub(crate) async fn verify_multi_replica_delete(
     )
     .unwrap()
     .unwrap();
+    if fault == FaultPoint::AfterRename {
+        assert!(failure["message"].as_str().unwrap().contains("uncertain"));
+        assert_eq!(before.intent, AttemptIntent::Cleanup);
+        assert_eq!(before.attempts[&1].identity, record1.identity);
+        assert_eq!(before.attempts[&2].identity, record2.identity);
+        drop(router);
+        state.begin_shutdown();
+        state.join_catalog_mutations().await.unwrap();
+        state.join_shutdown().await.unwrap();
+        let restarted = crate::AppState::new_with_containerd_provider(settings(), config.clone())
+            .await
+            .unwrap();
+        assert!(restarted.get_function(name).is_none());
+        assert_eq!(catalog.load(LIMITS).unwrap(), [unrelated]);
+        for (task, record) in [(&task1, &record1), (&task2, &record2)] {
+            assert!(
+                task.observe(&client, config.timeout)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let token = u128::from_be_bytes(record.identity.token);
+            assert!(
+                !Path::new(&config.location.receipt_directory)
+                    .join(format!("{token:032x}.json"))
+                    .exists()
+            );
+        }
+        restarted.begin_shutdown();
+        restarted.join_catalog_mutations().await.unwrap();
+        restarted.join_shutdown().await.unwrap();
+        std::fs::remove_file(catalog_path).unwrap();
+        return;
+    }
     assert_eq!(before.intent, AttemptIntent::Desired);
     assert_eq!(before.attempts.get(&1), Some(&record1));
     assert_eq!(before.attempts.get(&2), Some(&record2));
