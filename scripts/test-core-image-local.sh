@@ -67,6 +67,15 @@ runtime save -o "$fixture/image.tar" "$image"
 printf 'archiveBytes=%s\n' "$(stat -c %s "$fixture/image.tar")"
 sha256sum "$fixture/image.tar"
 
+runtime image rm "$image" >/dev/null
+if runtime image inspect "$image" >/dev/null 2>&1; then
+    printf '%s\n' 'Image still exists before archive load' >&2
+    exit 1
+fi
+runtime load -i "$fixture/image.tar"
+test "$(runtime image inspect --format '{{.Id}}' "$image")" = "$image"
+printf '%s\n' 'imageAbsentBeforeLoad=true imageIdPreserved=true'
+
 # The disposable daemon shares this test's private network namespace.
 container=$(runtime run --network host --read-only --volume "$fixture/catalog:/data" -d "$image" \
     --listen 127.0.0.1:38080 --management-listen 127.0.0.1:38081 --catalog-path /data/catalog.json)

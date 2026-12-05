@@ -369,6 +369,14 @@ a clean shutdown. The archive SHA-256 for this run was
 The disposable runner needs working `ldd` and `awk` when assembling the
 runtime libraries.
 
+The smoke now removes the imported image before loading the saved archive,
+then checks that Docker restores the same image ID. The load/run round trip
+passed on isolated Engine 20.10.24 against the exact release artifact above.
+Both endpoints returned 200, the in-container executable matched byte for
+byte, and shutdown exited with code 0. This verifies the ephemeral Docker
+archive format. The durable packaging command and its report have their
+own acceptance gate.
+
 NanoLab at `d9f768b3` validates the recipe hash, deployment tag, module set,
 image IDs and component identities. Its reader expects the Java recipe
 shape and a control-plane component with `sdk: java`. A Rust package
