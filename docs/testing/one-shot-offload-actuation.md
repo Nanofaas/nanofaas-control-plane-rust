@@ -100,3 +100,12 @@ oggetto risultato e una sola espansione fisica. La prova verifica
 anche che una nuova epoca sostituisca l’esito interrogabile e che
 uno shutdown con invocazione in corso possa essere ritentato.
 Il servizio è compilato nei test locali.
+
+La prova `docker_one_shot_driver_keeps_routes_until_successor_activation`
+legge il vecchio piano dopo la preparazione del successore. Durante
+il salvataggio del nuovo piano osserva la rotta di coda locale per
+gli originali e per un hop precedente da un peer corrente. Rifiuta
+una generazione diversa e un hop della nuova epoca ancora inattiva.
+Lo shutdown ritira la rotta prima del rilascio del catalogo. La prova
+con profilo e Oracle legge il piano locale mentre READY è sospeso
+e verifica che la selezione cessi al termine della finestra di grazia.

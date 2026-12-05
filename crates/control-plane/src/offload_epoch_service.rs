@@ -7,7 +7,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::LogicalEpochs;
+use super::{LogicalEpochs, RouteView};
 use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError};
 use crate::offload_coordinator::EpochCoordinator;
@@ -43,6 +43,7 @@ enum Command {
 pub(crate) struct LogicalEpochService {
     session: String,
     current: watch::Receiver<Option<ActivationTicket>>,
+    routes: RouteView,
     commands: mpsc::Sender<Command>,
     owner: Option<JoinHandle<Result<(), ActuationError>>>,
 }
@@ -61,6 +62,7 @@ impl LogicalEpochService {
         P: Fn() -> bool + Send + Sync + 'static,
     {
         let session = lifecycle.session.clone();
+        let routes = lifecycle.route_view();
         let (commands, inbox) = mpsc::channel(1);
         let (published, current) = watch::channel(None);
         let owner = Owner {
@@ -75,9 +77,14 @@ impl LogicalEpochService {
         Self {
             session,
             current,
+            routes,
             commands,
             owner: Some(tokio::spawn(owner.run(send, peers_current))),
         }
+    }
+
+    pub(crate) fn route_view(&self) -> RouteView {
+        self.routes.clone()
     }
 
     pub(crate) async fn stage(

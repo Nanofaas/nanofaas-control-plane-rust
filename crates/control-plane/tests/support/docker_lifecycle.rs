@@ -1375,7 +1375,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
-    use crate::offload_epoch_lifecycle::LogicalEpochs;
+    use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochs};
     use crate::offload_round_inbox::{InboundPeer, Receipt};
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
@@ -1709,6 +1709,16 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         lifecycle.replay_auction_receipt("neighbor", last_request, false),
         Receipt::Rejected
     );
+    let routes = lifecycle.route_view();
+    let select = || {
+        routes.select(
+            "f",
+            i64::try_from(target.id).unwrap(),
+            Origin::Original,
+            0.0,
+            &BTreeMap::new(),
+        )
+    };
     let (to_readiness, mut readiness_inbox) = tokio::sync::mpsc::channel(1);
     let send_started = std::cell::Cell::new(false);
     let stalled_send = |_, _| {
@@ -1735,6 +1745,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         }
     }
     assert!(lifecycle.router().is_some());
+    assert_eq!(select(), Ok(Some(InvocationRoute::Local(0))));
     let send_ready = |peer: String, _packet: Arc<[u8]>| {
         let to_readiness = &to_readiness;
         let neighbor_packet = Arc::clone(&neighbor_packet);
@@ -1837,6 +1848,8 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(replay.ready_replicas, report.ready_replicas);
     assert!(Arc::ptr_eq(&report.plan, &replay.plan));
     assert_eq!(fake.requests().len(), 4);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(select(), Ok(None));
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
@@ -1845,9 +1858,9 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
 async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     use crate::catalog_coordinator::TestPause;
     use crate::offload_actuation::ActivationStatus;
-    use crate::offload_epoch_lifecycle::LogicalEpochs;
+    use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochs};
     use crate::offload_round_inbox::Receipt;
-    use crate::offload_router::{Origin, Route};
+    use crate::offload_router::{Origin, Route, RouteError};
     use crate::{AppState, Config};
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
     use tokio::time::Instant;
@@ -1898,6 +1911,16 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
         Duration::from_secs(10),
         Duration::from_secs(1),
     );
+    let routes = epochs.route_view();
+    let peers = BTreeMap::from([("neighbor".into(), "live".into())]);
+    let select = |generation, origin| routes.select("echo", generation, origin, 0.4, &peers);
+    let from_peer = |epoch| Origin::Neighbor {
+        node: "neighbor",
+        incarnation: "live",
+        epoch,
+        assignment: "original-grant",
+    };
+    assert_eq!(select(generation, Origin::Original), Ok(None));
     let period = Duration::from_secs(60);
     let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
     let assert_route = |epochs: &LogicalEpochs, expected: Route<'static>| {
@@ -1978,6 +2001,10 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
         .await
         .unwrap();
     assert_route(&epochs, Route::Cloud);
+    assert_eq!(
+        select(generation, Origin::Original),
+        Ok(Some(InvocationRoute::Cloud(1)))
+    );
     assert_eq!(fake.requests().len(), 4);
     assert!(epochs.activate_local(&state, "other", 2).await.is_err());
     assert!(epochs.activate_local(&state, "session", 1).await.is_err());
@@ -1999,9 +2026,17 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     }
     let route_withdrawn = epochs.router().is_none();
     let dispatch_paused = !capacity.can_dispatch(&target);
+    let transition = select(generation, Origin::Original);
+    let delayed_neighbor = select(generation, from_peer(1));
+    let early_neighbor = select(generation, from_peer(2));
+    let stale_generation = select(generation + 1, Origin::Original);
     pause.release();
     assert!(route_withdrawn);
     assert!(dispatch_paused);
+    assert_eq!(transition, Ok(Some(InvocationRoute::Local(2))));
+    assert_eq!(delayed_neighbor, Ok(Some(InvocationRoute::Local(2))));
+    assert_eq!(early_neighbor, Err(RouteError::AssignmentAbsent));
+    assert_eq!(stale_generation, Err(RouteError::FunctionGeneration));
     assert!(
         epochs
             .stage(
@@ -2019,11 +2054,16 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     epochs.finish(&state, "session", 2).unwrap();
     assert!(epochs.readiness("session", 1).is_none());
     assert_route(&epochs, Route::Local);
+    assert_eq!(
+        select(generation, Origin::Original),
+        Ok(Some(InvocationRoute::Local(2)))
+    );
     epochs.retire_previous(&state).await.unwrap();
     assert_eq!(fake.requests().len(), 7);
     assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 1);
     assert!(epochs.drain(&state).await.is_err());
     assert!(epochs.router().is_none());
+    assert_eq!(select(generation, Origin::Original), Ok(None));
     drop(occupied);
     epochs.drain(&state).await.unwrap();
     assert_eq!(fake.requests().len(), 9);
@@ -2035,7 +2075,8 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
 async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disconnects() {
     use crate::catalog_coordinator::TestPause;
     use crate::offload_actuation::ActivationStatus;
-    use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs};
+    use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
+    use crate::offload_router::Origin;
     use crate::{AppState, Config};
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
     use tokio::time::Instant;
@@ -2081,6 +2122,10 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         |_, _| std::future::ready(None),
         || true,
     );
+    let routes = service.route_view();
+    let generation = i64::try_from(target.id).unwrap();
+    let select = || routes.select("echo", generation, Origin::Original, 0.0, &BTreeMap::new());
+    assert_eq!(select(), Ok(None));
     let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
     let negotiate = |epoch| {
         negotiate_echo(
@@ -2113,8 +2158,10 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         }
     }
     let was_paused = !capacity.can_dispatch(&target);
+    let transition = select();
     pause.release();
     assert!(was_paused);
+    assert_eq!(transition, Ok(Some(InvocationRoute::Local(1))));
     // The catalog and the activation owner finish while no API caller is waiting.
     tokio::time::timeout(duration, async {
         while !capacity.can_dispatch(&target) {
@@ -2132,12 +2179,14 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     assert_eq!(a.status, ActivationStatus::Prepared);
     assert_eq!(a.ready_replicas["echo"], 2);
     assert!(Arc::ptr_eq(&a, &b));
+    assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
     assert_eq!(fake.requests().len(), 7);
 
     service.stage(negotiate(2), forecasts, false).await.unwrap();
     assert!(service.activate("session", 1).await.is_err());
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
     assert!(service.shutdown().await.is_err());
+    assert_eq!(select(), Ok(None));
     assert!(service.activate("session", 2).await.is_err());
     drop(occupied);
     service.shutdown().await.unwrap();

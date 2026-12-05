@@ -1,6 +1,8 @@
 //! Owns the bounded handoff between negotiated, active and retiring V2 epochs.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use tokio::sync::watch;
 
 #[path = "offload_readiness_exchange.rs"]
 mod exchange;
@@ -8,6 +10,10 @@ mod exchange;
 #[path = "offload_epoch_service.rs"]
 mod service;
 pub(crate) use service::LogicalEpochService;
+#[path = "offload_route_view.rs"]
+mod route_view;
+use route_view::RoutePublication;
+pub(crate) use route_view::{InvocationRoute, RouteView};
 
 use crate::AppState;
 use crate::offload_actuation::{ActuationError, EpochActuation};
@@ -37,6 +43,7 @@ pub(crate) struct LogicalEpochs {
     active: Option<(i64, EpochActuation)>,
     previous: Option<EpochActuation>,
     draining: bool,
+    routes: watch::Sender<RoutePublication>,
 }
 
 impl LogicalEpochs {
@@ -57,6 +64,7 @@ impl LogicalEpochs {
             active: None,
             previous: None,
             draining: false,
+            routes: watch::Sender::new(RoutePublication::Idle),
         }
     }
 
@@ -136,7 +144,22 @@ impl LogicalEpochs {
     }
 
     pub(crate) fn router(&self) -> Option<&PlanRouter> {
-        self.active.as_ref()?.1.router()
+        self.active.as_ref()?.1.router().map(Arc::as_ref)
+    }
+
+    pub(crate) fn route_view(&self) -> RouteView {
+        RouteView(self.routes.subscribe())
+    }
+
+    fn publish_active(&self) {
+        let published = self
+            .active
+            .as_ref()
+            .and_then(|(_, actuation)| actuation.router())
+            .map_or(RoutePublication::Idle, |router| {
+                RoutePublication::Active(Arc::clone(router))
+            });
+        self.routes.send_replace(published);
     }
 
     /// Transfer the old route out of service before changing any allocation.
@@ -169,6 +192,15 @@ impl LogicalEpochs {
             pending.actuation.start_preparation(self.preparation_budget);
             pending.activating = true;
         }
+        self.routes.send_replace(RoutePublication::Transition {
+            epoch,
+            deadline: pending.actuation.preparation_deadline(),
+            generations: pending
+                .auction
+                .final_allocations()
+                .map(|row| (row.function.to_owned(), row.identity.generation))
+                .collect(),
+        });
         if let Some((_, mut old)) = self.active.take() {
             old.withdraw();
             self.previous = Some(old);
@@ -178,12 +210,17 @@ impl LogicalEpochs {
             .iter()
             .map(|(name, rate)| (name.as_str(), *rate))
             .collect();
-        pending
+        let activation = pending
             .actuation
             .activate_local(state, &pending.auction, &forecasts, pending.local_fallback)
-            .await?;
+            .await;
+        if let Err(error) = activation {
+            self.routes.send_replace(RoutePublication::Idle);
+            return Err(error);
+        }
         let pending = self.pending.take().expect("activated pending epoch");
         self.active = Some((epoch, pending.actuation));
+        self.publish_active();
         Ok(())
     }
 
@@ -199,7 +236,9 @@ impl LogicalEpochs {
     ) -> Result<(), ActuationError> {
         self.active_for(session, epoch)
             .ok_or(ActuationError::Phase)?
-            .finish(state, true)
+            .finish(state, true)?;
+        self.publish_active();
+        Ok(())
     }
 
     fn active_for(&mut self, session: &str, epoch: i64) -> Option<&mut EpochActuation> {
@@ -227,6 +266,7 @@ impl LogicalEpochs {
 
     pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
         self.draining = true;
+        self.routes.send_replace(RoutePublication::Idle);
         if let Some((_, active)) = &mut self.active {
             active.withdraw();
         }

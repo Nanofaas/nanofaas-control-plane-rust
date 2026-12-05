@@ -823,6 +823,17 @@ il rilascio del catalogo e può essere ritentato se una funzione ha
 ancora lavoro in corso. Restano il comando HTTP operativo e la
 composizione con il servizio P2P di produzione.
 
+La selezione delle rotte può leggere il piano del servizio senza
+passare dal task di attivazione. Durante il cambio di allocazione,
+il vecchio piano viene ritirato prima di modificare le repliche.
+Le richieste della generazione selezionata e gli hop ritardati da
+peer ancora attivi possono scegliere la coda locale. Un hop della
+nuova epoca viene rifiutato finché il piano non è pronto. Appena le ammissioni riaprono
+viene pubblicato il piano locale, prima delle conferme dei peer.
+I test locali verificano questa sequenza e il ritiro allo shutdown.
+Restano il collegamento al dispatch e la verifica all’ammissione
+di generazione, epoca e peer, oltre alla convalida della calibrazione.
+
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

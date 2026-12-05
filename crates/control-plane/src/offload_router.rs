@@ -163,11 +163,6 @@ impl PlanRouter {
         &self.plan
     }
 
-    #[cfg(unix)]
-    pub(crate) fn permit_logical_until(&mut self, deadline: Instant) {
-        self.logical_expiry = Some(deadline);
-    }
-
     pub(crate) fn logical_expired(&self) -> bool {
         self.logical_expiry
             .is_some_and(|expiry| Instant::now() >= expiry)

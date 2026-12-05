@@ -53,7 +53,7 @@ pub(crate) struct EpochActuation {
     readiness: Readiness,
     changes: BTreeMap<String, ReplicaChange>,
     draft: Option<PreparedRouting>,
-    router: Option<PlanRouter>,
+    router: Option<Arc<PlanRouter>>,
     local_fallback: bool,
     retiring: bool,
     window: OneShotWindow,
@@ -108,7 +108,7 @@ impl EpochActuation {
         (!readiness.is_logical()).then(|| Self::new(readiness, expires_at.into(), None))
     }
 
-    pub(crate) fn router(&self) -> Option<&PlanRouter> {
+    pub(crate) fn router(&self) -> Option<&Arc<PlanRouter>> {
         self.router.as_ref().filter(|router| {
             if self.readiness.is_logical() {
                 !router.logical_expired()
@@ -140,6 +140,10 @@ impl EpochActuation {
         let now = Instant::now();
         self.window.prepare_until =
             now + budget.min(self.epoch_expiry().saturating_duration_since(now));
+    }
+
+    pub(crate) fn preparation_deadline(&self) -> Instant {
+        self.window.prepare_until
     }
 
     pub(crate) fn confirmation_window(&self) -> Option<(LogicalEpochTiming, Instant)> {
@@ -258,14 +262,14 @@ impl EpochActuation {
             local_fallback,
             self.readiness
                 .is_logical()
-                .then_some(self.window.prepare_until),
+                .then_some(self.window.route_until),
         )
         .map_err(ActuationError::Route)?;
         if self.window.prepare_until <= Instant::now() {
             return Err(ActuationError::Phase);
         }
         self.draft = Some(draft);
-        self.router = Some(router);
+        self.router = Some(Arc::new(router));
         self.local_fallback = local_fallback;
         Ok(())
     }
@@ -292,12 +296,6 @@ impl EpochActuation {
         draft
             .advertise(&mut self.readiness)
             .map_err(ActuationError::Routing)?;
-        if self.readiness.is_logical() {
-            self.router
-                .as_mut()
-                .expect("staged local router")
-                .permit_logical_until(self.window.route_until);
-        }
         Ok(())
     }
 
@@ -343,16 +341,15 @@ impl EpochActuation {
                 .changes
                 .iter()
                 .any(|(name, change)| plan.functions[name].ready_replicas < change.replicas);
-        self.router = Some(
-            PlanRouter::new(
-                plan,
-                self.local_fallback,
-                self.readiness
-                    .is_logical()
-                    .then_some(self.window.route_until),
-            )
-            .map_err(ActuationError::Route)?,
-        );
+        let router = PlanRouter::new(
+            plan,
+            self.local_fallback,
+            self.readiness
+                .is_logical()
+                .then_some(self.window.route_until),
+        )
+        .map_err(ActuationError::Route)?;
+        self.router = Some(Arc::new(router));
         self.readiness.close();
         self.draft = None;
         self.status = Some(if incomplete {

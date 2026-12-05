@@ -59,7 +59,11 @@ impl LogicalEpochs {
         };
         let complete = exchange.run(send, peer_timeout, reserve).await?;
         actuation.finish(state, complete)?;
-        actuation.activation_outcome().ok_or(ActuationError::Phase)
+        let outcome = actuation
+            .activation_outcome()
+            .ok_or(ActuationError::Phase)?;
+        self.publish_active();
+        Ok(outcome)
     }
 
     /// Keep processing correlated retries after finalizing the published picker.
