@@ -1,4 +1,6 @@
-use std::{env, path::PathBuf, time::Duration};
+#![cfg(target_os = "linux")]
+
+use std::{env, path::PathBuf, process::Command, time::Duration};
 
 use containerd_client::{
     Client,
@@ -7,7 +9,7 @@ use containerd_client::{
     types::Platform,
 };
 use nanofaas_containerd_transport_probe::{
-    ContainerRecord, MetadataError, Snapshot, Task, load_image, pull_overlayfs,
+    ContainerRecord, MetadataError, Snapshot, Task, load_image, pull_overlayfs, resolve_rootfs_user,
 };
 use prost::Message;
 use prost_types::Any;
@@ -80,7 +82,43 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
 
     let mut args = image.process.entrypoint;
     args.extend(image.process.command);
-    assert_eq!(image.process.user.as_deref(), Some("0:0"));
+    // Read the account files from this synthetic overlayfs before giving the
+    // same snapshot to the task. This mount lives only in the test namespace.
+    let rootfs = dir.join("inspect-rootfs");
+    std::fs::create_dir(&rootfs).unwrap();
+    let [overlay] = mounts.as_slice() else {
+        panic!("expected one overlayfs mount")
+    };
+    assert_eq!(overlay.r#type, "overlay");
+    assert!(
+        Command::new("mount")
+            .args([
+                "-t",
+                "overlay",
+                "-o",
+                &overlay.options.join(","),
+                &overlay.source
+            ])
+            .arg(&rootfs)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let account = resolve_rootfs_user(&rootfs, Some("app"), 65_536);
+    let user = resolve_rootfs_user(&rootfs, image.process.user.as_deref(), 65_536);
+    assert!(
+        Command::new("umount")
+            .arg(&rootfs)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let account = account.unwrap();
+    assert_eq!(
+        (account.uid, account.gid, account.additional_gids),
+        (1000, 1001, vec![1002])
+    );
+    let user = user.unwrap();
     let mut namespaces = vec![
         json!({"type":"mount"}),
         json!({"type":"pid"}),
@@ -97,7 +135,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
             "args": args,
             "env": image.process.environment,
             "cwd": image.process.working_dir.unwrap(),
-            "user": {"uid": 0, "gid": 0},
+            "user": {"uid": user.uid, "gid": user.gid, "additionalGids": user.additional_gids},
             "noNewPrivileges": true
         },
         "mounts": [

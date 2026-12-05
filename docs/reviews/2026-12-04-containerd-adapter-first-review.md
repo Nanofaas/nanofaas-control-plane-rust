@@ -121,3 +121,17 @@ metadati dopo la terminazione. Containerd non offre un confronto atomico
 in `Delete`. Il lifecycle applicativo deve serializzare il recupero e le
 mutazioni per la stessa identità. Il test copre il contratto sul daemon.
 La persistenza nel catalogo rimane da collegare.
+
+## Identità dell’utente OCI
+
+Il builder Java della dipendenza 0.25.0 trasforma un utente nominato in UID
+e GID 0 dentro il container. Il resolver Rust usa gli account dell’immagine,
+conserva il gruppo primario e applica i gruppi supplementari quando manca
+un gruppo esplicito. Un nome sconosciuto fa fallire la risoluzione. Il test
+con mount sintetico, containerd 2.2.2 e crun 1.8.1 ha verificato dall’interno
+del processo UID 1000, GID 1001 e gruppo supplementare 1002. Il lettore
+confinato nel mount usa `openat2` e accetta solo file regolari entro la
+dimensione prevista dal chiamante. Il lifecycle del provider dovrà
+preparare e smontare lo snapshot prima di inviare la specifica OCI.
+[Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337) ·
+[Oracolo Java](../../tools/java-oracles/containerd-oci-user/README.md)

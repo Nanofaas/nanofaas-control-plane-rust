@@ -36,11 +36,20 @@ with tarfile.open(fileobj=uncompressed, mode="w") as archive:
     archive.addfile(marker, io.BytesIO(b"fixture"))
     if busybox:
         archive.add(busybox, arcname="bin/busybox")
-        for path in ("app", "bin", "dev", "proc", "sys"):
+        for path in ("app", "bin", "dev", "etc", "proc", "sys"):
             item = tarfile.TarInfo(path)
             item.type = tarfile.DIRTYPE
             item.mode = 0o755
             archive.addfile(item)
+        files = {
+            "etc/passwd": b"task:x:0:0::/app:/bin/sh\napp:x:1000:1001::/app:/bin/sh\n",
+            "etc/group": b"root:x:0:\nprimary:x:1001:app\nstaff:x:1002:app\n",
+        }
+        for path, data in files.items():
+            item = tarfile.TarInfo(path)
+            item.size = len(data)
+            item.mode = 0o644
+            archive.addfile(item, io.BytesIO(data))
 layer = gzip.compress(uncompressed.getvalue(), mtime=0)
 diff_id = digest(uncompressed.getvalue())
 config_type = "application/vnd.oci.image.config.v1+json"
@@ -85,12 +94,17 @@ objects[base + "/manifests/" + digest(index)] = (index_type, index)
 objects[base + "/manifests/single"] = objects[base + "/manifests/" + native["digest"]]
 if busybox:
     command = 'test "$MODE" = fixture && test "$PWD" = /app'
+    user = "task"
+    if os.environ.get("NANOFAAS_NATIVE_SUBUIDS") == "1":
+        user = "app"
+        command += ' && test "$(/bin/busybox id -u)" = 1000 && test "$(/bin/busybox id -g)" = 1001'
+        command += ' && case " $(/bin/busybox id -G) " in *" 1002 "*) true;; *) false;; esac'
     if netns:
         command += ' && /bin/busybox wget -q -O /dev/null http://10.90.10.1:5284/v2/'
     task, _ = image(architecture, {
         "Entrypoint": ["/bin/busybox"],
         "Cmd": ["sh", "-c", command + " && exit 42"],
-        "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": "0:0",
+        "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": user,
     })
     objects[base + "/manifests/task"] = objects[base + "/manifests/" + task["digest"]]
 directory.joinpath("config-digest").write_text(native_digest)

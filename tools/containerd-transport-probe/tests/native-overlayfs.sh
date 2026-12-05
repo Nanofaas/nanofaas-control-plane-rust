@@ -7,7 +7,11 @@ if [ "$#" -ne 1 ]; then
 fi
 daemon=$(realpath "$1")
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec unshare --user --map-root-user --mount --propagation private --net \
+set -- --user --map-root-user --mount --propagation private --net
+if [ "${NANOFAAS_NATIVE_SUBUIDS-}" = 1 ]; then
+    set -- "$@" --map-auto
+fi
+exec unshare "$@" \
     sh -eu -s -- "$daemon" "$test_dir" <<'ISOLATED'
 daemon=$1
 test_dir=$2

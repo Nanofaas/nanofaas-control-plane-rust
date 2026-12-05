@@ -443,6 +443,7 @@ dependencies = [
  "containerd-client",
  "prost",
  "prost-types",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

@@ -130,3 +130,13 @@ inverso e verifica il rilascio del lease IPAM. La prova è stata eseguita
 con i plugin Debian 1.1.1 e `iptables` 1.8.9. Per ora il fixture esegue
 direttamente i plugin. La gestione CNI e il recupero del provider restano
 da integrare in Rust.
+
+Imposta anche `NANOFAAS_NATIVE_SUBUIDS=1` per verificare l’avvio come
+utente nominato non root. Questa modalità usa le mappe subordinate già
+assegnate all’utente Linux. Il fixture legge `/etc/passwd` e `/etc/group`
+dallo snapshot sintetico e il task verifica UID 1000, GID 1001 e gruppo
+supplementare 1002. Il resolver rifiuta nomi sconosciuti. Rimane da
+collegare il mount al lifecycle del provider. Il lettore usa `openat2`
+per confinare la risoluzione dei link e legge solo file regolari entro
+il limite fornito dal chiamante.
+[Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337)
