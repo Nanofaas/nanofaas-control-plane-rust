@@ -2,7 +2,7 @@
 
 This probe runs the unchanged NanoFaaS `PeerClusterCodec` from
 `8a681ff4a83badd28f8350f68f227737e8cb5ce8` with ScalaCube 2.7.12. It
-encodes and decodes four valid messages for the static fixtures. The
+encodes and decodes five valid messages for the static fixtures. The
 samples contain synthetic node identities and loopback addresses.
 
 | Message | Decoded payload | Envelope bytes |
@@ -11,8 +11,9 @@ samples contain synthetic node identities and loopback addresses.
 | `sc/membership/sync` | `SyncData` containing one live `MembershipRecord` and a `Member` | 404 |
 | `p2p.res` | Opaque `byte[]` with the request correlation ID in its headers | 95 |
 | `p2p.msg` | Empty `byte[]` with a Unicode topic and no correlation ID | 98 |
+| `sc/membership/syncAck` | Correlated `SyncData` with three records | 548 |
 
-All four envelopes start with the Java object stream header `aced0005`.
+All five envelopes start with the Java object stream header `aced0005`.
 An implementation of the NanoFaaS application payload codecs alone
 cannot join a Java cluster. Mixed-cluster acceptance requires the TCP
 framing, membership and failure-detection exchanges, plus an actual
@@ -31,8 +32,17 @@ the reply and checks its correlation ID, sender and payload. Rust's
 private writer emits only the fixed application headers and a byte array.
 Header strings use Java's 16-bit-length modified UTF format, including
 supplementary characters encoded as UTF-16 code units. The writer bounds
-the result by the TCP frame limit. These fixtures exercise application
-messages. Membership and failure detection remain separate.
+the result by the TCP frame limit. The application exchange and the membership sync use the same TCP framing.
+
+The Java probe also accepts `--membership-exchange PORT`. It sends the
+`membership-sync` fixture with the same four-byte frame prefix and
+accepts a `membership-sync-ack` frame from the listener. It compares all
+headers and each record's ID, alias, address, namespace, status and
+incarnation. The ack includes null and empty aliases, supplementary Unicode,
+a suspect member and a repeated `ALIVE` state. In a local loopback check,
+Java accepted the fixture and rejected valid messages with the wrong
+correlation or member ID. This is a ready-to-run acceptance peer for the
+Rust sync codec. Joining a cluster and detecting peer loss require separate tests.
 
 Run from the Rust checkout with a JDK 25 on PATH and the pinned Java
 commit present in the sibling checkout.

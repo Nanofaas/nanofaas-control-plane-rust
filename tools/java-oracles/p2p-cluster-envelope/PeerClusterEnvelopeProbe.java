@@ -10,6 +10,7 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HexFormat;
@@ -20,24 +21,25 @@ public final class PeerClusterEnvelopeProbe {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && args[0].equals("--exchange")) {
-            exchange(Integer.parseInt(args[1]));
+            exchange(Integer.parseInt(args[1]), applicationRequest(), applicationResponse());
+            return;
+        }
+        if (args.length == 2 && args[0].equals("--membership-exchange")) {
+            exchange(Integer.parseInt(args[1]), membershipRequest(), membershipResponse());
             return;
         }
         if (args.length != 0) {
-            throw new IllegalArgumentException("expected --exchange PORT or no arguments");
+            throw new IllegalArgumentException("expected --exchange PORT, --membership-exchange PORT or no arguments");
         }
         emit("application", applicationRequest());
-        emit("membership-sync", Message.withQualifier("sc/membership/sync")
-                .correlationId("sync-1")
-                .sender(ADDRESS)
-                .data(syncData())
-                .build());
+        emit("membership-sync", membershipRequest());
         emit("application-response", applicationResponse());
         emit("application-send", Message.withQualifier("p2p.msg")
                 .header("topic", "caffè-😀")
                 .sender(ADDRESS)
                 .data(new byte[0])
                 .build());
+        emit("membership-sync-ack", membershipResponse());
     }
 
     private static Message applicationRequest() {
@@ -57,10 +59,10 @@ public final class PeerClusterEnvelopeProbe {
                 .build();
     }
 
-    private static void exchange(int port) throws Exception {
+    private static void exchange(int port, Message outbound, Message expected) throws Exception {
         PeerClusterCodec codec = new PeerClusterCodec();
         var buffer = new ByteArrayOutputStream();
-        codec.serialize(applicationRequest(), buffer);
+        codec.serialize(outbound, buffer);
         byte[] request = buffer.toByteArray();
 
         try (var socket = new Socket()) {
@@ -74,23 +76,36 @@ public final class PeerClusterEnvelopeProbe {
             var input = new DataInputStream(socket.getInputStream());
             int length = input.readInt();
             if (length <= 0 || length > 2 * 1024 * 1024 - Integer.BYTES) {
-                throw new AssertionError("invalid application reply frame length");
+                throw new AssertionError("invalid reply frame length");
             }
             byte[] reply = input.readNBytes(length);
             if (reply.length != length) {
-                throw new EOFException("truncated application reply");
+                throw new EOFException("truncated reply");
             }
-            Message actual = codec.deserialize(new ByteArrayInputStream(reply));
-            Message expected = applicationResponse();
-            if (!actual.headers().equals(expected.headers())
-                    || !(actual.data() instanceof byte[] data)
-                    || !Arrays.equals(data, (byte[]) expected.data())) {
-                throw new AssertionError("unexpected application reply");
-            }
+            requireEquivalent(expected, codec.deserialize(new ByteArrayInputStream(reply)));
         }
     }
 
-    private static Object syncData() throws ReflectiveOperationException {
+    private record MembershipFields(String id, String alias, String address, String namespace,
+                                    String status, int incarnation) {}
+
+    private static Message membershipRequest() throws ReflectiveOperationException {
+        return Message.withQualifier("sc/membership/sync").correlationId("sync-1").sender(ADDRESS)
+                .data(syncData(new MembershipFields("node-a", "edge-node", ADDRESS, "nanofaas", "ALIVE", 1)))
+                .build();
+    }
+
+    private static Message membershipResponse() throws ReflectiveOperationException {
+        String sender = "127.0.0.1:4802";
+        return Message.withQualifier("sc/membership/syncAck").correlationId("sync-1").sender(sender)
+                .data(syncData(
+                        new MembershipFields("node-b", null, sender, "nanofaas", "ALIVE", 2),
+                        new MembershipFields("node-a", "caffè-😀", ADDRESS, "nanofaas", "SUSPECT", 1),
+                        new MembershipFields("node-c", "", "127.0.0.1:4803", "nanofaas", "ALIVE", 4)))
+                .build();
+    }
+
+    private static Object syncData(MembershipFields... fields) throws ReflectiveOperationException {
         Class<?> record = Class.forName("io.scalecube.cluster.membership.MembershipRecord");
         Class<?> status = Class.forName("io.scalecube.cluster.membership.MemberStatus");
         Class<?> sync = Class.forName("io.scalecube.cluster.membership.SyncData");
@@ -98,11 +113,48 @@ public final class PeerClusterEnvelopeProbe {
         recordConstructor.setAccessible(true);
         var syncConstructor = sync.getDeclaredConstructor(Collection.class);
         syncConstructor.setAccessible(true);
-        Object alive = Arrays.stream(status.getEnumConstants())
-                .filter(value -> ((Enum<?>) value).name().equals("ALIVE"))
-                .findFirst().orElseThrow();
-        Member member = new Member("node-a", "edge-node", ADDRESS, "nanofaas");
-        return syncConstructor.newInstance(List.of(recordConstructor.newInstance(member, alive, 1)));
+        var records = new ArrayList<>();
+        for (var field : fields) {
+            Object state = Arrays.stream(status.getEnumConstants())
+                    .filter(value -> ((Enum<?>) value).name().equals(field.status()))
+                    .findFirst().orElseThrow();
+            Member member = new Member(field.id(), field.alias(), field.address(), field.namespace());
+            records.add(recordConstructor.newInstance(member, state, field.incarnation()));
+        }
+        return syncConstructor.newInstance(records);
+    }
+
+    private static Object accessor(Object value, String name) throws ReflectiveOperationException {
+        var method = value.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        return method.invoke(value);
+    }
+
+    private static List<MembershipFields> membershipFields(Object payload) throws ReflectiveOperationException {
+        var fields = new ArrayList<MembershipFields>();
+        for (Object record : (Collection<?>) accessor(payload, "getMembership")) {
+            Member member = (Member) accessor(record, "member");
+            String status = ((Enum<?>) accessor(record, "status")).name();
+            int incarnation = (Integer) accessor(record, "incarnation");
+            fields.add(new MembershipFields(member.id(), member.alias(), member.address(), member.namespace(),
+                    status, incarnation));
+        }
+        return fields;
+    }
+
+    private static void requireEquivalent(Message expected, Message actual) throws ReflectiveOperationException {
+        Object expectedData = expected.data();
+        Object actualData = actual.data();
+        if (!actual.headers().equals(expected.headers()) || actualData == null
+                || !actualData.getClass().equals(expectedData.getClass())) {
+            throw new AssertionError("unexpected envelope headers or payload type for " + expected.qualifier());
+        }
+        boolean equal = expectedData instanceof byte[] bytes
+                ? Arrays.equals(bytes, (byte[]) actualData)
+                : membershipFields(expectedData).equals(membershipFields(actualData));
+        if (!equal) {
+            throw new AssertionError("unexpected payload for " + expected.qualifier());
+        }
     }
 
     private static void emit(String name, Message message) throws Exception {
@@ -111,18 +163,8 @@ public final class PeerClusterEnvelopeProbe {
         codec.serialize(message, output);
         byte[] wire = output.toByteArray();
         Message decoded = codec.deserialize(new ByteArrayInputStream(wire));
-        Object input = message.data();
-        Object data = decoded.data();
-        if (!decoded.headers().equals(message.headers()) || !data.getClass().equals(input.getClass())) {
-            throw new AssertionError("round trip changed the envelope: " + name);
-        }
-        if (input instanceof byte[] expected && !Arrays.equals(expected, (byte[]) data)) {
-            throw new AssertionError("round trip changed the application payload");
-        }
-        if (!(input instanceof byte[]) && !data.toString().equals(input.toString())) {
-            throw new AssertionError("round trip changed the membership record");
-        }
+        requireEquivalent(message, decoded);
         System.out.printf("%s\t%s\t%d\t%s%n",
-                name, data.getClass().getName(), wire.length, HexFormat.of().formatHex(wire));
+                name, decoded.data().getClass().getName(), wire.length, HexFormat.of().formatHex(wire));
     }
 }
