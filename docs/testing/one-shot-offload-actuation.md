@@ -450,3 +450,30 @@ NANOFAAS_NATIVE_OFFLOAD_IMAGE_ID="$image_id" \
 La fixture richiama il lifecycle da un test Rust e usa il router HTTP in
 memoria. La configurazione dal binario, lo scambio tra peer, la selezione
 instradata del piano e la sua esposizione nelle ricette restano prove distinte.
+
+### Compilazione del percorso di attuazione
+
+Il ramo diagnostico `codex/offload-non-test-compile-probe` (`b4ad722`)
+compila il percorso più ampio fuori da `cfg(test)`. Passano tre
+controlli distinti sul binario con `cargo check --locked --offline
+--no-default-features -p nanofaas-control-plane --bin nanofaas-control-plane`:
+core, `--features forecasting,offload-profile-api` e
+`--features offload-runtime,sync-queue`. `offload-runtime` è il gate
+sperimentale del ramo. Nel suo grafo normale e di build il client Kubernetes
+è assente. Le dipendenze `futures-util` e `jiff/serde` sono esplicite nel
+profilo sperimentale.
+
+La scadenza della capacità di generazione e quella dell’ammissione
+fisica vengono applicate da due owner distinti e fanno parte della stessa
+integrazione. La riscrittura degli endpoint rimane confinata alla fixture.
+Il ramo è una prova di compilazione con il grafo del servizio ancora privo
+dell’avvio dal binario.
+
+Il riferimento Java sceglie la sessione dalla configurazione HTTP e
+la rende immutabile dopo la prima preparazione logica accettata o
+l’armamento del timer. La composizione privata Rust fissa invece la
+sessione alla costruzione. Per conservare il contratto originario, il
+nuovo percorso dovrà lasciare quella scelta al proprietario dell’epoca
+quando riceve il primo comando valido. Dopodiché la stessa identità deve
+fissare configurazione, replay e attivazione, inclusi i comandi tardivi.
+L’integrazione dell’owner è in lavorazione con DeepSeek.
