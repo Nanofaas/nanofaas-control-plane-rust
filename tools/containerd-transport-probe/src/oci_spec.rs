@@ -15,6 +15,16 @@ const BASE_ENVIRONMENT: [&str; 2] = [
     "TERM=xterm",
 ];
 
+/// CPU and memory values already normalized by the provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OciResourceSettings {
+    pub cpu_shares: Option<u64>,
+    /// Microseconds of CPU time per 100,000 microsecond period.
+    pub cpu_quota: Option<i64>,
+    pub memory_reservation: Option<i64>,
+    pub memory_limit: Option<i64>,
+}
+
 /// Plan-specific values supplied by the calling provider.
 ///
 /// The image process remains the source for entrypoint, command, environment
@@ -28,6 +38,7 @@ pub struct OciProcessOverrides<'a> {
     /// An existing network namespace path. When absent, the mount, pid, ipc
     /// and uts namespaces are left unchanged.
     pub network_namespace: Option<&'a str>,
+    pub resources: OciResourceSettings,
 }
 
 /// Build the OCI runtime specification for a resolved image process.
@@ -54,6 +65,10 @@ fn compose_oci_spec(
     if let Some(path) = overrides.network_namespace {
         namespaces.push(json!({"type": "network", "path": path}));
     }
+    let mut linux = json!({"namespaces": namespaces});
+    if overrides.resources != OciResourceSettings::default() {
+        linux["resources"] = resource_settings(overrides.resources);
+    }
     json!({
         "ociVersion": "1.0.0",
         "root": {"path": "rootfs"},
@@ -73,8 +88,34 @@ fn compose_oci_spec(
             {"destination": "/proc", "type": "proc", "source": "proc"},
             {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"},
         ],
-        "linux": {"namespaces": namespaces},
+        "linux": linux,
     })
+}
+
+fn resource_settings(settings: OciResourceSettings) -> Value {
+    let mut resources = serde_json::Map::new();
+    let mut cpu = serde_json::Map::new();
+    if let Some(shares) = settings.cpu_shares {
+        cpu.insert("shares".into(), shares.into());
+    }
+    if let Some(quota) = settings.cpu_quota {
+        cpu.insert("quota".into(), quota.into());
+        cpu.insert("period".into(), 100_000.into());
+    }
+    if !cpu.is_empty() {
+        resources.insert("cpu".into(), cpu.into());
+    }
+    let mut memory = serde_json::Map::new();
+    if let Some(reservation) = settings.memory_reservation {
+        memory.insert("reservation".into(), reservation.into());
+    }
+    if let Some(limit) = settings.memory_limit {
+        memory.insert("limit".into(), limit.into());
+    }
+    if !memory.is_empty() {
+        resources.insert("memory".into(), memory.into());
+    }
+    resources.into()
 }
 
 /// Build the specification wrapped in containerd's runtime-spec `Any`.
@@ -340,5 +381,87 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn omitted_resource_settings_omit_the_resources_object() {
+        let spec = compose_oci_spec(
+            &ImageProcess::default(),
+            &ImageUser::default(),
+            OciProcessOverrides::default(),
+        );
+        let linux = spec["linux"].as_object().unwrap();
+        assert_eq!(linux.len(), 1);
+        assert!(!linux.contains_key("resources"));
+        assert!(!linux.contains_key("cpu"));
+        assert!(!linux.contains_key("memory"));
+    }
+
+    #[test]
+    fn individual_resource_fields_serialize_without_empty_controllers() {
+        let cases = [
+            (
+                OciResourceSettings {
+                    cpu_shares: Some(1),
+                    ..OciResourceSettings::default()
+                },
+                json!({"cpu": {"shares": 1}}),
+            ),
+            (
+                OciResourceSettings {
+                    cpu_quota: Some(150_000),
+                    ..OciResourceSettings::default()
+                },
+                json!({"cpu": {"quota": 150_000, "period": 100_000}}),
+            ),
+            (
+                OciResourceSettings {
+                    memory_reservation: Some(268_435_456),
+                    ..OciResourceSettings::default()
+                },
+                json!({"memory": {"reservation": 268_435_456}}),
+            ),
+            (
+                OciResourceSettings {
+                    memory_limit: Some(536_870_912),
+                    ..OciResourceSettings::default()
+                },
+                json!({"memory": {"limit": 536_870_912}}),
+            ),
+        ];
+        for (resources, expected) in cases {
+            let spec = compose_oci_spec(
+                &ImageProcess::default(),
+                &ImageUser::default(),
+                OciProcessOverrides {
+                    resources,
+                    ..OciProcessOverrides::default()
+                },
+            );
+            assert_eq!(spec["linux"]["resources"], expected);
+        }
+    }
+
+    #[test]
+    fn combined_request_and_limit_resources_serialize_exact_integer_keys() {
+        let overrides = OciProcessOverrides {
+            resources: OciResourceSettings {
+                cpu_shares: Some(2048),
+                cpu_quota: Some(250_000),
+                memory_reservation: Some(268_435_456),
+                memory_limit: Some(536_870_912),
+            },
+            ..OciProcessOverrides::default()
+        };
+        let any = compose_oci_spec_any(&ImageProcess::default(), &ImageUser::default(), overrides)
+            .unwrap();
+        let spec: Value = serde_json::from_slice(&any.value).unwrap();
+        assert_eq!(
+            spec["linux"]["resources"],
+            json!({
+                "cpu": {"shares": 2048, "quota": 250_000, "period": 100_000},
+                "memory": {"reservation": 268_435_456, "limit": 536_870_912}
+            })
+        );
     }
 }

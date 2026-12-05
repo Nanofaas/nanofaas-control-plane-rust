@@ -24,7 +24,7 @@ pub use image_user::{ImageUser, ImageUserError, resolve_image_user};
 pub use lease::{LeaseError, LeaseRecord};
 pub use metadata::{ContainerRecord, MetadataError};
 pub use network_attachment::first_task_address;
-pub use oci_spec::{OciProcessOverrides, compose_oci_spec_any};
+pub use oci_spec::{OciProcessOverrides, OciResourceSettings, compose_oci_spec_any};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 pub use task::{Task, TaskError, TaskObservation};
 

@@ -159,8 +159,12 @@ sh tools/containerd-transport-probe/tests/native-delegated.sh /percorso/containe
 
 La prova autentica prima il PID con `Tasks/ListPids`, termina il solo
 daemon della fixture, lo riavvia sullo stesso stato e verifica proprietà,
-PID invariato, HTTP e pulizia. Riprodotta in locale con containerd 2.2.2
-e crun 1.8.1. Usa la stessa rete CNI sintetica della prova precedente.
+PID invariato, HTTP e pulizia. Prima del riavvio controlla anche che crun
+abbia applicato peso e quota CPU, riserva e limite di memoria nel cgroup
+effettivo del task. Riprodotta in locale con containerd 2.2.2 e crun 1.8.1
+sulla stessa rete CNI sintetica della prova precedente. Il probe riceve
+valori interi già normalizzati. La conversione dalle risorse della funzione
+sarà eseguita nel provider.
 
 Con il wrapper senza cgroup, `Tasks/ListPids` fallisce prima del riavvio
 con «the container is not using cgroups». Dopo il riavvio i metadati

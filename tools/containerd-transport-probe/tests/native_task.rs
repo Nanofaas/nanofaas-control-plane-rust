@@ -15,8 +15,9 @@ use containerd_client::{
     types::{Platform, v1::Status},
 };
 use nanofaas_containerd_transport_probe::{
-    ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides, Snapshot, Task,
-    compose_oci_spec_any, first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
+    ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides,
+    OciResourceSettings, Snapshot, Task, compose_oci_spec_any, first_task_address, load_image,
+    pull_overlayfs, resolve_rootfs_user,
 };
 use prost::Message;
 use prost_types::Any;
@@ -129,16 +130,27 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     );
     let user = user.unwrap();
     let namespace_path = env::var("NANOFAAS_NATIVE_NETNS").ok();
+    let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
+    let resources = if cgroup.is_some() {
+        OciResourceSettings {
+            cpu_shares: Some(512),
+            cpu_quota: Some(50_000),
+            memory_reservation: Some(16 * 1024 * 1024),
+            memory_limit: Some(32 * 1024 * 1024),
+        }
+    } else {
+        OciResourceSettings::default()
+    };
     let mut spec = compose_oci_spec_any(
         &image.process,
         &user,
         OciProcessOverrides {
             network_namespace: namespace_path.as_deref(),
+            resources,
             ..OciProcessOverrides::default()
         },
     )
     .unwrap();
-    let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
     if let Some(path) = &cgroup {
         let mut document: serde_json::Value = serde_json::from_slice(&spec.value).unwrap();
         document["linux"]["cgroupsPath"] = serde_json::Value::String(path.clone());
@@ -200,7 +212,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     let created = task.create(&client, mounts, TIMEOUT).await.unwrap();
     assert_ne!(created, 0);
     assert_eq!(task.start(&client, TIMEOUT).await.unwrap(), created);
-    if cgroup.is_some() {
+    if let Some(path) = &cgroup {
         let pids = client
             .tasks()
             .list_pids(scoped(
@@ -214,6 +226,29 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
             .into_inner()
             .processes;
         assert!(pids.iter().any(|process| process.pid == created));
+        let directory = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+        let weight: u16 = std::fs::read_to_string(directory.join("cpu.weight"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            (1..100).contains(&weight),
+            "expected CPU weight below its default, got {weight}"
+        );
+        for (file, expected) in [
+            ("cpu.max", "50000 100000"),
+            ("memory.low", "16777216"),
+            ("memory.max", "33554432"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(directory.join(file))
+                    .unwrap()
+                    .trim(),
+                expected,
+                "{file}"
+            );
+        }
     }
     if let Ok(mode) = env::var("NANOFAAS_NATIVE_STOP") {
         wait_task_ready(task_ready.as_ref().unwrap()).await;
