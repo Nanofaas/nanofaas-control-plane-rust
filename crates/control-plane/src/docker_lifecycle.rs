@@ -383,6 +383,12 @@ impl DockerLifecycle {
         enabled_for(spec)
     }
 
+    #[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn manages_one_shot(&self, function: &str) -> bool {
+        self.existing(function)
+            .is_some_and(|provider| provider.is_one_shot())
+    }
+
     pub(crate) async fn replica_status(
         &self,
         function: &str,

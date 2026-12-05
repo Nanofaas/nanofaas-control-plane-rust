@@ -765,6 +765,15 @@ caricamento HTTP dei profili di calibrazione. La build core risponde
 lo stesso insieme di pacchetti del core. Configurazione operativa e
 attivazione restano aperte.
 [Comandi e contratto HTTP](../tools/java-oracles/one-shot-service-profiles/README.md)
+
+La prova integrata acquisisce il profilo tramite HTTP, confronta la
+calibrazione con una registrazione Docker e alimenta il solutore con
+la previsione Oracle dell’applicazione. Prima della pubblicazione
+il control plane verifica la revisione attesa e il budget. La
+configurazione operativa e il congelamento dell’epoca sono ancora
+collegati tramite comandi interni di prova.
+[Comando di riproduzione](../tools/java-oracles/one-shot-service-profiles/README.md)
+
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

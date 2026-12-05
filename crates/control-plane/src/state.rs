@@ -235,6 +235,8 @@ struct AppStateInner {
     forecast: Option<Arc<Forecasting>>,
     #[cfg(feature = "offload-profile-api")]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    offload_inputs: crate::offload_settings::OneShotConfigurationStore,
 }
 
 impl AppState {
@@ -602,6 +604,8 @@ impl AppState {
                 forecast,
                 #[cfg(feature = "offload-profile-api")]
                 offload_profiles: Arc::default(),
+                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                offload_inputs: crate::offload_settings::OneShotConfigurationStore::default(),
             }),
         })
     }
@@ -609,6 +613,94 @@ impl AppState {
     #[cfg(feature = "offload-profile-api")]
     pub(crate) fn offload_profiles(&self) -> &Arc<crate::service_profiles::ServiceProfileStore> {
         &self.inner.offload_profiles
+    }
+
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn configure_one_shot_inputs(
+        &self,
+        expected: i64,
+        settings: crate::offload_settings::OneShotSettings,
+        peers_available: bool,
+    ) -> Result<Arc<crate::offload_settings::Snapshot>, crate::offload_epoch_input::InputError>
+    {
+        use crate::offload_epoch_input::{InputError, validate_calibration};
+        use crate::offload_settings::SettingsError;
+        let store = &self.inner.offload_inputs;
+        if expected
+            != store
+                .snapshot()
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.revision)
+        {
+            return Err(InputError::Settings(SettingsError::RevisionConflict));
+        }
+        let registrations = self.offload_registrations(&settings);
+        validate_calibration(&settings, self.offload_profiles(), &registrations)?;
+        if !settings.fits_operational_budget() {
+            return Err(InputError::Settings(SettingsError::Invalid));
+        }
+        store
+            .replace(
+                expected,
+                settings,
+                peers_available,
+                self.inner.forecast.is_some(),
+            )
+            .map_err(InputError::Settings)
+    }
+
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn freeze_one_shot_inputs(
+        &self,
+        snapshot: &crate::offload_settings::Snapshot,
+        peer: &str,
+        start: i128,
+        end: i128,
+    ) -> Result<crate::offload_epoch_input::PreparedEpoch, crate::offload_epoch_input::InputError>
+    {
+        use crate::offload_epoch_input::{InputError, prepare};
+        let forecast = self
+            .inner
+            .forecast
+            .as_ref()
+            .ok_or(InputError::ForecastSourceUnavailable)?;
+        let window = forecast.window(&self.config().forecasting.node_id, peer, start, end);
+        let registrations = self.offload_registrations(&snapshot.settings);
+        prepare(snapshot, self.offload_profiles(), &window, &registrations)
+    }
+
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    fn offload_registrations<'a>(
+        &self,
+        settings: &'a crate::offload_settings::OneShotSettings,
+    ) -> std::collections::BTreeMap<&'a str, crate::offload_epoch_input::ReplicaRegistration> {
+        use crate::offload_epoch_input::ReplicaRegistration;
+        let mut registrations: std::collections::BTreeMap<_, _> = self.with_registry(|registry| {
+            settings
+                .functions
+                .keys()
+                .filter_map(|name| {
+                    let record = registry.replica_target(name).ok()?;
+                    Some((
+                        name.as_str(),
+                        ReplicaRegistration {
+                            function: record.response.clone(),
+                            generation: record.generation,
+                            physical_control: !record.pending_update
+                                && DockerLifecycle::has_one_shot_profile(&record.entry.spec),
+                        },
+                    ))
+                })
+                .collect()
+        });
+        let provider = self.inner.invocation.managed_container.as_ref();
+        for (name, registration) in &mut registrations {
+            registration.physical_control &= provider.is_some_and(|provider| {
+                registration.function.deployment_backend.as_deref() == Some(provider.backend_id())
+                    && provider.manages_one_shot(name)
+            });
+        }
+        registrations
     }
 
     #[cfg(any(test, feature = "forecasting"))]

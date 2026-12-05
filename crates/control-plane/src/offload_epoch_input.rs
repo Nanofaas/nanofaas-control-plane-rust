@@ -11,10 +11,13 @@ use crate::forecasting::ForecastWindow;
 use crate::generation::FunctionGeneration;
 use crate::offload_settings::{OneShotFunction, OneShotSettings, Snapshot};
 use crate::offload_solver::{Function, LocalProblem, Model};
-use crate::service_profiles::{CalibratedFunction, ProfileError, ServiceProfileStore};
+use crate::service_profiles::{
+    CalibratedFunction, ProfileError, ServiceProfileStore, StoredProfile,
+};
+use std::sync::Arc;
 
-pub(crate) struct ReplicaRegistration<'a> {
-    pub(crate) function: &'a FunctionResponse,
+pub(crate) struct ReplicaRegistration {
+    pub(crate) function: FunctionResponse,
     pub(crate) generation: u64,
     pub(crate) physical_control: bool,
 }
@@ -46,19 +49,18 @@ pub(crate) enum InputError {
     IncompatibleFunction(String),
     UnavailableForecast(String),
     OracleRevisionChanged,
+    #[cfg(all(unix, feature = "offload-profile-api"))]
+    ForecastSourceUnavailable,
+    #[cfg(all(unix, feature = "offload-profile-api"))]
+    Settings(crate::offload_settings::SettingsError),
     Grid(&'static str),
 }
 
-pub(crate) fn prepare(
-    snapshot: &Snapshot,
+pub(crate) fn validate_calibration(
+    settings: &OneShotSettings,
     profiles: &ServiceProfileStore,
-    forecasts: &ForecastWindow<'_>,
-    registered: &BTreeMap<&str, ReplicaRegistration<'_>>,
-) -> Result<PreparedEpoch, InputError> {
-    let settings = &snapshot.settings;
-    if forecasts.duration_nanos() != Some(settings.period.as_nanos()) {
-        return Err(InputError::PeriodMismatch);
-    }
+    registered: &BTreeMap<&str, ReplicaRegistration>,
+) -> Result<Arc<StoredProfile>, InputError> {
     let profile = profiles
         .compatible(
             &settings.profile_id,
@@ -68,6 +70,34 @@ pub(crate) fn prepare(
             settings.functions.keys().map(String::as_str),
         )
         .map_err(InputError::Profile)?;
+    for measured in &profile.profile.functions {
+        let name = &measured.function;
+        let registration = registered
+            .get(name.as_str())
+            .ok_or_else(|| InputError::MissingFunction(name.clone()))?;
+        if !matches_calibration(
+            measured,
+            settings,
+            &settings.functions[name.as_str()],
+            registration,
+        ) {
+            return Err(InputError::IncompatibleFunction(name.clone()));
+        }
+    }
+    Ok(profile)
+}
+
+pub(crate) fn prepare(
+    snapshot: &Snapshot,
+    profiles: &ServiceProfileStore,
+    forecasts: &ForecastWindow<'_>,
+    registered: &BTreeMap<&str, ReplicaRegistration>,
+) -> Result<PreparedEpoch, InputError> {
+    let settings = &snapshot.settings;
+    if forecasts.duration_nanos() != Some(settings.period.as_nanos()) {
+        return Err(InputError::PeriodMismatch);
+    }
+    let profile = validate_calibration(settings, profiles, registered)?;
     let grid = FlowUnits::new(settings.flow_quantum).map_err(InputError::Grid)?;
     let mut measurements: Vec<_> = profile.profile.functions.iter().collect();
     measurements.sort_unstable_by(|left, right| {
@@ -82,12 +112,7 @@ pub(crate) fn prepare(
     for measured in measurements {
         let name = &measured.function;
         let policy = &settings.functions[name.as_str()];
-        let registration = registered
-            .get(name.as_str())
-            .ok_or_else(|| InputError::MissingFunction(name.clone()))?;
-        if !matches_calibration(measured, settings, policy, registration) {
-            return Err(InputError::IncompatibleFunction(name.clone()));
-        }
+        let registration = &registered[name.as_str()];
         let generation = FunctionGeneration {
             function: name.clone(),
             id: registration.generation,
@@ -139,9 +164,9 @@ fn matches_calibration(
     profile: &CalibratedFunction,
     settings: &OneShotSettings,
     policy: &OneShotFunction,
-    registered: &ReplicaRegistration<'_>,
+    registered: &ReplicaRegistration,
 ) -> bool {
-    let function = registered.function;
+    let function = &registered.function;
     let Some(limits) = function
         .resources
         .as_ref()
@@ -352,7 +377,7 @@ mod tests {
         let mut catalog = BTreeMap::from([(
             "f",
             ReplicaRegistration {
-                function: &registered,
+                function: registered,
                 generation,
                 physical_control: true,
             },

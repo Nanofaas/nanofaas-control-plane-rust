@@ -55,6 +55,19 @@ exact 1,358-byte size. Repeating the request returned HTTP 409.
 The architecture checker includes this standalone preview and compares
 its regular and build dependency package set to the core.
 
+The local integration test uses the real application router and Oracle
+forecast store, with simulated Docker Engine and function runtime. It
+uploads calibration over HTTP, validates the detached registration and
+its backend, checks the V1 and V2 budget rules, and freezes the accepted
+configuration for the local solver. The configuration entry point and
+freeze are internal to this test composition.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane \
+  --features forecasting,offload-profile-api --lib \
+  docker_one_shot_freezes_uploaded_profile_and_app_forecast
+```
+
 The published Java schema accepts both lists above 128 items, while Java's
 store rejects them. The port's schema sets `maxItems` to 128 for `functions`
 and `coLocation`. A Rust test uploads lists of distinct names at sizes 128

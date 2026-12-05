@@ -1367,6 +1367,189 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 }
 
 #[tokio::test]
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
+    use crate::config::{ForecastProvider, ForecastingConfig};
+    use crate::forecast_oracle::{OracleEntry, OracleTrace};
+    use crate::offload_epoch_input::InputError;
+    use crate::offload_settings::{OneShotSettings, SettingsError};
+    use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
+    use crate::{AppState, Config};
+    use aws_lc_rs::digest::{SHA256, digest};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    use tower::ServiceExt;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    installed_runtime(&runtime, "process-a");
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        experimental_in_memory: true,
+        forecasting: ForecastingConfig {
+            enabled: true,
+            node_id: "edge".into(),
+            provider: ForecastProvider::Oracle,
+            max_age: Duration::from_secs(60),
+            window: Duration::from_secs(1),
+            ..Default::default()
+        },
+        ..Config::default()
+    };
+    let mut profile: Value = serde_json::from_str(include_str!(
+        "../../../../tools/java-oracles/one-shot-service-profiles/profile.json"
+    ))
+    .unwrap();
+    let image = profile["functions"][0]["imageDigest"].as_str().unwrap();
+    let function: FunctionSpec = serde_json::from_value(json!({
+        "name": "f", "image": format!("runner@{image}"), "executionMode": "DEPLOYMENT",
+        "runtimeMode": "HTTP", "concurrency": 8, "timeoutMs": 1000,
+        "env": {"NANOFAAS_MAX_CONCURRENT_HANDLERS": "1", "NANOFAAS_ONE_SHOT_PROFILE": "true"},
+        "resources": {"requests": {"cpu": 1, "memoryMiB": 1}, "limits": {"cpu": 1, "memoryMiB": 1}},
+        "scalingConfig": {"concurrencyControl": {"mode": "STATIC_PER_POD", "targetInFlightPerPod": 1}}
+    })).unwrap();
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "f");
+    let app = crate::router(state.clone());
+    let upload = |revision: &'static str, profile: &Value| {
+        let body = serde_json::to_vec(profile).unwrap();
+        let hash: String = digest(&SHA256, &body)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        app.clone().oneshot(
+            Request::put("/v1/admin/offload/one-shot/profiles/profile")
+                .header("Content-Type", "application/json")
+                .header("If-Match", revision)
+                .header("X-Content-SHA256", format!("sha256:{hash}"))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        upload("0", &profile).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let settings = |logical: bool, generation: u64| {
+        let mut body: Value = serde_json::from_str(include_str!(
+            "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
+        ))
+        .unwrap();
+        if logical {
+            body["schemaVersion"] = 2.into();
+            body["sessionId"] = "session".into();
+        }
+        body["period"] = "PT2S".into();
+        body["leadTime"] = "PT0.75S".into();
+        body["preparationBudget"] = "PT0.5S".into();
+        body["negotiation"]["auctionBudget"] = "PT0.5S".into();
+        body["negotiation"]["maxAuctionFraction"] = 0.25.into();
+        body["maxOperationalFraction"] = 0.5.into();
+        body["memoryCapacityMiB"] = 8.into();
+        body["flowQuantum"] = 0.1.into();
+        body["functions"]["f"]["generation"] = generation.into();
+        body["functions"]["f"]["utilization"] = 1.0.into();
+        OneShotSettings::decode(&serde_json::to_vec(&body).unwrap()).unwrap()
+    };
+    assert_eq!(
+        state.configure_one_shot_inputs(0, settings(true, target.id), true),
+        Err(InputError::IncompatibleFunction("f".into()))
+    );
+    profile["functions"][0]["backend"] = provider.backend_id().into();
+    assert_eq!(
+        upload("1", &profile).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        state.configure_one_shot_inputs(0, settings(false, target.id), true),
+        Err(InputError::Settings(SettingsError::Invalid))
+    );
+    assert_eq!(
+        state.configure_one_shot_inputs(0, settings(true, target.id), false),
+        Err(InputError::Settings(SettingsError::Invalid))
+    );
+    let mut over_budget = settings(true, target.id);
+    over_budget.max_operational_fraction = 0.49;
+    assert_eq!(
+        state.configure_one_shot_inputs(0, over_budget, true),
+        Err(InputError::Settings(SettingsError::Invalid))
+    );
+    let selected = state
+        .configure_one_shot_inputs(0, settings(true, target.id), true)
+        .unwrap();
+    let start = i128::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    let end = start + 2_000_000_000;
+    state
+        .forecast_oracle()
+        .unwrap()
+        .replace(
+            0,
+            OracleTrace {
+                schema_version: 1,
+                node_id: "edge".into(),
+                revision: 1,
+                provider: "oracle".into(),
+                produced_at: start,
+                entries: vec![OracleEntry {
+                    function: "f".into(),
+                    generation: target.id,
+                    start,
+                    end,
+                    rate: 0.4,
+                    unit: "requests/s".into(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        state.configure_one_shot_inputs(1, settings(true, target.id + 1), true),
+        Err(InputError::IncompatibleFunction("f".into()))
+    );
+    assert_eq!(
+        state.configure_one_shot_inputs(0, settings(true, target.id + 1), true),
+        Err(InputError::Settings(SettingsError::RevisionConflict))
+    );
+    let prepared = state
+        .freeze_one_shot_inputs(&selected, "edge", start, end)
+        .unwrap();
+    assert_eq!(prepared.profile_revision, 2);
+    assert_eq!(prepared.configuration_revision, 1);
+    assert_eq!(prepared.oracle_revision, Some(1));
+    assert_eq!(prepared.identities[0].generation, target);
+    assert_eq!(prepared.identities[0].forecast_rate, 0.4);
+    let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+    let result = LocalReplicaSolver::new(|| 0).solve(&prepared.problem, &limits);
+    assert_eq!(result.status(), SolveStatus::Optimal);
+    assert_eq!(result.local(), &[4.0]);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     use crate::catalog_coordinator::TestPause;
     use crate::offload_epoch_lifecycle::LogicalEpochs;

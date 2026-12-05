@@ -142,6 +142,19 @@ impl OneShotConfigurationStore {
 }
 
 impl OneShotSettings {
+    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn fits_operational_budget(&self) -> bool {
+        let auction = self.negotiation.auction_budget.as_nanos();
+        let full = auction + self.preparation_budget.as_nanos();
+        let before_activation = if self.schema_version == 2 {
+            auction
+        } else {
+            full
+        };
+        before_activation <= self.lead_time.as_nanos()
+            && full as f64 <= self.period.as_nanos() as f64 * self.max_operational_fraction
+    }
+
     pub(crate) fn decode(body: &[u8]) -> Result<Self, SettingsError> {
         if body.is_empty() || body.len() > MAX_BYTES {
             return Err(SettingsError::Invalid);
