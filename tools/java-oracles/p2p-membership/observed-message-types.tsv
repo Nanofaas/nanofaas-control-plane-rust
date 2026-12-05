@@ -1,0 +1,9 @@
+p2p.req	[B	cid,q,sender,topic
+p2p.res	[B	cid,q,sender
+sc/fdetector/ping	io.scalecube.cluster.fdetector.PingData	cid,q,sender
+sc/fdetector/pingAck	io.scalecube.cluster.fdetector.PingData	cid,q,sender
+sc/gossip/req	io.scalecube.cluster.gossip.GossipRequest	q,sender
+sc/membership/sync	io.scalecube.cluster.membership.SyncData	cid,q,sender
+sc/membership/syncAck	io.scalecube.cluster.membership.SyncData	cid,q,sender
+sc/metadata/req	io.scalecube.cluster.metadata.GetMetadataRequest	cid,q,sender
+sc/metadata/resp	io.scalecube.cluster.metadata.GetMetadataResponse	cid,q,sender

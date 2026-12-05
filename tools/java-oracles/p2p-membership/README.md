@@ -25,7 +25,7 @@ The local classpath contains the modules below. The Boot 4.2.0 and Reactor
 | `io.netty` | `netty-buffer`, `netty-codec-base`, `netty-codec-dns`, `netty-codec-http`, `netty-codec-http2`, `netty-common`, `netty-handler`, `netty-handler-proxy`, `netty-resolver`, `netty-resolver-dns`, `netty-transport`, `netty-transport-native-unix-common` | `4.2.20.Final` |
 | `org.slf4j` | `slf4j-api` | `2.0.20` |
 
-From the Rust checkout with the Java checkout beside it, set `JARS` to
+From the Rust checkout with the Java checkout beside it (or set `JAVA_CHECKOUT`), set `JARS` to
 an absolute directory containing those files and put JDK 25 on `PATH`.
 The commands require Linux unprivileged user and network namespaces and `ip`.
 
@@ -38,12 +38,28 @@ trap 'rm -rf -- "$scratch"' EXIT
 base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 source_dir=platform/modules/p2p-discovery/src/main/java/it/unimib/datai/nanofaas/modules/p2pdiscovery
 for class in PeerCluster PeerClusterCodec; do
-  git -C ../nanofaas show "$base:$source_dir/$class.java" > "$scratch/$class.java"
+  git -C "${JAVA_CHECKOUT:-../nanofaas}" show "$base:$source_dir/$class.java" > "$scratch/$class.java"
 done
+# Set TRACE_MEMBERSHIP=1 to log message shapes through the original codec.
+if [ "${TRACE_MEMBERSHIP:-0}" = 1 ]; then
+  sed 's/messageCodec(new PeerClusterCodec())/messageCodec(new TracingPeerClusterCodec())/' \
+    "$scratch/PeerCluster.java" > "$scratch/PeerCluster.traced"
+  cmp -s "$scratch/PeerCluster.java" "$scratch/PeerCluster.traced" && exit 1
+  mv "$scratch/PeerCluster.traced" "$scratch/PeerCluster.java"
+fi
 javac -encoding UTF-8 -cp "$JARS/*" -d "$scratch/classes" \
-  "$scratch/PeerCluster.java" "$scratch/PeerClusterCodec.java" "$fixture/PeerMembershipProbe.java"
+  "$scratch/PeerCluster.java" "$scratch/PeerClusterCodec.java" "$fixture/"*.java
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec java -Dreactor.netty.ioWorkerCount=2 -Dio.netty.transport.noNative=true -cp "$1" \
     it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerMembershipProbe' \
   sh "$scratch/classes:$JARS/*"
 ```
+
+With tracing enabled, a test-only wrapper delegates both directions to the
+original codec and reports each distinct direction, qualifier, Java payload
+class and sorted header names. [Observed message types](observed-message-types.tsv)
+records the outgoing shapes from one run. All nine were also decoded by
+their Java receivers. The sample includes metadata retrieval and direct
+failure-detector pings alongside membership sync, gossip and the application
+echo. Timed messages can vary across runs. The sample contains no payload
+bytes or header values and does not enumerate every protocol case.
