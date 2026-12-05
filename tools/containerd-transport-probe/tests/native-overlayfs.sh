@@ -83,6 +83,7 @@ if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
     export NANOFAAS_NATIVE_NETNS=/run/netns/nanofaas-cni-check
     cni_attempted=1
     python3 "$test_dir/fixture_cni.py" add "$fixture"
+    export NANOFAAS_NATIVE_CNI_RESULT="$fixture/cni-result.json"
 fi
 mkdir -p "$fixture/registry-hosts/registry.invalid"
 cat > "$fixture/registry-hosts/registry.invalid/hosts.toml" <<'TOML'

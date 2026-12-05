@@ -1,16 +1,22 @@
 #![cfg(target_os = "linux")]
 
-use std::{env, path::PathBuf, process::Command, time::Duration};
+use std::{
+    env,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use containerd_client::{
     Client,
-    services::v1::{Container, CreateRequest, DeleteRequest, container::Runtime},
+    services::v1::{Container, ListResourcesRequest, container::Runtime},
     tonic::{Code, Request, metadata::AsciiMetadataValue},
     types::Platform,
 };
 use nanofaas_containerd_transport_probe::{
-    ContainerRecord, MetadataError, OciProcessOverrides, Snapshot, Task, compose_oci_spec_any,
-    load_image, pull_overlayfs, resolve_rootfs_user,
+    ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides, Snapshot, Task,
+    compose_oci_spec_any, first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
 };
 use prost::Message;
 use prost_types::Any;
@@ -70,17 +76,13 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         .await
         .unwrap();
     let lease_id = "nanofaas-task-test-lease";
-    client
-        .leases()
-        .create(scoped(
-            &namespace,
-            CreateRequest {
-                id: lease_id.to_owned(),
-                ..CreateRequest::default()
-            },
-        ))
-        .await
-        .unwrap();
+    let lease = LeaseRecord::new(&namespace, lease_id, [1; 16]).unwrap();
+    let foreign_lease = LeaseRecord::new(&namespace, lease_id, [2; 16]).unwrap();
+    lease.create(&client, TIMEOUT).await.unwrap();
+    assert!(matches!(
+        foreign_lease.create(&client, TIMEOUT).await,
+        Err(LeaseError::Rpc(Code::AlreadyExists))
+    ));
     let snapshot = Snapshot::new(NAMESPACE, ID, &image.snapshot_parent, [1; 16]).unwrap();
     let mounts = snapshot.prepare(&client, lease_id, TIMEOUT).await.unwrap();
 
@@ -170,17 +172,23 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         foreign.remove_checked(&client, TIMEOUT).await,
         Err(MetadataError::OwnershipMismatch)
     ));
-    client
+    assert!(matches!(
+        foreign_lease.release_checked(&client, TIMEOUT).await,
+        Err(LeaseError::OwnershipMismatch)
+    ));
+    lease.release_checked(&client, TIMEOUT).await.unwrap();
+    let removed = client
         .leases()
-        .delete(scoped(
+        .list_resources(scoped(
             &namespace,
-            DeleteRequest {
+            ListResourcesRequest {
                 id: lease_id.to_owned(),
-                sync: true,
             },
         ))
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(removed.code(), Code::NotFound);
+    lease.release_checked(&client, TIMEOUT).await.unwrap();
 
     let task = Task::new(&namespace, ID).unwrap();
     let created = task.create(&client, mounts, TIMEOUT).await.unwrap();
@@ -199,7 +207,11 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         if env::var("NANOFAAS_NATIVE_CNI_INGRESS").as_deref() == Ok("1") {
             let marker = task_ready.as_ref().unwrap();
             wait_task_ready(marker).await;
-            assert_task_http().await;
+            let netns = Path::new(namespace_path.as_ref().unwrap());
+            let result = std::fs::read(env::var_os("NANOFAAS_NATIVE_CNI_RESULT").unwrap()).unwrap();
+            let result = serde_json::from_slice(&result).unwrap();
+            let address = first_task_address(&result, netns, "eth0").unwrap().unwrap();
+            assert_task_http(address).await;
         }
         assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
     }
@@ -220,9 +232,9 @@ async fn wait_task_ready(marker: &std::path::Path) {
     .expect("task prepared its test endpoint or signal handler");
 }
 
-async fn assert_task_http() {
+async fn assert_task_http(address: IpAddr) {
     let response = tokio::time::timeout(TIMEOUT, async {
-        let mut connection = TcpStream::connect(("10.90.10.2", 8080)).await.unwrap();
+        let mut connection = TcpStream::connect((address, 8080)).await.unwrap();
         connection
             .write_all(b"GET /cgi-bin/echo HTTP/1.0\r\n\r\n")
             .await

@@ -173,9 +173,18 @@ task nella rete del processo chiamante. La fixture usa la stessa specifica
 Rust sia con CNI sia con UID e GID subordinati. Le prove non attestano
 ancora risorse cgroup, mount DNS o completamento del provider.
 
-La prova del task raggiunge ora anche l’indirizzo CNI dall’esterno del
-namespace del container. Verifica risposte reali dal gateway verso il
-task e dal task verso il gateway, con pulizia successiva dell’IPAM.
-Lo scenario usa l’indirizzo di test e un endpoint HTTP sintetico. Il
-dispatch del control plane dovrà ottenere lo stesso indirizzo dal
-risultato CNI e associarlo alla replica di cui ha verificato l’identità.
+La prova del task usa ora l’indirizzo restituito da CNI. La selezione
+ignora le interfacce esplicitamente associate all’host, a un altro
+namespace o a un’altra interfaccia del task. Il test raggiunge l’endpoint
+HTTP sintetico e verifica anche la direzione dal task al gateway.
+
+## Creazione e rilascio della lease
+
+La consegna DeepSeek crea la lease con namespace, ID e token del chiamante.
+Prima di rilasciarla, verifica di nuovo l’ID e il token tramite `Leases/List`.
+La prova con containerd 2.2.2 conferma che il token estraneo viene rifiutato,
+che la lease del proprietario viene rimossa e che i metadati continuano a
+proteggere lo snapshot necessario all’avvio. Il catalogo resta il proprietario
+designato della persistenza e dei retry. Containerd non offre un confronto
+atomico nel rilascio, quindi il lifecycle deve serializzare le mutazioni
+della stessa identità.
