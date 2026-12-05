@@ -96,7 +96,6 @@ The initial M1 slice rejected the following as invalid CLI usage (exit 2):
 
 - Unsupported commands (`deploy`, `controlplane`, `fn update`,
   `fn test`, `fn replicas`, `exec watch`, …).
-- `fn apply --replace` (destructive replacement is M5).
 - Any unknown option or extra positional argument.
 
 ## Configuration and endpoint precedence
@@ -124,26 +123,23 @@ The initial M1 slice rejected the following as invalid CLI usage (exit 2):
 - Runtime/transport/server errors go to stderr as `Error: ...` and exit 70.
 - Invalid CLI usage exits 2; help exits 0.
 
-## Apply semantics (partial)
+## Apply semantics
 
-Java `FunctionApplier` supports mutable PATCH and destructive replacement.
-The Rust M1 slice intentionally implements only:
+Apply first attempts to register the function. On HTTP 409 it fetches the
+current spec. A missing function triggers one retry of registration.
+Differences in mutable fields are sent in one PATCH. An equivalent spec
+finishes without another write. Omitted fields are ignored. Deployment
+endpoint URLs are derived by the provider, and the comparison recognizes
+both stored Rust controller settings and Java-normalized settings.
 
-1. `POST /v1/functions` (create).
-2. On `409`, `GET /v1/functions/{name}`.
-3. If the existing effective mode is EXTERNAL and every supplied field matches
-   the existing function, treat the apply as a no-op.
-4. Otherwise reject explicitly as an unsupported M1 update (exit 70). No
-   `DELETE` or `PATCH` request is issued.
-5. If the `GET` after the 409 returns 404, re-issue the create once, matching
-   the Java race-recovery path.
-
-Omitted fields are ignored in the comparison, so server-resolved defaults
-(`command=[]`, `env={}`, `timeoutMs=30000`, `concurrency=4`, `queueSize=100`)
-do not produce a false difference. Every supplied field, including
-`resources`, scaling, runtime, pull secrets and offload, is compared.
-`requestedExecutionMode` must match and `effectiveExecutionMode` must be
-EXTERNAL. Replacement, rollback and full mutable PATCH remain M5/M2 work.
+Changes to immutable fields require `--replace`. Replacement is a
+non-atomic DELETE followed by registration. The CLI saves the previous
+spec and the desired count for a managed function before deletion. If the
+replacement returns an HTTP error, it attempts to restore that spec and
+replica count and reports which step succeeded. If contacting the server or decoding
+the replacement response fails, it reports an unconfirmed outcome without
+starting a restore. The replacement and restore cases use a fake HTTP server.
+The real local CLI process check exercises mutable apply and repeat apply.
 
 Note that M2 Task 2b implements bounded retry scheduling for EXTERNAL
 functions, so an effective `maxRetries > 0` (including the Java default 3) is

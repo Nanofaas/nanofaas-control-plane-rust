@@ -1,12 +1,96 @@
 use crate::CliError;
 use crate::client::{ClientError, ControlPlaneClient};
-use crate::spec::read_patch;
+use crate::spec::{FunctionDetails, Spec, read_patch};
 use std::path::PathBuf;
 
 #[derive(Debug)]
 pub(crate) enum Command {
     Update { name: String, file: PathBuf },
     Replicas { name: String, desired: Option<i32> },
+}
+
+pub(crate) async fn apply(
+    client: &ControlPlaneClient,
+    desired: &Spec,
+    replace: bool,
+) -> Result<(), ClientError> {
+    match client.register_function(desired).await {
+        Ok(_) => return Ok(()),
+        Err(ClientError::Http { status: 409, .. }) => {}
+        Err(error) => return Err(error),
+    }
+
+    let name = desired
+        .name
+        .as_deref()
+        .ok_or_else(|| ClientError::Runtime("Function name is required".to_owned()))?;
+    let Some(previous) = client.get_function_or_null(name).await? else {
+        return client.register_function(desired).await.map(|_| ());
+    };
+    if previous.name != name {
+        return Err(ClientError::Runtime(
+            "Control plane returned a different function name".to_owned(),
+        ));
+    }
+    if previous.has_immutable_differences(desired) {
+        if !replace {
+            return Err(ClientError::Runtime(
+                "Immutable function fields differ. Rerun with --replace to allow deletion and re-registration.".to_owned(),
+            ));
+        }
+        return replace_function(client, name, desired, previous).await;
+    }
+    let patch = previous.mutable_patch(desired);
+    if !patch.is_empty() {
+        client.update_function(name, &patch).await?;
+    }
+    Ok(())
+}
+
+async fn replace_function(
+    client: &ControlPlaneClient,
+    name: &str,
+    desired: &Spec,
+    previous: FunctionDetails,
+) -> Result<(), ClientError> {
+    let replicas = if previous
+        .deployment_backend
+        .as_deref()
+        .is_some_and(|backend| !backend.trim().is_empty())
+    {
+        Some(client.get_replicas(name).await?.desired_replicas)
+    } else {
+        None
+    };
+    client.delete_function(name).await?;
+    let failure = match client.register_function(desired).await {
+        Ok(_) => return Ok(()),
+        Err(error @ ClientError::Http { .. }) => error.message(),
+        // The new registration may already exist after a transport or response error.
+        Err(error) => {
+            return Err(ClientError::Runtime(format!(
+                "Replacing function '{name}' could not be confirmed: {}",
+                error.message(),
+            )));
+        }
+    };
+    if let Err(error) = client.register_function(&previous.into_spec()).await {
+        return Err(ClientError::Runtime(format!(
+            "Replacing function '{name}' failed and the previous function could not be restored. {failure}\nRestore failed: {}",
+            error.message(),
+        )));
+    }
+    if let Some(replicas) = replicas
+        && let Err(error) = client.set_replicas(name, replicas).await
+    {
+        return Err(ClientError::Runtime(format!(
+            "Replacing function '{name}' failed. The previous function was re-registered. Restoring its replica count to {replicas} failed. {failure}\nScale failed: {}",
+            error.message(),
+        )));
+    }
+    Err(ClientError::Runtime(format!(
+        "Replacing function '{name}' failed and the previous function was restored. {failure}"
+    )))
 }
 
 pub(crate) async fn run(client: ControlPlaneClient, command: Command) -> Result<i32, CliError> {

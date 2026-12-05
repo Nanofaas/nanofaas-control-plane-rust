@@ -31,7 +31,7 @@ const HELP_FN: &str = "\
 Usage: nanofaas fn <subcommand> [<args>]
 
 Subcommands:
-  apply    Create a function from a YAML/JSON spec.
+  apply    Create or update a function from a YAML/JSON spec.
   list     List registered functions.
   get      Get function details by name.
   delete   Delete a function by name.
@@ -40,13 +40,12 @@ Subcommands:
 ";
 
 const HELP_APPLY: &str = "\
-Usage: nanofaas fn apply -f <path> [--endpoint <url>] [--config <path>]
+Usage: nanofaas fn apply -f <path> [--replace] [--endpoint <url>] [--config <path>]
 
 Options:
   -f, --file <path>   Function YAML/JSON spec (required).
+  --replace           Allow deletion and re-registration if immutable fields change.
   -h, --help          Show this help.
-
---replace is not available until M5.
 ";
 
 const HELP_LIST: &str = "\
@@ -175,6 +174,7 @@ enum Command {
     Help(&'static str),
     FnApply {
         file: PathBuf,
+        replace: bool,
     },
     FnList,
     FnGet {
@@ -227,11 +227,10 @@ fn run() -> Result<i32, CliError> {
             print!("{text}");
             Ok(0)
         }
-        Command::FnApply { file } => {
+        Command::FnApply { file, replace } => {
             let desired = spec::parse_spec(&file)?;
             run_http(&globals, |client| async move {
-                client
-                    .apply(&desired)
+                function_management::apply(&client, &desired, replace)
                     .await
                     .map(|()| 0)
                     .map_err(ClientError::into_cli)
@@ -364,6 +363,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut globals = GlobalOptions::default();
     let mut state = State::Root;
     let mut file: Option<PathBuf> = None;
+    let mut replace = false;
     let mut data: Option<String> = None;
     let mut timeout_ms: Option<i64> = None;
     let mut trace_id: Option<String> = None;
@@ -434,7 +434,11 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 } else if let Some(value) = argument.strip_prefix("-f=") {
                     file = Some(PathBuf::from(value));
                 } else if argument == "--replace" && matches!(state, State::FnApply) {
-                    return Err(unsupported("--replace", "destructive replacement is"));
+                    replace = true;
+                } else if matches!(state, State::FnApply) && argument.starts_with("--replace=") {
+                    replace = argument["--replace=".len()..].parse().map_err(|_| {
+                        CliError::Usage(format!("Invalid value for '--replace': '{argument}'"))
+                    })?;
                 } else if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 } else if !matches!(state, State::FnApply) && name.is_none() {
@@ -589,7 +593,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             Ok(Parsed {
                 globals,
                 command: if matches!(state, State::FnApply) {
-                    Command::FnApply { file }
+                    Command::FnApply { file, replace }
                 } else {
                     let name = name.ok_or_else(|| {
                         CliError::Usage("Missing required parameter: '<name>'".to_owned())
@@ -756,12 +760,6 @@ fn parse_timeout(value: &str) -> Result<i64, CliError> {
 
 fn unknown_option(argument: &str) -> CliError {
     CliError::Usage(format!("Unknown option: '{argument}'"))
-}
-
-fn unsupported(option: &str, feature: &str) -> CliError {
-    CliError::Usage(format!(
-        "Unsupported option '{option}': {feature} not implemented until M5"
-    ))
 }
 
 fn help_for(state: State) -> &'static str {

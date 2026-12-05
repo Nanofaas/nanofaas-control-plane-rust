@@ -923,21 +923,6 @@ fn unknown_command_is_a_usage_error() {
 }
 
 #[test]
-fn unsupported_m5_flags_are_rejected_explicitly() {
-    let home = TempDir::new();
-    let cases: &[&[&str]] = &[&["fn", "apply", "--replace"]];
-    for args in cases {
-        let run = run_cli(args, &[], None, home.path());
-        assert_exit(&run, 2);
-        assert!(
-            run.stderr.contains("Unsupported option"),
-            "stderr for {args:?}: {}",
-            run.stderr
-        );
-    }
-}
-
-#[test]
 fn missing_required_arguments_are_usage_errors() {
     let home = TempDir::new();
     let cases: &[&[&str]] = &[
@@ -1583,14 +1568,14 @@ fn apply_duplicate_with_a_different_image_is_refused_without_mutation() {
     assert_exit(&run, 70);
     assert!(run.stderr.starts_with("Error: "), "stderr: {}", run.stderr);
     assert!(
-        run.stderr.contains("unsupported") && run.stderr.contains("different specification"),
+        run.stderr.contains("Immutable function fields differ") && run.stderr.contains("--replace"),
         "stderr: {}",
         run.stderr
     );
 
     let requests = server.requests();
     let methods: Vec<&str> = requests.iter().map(|r| r.method.as_str()).collect();
-    assert_eq!(methods, ["POST", "GET"], "no DELETE/PATCH is allowed in M1");
+    assert_eq!(methods, ["POST", "GET"]);
 }
 
 #[test]
@@ -1632,7 +1617,7 @@ resources:
     );
     assert_exit(&run, 70);
     assert!(
-        run.stderr.contains("different specification"),
+        run.stderr.contains("Immutable function fields differ"),
         "stderr: {}",
         run.stderr
     );
@@ -1642,6 +1627,188 @@ resources:
         .map(|request| request.method.clone())
         .collect();
     assert_eq!(methods, ["POST", "GET"]);
+}
+
+#[test]
+fn apply_patches_a_mutable_change_even_when_replacement_is_allowed() {
+    let home = TempDir::new();
+    let file = home.write("spec.yaml", &format!("{SPEC_YAML}concurrency: 2\n"));
+    let existing = function_details("echo", "example/echo:1");
+    let server = FakeServer::start(vec![
+        FakeResponse::new(409),
+        FakeResponse::json(200, existing.clone()),
+        FakeResponse::json(200, existing),
+    ]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "--replace",
+            "-f",
+            file.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert!(run.stdout.is_empty());
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "PATCH"]
+    );
+    assert_eq!(requests[2].target, "/v1/functions/echo");
+    assert_eq!(requests[2].json(), json!({"concurrency":2}));
+}
+
+#[test]
+fn apply_ignores_derived_deployment_endpoint_and_equivalent_control_defaults() {
+    let home = TempDir::new();
+    let file = home.write("spec.yaml", "name: echo\nimage: example/echo:1\nscalingConfig:\n  concurrencyControl:\n    mode: BUDGETED\n");
+    for control in [
+        json!({"mode":"BUDGETED"}),
+        json!({"mode":"BUDGETED","targetLatencyMs":250,"weight":1.0,"minTargetInFlightPerPod":1}),
+    ] {
+        let mut detail = function_details("echo", "example/echo:1");
+        detail["requestedExecutionMode"] = json!("DEPLOYMENT");
+        detail["effectiveExecutionMode"] = json!("DEPLOYMENT");
+        detail["scalingConfig"] = json!({"strategy":"NONE","concurrencyControl":control});
+        let server = FakeServer::start(vec![
+            FakeResponse::new(409),
+            FakeResponse::json(200, detail),
+        ]);
+        let run = run_cli(
+            &[
+                "fn",
+                "apply",
+                "-f",
+                file.to_str().unwrap(),
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 0);
+        assert_eq!(server.request_count(), 2);
+    }
+}
+
+#[test]
+fn apply_replace_restores_managed_spec_and_replica_count_after_registration_failure() {
+    let home = TempDir::new();
+    let file = home.write("spec.yaml", "name: echo\nimage: example/new:1\n");
+    let mut previous = function_details("echo", "example/old:1");
+    previous["requestedExecutionMode"] = json!("DEPLOYMENT");
+    previous["effectiveExecutionMode"] = json!("DEPLOYMENT");
+    previous["deploymentBackend"] = json!("container-local");
+    previous["deploymentObjects"] = json!({"providerGenerated":"ignored"});
+    for (scale_response, expected) in [
+        (
+            FakeResponse::json(200, json!({"function":"echo","replicas":2})),
+            "the previous function was restored",
+        ),
+        (
+            FakeResponse::new(503),
+            "The previous function was re-registered. Restoring its replica count to 2 failed",
+        ),
+    ] {
+        let server = FakeServer::start(vec![
+            FakeResponse::new(409),
+            FakeResponse::json(200, previous.clone()),
+            FakeResponse::json(
+                200,
+                json!({"name":"echo","desiredReplicas":2,"readyReplicas":1}),
+            ),
+            FakeResponse::new(204),
+            FakeResponse::json(400, json!({"error":"IMAGE_NOT_FOUND"})),
+            FakeResponse::json(201, previous.clone()),
+            scale_response,
+        ]);
+        let run = run_cli(
+            &[
+                "fn",
+                "apply",
+                "-f",
+                file.to_str().unwrap(),
+                "--replace",
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains(expected), "{}", run.stderr);
+        assert!(run.stderr.contains("Image not found in registry"));
+        let requests = server.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| (r.method.as_str(), r.target.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("POST", "/v1/functions"),
+                ("GET", "/v1/functions/echo"),
+                ("GET", "/v1/functions/echo/replicas"),
+                ("DELETE", "/v1/functions/echo"),
+                ("POST", "/v1/functions"),
+                ("POST", "/v1/functions"),
+                ("PUT", "/v1/functions/echo/replicas")
+            ],
+        );
+        assert_eq!(requests[4].json()["image"], "example/new:1");
+        let restore = requests[5].json();
+        assert_eq!(restore["image"], "example/old:1");
+        assert_eq!(restore["executionMode"], "DEPLOYMENT");
+        assert!(restore.get("deploymentObjects").is_none());
+        assert_eq!(requests[6].json(), json!({"replicas":2}));
+    }
+}
+
+#[test]
+fn apply_replace_does_not_restore_after_an_unreadable_success_response() {
+    let home = TempDir::new();
+    let file = home.write(
+        "spec.yaml",
+        &SPEC_YAML.replace("example/echo:1", "example/new:1"),
+    );
+    let server = FakeServer::start(vec![
+        FakeResponse::new(409),
+        FakeResponse::json(200, function_details("echo", "example/echo:1")),
+        FakeResponse::new(204),
+        FakeResponse::body(201, b"not-json".to_vec()),
+    ]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "--replace",
+            "-f",
+            file.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(run.stderr.contains("could not be confirmed"));
+    let methods = server
+        .requests()
+        .iter()
+        .map(|r| r.method.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(methods, ["POST", "GET", "DELETE", "POST"]);
 }
 
 #[test]

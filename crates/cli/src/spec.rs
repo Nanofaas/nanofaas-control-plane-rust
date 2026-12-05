@@ -1,8 +1,8 @@
 use crate::CliError;
 use crate::input::{MAX_SPEC_BYTES, read_file_capped};
 use nanofaas_protocol::{
-    ConcurrencyControlConfig, ExecutionMode, FunctionEnv, OffloadPolicy, ResourceSpec, RuntimeMode,
-    ScalingConfig,
+    ConcurrencyControlConfig, ConcurrencyControlMode, ExecutionMode, FunctionEnv, OffloadPolicy,
+    ResourceSpec, RuntimeMode, ScalingConfig,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -159,7 +159,7 @@ pub(crate) struct FunctionPatch {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReplicaStatus {
     name: String,
-    desired_replicas: i32,
+    pub(crate) desired_replicas: i32,
     ready_replicas: i32,
 }
 
@@ -173,11 +173,7 @@ pub(crate) fn read_patch(file: &Path) -> Result<FunctionPatch, CliError> {
     )?;
     let patch: FunctionPatch = serde_yaml::from_slice(&bytes)
         .map_err(|error| CliError::Runtime(format!("{message}: {error}")))?;
-    if patch.concurrency.is_none()
-        && patch.timeout_ms.is_none()
-        && patch.max_retries.is_none()
-        && patch.concurrency_control.is_none()
-    {
+    if patch.is_empty() {
         return Err(CliError::Runtime("Function update is empty".to_owned()));
     }
     Ok(patch)
@@ -259,116 +255,169 @@ fn parse_yaml_spec(bytes: &[u8]) -> Result<Value, ()> {
     Ok(value)
 }
 
-/// Java `FunctionDetails.matches`/`hasImmutableDifferences` semantics for the
-/// M1 EXTERNAL subset: omitted requested fields are ignored, supplied fields
-/// are compared, the requested mode must match, and the effective mode must be
-/// EXTERNAL.
-pub fn specs_match(existing: &FunctionDetails, desired: &Spec) -> bool {
-    let desired_mode = desired.execution_mode.unwrap_or(ExecutionMode::Deployment);
-    if existing.requested_execution_mode != desired_mode
-        || existing.effective_execution_mode != ExecutionMode::External
-    {
-        return false;
+impl FunctionPatch {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.concurrency.is_none()
+            && self.timeout_ms.is_none()
+            && self.max_retries.is_none()
+            && self.concurrency_control.is_none()
+    }
+}
+
+impl FunctionDetails {
+    pub(crate) fn has_immutable_differences(&self, desired: &Spec) -> bool {
+        let mode = desired.execution_mode.unwrap_or(ExecutionMode::Deployment);
+        let actual_scaling = self.scaling_config.as_ref();
+        let scaling_differs = desired.scaling_config.as_ref().is_some_and(|scaling| {
+            differs(
+                actual_scaling.and_then(|s| s.strategy.as_ref()),
+                scaling.strategy.as_ref(),
+            ) || differs(
+                actual_scaling.and_then(|s| s.min_replicas.as_ref()),
+                scaling.min_replicas.as_ref(),
+            ) || differs(
+                actual_scaling.and_then(|s| s.max_replicas.as_ref()),
+                scaling.max_replicas.as_ref(),
+            ) || differs(
+                actual_scaling.and_then(|s| s.metrics.as_ref()),
+                scaling.metrics.as_ref(),
+            )
+        });
+        self.requested_execution_mode != mode
+            || differs(Some(&self.image), desired.image.as_ref())
+            || differs(Some(&self.command), desired.command.as_ref())
+            || differs(Some(&self.env), desired.env.as_ref())
+            || differs(self.resources.as_ref(), desired.resources.as_ref())
+            || differs(Some(&self.queue_size), desired.queue_size.as_ref())
+            || (mode != ExecutionMode::Deployment
+                && differs(self.endpoint_url.as_ref(), desired.endpoint_url.as_ref()))
+            || differs(self.runtime_mode.as_ref(), desired.runtime_mode.as_ref())
+            || differs(
+                self.runtime_command.as_ref(),
+                desired.runtime_command.as_ref(),
+            )
+            || scaling_differs
+            || differs(
+                self.image_pull_secrets.as_ref(),
+                desired.image_pull_secrets.as_ref(),
+            )
+            || differs(self.offload.as_ref(), desired.offload.as_ref())
     }
 
-    let Some(name) = desired.name.as_deref() else {
-        return false;
+    pub(crate) fn mutable_patch(&self, desired: &Spec) -> FunctionPatch {
+        let actual_control = self
+            .scaling_config
+            .as_ref()
+            .and_then(|s| s.concurrency_control.as_ref());
+        let requested_control = desired
+            .scaling_config
+            .as_ref()
+            .and_then(|s| s.concurrency_control.as_ref());
+        let deployment = desired.execution_mode.unwrap_or(ExecutionMode::Deployment)
+            == ExecutionMode::Deployment;
+        let concurrency_control = requested_control
+            .filter(|&requested| {
+                // Rust stores the supplied control block. Java normalizes it on
+                // registration for DEPLOYMENT functions. Both represent this update.
+                differs(actual_control, Some(requested))
+                    && (!deployment || actual_control != Some(&java_deployment_control(requested)))
+            })
+            .cloned();
+        FunctionPatch {
+            concurrency: desired
+                .concurrency
+                .filter(|&value| value != self.concurrency),
+            timeout_ms: desired.timeout_ms.filter(|&value| value != self.timeout_ms),
+            max_retries: desired
+                .max_retries
+                .filter(|&value| value != self.max_retries),
+            concurrency_control,
+        }
+    }
+
+    pub(crate) fn into_spec(self) -> Spec {
+        Spec {
+            name: Some(self.name),
+            image: Some(self.image),
+            command: Some(self.command),
+            env: Some(self.env),
+            resources: self.resources,
+            timeout_ms: Some(self.timeout_ms),
+            concurrency: Some(self.concurrency),
+            queue_size: Some(self.queue_size),
+            max_retries: Some(self.max_retries),
+            endpoint_url: self.endpoint_url,
+            execution_mode: Some(self.requested_execution_mode),
+            runtime_mode: self.runtime_mode,
+            runtime_command: self.runtime_command,
+            scaling_config: self.scaling_config,
+            image_pull_secrets: self.image_pull_secrets,
+            offload: self.offload,
+        }
+    }
+}
+
+fn differs<T: PartialEq>(actual: Option<&T>, requested: Option<&T>) -> bool {
+    requested.is_some() && actual != requested
+}
+
+// Java ConcurrencyControlConfig.normalize, used only when comparing a desired
+// spec against deployment details returned by a Java control plane.
+fn java_deployment_control(requested: &ConcurrencyControlConfig) -> ConcurrencyControlConfig {
+    use ConcurrencyControlMode::{AdaptivePerPod, Budgeted, Fixed, Sojourn, StaticPerPod};
+    let mode = requested.mode.unwrap_or(Fixed);
+    let mut expected = ConcurrencyControlConfig {
+        mode: Some(mode),
+        target_in_flight_per_pod: None,
+        min_target_in_flight_per_pod: None,
+        max_target_in_flight_per_pod: None,
+        upscale_cooldown_ms: None,
+        downscale_cooldown_ms: None,
+        high_load_threshold: None,
+        low_load_threshold: None,
+        target_latency_ms: None,
+        weight: None,
     };
-    if existing.name != name {
-        return false;
+    let min = requested.min_target_in_flight_per_pod.unwrap_or(1).max(1);
+    match mode {
+        Fixed => {}
+        Budgeted | Sojourn => {
+            expected.min_target_in_flight_per_pod = Some(min);
+            expected.max_target_in_flight_per_pod = requested
+                .max_target_in_flight_per_pod
+                .map(|max| max.max(min));
+            expected.target_latency_ms = Some(
+                requested
+                    .target_latency_ms
+                    .filter(|&ms| ms > 0)
+                    .unwrap_or(250),
+            );
+            if mode == Budgeted {
+                expected.weight = Some(
+                    requested
+                        .weight
+                        .filter(|&weight| weight > 0.0)
+                        .unwrap_or(1.0),
+                );
+            }
+        }
+        StaticPerPod | AdaptivePerPod => {
+            let max = requested.max_target_in_flight_per_pod.unwrap_or(8).max(1);
+            let min = min.min(max);
+            expected.min_target_in_flight_per_pod = Some(min);
+            expected.max_target_in_flight_per_pod = Some(max);
+            expected.target_in_flight_per_pod = Some(
+                requested
+                    .target_in_flight_per_pod
+                    .unwrap_or(2)
+                    .clamp(min, max),
+            );
+            expected.upscale_cooldown_ms = Some(requested.upscale_cooldown_ms.unwrap_or(30_000));
+            expected.downscale_cooldown_ms =
+                Some(requested.downscale_cooldown_ms.unwrap_or(60_000));
+            expected.high_load_threshold = Some(requested.high_load_threshold.unwrap_or(0.5));
+            expected.low_load_threshold = Some(requested.low_load_threshold.unwrap_or(0.15));
+        }
     }
-    if desired
-        .image
-        .as_ref()
-        .is_some_and(|image| existing.image != *image)
-    {
-        return false;
-    }
-    if desired
-        .command
-        .as_ref()
-        .is_some_and(|command| existing.command != *command)
-    {
-        return false;
-    }
-    if desired.env.as_ref().is_some_and(|env| existing.env != *env) {
-        return false;
-    }
-    if desired
-        .resources
-        .as_ref()
-        .is_some_and(|resources| existing.resources.as_ref() != Some(resources))
-    {
-        return false;
-    }
-    if desired
-        .timeout_ms
-        .is_some_and(|timeout| existing.timeout_ms != timeout)
-    {
-        return false;
-    }
-    if desired
-        .concurrency
-        .is_some_and(|concurrency| existing.concurrency != concurrency)
-    {
-        return false;
-    }
-    if desired
-        .queue_size
-        .is_some_and(|queue_size| existing.queue_size != queue_size)
-    {
-        return false;
-    }
-    if desired
-        .max_retries
-        .is_some_and(|retries| existing.max_retries != retries)
-    {
-        return false;
-    }
-
-    let endpoint_matches = desired_mode == ExecutionMode::Deployment
-        || match desired.endpoint_url.as_deref() {
-            None => true,
-            Some(endpoint) => existing.endpoint_url.as_deref() == Some(endpoint),
-        };
-    if !endpoint_matches {
-        return false;
-    }
-
-    if desired
-        .runtime_mode
-        .is_some_and(|mode| existing.runtime_mode != Some(mode))
-    {
-        return false;
-    }
-    if desired
-        .runtime_command
-        .as_ref()
-        .is_some_and(|command| existing.runtime_command.as_deref() != Some(command.as_str()))
-    {
-        return false;
-    }
-    if desired
-        .scaling_config
-        .as_ref()
-        .is_some_and(|scaling| existing.scaling_config.as_ref() != Some(scaling))
-    {
-        return false;
-    }
-    if desired
-        .image_pull_secrets
-        .as_ref()
-        .is_some_and(|secrets| existing.image_pull_secrets.as_ref() != Some(secrets))
-    {
-        return false;
-    }
-    if desired
-        .offload
-        .as_ref()
-        .is_some_and(|offload| existing.offload.as_ref() != Some(offload))
-    {
-        return false;
-    }
-
-    true
+    expected
 }

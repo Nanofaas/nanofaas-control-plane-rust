@@ -2,7 +2,7 @@ use crate::CliError;
 use crate::input::{MAX_BODY_BYTES, encode_path_segment};
 use crate::spec::{
     FunctionDetails, FunctionPatch, FunctionSummary, InvocationRequest, InvocationResponse,
-    ReplicaStatus, Spec, specs_match,
+    ReplicaStatus, Spec,
 };
 use reqwest::{Client, Method, Url};
 use serde::de::DeserializeOwned;
@@ -28,12 +28,14 @@ pub enum ClientError {
 
 impl ClientError {
     pub fn into_cli(self) -> CliError {
+        CliError::Runtime(self.message())
+    }
+
+    pub(crate) fn message(self) -> String {
         match self {
-            Self::Runtime(message) | Self::Http { message, .. } => CliError::Runtime(message),
-            Self::Parse(message) => CliError::Runtime(message.to_string()),
-            Self::BodyTooLarge => {
-                CliError::Runtime(format!("Response body exceeds {MAX_BODY_BYTES}-byte limit"))
-            }
+            Self::Runtime(message) | Self::Http { message, .. } => message,
+            Self::Parse(message) => message.to_string(),
+            Self::BodyTooLarge => format!("Response body exceeds {MAX_BODY_BYTES}-byte limit"),
         }
     }
 }
@@ -61,35 +63,6 @@ impl ControlPlaneClient {
             .build()
             .map_err(|error| CliError::Runtime(format!("Failed to create HTTP client: {error}")))?;
         Ok(Self { base, http })
-    }
-
-    /// Java `FunctionApplier.apply` reduced to the M1 subset: create, or on
-    /// 409 compare the effective EXTERNAL spec and either no-op or refuse.
-    /// No PATCH or destructive replacement is issued.
-    pub async fn apply(&self, desired: &Spec) -> Result<(), ClientError> {
-        match self.register_function(desired).await {
-            Ok(_) => Ok(()),
-            Err(ClientError::Http { status: 409, .. }) => {
-                let Some(name) = desired.name.as_deref() else {
-                    return Err(ClientError::Runtime(
-                        "Function name is required".to_string(),
-                    ));
-                };
-                match self.get_function_or_null(name).await? {
-                    Some(existing) => {
-                        if specs_match(&existing, desired) {
-                            Ok(())
-                        } else {
-                            Err(ClientError::Runtime(format!(
-                                "Function '{name}' already exists with a different specification; updating functions is unsupported in experimental M1"
-                            )))
-                        }
-                    }
-                    None => self.register_function(desired).await.map(|_| ()),
-                }
-            }
-            Err(error) => Err(error),
-        }
     }
 
     pub async fn list_functions(&self) -> Result<Vec<FunctionSummary>, ClientError> {
@@ -448,7 +421,10 @@ impl ControlPlaneClient {
         Ok((url, response))
     }
 
-    async fn register_function(&self, spec: &Spec) -> Result<FunctionDetails, ClientError> {
+    pub(crate) async fn register_function(
+        &self,
+        spec: &Spec,
+    ) -> Result<FunctionDetails, ClientError> {
         let url = self.endpoint("v1/functions")?;
         let body =
             serde_json::to_vec(spec).map_err(|_| ClientError::Parse("Failed to serialize JSON"))?;
@@ -462,6 +438,25 @@ impl ControlPlaneClient {
             )
             .await?;
         if response.status != 201 {
+            let body = serde_json::from_slice::<Value>(&response.body).unwrap_or_default();
+            let message = match body["error"].as_str() {
+                Some("IMAGE_NOT_FOUND") => {
+                    Some("Image not found in registry. Check image name/tag and retry.")
+                }
+                Some("IMAGE_PULL_AUTH_REQUIRED") => {
+                    Some("Image pull authentication failed. Configure imagePullSecrets and retry.")
+                }
+                Some("IMAGE_REGISTRY_UNAVAILABLE") => {
+                    Some("Registry unavailable while validating image. Retry later.")
+                }
+                _ => None,
+            };
+            if let Some(message) = message {
+                return Err(ClientError::Http {
+                    status: response.status,
+                    message: message.to_owned(),
+                });
+            }
             return Err(http_error(
                 response.status,
                 "register function",

@@ -433,6 +433,15 @@ def check_cli(binary, root, cli):
             assert output.returncode == 0, output.stderr
             return output.stdout
 
+        patch = root / 'function.json'
+        patch.write_text(json.dumps({
+            'name': 'work', 'image': 'unused', 'executionMode': 'EXTERNAL',
+            'timeoutMs': 40000,
+        }))
+        assert run('fn', 'apply', '-f', str(patch)) == ''
+        assert json.loads(run('fn', 'get', 'work'))['timeoutMs'] == 40000
+        assert run('fn', 'apply', '-f', str(patch)) == ''
+
         args = ('enqueue', 'work', '-d', '@-', '--idempotency-key', 'enqueue-from-cli')
         first = json.loads(run(*args, data='{"job":42}'))
         assert first['status'] == 'queued', first
