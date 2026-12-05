@@ -367,3 +367,54 @@ o mancanti siano rifiutati. La validazione del ritardo massimo
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib offload_
 ```
+
+## Compilazione fuori dalle fixture
+
+Sul commit `0e06f56` l’upload profili ha un percorso di produzione dietro
+`offload-profile-api`. Il servizio d’epoca, il dispatch pianificato e gli
+input di calibrazione sono ancora dietro gate di test. Ho isolato due
+prove di compilazione su copie temporanee per individuare il lavoro di
+integrazione. Le modifiche esplorative ai gate non fanno parte del binario.
+
+| Prova | Risultato |
+|---|---|
+| Abilitare in una copia i moduli offload e i gate associati di API, stato e invocazione con forecasting, Docker e coda sincrona | Cargo segnala metodi e tipi ancora riservati alle fixture, insieme a due dipendenze disponibili solo durante i test. La prova non avvia il servizio. |
+| Compilare in una seconda copia soltanto configurazione, hash, input d’epoca e solutore con `forecasting,offload-profile-api` | Il binario compila dopo aver promosso i metodi di lettura del forecast, gli esiti di compatibilità dei profili e il convertitore delle durate. Il nuovo codice rimane senza chiamanti di produzione in questa prova. |
+
+Il sottoinsieme della seconda prova comprende `flow_units`,
+`offload_solver`, `offload_epoch_input`, `offload_workload_hash` e
+`offload_settings`. Per ripeterla, abilitare queste dichiarazioni in
+`lib.rs` nella copia temporanea, poi i metodi `ForecastWindow`
+`duration_nanos`, `identity`, `provider` e `oracle_segments`,
+`ServiceProfileStore::compatible` con `ProfileError::Missing` e
+`ProfileError::Incompatible`, e `java_json::decimal_seconds_nanos`.
+Eseguire `cargo check` sul binario con sole `forecasting,offload-profile-api`.
+
+Per la compilazione del percorso completo restano tre confini:
+
+- **Catalogo e replica.** Il coordinatore possiede `OneShotWindow` e
+  `PreparedOneShot` e le transizioni di preparazione, pubblicazione e
+  rilascio. Il servizio non deve duplicare la generazione o il registro. La
+  riscrittura `test_invocation_endpoint` resta nella fixture. In produzione
+  il dispatch usa l’endpoint della lease reale del provider.
+- **Asta.** `futures-util` serve all’exchange concorrente. Va collegato
+  alla feature che lo usa. Il codec attualmente ottiene `jiff/serde`
+  indirettamente da `k8s-openapi` e `kube-client` nei test. Il codec deve
+  dichiarare direttamente la capacità che usa oppure serializzare i
+  timestamp attraverso il formato esplicito già verificato. Il percorso
+  Docker non deve dipendere dal grafo Kubernetes.
+- **Startup e arresto.** Una compilazione senza `cfg(test)` non crea da
+  sola il servizio. La composizione deve fornire un unico owner per epoca,
+  ingress e arresto. L’attuazione distribuita richiede anche il trasporto
+  peer reale. La pubblicazione del modulo resta subordinata alle prove
+  di processo sulle stesse transizioni già coperte dalle fixture.
+
+Per verificare le feature risolte da Cargo:
+
+```sh
+features=forecasting,offload-profile-api,container-deployment-provider,sync-queue
+cargo tree --locked --offline --no-default-features --features "$features" \
+  -p nanofaas-control-plane -e normal,build,features -i jiff
+cargo tree --locked --offline --no-default-features --features "$features" \
+  -p nanofaas-control-plane -e normal,build,dev,features -i jiff
+```
