@@ -136,9 +136,29 @@ def retry_proxy(function_port):
 
 
 def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, idempotency=False):
+    fixture_directory = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
+
+    def function_process(port):
+        command = [str(python), '-B', '-m', 'uvicorn', 'nanofaas.runtime.app:app',
+                   '--host', '127.0.0.1', '--port', str(port), '--no-access-log']
+        environment = {
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'PYTHONPATH': os.pathsep.join((str(fixture_directory), str(sdk_root / 'src'))),
+            'HANDLER_MODULE': 'sdk_function_python',
+        }
+        return command, environment
+
+    return verify_process(server_binary, 'python', function_process, callbacks=callbacks,
+                          retries=retries, idempotency=idempotency)
+
+
+def verify_process(server_binary, sdk_name, function_process, *, callbacks=False,
+                   retries=False, idempotency=False, verifies_metadata=False):
     if idempotency and not retries:
         raise ValueError("idempotency probe requires retries to count physical dispatches")
-    fixture_directory = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
+    function_name = f'{sdk_name}-sdk-probe'
+    invoke_path = f'/v1/functions/{function_name}:invoke'
+    trace = f'{sdk_name}-sdk-trace'
     with ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
         for item in sockets:
@@ -148,25 +168,19 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, i
         key: value for key, value in os.environ.items()
         if not key.startswith('NANOFAAS_') and key not in
         ('CALLBACK_URL', 'EXECUTION_ID', 'TRACE_ID', 'FUNCTION_HANDLER', 'HANDLER_MODULE',
-         'FUNCTION_NAME', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONPYCACHEPREFIX')
+         'FUNCTION_NAME', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONPYCACHEPREFIX',
+         'NODE_OPTIONS', 'NODE_PATH')
         and key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
     }
-    function_environment = {
-        **environment,
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'PYTHONPATH': os.pathsep.join((str(fixture_directory), str(sdk_root / 'src'))),
-        'HANDLER_MODULE': 'sdk_function_python',
-    }
+    function_command, function_variables = function_process(function)
+    function_environment = {**environment, **function_variables}
     with ExitStack() as stack:
         if callbacks:
             callback_port, callback_records, callback_changed = stack.enter_context(
                 callback_observer(api))
             function_environment['CALLBACK_URL'] = (
                 f'http://127.0.0.1:{callback_port}/v1/internal/executions')
-        stack.enter_context(child(
-            [str(python), '-B', '-m', 'uvicorn', 'nanofaas.runtime.app:app',
-             '--host', '127.0.0.1', '--port', str(function), '--no-access-log'],
-            function_environment, function, '/health'))
+        stack.enter_context(child(function_command, function_environment, function, '/health'))
         stack.enter_context(child(
             [str(server_binary), '--experimental-in-memory', '--listen', f'127.0.0.1:{api}',
              '--management-listen', f'127.0.0.1:{management}'],
@@ -175,27 +189,29 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, i
         if retries:
             endpoint_port, dispatch_records, dispatch_lock = stack.enter_context(retry_proxy(function))
         status, response = request(api, 'POST', '/v1/functions', {
-            'name': 'python-sdk-probe', 'image': 'unused', 'executionMode': 'EXTERNAL',
+            'name': function_name, 'image': 'unused', 'executionMode': 'EXTERNAL',
             'maxRetries': int(retries), 'endpointUrl': f'http://127.0.0.1:{endpoint_port}/invoke'})
         if status != 201:
             raise AssertionError((status, response))
         results = []
         for selected_status in (200, 404, 500):
             input_value = {'status': selected_status, 'MixedCase': 'kept'}
-            status, response = request(api, 'POST', '/v1/functions/python-sdk-probe:invoke', {
+            status, response = request(api, 'POST', invoke_path, {
                 'input': input_value, 'metadata': {'source': 'SDK unchanged'},
                 'headers': {'x-check': 'forged', 'x-execution-id': 'forged'}},
-                {'X-Check': 'transport', 'X-Trace-Id': 'python-sdk-trace',
-                 **({'Idempotency-Key': f'python-sdk-{selected_status}'} if idempotency else {})})
+                {'X-Check': 'transport', 'X-Trace-Id': trace,
+                 **({'Idempotency-Key': f'{sdk_name}-sdk-{selected_status}'} if idempotency else {})})
             if status != selected_status or response['status'] != 'success':
                 raise AssertionError((status, response))
             output = response['output']
             for key, expected in (
                 ('input', input_value), ('executionId', response['executionId']),
-                ('traceId', 'python-sdk-trace'),
+                ('traceId', trace),
             ):
                 if output.get(key) != expected:
                     raise AssertionError(output)
+            if verifies_metadata and output.get('metadata') != {'source': 'SDK unchanged'}:
+                raise AssertionError(output)
             if output['headers'].get('x-check') != 'transport' or 'x-execution-id' in output['headers']:
                 raise AssertionError(output['headers'])
             if response['headers'].get('etag') != 'SDK-Unchanged' or any(
@@ -211,7 +227,7 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, i
                     attempts = [item for item in dispatch_records
                                 if item['executionId'] == response['executionId']]
                 if ([item['attempt'] for item in attempts] != ['1', '2']
-                        or any(item['trace'] != 'python-sdk-trace' for item in attempts)
+                        or any(item['trace'] != trace for item in attempts)
                         or attempts[0]['body'] != attempts[1]['body']):
                     raise AssertionError(attempts)
                 result['physicalDispatches'] = len(attempts)
@@ -224,7 +240,7 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, i
                         raise AssertionError(f'No actual SDK callback received for {path}')
                     record = next(record for record in callback_records if record['path'] == path)
                 if (record['status'] != 204 or record['attempt'] != ('2' if retries else '1')
-                        or record['trace'] != 'python-sdk-trace'
+                        or record['trace'] != trace
                         or record['body'].get('success') is not True
                         or record['body'].get('output') != output
                         or record['body'].get('statusCode') != selected_status):
@@ -238,9 +254,9 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, i
                 with dispatch_lock:
                     before_dispatches = len(dispatch_records)
                 replay_status, replay = request(
-                    api, 'POST', '/v1/functions/python-sdk-probe:invoke',
+                    api, 'POST', invoke_path,
                     {'input': {'status': 201, 'replacement': 'must not execute'}},
-                    {'Idempotency-Key': f'python-sdk-{selected_status}'})
+                    {'Idempotency-Key': f'{sdk_name}-sdk-{selected_status}'})
                 if replay_status != selected_status or replay != response:
                     raise AssertionError(('keyed replay changed the original answer', replay_status, replay))
                 with dispatch_lock:

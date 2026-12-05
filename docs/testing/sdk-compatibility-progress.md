@@ -86,3 +86,41 @@ The handler fixture belongs to the Rust test repository. The interpreter path
 must retain its virtual-environment location; dereferencing that symlink before
 launch would bypass its installed dependencies. Local results are recorded in
 `.local/core-artifact-python-sdk.txt`.
+
+## Unchanged JavaScript SDK runtime
+
+Node 24.16.0 ran the JavaScript SDK built from
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8` with its original
+`package-lock.json`. The real SDK and the core release binary from
+`2f9652d` ran in a local network namespace with only loopback enabled.
+For each handler-selected HTTP status 200, 404 and 500, the probe checked
+input, metadata, trace and execution IDs, header filtering and the original
+ETag value. The first dispatch received a synthetic retryable 503. The
+second preserved the payload and trace, and the real SDK callback was
+acknowledged with 204 and attempt 2. A keyed replay returned the same
+envelope and HTTP status without a third dispatch. The same shared driver
+also passed the Python SDK callback, retry and keyed replay checks.
+
+Set `SERVER_BINARY` to an absolute path to the core executable and put
+Node 24 and npm on `PATH`. The build installs locked npm dependencies in
+the disposable directory. The execution requires Linux user and network
+namespaces and `ip`.
+
+```sh
+set -eu
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+git -C "${JAVA_CHECKOUT:-../nanofaas}" archive "$base" -- sdks/javascript |
+  tar -xf - -C "$stage"
+(
+  cd "$stage/sdks/javascript"
+  export npm_config_cache="$stage/npm-cache"
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm run build
+)
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B scripts/check_sdk_javascript_local.py --server-binary "$1" \
+    --node "$2" --sdk-root "$3"' \
+  sh "$SERVER_BINARY" "$(command -v node)" "$stage/sdks/javascript"
+```
