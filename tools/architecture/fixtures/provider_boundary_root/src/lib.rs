@@ -21,3 +21,5 @@ mod container_one_shot;
 mod container_ports;
 mod container_readiness;
 mod containerd_cni;
+mod atomic_file;
+mod containerd_cni_attachment;

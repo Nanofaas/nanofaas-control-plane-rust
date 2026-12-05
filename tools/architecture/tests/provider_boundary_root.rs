@@ -115,6 +115,7 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/kubernetes_client.rs", "src/container_names.rs"),
             ("src/containerd_cni.rs", "src/docker_engine.rs"),
             ("src/containerd_cni.rs", "src/state.rs"),
+            ("src/containerd_cni_attachment.rs", "src/containerd_cni.rs"),
             ("src/docker_engine.rs", "src/containerd_cni.rs"),
             ("src/docker_engine.rs", "src/registry.rs"),
             ("src/docker_lifecycle.rs", "src/catalog.rs"),
