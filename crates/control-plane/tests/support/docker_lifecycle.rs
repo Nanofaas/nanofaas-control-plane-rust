@@ -1371,7 +1371,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
-    use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
+    use crate::offload_configured_epoch::{ConfiguredEpoch, InboundAuction, StartError};
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::LogicalEpochs;
@@ -1483,6 +1483,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         body["negotiation"]["auctionBudget"] = "PT0.5S".into();
         body["negotiation"]["maxAuctionFraction"] = 0.25.into();
         body["negotiation"]["maxRounds"] = 2.into();
+        body["negotiation"]["parallelism"] = 1.into();
         body["maxOperationalFraction"] = 0.5.into();
         body["memoryCapacityMiB"] = 8.into();
         body["flowQuantum"] = 0.1.into();
@@ -1609,26 +1610,58 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         Duration::from_secs(5),
     )
     .unwrap();
-    let exchange = |sender: &mut ConfiguredEpoch, receiver: &mut ConfiguredEpoch, from, to| {
-        let position = sender.position();
-        let request = sender.request(to).unwrap().unwrap();
-        let receipt = receiver.receive(from, &request, true);
-        assert_eq!(receipt, Receipt::Accepted);
-        assert!(sender.acknowledge(to, position, &receipt.wire()));
-        request
+    let (to_edge, mut edge_inbox) = configured.inbound_channel();
+    let (to_neighbor, mut neighbor_inbox) = neighbor.inbound_channel();
+    let captured = std::sync::Mutex::new(Vec::new());
+    let send_to_edge = |peer: String, bytes: Arc<[u8]>| {
+        let captured = &captured;
+        let to_edge = &to_edge;
+        async move {
+            assert_eq!(peer, "edge");
+            let drop_reply = {
+                let mut captured = captured.lock().unwrap();
+                captured.push(Arc::clone(&bytes));
+                captured.len() == 2
+            };
+            let (reply, result) = tokio::sync::oneshot::channel();
+            to_edge
+                .send(InboundAuction {
+                    sender: "neighbor".into(),
+                    bytes,
+                    reply,
+                })
+                .await
+                .ok()?;
+            let received = result.await.ok()?;
+            (!drop_reply).then(|| received.wire().to_vec())
+        }
     };
-    let mut last_request = Vec::new();
-    for phase in 0..9 {
-        exchange(&mut configured, &mut neighbor, "edge", "neighbor");
-        last_request = exchange(&mut neighbor, &mut configured, "neighbor", "edge");
-        let expected = if phase == 8 {
-            Progress::Completed
-        } else {
-            Progress::Advanced
-        };
-        assert_eq!(configured.advance(true), expected);
-        assert_eq!(neighbor.advance(true), expected);
-    }
+    let send_to_neighbor = |peer: String, bytes: Arc<[u8]>| {
+        let to_neighbor = &to_neighbor;
+        async move {
+            assert_eq!(peer, "neighbor");
+            let (reply, result) = tokio::sync::oneshot::channel();
+            to_neighbor
+                .send(InboundAuction {
+                    sender: "edge".into(),
+                    bytes,
+                    reply,
+                })
+                .await
+                .ok()?;
+            Some(result.await.ok()?.wire().to_vec())
+        }
+    };
+    let (edge_outcome, neighbor_outcome) = tokio::join!(
+        configured.drive(&mut edge_inbox, &send_to_neighbor, || true),
+        neighbor.drive(&mut neighbor_inbox, &send_to_edge, || true),
+    );
+    assert_eq!(edge_outcome, Progress::Completed);
+    assert_eq!(neighbor_outcome, Progress::Completed);
+    let captured = captured.into_inner().unwrap();
+    assert_eq!(captured.len(), 10);
+    assert!(Arc::ptr_eq(&captured[1], &captured[2]));
+    let last_request = captured.last().unwrap();
     let (coordinator, forecasts) = configured.into_activation();
     assert_eq!(coordinator.auction().envelope("", "").revision, 1);
     let allocation = coordinator.auction().final_allocations().next().unwrap();
@@ -1641,17 +1674,17 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     let mut lifecycle = LogicalEpochs::new("session".into(), Duration::from_secs(30));
     lifecycle.stage(coordinator, forecasts, false).unwrap();
     assert_eq!(
-        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
     );
-    let mut changed = last_request.clone();
+    let mut changed = last_request.to_vec();
     changed.push(b' ');
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", &changed, true),
         Receipt::Rejected
     );
     assert_eq!(
-        lifecycle.replay_auction_receipt("neighbor", &last_request, false),
+        lifecycle.replay_auction_receipt("neighbor", last_request, false),
         Receipt::Rejected
     );
     lifecycle
@@ -1660,7 +1693,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         .unwrap();
     lifecycle.finish(&state, "session", 0).unwrap();
     assert_eq!(
-        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
     );
     assert_eq!(
@@ -1677,12 +1710,12 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     tokio::time::pause();
     tokio::time::advance(started + Duration::from_secs(1) - Instant::now()).await;
     assert_eq!(
-        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
     );
     tokio::time::advance(started + Duration::from_secs(5) - Instant::now()).await;
     assert_eq!(
-        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Rejected
     );
     assert!(lifecycle.router().is_some());

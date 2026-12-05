@@ -786,6 +786,12 @@ ritentativo dopo la pubblicazione, il rifiuto di byte alterati e la
 scadenza della ricevuta mentre il piano è ancora attivo. Restano aperti
 le API di preparazione e il trasporto di rete.
 
+Il driver degli scambi V2 avanza le fasi servendo un canale in ingresso
+limitato e le richieste in uscita entro il parallelismo configurato. La
+prova con due partecipanti simulati perde una ricevuta dopo l’accettazione
+e completa l’asta ritrasmettendo gli stessi byte. Un test con tempo
+virtuale verifica il timeout di ogni tentativo e il limite dell’intera asta.
+
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

@@ -60,8 +60,10 @@ forecast store, with simulated Docker Engine and function runtime. It
 uploads calibration over HTTP, validates the detached registration and
 its backend, checks the V1 and V2 budget rules, and freezes the accepted
 configuration for the local solver. The test starts the configured V2
-auction, exchanges encoded batches with a simulated peer and activates
-the Docker-backed local route. It also checks the canonical label grid,
+auction, drives the exchanges with a simulated peer and activates the
+Docker-backed local route. Both participants receive messages while their
+outgoing requests await receipts. The test drops a receipt and checks
+that the same bytes are reused on retry. It also checks the canonical label grid,
 initial solver size limit, auction expiry and byte-exact receipt replay
 after publication. Receipt replay ends at the activation deadline while
 local routing can remain available. The configuration and

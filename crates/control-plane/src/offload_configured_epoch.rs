@@ -3,6 +3,10 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
+#[path = "offload_auction_exchange.rs"]
+mod exchange;
+pub(crate) use exchange::InboundAuction;
+
 use crate::offload_auction_codec::{CodecError, Phase};
 use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion, SellerPrices};
 use crate::offload_bids::BidOptions;
@@ -42,6 +46,8 @@ pub(crate) struct ConfiguredEpoch {
     forecasts: BTreeMap<String, f64>,
     started: Instant,
     budget: Budget,
+    parallelism: usize,
+    peer_timeout: Duration,
 }
 
 impl ConfiguredEpoch {
@@ -161,10 +167,15 @@ impl ConfiguredEpoch {
             forecasts,
             started,
             budget,
+            parallelism: negotiation.parallelism as usize,
+            peer_timeout: Duration::from_nanos(
+                u64::try_from(negotiation.peer_timeout.as_nanos())
+                    .map_err(|_| StartError::Invalid)?,
+            ),
         })
     }
 
-    pub(crate) fn advance(&mut self, peers_current: bool) -> Progress {
+    fn advance(&mut self, peers_current: bool) -> Progress {
         let solver = LocalReplicaSolver::new(|| elapsed_nanos(self.started));
         self.coordinator
             .advance_with_limits(peers_current, &solver, |now, deadline| {
@@ -174,11 +185,7 @@ impl ConfiguredEpoch {
             })
     }
 
-    pub(crate) fn position(&self) -> (i32, Phase) {
-        self.coordinator.position()
-    }
-
-    pub(crate) fn request(&self, peer: &str) -> Result<Option<Vec<u8>>, CodecError> {
+    fn request(&self, peer: &str) -> Result<Option<Vec<u8>>, CodecError> {
         if !self
             .coordinator
             .before_auction_deadline(elapsed_nanos(self.started))
@@ -188,7 +195,7 @@ impl ConfiguredEpoch {
         self.coordinator.request(peer)
     }
 
-    pub(crate) fn receive(&mut self, peer: &str, bytes: &[u8], current: bool) -> Receipt {
+    fn receive(&mut self, peer: &str, bytes: &[u8], current: bool) -> Receipt {
         let open = self
             .coordinator
             .logical_timing()
@@ -197,7 +204,7 @@ impl ConfiguredEpoch {
             .receive(peer, bytes, elapsed_nanos(self.started), current && open)
     }
 
-    pub(crate) fn acknowledge(&mut self, peer: &str, position: (i32, Phase), bytes: &[u8]) -> bool {
+    fn acknowledge(&mut self, peer: &str, position: (i32, Phase), bytes: &[u8]) -> bool {
         self.coordinator
             .before_auction_deadline(elapsed_nanos(self.started))
             && self.coordinator.acknowledge(peer, position, bytes)
