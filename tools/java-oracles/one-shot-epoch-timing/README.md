@@ -21,11 +21,17 @@ di lavoro e memoria.
 La prova Unix `docker_one_shot_installs_the_plan_before_opening_admission`
 negozia un’epoca V2 e passa le assegnazioni all’attuatore collegato al
 catalogo, con Docker Engine e runtime simulati in locale. Dimostra che
-il router accetta il piano anche fuori dalle etichette UTC e che alla
-scadenza monotona il router e le ammissioni fisiche e logiche si chiudono.
-Una lease già in corso mantiene il conteggio fino al rilascio.
+il router accetta il piano anche fuori dalle etichette UTC. Il margine
+di rollover del piano pubblicato dura al più mezzo periodo ed è limitato
+dal margine di drenaggio. READY scade invece al termine dell’epoca.
+Alla fine del margine di instradamento non entrano nuove invocazioni.
+Finché la proprietà delle repliche è valida, la nuova epoca riprende
+gli stessi container. Una lease precedente mantiene lo slot fino al
+rilascio e la pulizia tardiva della vecchia epoca lascia attivo il successore.
 
-Questo percorso è compilato nei test. Restano aperti il collegamento
-alle API e il passaggio tra epoche. In Java la tolleranza di mezzo
-periodo riguarda l’instradamento del piano precedente e termina quando
-l’attivazione successiva lo ritira.
+Questo percorso è compilato nei test. Il margine di drenaggio è
+passato esplicitamente dall’orchestratore della prova. Restano aperti
+il collegamento alla configurazione e alle API, la conduzione
+automatica del cambio di epoca e il recupero dopo la scadenza della
+proprietà. Java richiede il drenaggio prima di recuperare una
+proprietà scaduta.

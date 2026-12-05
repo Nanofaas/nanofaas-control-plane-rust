@@ -158,6 +158,16 @@ impl PlanRouter {
         })
     }
 
+    #[cfg(unix)]
+    pub(crate) fn permit_logical_until(&mut self, deadline: Instant) {
+        self.logical_expiry = Some(deadline);
+    }
+
+    pub(crate) fn logical_expired(&self) -> bool {
+        self.logical_expiry
+            .is_some_and(|expiry| Instant::now() >= expiry)
+    }
+
     /// The caller validates calibration and classifies ingress before selecting a route.
     /// The peer predicate must use active transport identities, not labels from JSON.
     pub(crate) fn route(
@@ -170,7 +180,7 @@ impl PlanRouter {
         peer_is_active: impl Fn(&str, &str) -> bool,
     ) -> Result<Route<'_>, RouteError> {
         let valid = match self.logical_expiry {
-            Some(expiry) => Instant::now() < expiry,
+            Some(_) => !self.logical_expired(),
             None => self.plan.valid_at(now),
         };
         if !valid {

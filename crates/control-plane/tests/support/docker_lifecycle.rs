@@ -1222,6 +1222,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     let start = tokio::time::Instant::now();
     let activation_delay = std::time::Duration::from_secs(5);
     let period = std::time::Duration::from_secs(60);
+    let drain_grace = std::time::Duration::from_secs(45);
     let deadline = start + activation_delay + period;
     let ends_at = i128::try_from(period.as_nanos()).unwrap();
     let mut coordinator = EpochCoordinator::open(
@@ -1246,7 +1247,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
         }),
     )
     .unwrap();
-    assert!(EpochActuation::from_logical_auction(&mut coordinator).is_none());
+    assert!(EpochActuation::from_logical_auction(&mut coordinator, drain_grace).is_none());
     let solver = LocalReplicaSolver::new(|| i64::try_from(start.elapsed().as_nanos()).unwrap());
     let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
     for _ in 0..4 {
@@ -1259,8 +1260,8 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
         coordinator.advance(true, &solver, &limits),
         Progress::Completed
     );
-    let mut epoch = EpochActuation::from_logical_auction(&mut coordinator).unwrap();
-    assert!(EpochActuation::from_logical_auction(&mut coordinator).is_none());
+    let mut epoch = EpochActuation::from_logical_auction(&mut coordinator, drain_grace).unwrap();
+    assert!(EpochActuation::from_logical_auction(&mut coordinator, drain_grace).is_none());
     let auction = coordinator.auction();
 
     assert!(epoch.router().is_none());
@@ -1301,8 +1302,16 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
         Ok(Route::Cloud)
     );
     let active = capacity.try_acquire_direct("echo", 2).unwrap();
+    let occupied = provider.acquire("echo", "previous-epoch", 1).unwrap();
     tokio::time::pause();
     tokio::time::advance(deadline - tokio::time::Instant::now()).await;
+    assert_eq!(
+        published.route("echo", generation, -1, Origin::Original, 0.25, |_, _| false),
+        Ok(Route::Local)
+    );
+    assert!(capacity.can_dispatch(&target));
+    assert!(provider.acquire("echo", "during-grace", 1).is_some());
+    tokio::time::advance(period / 2).await;
     assert_eq!(
         published.route("echo", generation, 0, Origin::Original, 0.25, |_, _| false),
         Ok(Route::Cloud)
@@ -1312,8 +1321,36 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     assert!(capacity.try_acquire_direct("echo", 2).is_none());
     assert!(provider.acquire("echo", "expired", 1).is_none());
     assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 1);
-    drop(active);
+    epoch.withdraw();
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 1, 2, lease_deadline())
+            .await
+            .is_err()
+    );
+
+    installed_runtime(&runtime, "process-a");
+    installed_runtime(&runtime, "process-b");
+    let successor = state
+        .prepare_one_shot_replicas(target.clone(), 2, 2, lease_deadline())
+        .await
+        .unwrap();
+    assert_eq!(successor.status.ready_replicas, 2);
     assert!(!capacity.can_dispatch(&target));
+    assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 1);
+
+    epoch.retire(&state).await.unwrap();
+    state.publish_one_shot_replicas(successor).await.unwrap();
+    assert!(capacity.can_dispatch(&target));
+    let other = provider.acquire("echo", "next-epoch", 1).unwrap();
+    assert_ne!(other.endpoint_url(), occupied.endpoint_url());
+    assert!(provider.acquire("echo", "no-idle-slot", 1).is_none());
+    assert_eq!(fake.requests().len(), 8, "handoff reuses both containers");
+
+    drop(other);
+    drop(occupied);
+    drop(active);
+    assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 0);
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }

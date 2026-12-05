@@ -848,11 +848,12 @@ usa etichette UTC nel passato e verifica una durata di cinque secondi e
 un nanosecondo.
 [Fixture delle scadenze](../tools/java-oracles/one-shot-epoch-timing/README.md)
 
-Nella prova Docker locale, l’attuatore V2 riceve l’asta conclusa e usa la
-stessa scadenza per il router e per le ammissioni delle repliche. Il piano
-è disponibile con etichette UTC storiche e viene ritirato dall’instradamento
-alla scadenza monotona. L’integrazione eseguibile e il passaggio tra epoche
-restano aperti.
+Nella prova Docker locale, l’attuatore V2 riceve l’asta conclusa e mantiene
+il piano pubblicato per il margine di rollover. Il router e le ammissioni
+si chiudono dopo al più mezzo periodo o alla fine del margine di drenaggio.
+Finché il catalogo possiede le repliche, il successore può riusarle con
+gli slot occupati ancora conteggiati. Restano aperti il recupero automatico
+dopo la scadenza della proprietà e l’integrazione eseguibile.
 
 
 Le assegnazioni dell’asta passano in consegna alla fase READY/READY_ACK.
