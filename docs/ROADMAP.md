@@ -1187,7 +1187,8 @@ la decodifica Rust dell’envelope e la prova di membership tra nodi Java e Rust
 L’oracolo Java su loopback verifica aggiunta, richiesta applicativa,
 rimozione e sostituzione con una nuova identità sullo stesso indirizzo.
 Il join ha esercitato anche sincronizzazione, metadati, gossip e ping
-diretto. Il prossimo gate di membership richiede lo stesso ciclo
+diretto. Una prova separata termina il peer senza shutdown e verifica che sparisca
+dalla membership. Restano da riprodurre il ciclo e la rimozione per guasto
 fra un peer Java e un peer Rust.
 [Prova Java e tipi osservati](../tools/java-oracles/p2p-membership/README.md)
 

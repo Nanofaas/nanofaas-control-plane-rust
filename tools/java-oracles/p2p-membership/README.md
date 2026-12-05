@@ -10,8 +10,14 @@ preserve their UTF-8 bytes.
 
 Three runs with JDK 25 passed in Linux user and network namespaces with
 only loopback brought up. This is a Java-to-Java reference for membership
-acceptance. A mixed Rust/Java join, partition recovery and failure detection
-need separate runtime evidence.
+acceptance. A second probe runs the joining peer in a child JVM, exercises
+an echo, then kills the process and waits for `REMOVED` without a graceful
+leave. It checks the visible membership and the removed address, with a
+30-second test timeout. All three runs passed locally in separate loopback
+namespaces. A readiness message sent after the child’s start completes gates
+the echo. Waiting only for the anchor’s `ADDED` event had produced echo
+timeouts while the child was starting. A mixed Rust/Java join and partition
+recovery need separate runtime evidence.
 
 The local classpath contains the modules below. The Boot 4.2.0 and Reactor
 2026.0.0 BOMs select the versions of Reactor and Netty used here.
@@ -49,10 +55,11 @@ if [ "${TRACE_MEMBERSHIP:-0}" = 1 ]; then
 fi
 javac -encoding UTF-8 -cp "$JARS/*" -d "$scratch/classes" \
   "$scratch/PeerCluster.java" "$scratch/PeerClusterCodec.java" "$fixture/"*.java
+# Set PEER_PROBE=PeerFailureProbe to exercise abrupt process loss.
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec java -Dreactor.netty.ioWorkerCount=2 -Dio.netty.transport.noNative=true -cp "$1" \
-    it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerMembershipProbe' \
-  sh "$scratch/classes:$JARS/*"
+    "it.unimib.datai.nanofaas.modules.p2pdiscovery.$2"' \
+  sh "$scratch/classes:$JARS/*" "${PEER_PROBE:-PeerMembershipProbe}"
 ```
 
 With tracing enabled, a test-only wrapper delegates both directions to the
