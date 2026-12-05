@@ -82,7 +82,8 @@ pub fn router(state: AppState) -> Router {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     let router = if state.has_managed_provider() {
         router.route(
@@ -246,7 +247,8 @@ async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 async fn get_replica_status(State(state): State<AppState>, Path(name): Path<String>) -> Response {
     if state.catalog_failed() {
@@ -266,7 +268,8 @@ async fn get_replica_status(State(state): State<AppState>, Path(name): Path<Stri
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 #[derive(serde::Deserialize)]
 struct ReplicaRequest {
@@ -276,7 +279,8 @@ struct ReplicaRequest {
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 async fn set_replicas(
     State(state): State<AppState>,
@@ -2486,7 +2490,8 @@ fn mutation_error_response(error: MutationError) -> Response {
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
         ))]
         MutationError::Provider => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2517,7 +2522,8 @@ fn mutation_error_response(error: MutationError) -> Response {
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
         ))]
         MutationError::Unsupported(message) => {
             api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &message)

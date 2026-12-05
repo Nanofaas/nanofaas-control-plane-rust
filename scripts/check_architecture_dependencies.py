@@ -185,6 +185,17 @@ class ViolationFixtures(unittest.TestCase):
         self.assertEqual(forbidden(["reqwest"], policy, (docker,)), [])
         self.assertEqual(forbidden(["reqwest"], policy), ["reqwest"])
 
+    def test_private_containerd_allows_readiness_without_opening_other_graphs(self):
+        policy = json.loads(POLICY.read_text())
+        provider = ("containerd-backend",)
+        packages = ["containerd-client", "reqwest"]
+        self.assertIn(provider[0], policy["standalone_features"])
+        self.assertNotIn(provider[0], policy["known_features"])
+        self.assertEqual(forbidden(packages, policy, provider), [])
+        self.assertEqual(forbidden(packages + ["kube"], policy, provider), ["kube"])
+        self.assertEqual(forbidden(packages, policy), packages)
+        self.assertEqual(forbidden(packages, policy, ("k8s-deployment-provider",)), packages)
+
     def test_forecasting_wasm_requires_forecasting_and_owns_its_runtime_graph(self):
         policy = json.loads(POLICY.read_text())
         wasm = "forecasting-wasm"

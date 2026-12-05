@@ -253,7 +253,8 @@ pub(crate) enum PoolError {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     AdmissionRefused,
     PendingLimit,
@@ -282,7 +283,8 @@ impl fmt::Display for PoolError {
             #[cfg(any(
                 test,
                 feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
+                feature = "container-deployment-provider",
+                feature = "containerd-backend"
             ))]
             Self::AdmissionRefused => formatter.write_str("request admission refused"),
             Self::PendingLimit => formatter.write_str("pending acquire queue is full"),

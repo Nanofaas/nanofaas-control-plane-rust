@@ -24,7 +24,7 @@
     "concurrency-control": ["async-queue", "sync-queue"]
   },
   "provider_packages": {
-    "containerd-backend": ["containerd-client", "nanofaas-containerd-transport-probe"],
+    "containerd-backend": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
     "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],

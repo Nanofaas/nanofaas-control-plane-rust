@@ -45,7 +45,8 @@ fn private_deployment_object(entry: &CatalogEntry, key: &str) -> bool {
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 const MAX_REPORTED_RESOURCES: usize = 64;
 
@@ -54,7 +55,8 @@ const MAX_REPORTED_RESOURCES: usize = 64;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 const UNAVAILABLE_OVERHEAD_BYTES: usize = 32;
 
@@ -94,7 +96,8 @@ impl Unavailable {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn removal_pending(resources: impl IntoIterator<Item = String>) -> Self {
         Self::RemovalPending {
@@ -109,7 +112,8 @@ impl Unavailable {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     fn removal_pending_bytes(&self) -> usize {
         match self {
@@ -159,7 +163,8 @@ pub(crate) struct RegisteredFunction {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     /// The catalog target is committed and still needs provider confirmation.
     /// Only changes made by the autoscaler are retried by its worker.
@@ -169,7 +174,8 @@ pub(crate) struct RegisteredFunction {
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScaleSource {
@@ -178,7 +184,10 @@ pub(crate) enum ScaleSource {
     Autoscaler {
         scale_up: bool,
     },
-    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(feature = "autoscaler", any(test, feature = "container-deployment-provider"))
+    ))]
     WakeUp(WakeUpTransition),
 }
 
@@ -365,7 +374,7 @@ pub struct DispatchSpec {
     pub queue_size: i32,
     pub endpoint_url: Option<String>,
     /// True for a published deployment owned by the private containerd provider.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) containerd_deployment: bool,
 }
 
@@ -594,7 +603,8 @@ impl Registry {
                     #[cfg(any(
                         test,
                         feature = "k8s-deployment-provider",
-                        feature = "container-deployment-provider"
+                        feature = "container-deployment-provider",
+                        feature = "containerd-backend"
                     ))]
                     pending_scale: None,
                 },
@@ -609,7 +619,7 @@ impl Registry {
     /// remove it. Diagnostics are bounded, while the durable entry itself is
     /// untouched. Marker bytes are accounted separately and never cause the
     /// recovery record to be dropped for budget pressure.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "containerd-backend"))]
     pub(crate) fn mark_removal_pending(
         &mut self,
         name: &str,
@@ -725,7 +735,8 @@ impl Registry {
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
+                    feature = "container-deployment-provider",
+                    feature = "containerd-backend"
                 ))]
                 pending_scale: None,
             },
@@ -739,7 +750,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn replace_entry(
         &mut self,
@@ -776,7 +788,8 @@ impl Registry {
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
+                    feature = "container-deployment-provider",
+                    feature = "containerd-backend"
                 ))]
                 pending_scale: None,
             },
@@ -828,7 +841,8 @@ impl Registry {
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
+                    feature = "container-deployment-provider",
+                    feature = "containerd-backend"
                 ))]
                 pending_scale: None,
             },
@@ -842,7 +856,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn detach(&mut self, name: &str) -> Option<RegisteredFunction> {
         let function = self.functions.remove(name)?;
@@ -884,7 +899,8 @@ impl Registry {
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
         ))]
         {
             function.pending_scale = None;
@@ -897,7 +913,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn replica_target(&self, name: &str) -> Result<&RegisteredFunction, RegistryError> {
         let record = self.functions.get(name).ok_or(RegistryError::NotFound)?;
@@ -929,7 +946,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn stage_scale(&mut self, name: &str, replicas: i32, source: ScaleSource) {
         let record = self
@@ -943,14 +961,18 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn complete_scale(&mut self, name: &str) {
         let record = self
             .functions
             .get_mut(name)
             .expect("serialized managed target");
-        #[cfg(feature = "autoscaler")]
+        #[cfg(all(
+            feature = "autoscaler",
+            any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")
+        ))]
         if let Some(ScaleSource::WakeUp(WakeUpTransition::Scaling(id))) = record.pending_scale {
             record.pending_scale = Some(ScaleSource::WakeUp(WakeUpTransition::AwaitingReady(id)));
             return;
@@ -1028,7 +1050,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn recovery_names_for(&self, backend: &str) -> Vec<String> {
         self.functions
@@ -1044,7 +1067,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn pending_restore_entry(
         &self,
@@ -1063,7 +1087,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn mark_restore_failed(&mut self, name: &str, reason: String) {
         if let Some(record) = self.functions.get_mut(name) {
@@ -1074,7 +1099,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn deployment_backend(&self, name: &str) -> Option<&str> {
         self.functions
@@ -1088,7 +1114,8 @@ impl Registry {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) fn recovery_entry(&self, name: &str) -> Option<CatalogEntry> {
         self.functions
@@ -1168,7 +1195,8 @@ impl Registry {
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
+                    feature = "container-deployment-provider",
+                    feature = "containerd-backend"
                 ))]
                 pending_scale: existing.pending_scale,
             },
@@ -1244,7 +1272,7 @@ impl Registry {
                         max_retries: function.response.max_retries,
                         queue_size: function.response.queue_size,
                         endpoint_url: function.response.endpoint_url.clone(),
-                        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+                        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
                         containerd_deployment: function.response.deployment_backend.as_deref()
                             == Some(CONTAINERD_BACKEND_ID),
                     },

@@ -10,7 +10,7 @@
 pub use crate::capacity::InvocationKind;
 use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
 use crate::config::Config;
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::ContainerdAdmission;
 use crate::generation::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
@@ -1139,7 +1139,7 @@ pub struct InvocationShared {
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
     pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
     /// Derived ready membership for containerd, installed by the composition.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) containerd_admission: Option<Arc<ContainerdAdmission>>,
     /// State installs a weak edge because the catalog owns invocation retirement.
     #[cfg(any(
@@ -1337,7 +1337,7 @@ impl InvocationShared {
             managed_provider: None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             managed_container: None,
-            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             containerd_admission: None,
             #[cfg(any(
                 feature = "k8s-deployment-provider",
@@ -4412,7 +4412,7 @@ async fn dispatch(
                 .await;
             }
             // Every containerd dispatch reserves the exact verified attempt.
-            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             if let Some(admission) = &shared.containerd_admission
                 && context.spec.containerd_deployment
             {
@@ -4453,7 +4453,8 @@ async fn dispatch(
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 pub(crate) enum ManagedReplicaError {
     Saturated,
@@ -4468,7 +4469,8 @@ pub(crate) enum ManagedReplicaError {
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 impl ManagedReplicaError {
     fn into_answer(self) -> TerminalAnswer {
@@ -4504,7 +4506,8 @@ impl ManagedReplicaError {
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 async fn reserve_managed<T>(
     shared: &InvocationShared,
@@ -4887,7 +4890,8 @@ fn pool_failure(
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
         ))]
         PoolError::AdmissionRefused => Ok(TerminalAnswer::error(
             "RUNTIME_HANDLER_SATURATED",

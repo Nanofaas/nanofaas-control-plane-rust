@@ -8,8 +8,11 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
 use tokio::sync::{Mutex as TokioMutex, Notify};
+#[cfg(test)]
 use tokio::task::{AbortHandle, JoinHandle};
+#[cfg(test)]
 use tokio::time::sleep;
 
 use nanofaas_containerd_transport_probe::{
@@ -19,6 +22,7 @@ use nanofaas_containerd_transport_probe::{
 use nanofaas_protocol::{FunctionSpec, ResourceSpec};
 
 use crate::container_env::runtime_environment;
+#[cfg(test)]
 use crate::container_one_shot::{OneShotLease, OneShotReplica};
 use crate::container_ports::{FUNCTION_PORT, host_url};
 use crate::container_readiness::ReadinessProbe;
@@ -890,11 +894,13 @@ pub(crate) async fn recover_desired_membership(
 /// composition ends the loop without a task per attempt. It waits on the
 /// membership's buffered send wake: an idle or ordinary composition performs
 /// no receipt probe, and each pass scans only slots currently in Sent state.
+#[cfg(test)]
 struct ReleaseObserver {
     abort: AbortHandle,
     handle: TokioMutex<Option<JoinHandle<()>>>,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 enum ObserverLifecycle {
     #[default]
@@ -908,10 +914,13 @@ enum ObserverLifecycle {
 #[derive(Default)]
 pub(crate) struct ContainerdAdmission {
     functions: Mutex<BTreeMap<String, FunctionMembership>>,
+    #[cfg(test)]
     wake: Arc<Notify>,
+    #[cfg(test)]
     observer: Mutex<ObserverLifecycle>,
 }
 
+#[cfg(test)]
 impl Drop for ContainerdAdmission {
     fn drop(&mut self) {
         self.begin_shutdown();
@@ -920,6 +929,9 @@ impl Drop for ContainerdAdmission {
 
 enum FunctionMembership {
     Ordinary(OrdinaryMembership),
+    /// Physical one-shot slots remain a private test composition until the
+    /// observer and durable lifecycle are connected to production registration.
+    #[cfg(test)]
     OneShot(Vec<Arc<OneShotReplica>>),
 }
 
@@ -941,10 +953,12 @@ impl ContainerdAdmission {
     /// The single buffered wake shared by this composition's one-shot slots.
     /// A fixture that builds a slot for this admission must pass this handle so
     /// a sent dispatch wakes the bounded observer.
+    #[cfg(test)]
     pub(crate) fn one_shot_wake(&self) -> Arc<Notify> {
         Arc::clone(&self.wake)
     }
 
+    #[cfg(test)]
     fn spawn_release_observer(
         self: &Arc<Self>,
         readiness: &ReadinessProbe,
@@ -981,6 +995,7 @@ impl ContainerdAdmission {
     }
 
     /// Clone only sent slots. Reserved and idle slots never allocate or probe.
+    #[cfg(test)]
     fn sent_slots(&self) -> Vec<Arc<OneShotReplica>> {
         let functions = self
             .functions
@@ -997,6 +1012,7 @@ impl ContainerdAdmission {
 
     /// Fence one-shot slots and abort receipt I/O. Installation and shutdown
     /// take the observer mutex before the membership mutex.
+    #[cfg(test)]
     pub(crate) fn begin_shutdown(&self) {
         let mut lifecycle = self
             .observer
@@ -1027,6 +1043,7 @@ impl ContainerdAdmission {
     }
 
     /// Keep the join handle owned by the admission if awaiting it is cancelled.
+    #[cfg(test)]
     pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
         self.begin_shutdown();
         let observer = {
@@ -1084,11 +1101,13 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let FunctionMembership::Ordinary(membership) = functions
+        let membership = match functions
             .entry(function.to_owned())
             .or_insert_with(FunctionMembership::ordinary)
-        else {
-            return;
+        {
+            FunctionMembership::Ordinary(membership) => membership,
+            #[cfg(test)]
+            FunctionMembership::OneShot(_) => return,
         };
         let ids = members
             .iter()
@@ -1122,11 +1141,13 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let FunctionMembership::Ordinary(membership) = functions
+        let membership = match functions
             .entry(function.to_owned())
             .or_insert_with(FunctionMembership::ordinary)
-        else {
-            return;
+        {
+            FunctionMembership::Ordinary(membership) => membership,
+            #[cfg(test)]
+            FunctionMembership::OneShot(_) => return,
         };
         for member in members {
             membership
@@ -1157,8 +1178,11 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(FunctionMembership::Ordinary(membership)) = functions.get_mut(function) else {
-            return;
+        let membership = match functions.get_mut(function) {
+            Some(FunctionMembership::Ordinary(membership)) => membership,
+            #[cfg(test)]
+            Some(FunctionMembership::OneShot(_)) => return,
+            None => return,
         };
         for attempt_id in attempt_ids {
             membership.endpoints.remove(attempt_id);
@@ -1185,6 +1209,7 @@ impl ContainerdAdmission {
                 .unwrap_or_else(|error| error.into_inner());
             let membership = match functions.get(function) {
                 Some(FunctionMembership::Ordinary(membership)) => membership,
+                #[cfg(test)]
                 Some(FunctionMembership::OneShot(_)) => return false,
                 None => return true,
             };
@@ -1207,10 +1232,13 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let FunctionMembership::Ordinary(membership) = functions.get(function)? else {
-            return None;
-        };
-        membership.endpoints.get(attempt_id).cloned()
+        match functions.get(function)? {
+            FunctionMembership::Ordinary(membership) => {
+                membership.endpoints.get(attempt_id).cloned()
+            }
+            #[cfg(test)]
+            FunctionMembership::OneShot(_) => None,
+        }
     }
 
     pub(crate) fn tracked_attempts(&self, function: &str) -> Vec<String> {
@@ -1222,6 +1250,7 @@ impl ContainerdAdmission {
                 FunctionMembership::Ordinary(membership) => {
                     membership.endpoints.keys().cloned().collect()
                 }
+                #[cfg(test)]
                 FunctionMembership::OneShot(slots) => {
                     let mut attempts: Vec<_> = slots
                         .iter()
@@ -1241,8 +1270,8 @@ impl ContainerdAdmission {
     pub(crate) fn acquire(
         &self,
         function: &str,
-        execution_id: &str,
-        attempt: i32,
+        _execution_id: &str,
+        _attempt: i32,
     ) -> Option<ContainerdLease> {
         let functions = self
             .functions
@@ -1254,13 +1283,14 @@ impl ContainerdAdmission {
                 let endpoint = membership.endpoints.get(lease.backend()).cloned()?;
                 Some(ContainerdLease::Ordinary { lease, endpoint })
             }
+            #[cfg(test)]
             FunctionMembership::OneShot(slots) => {
-                if slots.iter().any(|slot| slot.owns_execution(execution_id)) {
+                if slots.iter().any(|slot| slot.owns_execution(_execution_id)) {
                     return None;
                 }
                 slots
                     .iter()
-                    .find_map(|slot| slot.acquire(execution_id, attempt))
+                    .find_map(|slot| slot.acquire(_execution_id, _attempt))
                     .map(ContainerdLease::OneShot)
             }
         }
@@ -1329,6 +1359,7 @@ pub(crate) enum ContainerdLease {
         lease: ManagedReplicaLease,
         endpoint: String,
     },
+    #[cfg(test)]
     OneShot(OneShotLease),
 }
 
@@ -1336,6 +1367,7 @@ impl ContainerdLease {
     pub(crate) fn endpoint_url(&self) -> String {
         match self {
             Self::Ordinary { endpoint, .. } => endpoint.clone(),
+            #[cfg(test)]
             Self::OneShot(lease) => lease.endpoint_url(),
         }
     }
@@ -1343,6 +1375,7 @@ impl ContainerdLease {
     pub(crate) fn mark_dispatched(&mut self) -> bool {
         match self {
             Self::Ordinary { lease, .. } => lease.mark_dispatched(),
+            #[cfg(test)]
             Self::OneShot(lease) => lease.mark_dispatched(),
         }
     }

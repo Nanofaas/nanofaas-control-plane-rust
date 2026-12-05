@@ -42,7 +42,11 @@ impl std::error::Error for PoolLimitError {}
 struct Slot {
     in_flight: usize,
     draining: bool,
-    #[cfg(any(test, feature = "container-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
     drained_at: Option<tokio::sync::watch::Sender<Option<tokio::time::Instant>>>,
 }
 
@@ -140,7 +144,11 @@ impl ManagedReplicaPool {
         state.ready = ready;
     }
 
-    #[cfg(any(test, feature = "container-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
     pub(crate) fn begin_drain(&self, backend: &str) {
         let mut state = self.lock();
         if let Some(slot) = state.slots.get_mut(backend) {
@@ -148,7 +156,7 @@ impl ManagedReplicaPool {
         }
     }
 
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) fn cancel_drain(&self, backend: &str) {
         if let Some(slot) = self.lock().slots.get_mut(backend) {
             slot.draining = false;
@@ -157,7 +165,11 @@ impl ManagedReplicaPool {
 
     /// Waits after admission is fenced. Keeping the caller's absolute
     /// deadline lets a provider drain multiple replicas within one budget.
-    #[cfg(any(test, feature = "container-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
     pub(crate) async fn wait_drained(&self, backend: &str, deadline: tokio::time::Instant) -> bool {
         if tokio::time::Instant::now() >= deadline {
             return false;
@@ -278,7 +290,11 @@ pub(crate) struct ManagedReplicaLease {
 }
 
 impl ManagedReplicaLease {
-    #[cfg(any(test, feature = "container-deployment-provider"))]
+    #[cfg(any(
+        test,
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
     pub(crate) fn backend(&self) -> &str {
         &self.backend
     }
@@ -356,7 +372,11 @@ impl ManagedReplicaLease {
             .expect("active lease slot remains retained");
         debug_assert!(slot.in_flight > 0, "lease per-Pod count is positive");
         slot.in_flight -= 1;
-        #[cfg(any(test, feature = "container-deployment-provider"))]
+        #[cfg(any(
+            test,
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        ))]
         if slot.in_flight == 0
             && let Some(drained_at) = slot.drained_at.take()
         {

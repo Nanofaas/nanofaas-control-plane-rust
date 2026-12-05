@@ -23,6 +23,7 @@ use crate::capacity::CapacityRegistry;
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 use crate::catalog::DeploymentMetadata;
 use crate::catalog::{Catalog, CatalogEntry, CatalogLimits, CatalogRejection, CatalogSaveError};
@@ -33,6 +34,7 @@ use crate::deployment_result::ImageValidationError;
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
@@ -50,13 +52,21 @@ use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResu
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
-use crate::registry::{ScaleSource, Unavailable};
+use crate::registry::ScaleSource;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+))]
+use crate::registry::Unavailable;
 use crate::resolve::ResolvedFunctionSpec;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::FunctionResponse;
@@ -71,14 +81,15 @@ use tokio::task::JoinHandle;
 ))]
 use tokio::time::Instant;
 
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig, LifecycleError, PreparedAttempt, PreparedDeployment, ScaleAttempts,
-    classify_startup, cleanup_catalog_removal, empty_desired_objects, load_scale_attempts,
-    observe_tracked_replicas, prepare, prepare_catalog_cleanup, prepare_growth, prepare_many,
-    supports_ordinary_dispatch,
+    ContainerdConfig, LifecycleError, PreparedDeployment, ScaleAttempts, classify_startup,
+    cleanup_catalog_removal, empty_desired_objects, load_scale_attempts, observe_tracked_replicas,
+    prepare_catalog_cleanup, prepare_growth, prepare_many, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::containerd_lifecycle::{PreparedAttempt, prepare};
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
 use crate::docker_lifecycle::{
@@ -112,6 +123,7 @@ pub(crate) enum MutationError {
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
+        feature = "containerd-backend",
     ))]
     Provider,
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
@@ -124,7 +136,8 @@ pub(crate) enum MutationError {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     Unsupported(String),
 }
@@ -155,12 +168,22 @@ enum Mutation {
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
+        feature = "containerd-backend",
     ))]
     Scale {
         name: String,
         replicas: i32,
         source: ScaleSource,
-        #[cfg(any(test, feature = "autoscaler"))]
+        #[cfg(any(
+            test,
+            all(
+                feature = "autoscaler",
+                any(
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                )
+            )
+        ))]
         observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
     #[cfg(all(
@@ -311,7 +334,7 @@ pub(crate) struct CatalogCoordinator {
     container_callback: Option<String>,
     /// Private feature/testing composition only: selects containerd for
     /// DEPLOYMENT registrations. No public configuration selects it.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     containerd: Option<Arc<ContainerdConfig>>,
     limits: CatalogLimits,
     registry: Arc<Mutex<Registry>>,
@@ -534,7 +557,7 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider",
         ))]
         container_callback: Option<String>,
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))] containerd: Option<
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
             Arc<ContainerdConfig>,
         >,
         limits: CatalogLimits,
@@ -553,7 +576,7 @@ impl CatalogCoordinator {
             managed_container,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
             container_callback,
-            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             containerd,
             limits,
             registry,
@@ -620,6 +643,7 @@ impl CatalogCoordinator {
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
+        feature = "containerd-backend",
     ))]
     pub(crate) async fn scale(
         self: &Arc<Self>,
@@ -630,7 +654,16 @@ impl CatalogCoordinator {
             name: name.into(),
             replicas,
             source: ScaleSource::Explicit,
-            #[cfg(any(test, feature = "autoscaler"))]
+            #[cfg(any(
+                test,
+                all(
+                    feature = "autoscaler",
+                    any(
+                        feature = "k8s-deployment-provider",
+                        feature = "container-deployment-provider"
+                    )
+                )
+            ))]
             observed: None,
         })
         .await?;
@@ -845,7 +878,7 @@ impl CatalogCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) async fn containerd_replica_counts(
         &self,
         name: &str,
@@ -1087,12 +1120,22 @@ impl CatalogCoordinator {
             test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider",
+            feature = "containerd-backend",
         ))]
         if let Mutation::Scale {
             name,
             replicas,
             source,
-            #[cfg(any(test, feature = "autoscaler"))]
+            #[cfg(any(
+                test,
+                all(
+                    feature = "autoscaler",
+                    any(
+                        feature = "k8s-deployment-provider",
+                        feature = "container-deployment-provider"
+                    )
+                )
+            ))]
             observed,
         } = &mutation
         {
@@ -1105,13 +1148,25 @@ impl CatalogCoordinator {
             {
                 return Err(MutationError::Provider);
             }
-            #[cfg(any(test, feature = "autoscaler"))]
+            #[cfg(any(
+                test,
+                all(
+                    feature = "autoscaler",
+                    any(
+                        feature = "k8s-deployment-provider",
+                        feature = "container-deployment-provider"
+                    )
+                )
+            ))]
             if let Some(observed) = observed
                 && !observed.matches(self.lock_registry().replica_target(name)?)
             {
                 return Err(MutationError::Provider);
             }
-            #[cfg(feature = "autoscaler")]
+            #[cfg(all(
+                feature = "autoscaler",
+                any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")
+            ))]
             let _idle_pause = if *replicas == 0
                 && let Some(observed) = observed
             {
@@ -1128,7 +1183,7 @@ impl CatalogCoordinator {
             } else {
                 None
             };
-            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             if let Some(config) = self.containerd.as_ref()
                 && self.lock_registry().deployment_backend(name) == Some(CONTAINERD_BACKEND_ID)
             {
@@ -1141,7 +1196,12 @@ impl CatalogCoordinator {
                 ))
                 .await;
             }
+            #[cfg(any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider"))]
             return self.run_scale(name, *replicas, *source, None).await;
+            #[cfg(not(any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")))]
+            return Err(MutationError::Unsupported(
+                "no managed provider is available for scaling".into(),
+            ));
         }
         #[cfg(all(
             feature = "autoscaler",
@@ -1186,14 +1246,14 @@ impl CatalogCoordinator {
         if let Mutation::RetryRestore { name, generation } = &mutation {
             return self.retry_restore(name, *generation).await;
         }
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Mutation::Register(spec) = &mutation
             && spec.execution_mode == ExecutionMode::Deployment
             && let Some(config) = self.containerd.as_ref()
         {
             return self.run_containerd_register(spec, config).await;
         }
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Mutation::Remove { name } = &mutation
             && let Some(config) = self.containerd.as_ref()
         {
@@ -1243,6 +1303,7 @@ impl CatalogCoordinator {
                 test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider",
+                feature = "containerd-backend",
             ))]
             Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
             #[cfg(all(
@@ -1300,6 +1361,7 @@ impl CatalogCoordinator {
                     test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider",
+                    feature = "containerd-backend",
                 ))]
                 Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
                 #[cfg(all(
@@ -1801,7 +1863,8 @@ impl CatalogCoordinator {
     }
 
     /// Persist the attempt identity under the same lock as ordinary mutations.
-    /// The caller can launch only after this phase succeeds.
+    /// The caller can launch only after this phase succeeds. This scalar
+    /// facade remains a private test seam for the existing lifecycle fixtures.
     #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
     pub(crate) async fn save_containerd_intent(
         &self,
@@ -1844,7 +1907,7 @@ impl CatalogCoordinator {
         Ok(prepared)
     }
 
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     fn validate_containerd_registration(
         &self,
         spec: &ResolvedFunctionSpec,
@@ -1871,7 +1934,7 @@ impl CatalogCoordinator {
 
     /// Reserve the name with a recovery-only entry before any runtime side
     /// effect. The caller holds the serial mutation lock.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn reserve_containerd_entry(
         &self,
         spec: &ResolvedFunctionSpec,
@@ -1898,7 +1961,7 @@ impl CatalogCoordinator {
 
     /// Resolve the image once and save every exact indexed attempt under the
     /// function-level Cleanup intent before the first per-attempt RPC.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn persist_containerd_registration(
         &self,
         spec: &ResolvedFunctionSpec,
@@ -1933,7 +1996,7 @@ impl CatalogCoordinator {
     /// readiness, one Desired save, then admission and generation. On a known
     /// precommit failure every persisted attempt is compensated; an uncertain
     /// commit is never cleaned up speculatively.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn run_containerd_register(
         &self,
         spec: &ResolvedFunctionSpec,
@@ -1992,7 +2055,7 @@ impl CatalogCoordinator {
     /// A zero-replica registration is its final durable state. There is no
     /// per-attempt identity and no admission pool; the function stays
     /// registered with no endpoint.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn run_containerd_empty_register(
         &self,
         spec: &ResolvedFunctionSpec,
@@ -2026,7 +2089,7 @@ impl CatalogCoordinator {
     /// have created resources at any index. If anything remains, the pending
     /// Cleanup record stays durable and admission stays closed; only a fully
     /// compensated registration removes the reserved name.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn abandon_containerd_registration(
         &self,
         name: &str,
@@ -2052,7 +2115,7 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn run_containerd_remove(
         &self,
         name: &str,
@@ -2156,7 +2219,7 @@ impl CatalogCoordinator {
     /// highest index first, and retains each attempt until its drain and exact
     /// cleanup succeed. The function generation and surviving admission stay
     /// in place throughout.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn run_containerd_scale(
         &self,
         name: &str,
@@ -2185,6 +2248,11 @@ impl CatalogCoordinator {
             if record.response.deployment_backend.as_deref() != Some(CONTAINERD_BACKEND_ID) {
                 return Err(MutationError::Provider);
             }
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
             if record.pending_update {
                 return Err(MutationError::Provider);
             }
@@ -2406,7 +2474,7 @@ impl CatalogCoordinator {
     /// Lowest-index published attempt's observed endpoint, or the previous
     /// endpoint when no observation is available. A zero desired count always
     /// publishes no endpoint. Ownership is resolved by exact attempt ID.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     fn containerd_scale_endpoint(
         &self,
         name: &str,
@@ -2438,7 +2506,7 @@ impl CatalogCoordinator {
     /// Save one containerd entry's desired count, attempt record and endpoint,
     /// then re-stage the explicit scale marker. The caller holds the serial
     /// mutation lock; no registry lock is held across the catalog save.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     async fn persist_containerd_entry(
         &self,
         name: &str,
@@ -2535,6 +2603,7 @@ impl CatalogCoordinator {
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
+        feature = "containerd-backend",
     ))]
     fn publish_managed(
         &self,
@@ -2935,6 +3004,7 @@ fn map_rejection(rejection: CatalogRejection) -> MutationError {
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
+    feature = "containerd-backend",
 ))]
 fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> CatalogEntry {
     let mut function_spec = spec.to_function_spec();
@@ -2954,7 +3024,7 @@ fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> Catal
 /// The Java registration contract uses the resolved scaling minimum as the
 /// desired replica count, defaulting to one. The catalog entry persists the
 /// same value as `desiredReplicas`, which remains the sole desired source.
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 fn containerd_desired_replicas(spec: &ResolvedFunctionSpec) -> u32 {
     spec.scaling_config
         .as_ref()
@@ -2963,7 +3033,7 @@ fn containerd_desired_replicas(spec: &ResolvedFunctionSpec) -> u32 {
         .max(0) as u32
 }
 
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 fn map_containerd_prepare_error(error: LifecycleError) -> MutationError {
     if error.is_catalog_size_limit() {
         MutationError::SaveFailed(error.to_string())

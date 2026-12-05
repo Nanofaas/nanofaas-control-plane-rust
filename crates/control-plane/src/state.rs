@@ -1,12 +1,12 @@
 use crate::capacity::CapacityRegistry;
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::catalog::CatalogEntry;
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 #[cfg(feature = "concurrency-control")]
 use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdAdmission, ContainerdConfig, RecoveredReplica,
     StartupAttempt::{
@@ -14,7 +14,7 @@ use crate::containerd_lifecycle::{
     },
     classify_startup, cleanup_catalog_removal, plan_startup_restore, supports_ordinary_dispatch,
 };
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
@@ -301,7 +301,7 @@ impl AppState {
             container_provider,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             container_callback,
-            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             None,
         )
         .await
@@ -365,10 +365,10 @@ impl AppState {
         .await
     }
 
-    /// Private test composition for the ordinary containerd path. The same
+    /// Private composition for the ordinary containerd path. The same
     /// coordinator owns registration and the same invocation owner dispatches
-    /// the published endpoint. No production flag or recipe selects it.
-    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    /// the published endpoint. No production flag or recipe selects it yet.
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) async fn new_with_containerd_provider(
         config: Config,
         containerd: Arc<ContainerdConfig>,
@@ -395,7 +395,7 @@ impl AppState {
         container_provider: Option<Arc<DockerLifecycle>>,
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         container_callback: Option<String>,
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))] containerd: Option<
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
             Arc<ContainerdConfig>,
         >,
     ) -> Result<Self, AppStateError> {
@@ -516,11 +516,11 @@ impl AppState {
                     .map_err(|error| AppStateError::Catalog(error.to_string()))?;
             }
         }
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         let containerd_admission = containerd
             .as_ref()
             .map(|_| Arc::<ContainerdAdmission>::default());
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let (Some(provider), Some(storage), Some(admission)) =
             (&containerd, &catalog, &containerd_admission)
         {
@@ -576,7 +576,7 @@ impl AppState {
                 .managed_container = container_provider.clone();
             invocation
         };
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         let invocation = {
             let mut invocation = invocation;
             Arc::get_mut(&mut invocation)
@@ -597,7 +597,7 @@ impl AppState {
         let needs_coordinator = needs_coordinator || provider.is_some();
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         let needs_coordinator = needs_coordinator || container_provider.is_some();
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         let needs_coordinator = needs_coordinator || containerd.is_some();
         let catalog = needs_coordinator.then(|| {
             CatalogCoordinator::new(
@@ -608,7 +608,7 @@ impl AppState {
                 container_provider,
                 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
                 container_callback,
-                #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+                #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
                 containerd,
                 catalog_limits,
                 Arc::clone(&registry),
@@ -874,9 +874,9 @@ impl AppState {
         #[cfg(not(any(all(test, unix), feature = "container-deployment-provider")))]
         let docker = false;
 
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         let containerd = self.inner.invocation.containerd_admission.is_some();
-        #[cfg(not(all(test, feature = "containerd-backend", target_os = "linux")))]
+        #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
         let containerd = false;
 
         kubernetes || docker || containerd
@@ -1074,7 +1074,8 @@ impl AppState {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) async fn replica_counts(&self, name: &str) -> Result<(i32, i32), MutationError> {
         let _generation = self.with_registry(|registry| {
@@ -1099,7 +1100,7 @@ impl AppState {
             let status = self.observe_docker_replicas(&target).await?;
             return Ok((status.desired_replicas, status.ready_replicas));
         }
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if self.inner.invocation.containerd_admission.is_some() {
             return self
                 .inner
@@ -1222,7 +1223,8 @@ impl AppState {
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
     ))]
     pub(crate) async fn scale_function(
         &self,
@@ -2794,7 +2796,7 @@ mod governor_shutdown_review {
     }
 }
 
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 async fn reconcile_containerd_catalog(
     registry: &mut Registry,
     provider: &ContainerdConfig,
@@ -2890,7 +2892,7 @@ async fn reconcile_containerd_catalog(
     Ok(())
 }
 
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 async fn reconcile_containerd_desired(
     registry: &mut Registry,
     provider: &ContainerdConfig,
@@ -2972,7 +2974,7 @@ pub(crate) async fn with_containerd_startup_save_fault<F: std::future::Future>(
         .await
 }
 
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 async fn save_containerd_entries(
     storage: &Catalog,
     registry: &Registry,
@@ -2980,6 +2982,7 @@ async fn save_containerd_entries(
 ) -> Result<(), AppStateError> {
     let storage = storage.clone();
     let entries = registry.catalog_entries();
+    #[cfg(test)]
     let fault = CONTAINERD_STARTUP_SAVE_FAULT
         .try_with(|fault| {
             let (prior_saves, point) = fault.get()?;
@@ -2993,10 +2996,12 @@ async fn save_containerd_entries(
         })
         .unwrap_or_default();
     tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
         if let Some(point) = fault {
             crate::catalog::test_hooks::arm(point);
         }
         let result = storage.save(&entries, limits);
+        #[cfg(test)]
         if fault.is_some() {
             crate::catalog::test_hooks::disarm();
         }

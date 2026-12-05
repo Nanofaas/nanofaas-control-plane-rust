@@ -807,3 +807,38 @@ SDK. The library suite passed 1,220 tests with four ignored by default.
 All nine source rules and 470 dependency profiles passed. The source
 analyzer reported 7,450 unresolved references outside its verified
 scope. Private registration still installs the tested slot via a fixture.
+
+### Ordinary containerd composition outside tests
+
+The Linux `containerd-backend` feature compiles the ordinary application
+composition, including durable registration, recovery, scale, remove
+and invocation dispatch. The binary's startup selection still needs
+to construct the provider. The module selection tool keeps containerd
+outside the public recipe set. The one-shot setup and receipt observer
+remain private test paths.
+
+The preview reuses the already locked Reqwest HTTP readiness client.
+Its allowlist applies to the private Cargo feature. The dependency
+fixtures verify the default core and Kubernetes boundaries separately.
+No Kubernetes library enters the private normal/build dependency
+selection.
+
+With `protoc` available, the compile check can be run with the pinned
+toolchain and cached Cargo dependencies.
+
+```sh
+cargo check --locked --offline -p nanofaas-control-plane \
+  --no-default-features --features containerd-backend --bin nanofaas-control-plane
+cargo tree --locked --offline -p nanofaas-control-plane \
+  --no-default-features --features containerd-backend -e normal,build
+sh scripts/check_architecture.sh
+```
+
+The core, containerd, containerd with autoscaler and sync queue, and
+the separate Docker and Kubernetes autoscaler profiles compiled.
+Containerd continues to accept explicit scaling only. The library
+suite passed 1,223 tests with four ignored by default. All nine source
+rules and 470 dependency profiles passed. The source analyzer reported
+7,468 unresolved references outside its verified scope.
+The delegated native regression suite passed in 75.26 seconds with
+the original SDK fixture.

@@ -1,13 +1,15 @@
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 use nanofaas_protocol::ExecutionMode;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 use std::collections::BTreeMap;
 
@@ -19,7 +21,8 @@ pub(crate) const CONTAINERD_BACKEND_ID: &str = "containerd";
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProvisionResult {
@@ -34,7 +37,8 @@ pub(crate) struct ProvisionResult {
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReplicaStatus {

@@ -39,7 +39,7 @@ mod containerd_cni;
 mod containerd_cni_attachment;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_cni_lifecycle;
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_replica;
@@ -238,14 +238,25 @@ compile_error!("container-deployment-provider requires a Unix Engine socket");
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod container_names;
 
-#[cfg(any(test, all(feature = "container-deployment-provider", unix)))]
+#[cfg(any(
+    test,
+    all(feature = "container-deployment-provider", unix),
+    all(feature = "containerd-backend", target_os = "linux")
+))]
 mod container_one_shot;
 
 #[cfg(test)]
 #[path = "../tests/support/container_one_shot.rs"]
 mod container_one_shot_tests;
 
-#[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+#[cfg(all(
+    unix,
+    any(
+        test,
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    )
+))]
 mod container_ports;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
@@ -254,11 +265,16 @@ mod container_cleanup;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 mod container_env;
 
-#[cfg(any(test, all(feature = "container-deployment-provider", unix)))]
+#[cfg(any(
+    test,
+    all(feature = "container-deployment-provider", unix),
+    all(feature = "containerd-backend", target_os = "linux")
+))]
 mod container_readiness;
 
 #[cfg(any(
@@ -279,7 +295,10 @@ mod docker_lifecycle;
 #[path = "../tests/support/docker_engine.rs"]
 mod docker_engine_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(feature = "containerd-backend", target_os = "linux")
+))]
 mod containerd_recovery;
 
 #[cfg(all(test, unix))]
@@ -365,7 +384,8 @@ mod kubernetes_provider_tests;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 mod managed_replica_pool;
 
