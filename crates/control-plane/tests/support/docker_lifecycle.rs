@@ -716,6 +716,140 @@ fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::Func
     crate::generation::FunctionGeneration::new(name, generation).unwrap()
 }
 
+#[tokio::test]
+async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
+    use crate::catalog_coordinator::{MAX_PENDING_MUTATIONS, MutationError, TestPause};
+    use crate::registry::FunctionUpdateRequest;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("original"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("replacement"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("extra"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..3 {
+        runtime.push("GET", "/health", Reply::Status(200));
+    }
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let path = fake.socket().with_extension("json");
+    let config = Config {
+        catalog_path: path.clone(),
+        ..Config::default()
+    };
+    let function = || {
+        let mut function = spec("echo", false);
+        function.scaling_config = Some(
+            serde_json::from_value(json!({
+                "strategy": "INTERNAL", "minReplicas": 1, "maxReplicas": 3
+            }))
+            .unwrap(),
+        );
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap()
+    };
+    let (original, replacement) = (function(), function());
+    let state = AppState::new_with_container_provider(config, provider, None)
+        .await
+        .unwrap();
+    state.register_function(original).await.unwrap();
+
+    let check_stale = |target, replicas| {
+        let state = state.clone();
+        let path = path.clone();
+        let requests = fake.requests().len();
+        let catalog = std::fs::read(&path).unwrap();
+        async move {
+            assert!(matches!(
+                state.autoscale(target, replicas).await,
+                Err(MutationError::Provider)
+            ));
+            assert!(
+                std::fs::read(path).unwrap() == catalog,
+                "a stale decision changed the durable snapshot"
+            );
+            requests
+        }
+    };
+    let before_delete = state.autoscale_target("echo").unwrap();
+    state.remove_function("echo").await.unwrap();
+    state.register_function(replacement).await.unwrap();
+    // The replacement has the same inputs and a different generation.
+    assert_eq!(check_stale(before_delete, 2).await, fake.requests().len());
+
+    let before_patch = state.autoscale_target("echo").unwrap();
+    let generation = generation_of(&state, "echo");
+    state
+        .update_function(
+            "echo",
+            FunctionUpdateRequest {
+                concurrency: Some(3),
+                timeout_ms: None,
+                max_retries: None,
+                concurrency_control: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation_of(&state, "echo"), generation);
+    assert_eq!(check_stale(before_patch, 2).await, fake.requests().len());
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    let manual = {
+        let state = state.clone();
+        tokio::spawn(async move { state.scale_function("echo", 2).await })
+    };
+    let saving = tokio::time::timeout(Duration::from_secs(2), async {
+        while !pause.has_entered() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    if saving.is_err() {
+        pause.release();
+    }
+    saving.unwrap();
+    let stale = {
+        let target = state.autoscale_target("echo").unwrap();
+        let state = state.clone();
+        tokio::spawn(async move { state.autoscale(target, 1).await })
+    };
+    let admitted = tokio::time::timeout(Duration::from_secs(2), async {
+        while state.catalog_available_admissions() != MAX_PENDING_MUTATIONS - 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    pause.release();
+    admitted.unwrap();
+    manual.await.unwrap().unwrap();
+    assert!(matches!(stale.await.unwrap(), Err(MutationError::Provider)));
+    let desired_replicas = || {
+        let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"].as_i64()
+    };
+    assert_eq!(desired_replicas(), Some(2));
+    let before_valid = fake.requests().len();
+
+    let current = state.autoscale_target("echo").unwrap();
+    state.autoscale(current, 1).await.unwrap();
+    assert_eq!(desired_replicas(), Some(1));
+    assert_eq!(fake.requests().len(), before_valid + 1);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
 fn finalized_echo_auction(
     generation: u64,
     replicas: i32,

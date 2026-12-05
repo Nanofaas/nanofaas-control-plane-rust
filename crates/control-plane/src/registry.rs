@@ -152,6 +152,57 @@ impl RegisteredFunction {
     }
 }
 
+/// Detached inputs for a scaler decision. The catalog remains their owner.
+/// A PATCH can change these inputs while preserving invocation generation.
+#[cfg(test)]
+pub(crate) struct AutoscaleTarget {
+    pub(crate) generation: crate::generation::FunctionGeneration,
+    scaling: nanofaas_protocol::ScalingConfig,
+    desired_replicas: Option<i32>,
+    concurrency: Option<i32>,
+    timeout_ms: Option<i32>,
+    max_retries: Option<i32>,
+}
+
+#[cfg(test)]
+impl AutoscaleTarget {
+    pub(crate) fn read(record: &RegisteredFunction) -> Option<Self> {
+        let spec = &record.entry.spec;
+        let scaling = spec.scaling_config.as_ref()?;
+        if record.pending_update
+            || record.pending_scale
+            || scaling.strategy != Some(nanofaas_protocol::ScalingStrategy::Internal)
+        {
+            return None;
+        }
+        Some(Self {
+            generation: crate::generation::FunctionGeneration::new(
+                spec.name.as_ref()?,
+                record.generation,
+            )
+            .ok()?,
+            scaling: scaling.clone(),
+            desired_replicas: record.entry.deployment_metadata.desired_replicas,
+            concurrency: spec.concurrency,
+            timeout_ms: spec.timeout_ms,
+            max_retries: spec.max_retries,
+        })
+    }
+
+    pub(crate) fn matches(&self, record: &RegisteredFunction) -> bool {
+        let spec = &record.entry.spec;
+        !record.pending_update
+            && !record.pending_scale
+            && self.generation.id == record.generation
+            && spec.name.as_deref() == Some(&self.generation.function)
+            && spec.scaling_config.as_ref() == Some(&self.scaling)
+            && self.desired_replicas == record.entry.deployment_metadata.desired_replicas
+            && self.concurrency == spec.concurrency
+            && self.timeout_ms == spec.timeout_ms
+            && self.max_retries == spec.max_retries
+    }
+}
+
 /// Compact per-cycle governor input. It deliberately carries only the
 /// generation, name, capacity values and optional control block; the governor
 /// never clones a function's environment, command or resource spec per tick.

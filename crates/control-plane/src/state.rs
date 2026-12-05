@@ -988,6 +988,27 @@ impl AppState {
             .await
     }
 
+    #[cfg(test)]
+    pub(crate) fn autoscale_target(&self, name: &str) -> Option<crate::registry::AutoscaleTarget> {
+        self.with_registry(|registry| {
+            crate::registry::AutoscaleTarget::read(registry.replica_target(name).ok()?)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn autoscale(
+        &self,
+        observed: crate::registry::AutoscaleTarget,
+        replicas: i32,
+    ) -> Result<(), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .autoscale(observed, replicas)
+            .await
+    }
+
     pub(crate) fn list_functions(&self) -> Vec<FunctionResponse> {
         self.with_registry(|registry| registry.list())
     }

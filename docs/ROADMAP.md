@@ -591,15 +591,19 @@ tra generazioni e produce una sola osservazione per il calcolo. La prova
 locale esercita la capacità reale e il cambio di generazione. Il ciclo
 periodico e l’applicazione delle modifiche al provider restano da integrare.
 
-L'integrazione parte dalla scrittura condizionale nel coordinatore del
-catalogo. L'endpoint amministrativo attuale indirizza il ridimensionamento
-per nome. Una decisione automatica può invece arrivare dopo un DELETE e
-una ricreazione, un PATCH o una variazione manuale delle repliche. Il
-coordinatore deve ricontrollare sotto il lock seriale la generazione, la
-configurazione di scaling e il target desiderato del campione prima di
+Il coordinatore del catalogo ha una scrittura condizionale, esercitata
+nel profilo di test. Ricontrolla sotto il lock seriale la generazione,
+gli input della decisione e il target desiderato del campione prima di
 salvare o contattare il provider. Il PATCH conserva la generazione di
-invocazione, quindi la generazione da sola non basta. Le prove devono
-coprire i tre cambiamenti e la scrittura valida.
+invocazione. La prova copre DELETE seguito da ricreazione, PATCH, una
+decisione automatica accodata durante la scrittura manuale e una
+decisione valida. Usa il catalogo persistente e un Engine Docker simulato
+su socket Unix. Per ripeterla dalla radice con la toolchain del progetto:
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --lib \
+  autoscaler_rejects_stale_catalog_observations_before_writing
+```
 
 Il worker periodico possiederà campioni, cooldown e stato di avanzamento
 del rollout. Catalogo e provider conserveranno le rispettive responsabilità

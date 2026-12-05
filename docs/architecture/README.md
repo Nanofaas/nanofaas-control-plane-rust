@@ -95,6 +95,11 @@ The Cargo manifests and build guards determine which artifacts can be built.
 - Catalog save/commit/effects preserve transaction ordering. Do not hold the
   registry mutex over disk I/O or add generic panic recovery without a demonstrated
   failure path and defined recovery semantics.
+- A scale decision carries its observed registration, scaling inputs and catalog
+  target. The coordinator compares them inside the existing serial mutation
+  boundary before saving or calling a provider. Registration identity survives
+  PATCH, so it only fences replacement. The test pauses a durable operator
+  resize and admits a competing decision before the operator resize commits.
 - Runtime configuration serializes PATCH and coherent HTTP snapshots. An
   admitted change belongs to the admin worker even if the request disconnects.
   The invocation lock owns limits with their counters. Scheduler changes commit

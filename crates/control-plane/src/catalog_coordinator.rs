@@ -140,6 +140,8 @@ enum Mutation {
     Scale {
         name: String,
         replicas: i32,
+        #[cfg(test)]
+        observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
     #[cfg(any(
         test,
@@ -570,6 +572,23 @@ impl CatalogCoordinator {
         self.submit(Mutation::Scale {
             name: name.into(),
             replicas,
+            #[cfg(test)]
+            observed: None,
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn autoscale(
+        self: &Arc<Self>,
+        observed: crate::registry::AutoscaleTarget,
+        replicas: i32,
+    ) -> Result<(), MutationError> {
+        self.submit(Mutation::Scale {
+            name: observed.generation.function.clone(),
+            replicas,
+            observed: Some(Box::new(observed)),
         })
         .await?;
         Ok(())
@@ -854,13 +873,25 @@ impl CatalogCoordinator {
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider",
         ))]
-        if let Mutation::Scale { name, replicas } = &mutation {
+        if let Mutation::Scale {
+            name,
+            replicas,
+            #[cfg(test)]
+            observed,
+        } = &mutation
+        {
             #[cfg(all(test, unix))]
             if self
                 .lock_inner()
                 .one_shot
                 .get(name)
                 .is_some_and(|phase| phase.phase != OneShotPhase::Released)
+            {
+                return Err(MutationError::Provider);
+            }
+            #[cfg(test)]
+            if let Some(observed) = observed
+                && !observed.matches(self.lock_registry().replica_target(name)?)
             {
                 return Err(MutationError::Provider);
             }
