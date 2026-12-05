@@ -164,6 +164,8 @@ struct ReadinessProbe {
     revision: u64,
     #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     transition: Option<u64>,
+    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+    checked_transition: Option<u64>,
     completed: tokio::time::Instant,
     succeeded: bool,
     observation: Option<ReplicaObservation>,
@@ -177,6 +179,10 @@ struct ReplicaObservation {
     #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     had_endpoint: bool,
 }
+
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[derive(Debug)]
+pub(crate) struct InitialReadFailed;
 
 #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 impl ReplicaObservation {
@@ -542,6 +548,10 @@ impl KubernetesProvider {
             revision,
             #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
             transition: _transition,
+            #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+            checked_transition: _transition
+                .filter(|_| result.is_ok() && _pods.replica_revision() == Some(revision))
+                .or_else(|| probe.and_then(|previous| previous.checked_transition)),
             completed,
             succeeded: result.is_ok(),
             observation,
@@ -558,13 +568,18 @@ impl KubernetesProvider {
         function: &str,
         transition: u64,
         max_age: std::time::Duration,
-    ) -> Option<impl FnOnce() -> bool> {
+        fail_initial_read: bool,
+    ) -> Result<Option<impl FnOnce() -> bool>, InitialReadFailed> {
         let service = service_name(function);
-        let pods = self.state.functions().get(&service).cloned()?;
+        let Some(pods) = self.state.functions().get(&service).cloned() else {
+            return Ok(None);
+        };
         let started = tokio::time::Instant::now();
         let (revision, valid_until) = {
             let mut probe = pods.readiness_probe.lock().await;
-            let revision = pods.replica_revision()?;
+            let Some(revision) = pods.replica_revision() else {
+                return Ok(None);
+            };
             let previous = probe.filter(|result| result.revision == revision);
             if let Some(observation) = previous.and_then(|result| result.observation)
                 && observation.deployment_ready()
@@ -586,14 +601,29 @@ impl KubernetesProvider {
                         )
                         .await;
                 }
-                let result = (*probe)?;
-                let observation = result
-                    .observation
-                    .filter(|observation| observation.deployment_ready())?;
+                let result = probe.expect("the refresh recorded its outcome");
                 let valid_until = if result.succeeded {
+                    if !result
+                        .observation
+                        .is_some_and(ReplicaObservation::deployment_ready)
+                    {
+                        return Ok(None);
+                    }
                     None
+                } else if let Some(deadline) = result.observation.and_then(|observation| {
+                    observation.fallback_deadline(tokio::time::Instant::now())
+                }) {
+                    Some(deadline)
                 } else {
-                    Some(observation.fallback_deadline(tokio::time::Instant::now())?)
+                    return if fail_initial_read
+                        && result.checked_transition != Some(transition)
+                        && pods.replica_revision() == Some(revision)
+                        && self.state.is_current(&service, &pods)
+                    {
+                        Err(InitialReadFailed)
+                    } else {
+                        Ok(None)
+                    };
                 };
                 (revision, valid_until)
             }
@@ -605,7 +635,7 @@ impl KubernetesProvider {
                 && self.state.is_current(&service, &pods)
                 && pods.backends.load(Ordering::Acquire) > 0
         };
-        current().then_some(current)
+        Ok(current().then_some(current))
     }
 
     /// Test-only read-only access to the same shared observer view. It does not

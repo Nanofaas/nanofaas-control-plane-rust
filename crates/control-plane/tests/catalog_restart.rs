@@ -1466,12 +1466,21 @@ async fn binary_kubernetes_autoscaler_exports_wide_ratio_and_retires_gauges() {
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_fails_the_first_read_without_a_ready_observation() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::InitialReadFailure).await;
+    run_binary_kubernetes_wake(KubernetesWakeCase::PreScaleReadFailure).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KubernetesWakeCase {
     Readiness,
     RoundTrip,
     Timeout,
     Metrics,
+    InitialReadFailure,
+    PreScaleReadFailure,
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
@@ -1489,6 +1498,11 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     const INVOKE: &str = "/v1/functions/echo:invoke";
     let round_trip = case == KubernetesWakeCase::RoundTrip;
     let metrics = case == KubernetesWakeCase::Metrics;
+    let read_failure = matches!(
+        case,
+        KubernetesWakeCase::InitialReadFailure | KubernetesWakeCase::PreScaleReadFailure
+    );
+    let initial_replicas = i32::from(case == KubernetesWakeCase::InitialReadFailure);
 
     let [_, a, b, c] = std::process::id().to_be_bytes();
     let address_offset = match case {
@@ -1496,6 +1510,8 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         KubernetesWakeCase::RoundTrip => 0x40,
         KubernetesWakeCase::Timeout => 0x20,
         KubernetesWakeCase::Metrics => 0x10,
+        KubernetesWakeCase::InitialReadFailure => 0x08,
+        KubernetesWakeCase::PreScaleReadFailure => 0x04,
     };
     let (release_response, response_signal) = tokio::sync::watch::channel(false);
     let runtime = Runtime::start_at(
@@ -1538,12 +1554,16 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     kube.push(
         "POST",
         DEPLOYMENTS,
-        Reply::Json(201, deployment(1, 1, 0, 0)),
+        Reply::Json(201, deployment(1, 1, initial_replicas, initial_replicas)),
     );
     kube.push("POST", SERVICES, Reply::Json(201, json!({
         "apiVersion":"v1","kind":"Service","metadata":{"name":"fn-echo","namespace":"probe"},"spec":{"clusterIP":"None"}
     })));
-    kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(1, 1, 0, 0)));
+    kube.set_method_reply(
+        "GET",
+        DEPLOYMENT,
+        Reply::Json(200, deployment(1, 1, initial_replicas, initial_replicas)),
+    );
     kube.push("GET", SCALE, Reply::Json(200, scale(0)));
     let gate = Arc::new(Gate::new(2));
     kube.push(
@@ -1614,7 +1634,7 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":1,
             "metrics":[{"type":"in_flight","target":"0.0000004"}]})
     } else {
-        json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3})
+        json!({"strategy":"INTERNAL","minReplicas":initial_replicas,"maxReplicas":3})
     };
     let added = post_function(
         api,
@@ -1643,6 +1663,48 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     let invoke = move || async move {
         request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await
     };
+    if read_failure {
+        kube.set_method_reply("GET", DEPLOYMENT, Reply::Status(403));
+        let failed = tokio::time::timeout(Duration::from_secs(2), invoke())
+            .await
+            .expect("the first read failure should end the attempt before the wake-up deadline");
+        assert_eq!(
+            failed.json()["error"]["code"],
+            "DEPLOYMENT_WAKE_UP_FAILED",
+            "{failed:?}"
+        );
+        assert_eq!(
+            failed.json()["error"]["message"],
+            "DEPLOYMENT_WAKE_UP_REPLICA_STATUS_UNAVAILABLE"
+        );
+        assert!(runtime.paths().is_empty());
+        assert!(
+            !kube
+                .requests()
+                .iter()
+                .any(|r| r.method == "PUT" && r.path() == SCALE)
+        );
+        assert_wakeups(0, 0, 0).await;
+
+        kube.set_method_reply(
+            "GET",
+            DEPLOYMENT,
+            Reply::Json(200, deployment(1, 1, initial_replicas, initial_replicas)),
+        );
+        let retry = tokio::spawn(invoke());
+        if initial_replicas == 0 {
+            tokio::time::timeout(WAIT, gate.arrive_and_wait())
+                .await
+                .unwrap();
+            kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+        }
+        let retried = tokio::time::timeout(WAIT, retry).await.unwrap().unwrap();
+        assert_eq!(retried.json()["status"], "success", "{retried:?}");
+        assert_eq!(runtime.paths(), ["/invoke"]);
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
     let first = tokio::spawn(invoke());
     kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 1, 1, 1)));
     tokio::time::timeout(WAIT, gate.arrive_and_wait())

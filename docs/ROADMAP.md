@@ -703,9 +703,14 @@ la GET per esercitare entrambi i percorsi.
 `xtask` può comporre `autoscaler` con almeno una coda secondo il descriptor
 Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
 con la coda sincrona produce binario e manifest. Rimane un'anteprima.
-Il caso in cui la prima lettura fallisce senza un campione positivo resta
-da confrontare con l'errore immediato di Java al primo tentativo di lettura.
-Rust oggi riprova entro la scadenza del chiamante.
+Se la prima lettura fallisce senza un campione positivo riutilizzabile,
+il tentativo termina con `DEPLOYMENT_WAKE_UP_FAILED`, come in Java. Rust
+espone il messaggio stabile `DEPLOYMENT_WAKE_UP_REPLICA_STATUS_UNAVAILABLE`.
+Un risveglio a zero effettua questa lettura prima di chiedere una replica.
+Dopo una prima lettura riuscita o una scrittura di scala già confermata,
+gli errori di lettura successivi lasciano proseguire il polling. La prova
+`binary_kubernetes_fails_the_first_read_without_a_ready_observation`
+copre target positivo, target zero e recupero alla richiesta successiva.
 [Manifest, prova locale e misura dell'anteprima](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
 Dalla prima decisione valida, Prometheus espone raccomandazione, target

@@ -137,6 +137,11 @@ The Cargo manifests and build guards determine which artifacts can be built.
   observation again under its registry mutex when lifting the readiness gate.
   Cancellation drops the per-service read lock. Each caller retains its
   deadline and checks the current endpoint count before confirming readiness.
+  The provider remembers whether the current registration's readiness probe
+  has read successfully. A superseded read cannot advance this phase.
+  A Kubernetes invocation at zero reads before submitting the scale mutation.
+  It rechecks the catalog if the read failed while other callers raced to wake
+  the function. The serial catalog worker still owns the zero-to-one write.
   An invocation awaiting readiness holds one metric guard on its existing
   capacity generation. The global wake-up gauge counts the active generations
   with any guards. A guard releases on readiness, timeout or cancellation and

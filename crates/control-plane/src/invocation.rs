@@ -4296,10 +4296,12 @@ async fn dispatch(
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
-enum ManagedReplicaError {
+pub(crate) enum ManagedReplicaError {
     Saturated,
     #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     WakeUpUnavailable,
+    #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
+    WakeUpStatusUnavailable,
     #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     WakeUpTimeout,
 }
@@ -4321,6 +4323,12 @@ impl ManagedReplicaError {
             Self::WakeUpUnavailable => (
                 "DEPLOYMENT_WAKE_UP_FAILED",
                 "DEPLOYMENT_WAKE_UP_TARGET_UNAVAILABLE",
+                None,
+            ),
+            #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
+            Self::WakeUpStatusUnavailable => (
+                "DEPLOYMENT_WAKE_UP_FAILED",
+                "DEPLOYMENT_WAKE_UP_REPLICA_STATUS_UNAVAILABLE",
                 None,
             ),
             #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
@@ -4366,6 +4374,16 @@ async fn reserve_managed<T>(
             .ok_or(ManagedReplicaError::WakeUpTimeout)?;
         let mut wake_up_waiter = shared.capacity.track_wake_up(generation);
         return tokio::time::timeout_at(deadline, async {
+            // Read before claiming a cold scale. A concurrent caller may have
+            // advanced the target during I/O; the catalog still owns that write.
+            #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+            if catalog.wake_up_target(generation) == Some((0, None))
+                && let Some(provider) = &shared.managed_provider
+                && provider.replica_status(&generation.function).await.is_err()
+                && catalog.wake_up_target(generation) == Some((0, None))
+            {
+                return Err(ManagedReplicaError::WakeUpStatusUnavailable);
+            }
             #[cfg(feature = "autoscaler")]
             catalog
                 .wake_up(generation, deadline)
@@ -4382,7 +4400,7 @@ async fn reserve_managed<T>(
                     && let Some(wake) = pending
                     && wake.awaiting_ready()
                 {
-                    confirm_managed_wake_up(shared, &catalog, generation, wake).await;
+                    confirm_managed_wake_up(shared, &catalog, generation, wake).await?;
                 }
                 if active()
                     && catalog
@@ -4425,24 +4443,33 @@ pub(crate) async fn confirm_managed_wake_up(
     catalog: &crate::catalog_coordinator::CatalogCoordinator,
     generation: &FunctionGeneration,
     wake: crate::registry::WakeUpTransition,
-) {
+) -> Result<(), ManagedReplicaError> {
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     if let Some(provider) = &shared.managed_provider {
+        // A registration's ID marks its initial readiness. A scale already
+        // acknowledged by the provider uses a distinct transition ID.
         let max_age = shared
             .config
             .deployment_ready_observation_max_age
             .min(crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE);
         if let Some(ready) = provider
-            .wake_up_ready(&generation.function, wake.id(), max_age)
+            .wake_up_ready(
+                &generation.function,
+                wake.id(),
+                max_age,
+                wake.id() == generation.id,
+            )
             .await
+            .map_err(|_| ManagedReplicaError::WakeUpStatusUnavailable)?
         {
             catalog.confirm_wake_up(generation, wake, ready);
         }
-        return;
+        return Ok(());
     }
     // Docker publishes ordinary acquisition only after its readiness probe.
     let _ = shared;
     catalog.confirm_wake_up(generation, wake, || true);
+    Ok(())
 }
 
 async fn dispatch_http(

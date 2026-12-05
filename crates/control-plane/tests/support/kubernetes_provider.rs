@@ -667,7 +667,11 @@ async fn resize_invalidates_cached_and_in_flight_positive_readiness() {
         1
     );
     let fresh = Duration::from_secs(5);
-    let before_write = provider.wake_up_ready(FUNCTION, 1, fresh).await.unwrap();
+    let before_write = provider
+        .wake_up_ready(FUNCTION, 1, fresh, true)
+        .await
+        .unwrap()
+        .unwrap();
 
     let reads = || {
         fixture
@@ -695,12 +699,21 @@ async fn resize_invalidates_cached_and_in_flight_positive_readiness() {
         held.arrive_and_wait().await;
     };
     let (observed, ()) = tokio::join!(
-        provider.wake_up_ready(FUNCTION, 2, Duration::ZERO),
+        provider.wake_up_ready(FUNCTION, 2, Duration::ZERO, true),
         mutation
     );
     assert!(
-        observed.is_none(),
+        observed.unwrap().is_none(),
         "a positive GET that crossed resize is stale"
+    );
+
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(403));
+    assert!(
+        provider
+            .wake_up_ready(FUNCTION, 2, fresh, true)
+            .await
+            .is_err(),
+        "a superseded read cannot turn the next initial failure into a poll"
     );
 
     fixture.set_method_reply(
@@ -709,7 +722,13 @@ async fn resize_invalidates_cached_and_in_flight_positive_readiness() {
         Reply::Json(200, deployment_json(&spec, 2, 1, 2, 1)),
     );
     let reads_before = reads();
-    assert!(provider.wake_up_ready(FUNCTION, 2, fresh).await.is_none());
+    assert!(
+        provider
+            .wake_up_ready(FUNCTION, 2, fresh, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(reads(), reads_before + 1);
     provider.shutdown().await;
     fixture.shutdown().await;
@@ -751,8 +770,9 @@ async fn failed_refresh_uses_previous_ready_status_until_successful_negative_obs
     let age = Duration::ZERO;
     fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(403));
     let fallback = provider
-        .wake_up_ready(FUNCTION, 1, age)
+        .wake_up_ready(FUNCTION, 1, age, true)
         .await
+        .unwrap()
         .expect("recent positive observation survives a failed refresh");
     assert!(fallback());
 
@@ -761,9 +781,27 @@ async fn failed_refresh_uses_previous_ready_status_until_successful_negative_obs
         DEPLOYMENT_PATH,
         Reply::Json(200, deployment_json(&spec, 1, 0, 1, 1)),
     );
-    assert!(provider.wake_up_ready(FUNCTION, 1, age).await.is_none());
+    assert!(
+        provider
+            .wake_up_ready(FUNCTION, 1, age, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
     fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(403));
-    assert!(provider.wake_up_ready(FUNCTION, 1, age).await.is_none());
+    assert!(
+        provider
+            .wake_up_ready(FUNCTION, 1, age, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        provider
+            .wake_up_ready(FUNCTION, 2, age, true)
+            .await
+            .is_err()
+    );
     provider.shutdown().await;
     fixture.shutdown().await;
 }
