@@ -126,6 +126,8 @@ mod offload_epoch_lifecycle;
 #[cfg(test)]
 mod p2p_file_format;
 #[cfg(test)]
+mod p2p_latency;
+#[cfg(test)]
 mod p2p_neighbors;
 #[cfg(test)]
 mod p2p_settings;

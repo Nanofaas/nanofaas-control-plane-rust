@@ -1100,3 +1100,7 @@ del catalogo e conserva una copia esatta del file corrotto prima
 di sostituirlo. All’avvio legge il solo percorso configurato.
 Restano da collegare la persistenza e l’API al servizio P2P del binario.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
+
+Il codec delle misure P2P, per ora nei test, conserva i 32 byte
+big-endian di Java e scarta risposte con dimensioni, coordinate o
+errore fuori specifica prima di applicare la misura.
