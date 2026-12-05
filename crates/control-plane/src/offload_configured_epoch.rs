@@ -76,18 +76,8 @@ impl ConfiguredEpoch {
         {
             return Err(StartError::Invalid);
         }
-        let offset = period
-            .checked_mul(i128::from(epoch))
-            .ok_or(StartError::Invalid)?;
-        let starts_at = settings
-            .anchor
-            .as_nanosecond()
-            .checked_add(offset)
-            .ok_or(StartError::Invalid)?;
-        let ends_at = starts_at.checked_add(period).ok_or(StartError::Invalid)?;
-        if input.forecast_labels != (starts_at, ends_at)
-            || jiff::Timestamp::from_nanosecond(ends_at).is_err()
-        {
+        let (starts_at, ends_at) = settings.logical_labels(epoch).ok_or(StartError::Invalid)?;
+        if input.forecast_labels != (starts_at, ends_at) {
             return Err(StartError::Invalid);
         }
         let mut round = RoundEpoch {

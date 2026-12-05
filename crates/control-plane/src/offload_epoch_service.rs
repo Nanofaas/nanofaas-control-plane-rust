@@ -18,6 +18,10 @@ use crate::offload_round_inbox::{InboundPeer, Receipt};
 mod configuration_http;
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_prepare_service.rs"]
+mod prepare_service;
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 use crate::offload_epoch_input::InputError;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
@@ -68,6 +72,8 @@ struct ActivationSlot {
     epoch: i64,
     request: watch::Receiver<bool>,
     outcome: watch::Sender<Option<Outcome>>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    peers: Option<prepare_service::PeerFence>,
 }
 
 struct Stage {
@@ -95,6 +101,8 @@ enum Command {
     Stage(Box<Stage>),
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     Configure(Box<Configure>),
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    Prepare(prepare_service::Prepare),
     Shutdown(oneshot::Sender<Result<(), ActuationError>>),
 }
 
@@ -104,6 +112,8 @@ pub(crate) struct LogicalEpochService {
     routes: RouteView,
     commands: mpsc::Sender<Command>,
     owner: Option<JoinHandle<Result<(), ActuationError>>>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    preparation: Arc<tokio::sync::Semaphore>,
 }
 
 impl LogicalEpochService {
@@ -138,6 +148,8 @@ impl LogicalEpochService {
             routes,
             commands,
             owner: Some(tokio::spawn(owner.run(send, peers_current))),
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            preparation: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
@@ -242,6 +254,8 @@ impl Owner {
                     Some(Command::Stage(stage)) => self.stage(*stage).await,
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     Some(Command::Configure(command)) => self.configure(*command),
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    Some(Command::Prepare(command)) => self.prepare(command, &send, &peers_current).await,
                     Some(Command::Shutdown(reply)) => {
                         self.published.send_replace(None);
                         self.slot = None;
@@ -257,13 +271,7 @@ impl Owner {
                     }
                 },
                 Some(incoming) = self.inbound.recv() => {
-                    if let Some(epoch) = self.lifecycle.active.as_ref().map(|active| active.epoch) {
-                        self.lifecycle.receive_readiness(
-                            &self.state, &self.session, epoch, incoming, peers_current(),
-                        );
-                    } else {
-                        let _ = incoming.reply.send(Receipt::Rejected);
-                    }
+                    receive_prior_epoch(&mut self.lifecycle, &self.state, &self.session, incoming, peers_current());
                 }
             }
         }
@@ -331,6 +339,19 @@ impl Owner {
             configuration,
             reply,
         } = stage;
+        let result = self
+            .install_stage(coordinator, forecasts, local_fallback, configuration)
+            .await;
+        let _ = reply.send(result);
+    }
+
+    async fn install_stage(
+        &mut self,
+        coordinator: EpochCoordinator,
+        forecasts: BTreeMap<String, f64>,
+        local_fallback: bool,
+        configuration: Option<Arc<crate::offload_settings::Snapshot>>,
+    ) -> Result<(), ActuationError> {
         let epoch = coordinator.logical_identity().map(|(_, epoch)| epoch);
         let result = self
             .lifecycle
@@ -350,6 +371,8 @@ impl Owner {
                 epoch,
                 request: request_rx,
                 outcome,
+                #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                peers: None,
             });
             self.published.send_replace(Some(ActivationTicket {
                 epoch,
@@ -357,7 +380,7 @@ impl Owner {
                 outcome: outcome_rx,
             }));
         }
-        let _ = reply.send(result);
+        result
     }
 
     async fn activate<S, F, P>(
@@ -371,6 +394,19 @@ impl Owner {
         F: Future<Output = Option<Vec<u8>>>,
         P: Fn() -> bool,
     {
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let slot_peers = self.slot.as_ref().and_then(|slot| slot.peers.clone());
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let peers_current = || {
+            peers_current()
+                && slot_peers
+                    .as_ref()
+                    .is_none_or(prepare_service::PeerFence::current)
+        };
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        if slot_peers.is_some() && !peers_current() {
+            return Err(ActuationError::Phase);
+        }
         if self.lifecycle.active.is_some() && self.lifecycle.previous.is_some() {
             self.lifecycle.retire_previous(&self.state).await?;
         }
@@ -384,6 +420,24 @@ impl Owner {
                 peers_current,
             )
             .await
+    }
+}
+
+fn receive_prior_epoch(
+    lifecycle: &mut LogicalEpochs,
+    state: &AppState,
+    session: &str,
+    incoming: InboundPeer,
+    peers_current: bool,
+) {
+    let receipt =
+        lifecycle.replay_auction_receipt(&incoming.sender, &incoming.bytes, peers_current);
+    if receipt != Receipt::Rejected {
+        let _ = incoming.reply.send(receipt);
+    } else if let Some(epoch) = lifecycle.active.as_ref().map(|active| active.epoch) {
+        lifecycle.receive_readiness(state, session, epoch, incoming, peers_current);
+    } else {
+        let _ = incoming.reply.send(Receipt::Rejected);
     }
 }
 

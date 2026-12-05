@@ -1,0 +1,190 @@
+//! Accept and drive a manual V2 auction on the logical session owner.
+
+use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+
+use tokio::{
+    sync::{OwnedSemaphorePermit, oneshot},
+    time::Instant,
+};
+
+use super::{Owner, receive_prior_epoch};
+use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
+use crate::offload_coordinator::Progress;
+use crate::offload_settings::LogicalWindow;
+
+pub(super) type Members = Arc<BTreeMap<String, String>>;
+// The transport supplies a bounded, detached membership snapshot without network I/O.
+pub(super) type Membership = Arc<dyn Fn() -> Members + Send + Sync>;
+
+#[derive(Clone)]
+pub(super) struct PeerFence {
+    membership: Membership,
+    members: Members,
+}
+
+impl PeerFence {
+    pub(super) fn current(&self) -> bool {
+        (self.membership)() == self.members
+    }
+}
+
+pub(super) struct Prepare {
+    pub(super) session: String,
+    pub(super) epoch: i64,
+    pub(super) window: LogicalWindow,
+    pub(super) incarnation: String,
+    pub(super) membership: Membership,
+    pub(super) permit: OwnedSemaphorePermit,
+    pub(super) reply: oneshot::Sender<Result<BTreeMap<String, i32>, PrepareError>>,
+}
+
+pub(super) enum PrepareError {
+    Invalid(&'static str),
+    Conflict,
+    Failed(&'static str),
+}
+
+impl Owner {
+    pub(super) async fn prepare<S, F>(
+        &mut self,
+        command: Prepare,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+    ) where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let Prepare {
+            session,
+            epoch,
+            window,
+            incarnation,
+            membership,
+            permit,
+            reply,
+        } = command;
+        let result = self
+            .prepare_epoch(
+                &session,
+                epoch,
+                window,
+                (incarnation, membership),
+                send,
+                peers_current,
+            )
+            .await;
+        drop(permit);
+        let _ = reply.send(result);
+    }
+
+    async fn prepare_epoch<S, F>(
+        &mut self,
+        session: &str,
+        epoch: i64,
+        window: LogicalWindow,
+        transport: (String, Membership),
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+    ) -> Result<BTreeMap<String, i32>, PrepareError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let snapshot = self
+            .state
+            .offload_inputs()
+            .snapshot()
+            .ok_or(PrepareError::Conflict)?;
+        let settings = &snapshot.settings;
+        if settings.schema_version != 2
+            || settings.scheduled
+            || settings.session_id.as_deref() != Some(session)
+            || !self.lifecycle.can_stage(session, epoch)
+        {
+            return Err(PrepareError::Conflict);
+        }
+        let labels = (
+            window.starts_at.as_nanosecond(),
+            window.ends_at.as_nanosecond(),
+        );
+        if epoch < 0 || settings.logical_labels(epoch) != Some(labels) {
+            return Err(PrepareError::Invalid(
+                "canonical epoch labels differ from configuration",
+            ));
+        }
+        let delay = u64::try_from(window.activation_delay.as_nanos())
+            .ok()
+            .map(Duration::from_nanos)
+            .filter(|delay| {
+                *delay > Duration::ZERO
+                    && *delay <= Duration::from_secs(86_400)
+                    && window.activation_delay >= settings.negotiation.auction_budget
+            })
+            .ok_or(PrepareError::Invalid("invalid activation delay"))?;
+
+        let started = Instant::now();
+        self.lifecycle.grid = Some((settings.anchor, settings.period));
+        let (incarnation, membership) = transport;
+        let members = membership();
+        let peers = PeerFence {
+            membership,
+            members: Arc::clone(&members),
+        };
+        let current = || peers_current() && peers.current();
+        if !current() {
+            return Err(PrepareError::Failed("PEER_CHANGED"));
+        }
+        let state = self.state.clone();
+        let mut configured = tokio::task::spawn_blocking(move || {
+            let node = &state.config().forecasting.node_id;
+            let input = state
+                .freeze_one_shot_inputs(&snapshot, node, labels.0, labels.1)
+                .map_err(|_| {
+                    PrepareError::Invalid("incompatible calibration or unavailable forecast")
+                })?;
+            ConfiguredEpoch::begin(
+                input,
+                &snapshot,
+                epoch,
+                incarnation,
+                members,
+                started,
+                delay,
+            )
+            .map_err(|error| match error {
+                StartError::Invalid => PrepareError::Invalid("invalid logical auction inputs"),
+                StartError::Expired => PrepareError::Failed("AUCTION_EXPIRED"),
+                StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
+            })
+        })
+        .await
+        .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
+
+        let lifecycle = &mut self.lifecycle;
+        let state = &self.state;
+        let progress = configured
+            .drive(&mut self.inbound, send, current, |incoming| {
+                receive_prior_epoch(lifecycle, state, session, incoming, peers_current());
+            })
+            .await;
+        match progress {
+            Progress::Completed if current() => {}
+            Progress::Completed | Progress::PeerChanged => {
+                return Err(PrepareError::Failed("PEER_CHANGED"));
+            }
+            Progress::Expired => return Err(PrepareError::Failed("AUCTION_EXPIRED")),
+            _ => return Err(PrepareError::Failed("AUCTION_FAILED")),
+        }
+        let (coordinator, forecasts, snapshot) = configured.into_activation();
+        let desired = coordinator
+            .auction()
+            .final_allocations()
+            .map(|row| (row.function.to_owned(), row.desired_replicas))
+            .collect();
+        self.install_stage(coordinator, forecasts, false, Some(snapshot))
+            .await
+            .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
+        self.slot.as_mut().expect("installed activation slot").peers = Some(peers);
+        Ok(desired)
+    }
+}

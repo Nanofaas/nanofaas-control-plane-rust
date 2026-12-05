@@ -1366,6 +1366,221 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     runtime.shutdown().await;
 }
 
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[tokio::test]
+async fn docker_one_shot_prepares_and_activates_from_http() {
+    use crate::config::{ForecastProvider, ForecastingConfig};
+    use crate::forecast_oracle::{OracleEntry, OracleTrace};
+    use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs};
+    use crate::{AppState, Config};
+    use aws_lc_rs::digest::{SHA256, digest};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, RwLock},
+        time::Duration,
+    };
+    use tower::ServiceExt;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    installed_runtime(&runtime, "process-a");
+    installed_runtime(&runtime, "process-a");
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        experimental_in_memory: true,
+        forecasting: ForecastingConfig {
+            enabled: true,
+            node_id: "edge".into(),
+            provider: ForecastProvider::Oracle,
+            window: Duration::from_secs(1),
+            max_age: Duration::from_secs(60),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut profile: Value = serde_json::from_str(include_str!(
+        "../../../../tools/java-oracles/one-shot-service-profiles/profile.json"
+    ))
+    .unwrap();
+    profile["functions"][0]["backend"] = provider.backend_id().into();
+    let image = profile["functions"][0]["imageDigest"].as_str().unwrap();
+    let function: FunctionSpec = serde_json::from_value(json!({
+        "name":"f","image":format!("runner@{image}"),"executionMode":"DEPLOYMENT",
+        "runtimeMode":"HTTP","concurrency":8,"timeoutMs":1000,
+        "env":{"NANOFAAS_MAX_CONCURRENT_HANDLERS":"1","NANOFAAS_ONE_SHOT_PROFILE":"true"},
+        "resources":{"requests":{"cpu":1,"memoryMiB":1},"limits":{"cpu":1,"memoryMiB":1}},
+        "scalingConfig":{"concurrencyControl":{"mode":"STATIC_PER_POD","targetInFlightPerPod":1}}
+    }))
+    .unwrap();
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_container_provider(config, provider, None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let generation = generation_of(&state, "f").id;
+    let profile_bytes = serde_json::to_vec(&profile).unwrap();
+    let hash: String = digest(&SHA256, &profile_bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    state
+        .offload_profiles()
+        .replace("profile", 0, &format!("sha256:{hash}"), &profile_bytes)
+        .unwrap();
+
+    let anchor = jiff::Timestamp::now();
+    let period = 2_000_000_000;
+    let labels = |epoch| {
+        let start = anchor.as_nanosecond() + epoch * period;
+        (start, start + period)
+    };
+    state
+        .forecast_oracle()
+        .unwrap()
+        .replace(
+            0,
+            OracleTrace {
+                schema_version: 1,
+                node_id: "edge".into(),
+                revision: 1,
+                provider: "oracle".into(),
+                produced_at: anchor.as_nanosecond(),
+                entries: [0, 1]
+                    .into_iter()
+                    .map(|epoch| {
+                        let (start, end) = labels(epoch);
+                        OracleEntry {
+                            function: "f".into(),
+                            generation,
+                            start,
+                            end,
+                            rate: 0.4,
+                            unit: "requests/s".into(),
+                        }
+                    })
+                    .collect(),
+            },
+        )
+        .unwrap();
+    let scope = Arc::new(RwLock::new(Arc::new(BTreeMap::new())));
+    let (_peer_sender, inbox) = tokio::sync::mpsc::channel(1);
+    let mut service = LogicalEpochService::start(
+        LogicalEpochs::new(
+            "session".into(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        ),
+        state.clone(),
+        inbox,
+        |_, _| std::future::ready(None),
+        || true,
+    );
+    let peer_scope = Arc::clone(&scope);
+    let admin = service.administrative_routes("edge-run".into(), move || {
+        Arc::clone(&peer_scope.read().unwrap())
+    });
+    let mut settings: Value = serde_json::from_str(include_str!(
+        "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
+    ))
+    .unwrap();
+    settings["schemaVersion"] = 2.into();
+    settings["sessionId"] = "session".into();
+    settings["period"] = "PT2S".into();
+    settings["anchor"] = anchor.to_string().into();
+    settings["leadTime"] = "PT1S".into();
+    settings["preparationBudget"] = "PT0.5S".into();
+    settings["negotiation"]["auctionBudget"] = "PT0.5S".into();
+    settings["negotiation"]["maxAuctionFraction"] = 0.25.into();
+    settings["negotiation"]["maxRounds"] = 2.into();
+    settings["maxOperationalFraction"] = 0.5.into();
+    settings["memoryCapacityMiB"] = 8.into();
+    settings["flowQuantum"] = 0.1.into();
+    settings["functions"]["f"]["generation"] = generation.into();
+    assert_eq!(
+        admin
+            .clone()
+            .oneshot(
+                Request::put("/v1/admin/offload/one-shot/config")
+                    .header("Content-Type", "application/json")
+                    .header("If-Match", "0")
+                    .body(Body::from(settings.to_string()))
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    let post = |epoch, operation, body: Value| {
+        admin.clone().oneshot(
+            Request::post(format!(
+                "/v1/admin/offload/one-shot/sessions/session/epochs/{epoch}/{operation}"
+            ))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        )
+    };
+    let window = |epoch| {
+        let (start, end) = labels(epoch);
+        json!({
+            "startsAt":jiff::Timestamp::from_nanosecond(start).unwrap().to_string(),
+            "endsAt":jiff::Timestamp::from_nanosecond(end).unwrap().to_string(),
+            "activationDelay":"PT2S"
+        })
+    };
+    let data = |response: axum::response::Response| async move {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 8192).await.unwrap())
+            .unwrap()
+    };
+    assert_eq!(
+        post(0, "prepare", window(1)).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let before = fake.requests().len();
+    let staged = data(post(0, "prepare", window(0)).await.unwrap()).await;
+    assert_eq!(staged["status"], "NEGOTIATED");
+    assert_eq!(staged["desiredReplicas"]["f"], 1);
+    assert!(staged["plan"].is_null());
+    assert_eq!(fake.requests().len(), before);
+    assert_eq!(
+        post(0, "prepare", window(0)).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let activated = data(post(0, "activate", Value::Null).await.unwrap()).await;
+    assert_eq!(activated["status"], "PREPARED");
+    assert_eq!(activated["plan"]["revision"], 1);
+    assert_eq!(activated["readyReplicas"]["f"], 1);
+
+    let staged = data(post(1, "prepare", window(1)).await.unwrap()).await;
+    assert_eq!(staged["status"], "NEGOTIATED");
+    *scope.write().unwrap() = Arc::new(BTreeMap::from([("neighbor".into(), "new-run".into())]));
+    let before = fake.requests().len();
+    let refused = data(post(1, "activate", Value::Null).await.unwrap()).await;
+    assert_eq!(refused["status"], "FAILED");
+    assert_eq!(fake.requests().len(), before);
+    service.shutdown().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
@@ -1532,7 +1747,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         |_, _| async { None },
         || true,
     );
-    let admin = administration.administrative_routes();
+    let admin = administration.administrative_routes("edge-run".into(), Arc::default);
     let replace = |revision, body| {
         admin.clone().oneshot(
             Request::put("/v1/admin/offload/one-shot/config")
@@ -1720,9 +1935,12 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             Some(result.await.ok()?.wire().to_vec())
         }
     };
+    let reject = |incoming: InboundPeer| {
+        let _ = incoming.reply.send(Receipt::Rejected);
+    };
     let (edge_outcome, neighbor_outcome) = tokio::join!(
-        configured.drive(&mut edge_inbox, &send_to_neighbor, || true),
-        neighbor.drive(&mut neighbor_inbox, &send_to_edge, || true),
+        configured.drive(&mut edge_inbox, &send_to_neighbor, || true, reject),
+        neighbor.drive(&mut neighbor_inbox, &send_to_edge, || true, reject),
     );
     assert_eq!(edge_outcome, Progress::Completed);
     assert_eq!(neighbor_outcome, Progress::Completed);
@@ -2276,7 +2494,7 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     );
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     let activate_http = {
-        let admin = service.administrative_routes();
+        let admin = service.administrative_routes("edge-run".into(), Arc::default);
         move |session, epoch| {
             admin.clone().oneshot(
                 axum::http::Request::post(format!(

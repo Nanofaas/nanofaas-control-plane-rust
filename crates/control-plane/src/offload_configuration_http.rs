@@ -1,6 +1,6 @@
 //! Administrative HTTP boundary for the logical session.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -10,27 +10,39 @@ use axum::{
     routing::{post, put},
 };
 use serde::Serialize;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
+use super::prepare_service::{Members, Membership, Prepare, PrepareError};
 use super::{
     ActivationFailure, ActivationTicket, Command, Configure, ConfigureError, LogicalEpochService,
 };
 use crate::offload_actuation::{ActivationOutcome, ActivationStatus};
-use crate::offload_profile_http::{conflict, document, invalid, json_revision};
+use crate::offload_profile_http::{conflict, document, invalid, json_revision, require_json};
 use crate::offload_routing_plan::FunctionPlan;
-use crate::offload_settings::{MAX_BYTES, OneShotSettings};
+use crate::offload_settings::{LogicalWindow, MAX_BYTES, OneShotSettings};
 
 #[derive(Clone)]
 struct Admin {
     commands: mpsc::Sender<Command>,
     activation: watch::Receiver<Option<ActivationTicket>>,
     session: String,
+    incarnation: String,
+    membership: Membership,
+    preparation: Arc<Semaphore>,
 }
 
 impl LogicalEpochService {
-    pub(crate) fn administrative_routes(&self) -> Router {
+    pub(crate) fn administrative_routes(
+        &self,
+        incarnation: String,
+        membership: impl Fn() -> Members + Send + Sync + 'static,
+    ) -> Router {
         Router::new()
             .route("/v1/admin/offload/one-shot/config", put(replace))
+            .route(
+                "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/prepare",
+                post(prepare),
+            )
             .route(
                 "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/activate",
                 post(activate),
@@ -39,7 +51,71 @@ impl LogicalEpochService {
                 commands: self.commands.clone(),
                 activation: self.current.clone(),
                 session: self.session.clone(),
+                incarnation,
+                membership: Arc::new(membership),
+                preparation: Arc::clone(&self.preparation),
             })
+    }
+}
+
+async fn prepare(
+    State(admin): State<Admin>,
+    Path((session, epoch)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if let Err(status) = require_json(request.headers()) {
+        return status.into_response();
+    }
+    let body = match document(request, MAX_BYTES).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
+    };
+    let Ok(permit) = admin.preparation.try_acquire_owned() else {
+        return conflict();
+    };
+    let window =
+        match tokio::task::spawn_blocking(move || serde_json::from_slice::<LogicalWindow>(&body))
+            .await
+        {
+            Ok(Ok(window)) => window,
+            Ok(Err(_)) => return invalid("invalid logical window"),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    let (reply, result) = oneshot::channel();
+    if admin
+        .commands
+        .send(Command::Prepare(Prepare {
+            session,
+            epoch,
+            window,
+            incarnation: admin.incarnation,
+            membership: admin.membership,
+            permit,
+            reply,
+        }))
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match result.await {
+        Ok(Ok(desired)) => Json(Report {
+            status: "NEGOTIATED",
+            plan: None,
+            desired_replicas: &desired,
+            ready_replicas: &BTreeMap::new(),
+            reason: Some("negotiated; explicit activation required"),
+            prepared_at: jiff::Timestamp::now().to_string(),
+            diagnostics: [],
+        })
+        .into_response(),
+        Ok(Err(PrepareError::Invalid(message))) => invalid(message),
+        Ok(Err(PrepareError::Conflict)) => conflict(),
+        Ok(Err(PrepareError::Failed(reason))) => failed(reason, jiff::Timestamp::now()),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

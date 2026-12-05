@@ -34,8 +34,12 @@ impl LogicalEpochs {
         F: Future<Output = Option<Vec<u8>>>,
     {
         self.activate_local(state, session, epoch).await?;
-        let reserve = Duration::from_millis(100).min(self.preparation_budget / 10);
-        let peer_timeout = self.peer_timeout;
+        let (preparation_budget, peer_timeout) = self.preparation_limits(
+            self.active
+                .as_ref()
+                .and_then(|active| active.configuration.as_deref()),
+        );
+        let reserve = Duration::from_millis(100).min(preparation_budget / 10);
         let actuation = self
             .active_for(session, epoch)
             .ok_or(ActuationError::Phase)?;

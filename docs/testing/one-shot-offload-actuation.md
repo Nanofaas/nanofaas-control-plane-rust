@@ -118,6 +118,15 @@ esito al replay, senza invii al Docker Engine. Il router restituisce
 il piano, i conteggi e l’esito. La diagnostica per singola
 assegnazione resta da esporre.
 
+`docker_one_shot_prepares_and_activates_from_http` monta il router
+della sessione con una vista peer simulata. Installa una configurazione
+valida, verifica il rifiuto di etichette fuori griglia e negozia
+un’epoca usando il profilo e il forecast Oracle. La prima
+negoziazione, senza preparazioni residue, non modifica Docker.
+`activate` pubblica la replica pronta. Il
+test prepara poi il successore e cambia la vista peer prima di
+attivarlo. La risposta è `FAILED` e conta gli stessi comandi Docker.
+
 La prova `docker_one_shot_driver_keeps_routes_until_successor_activation`
 legge il vecchio piano dopo la preparazione del successore. Durante
 il salvataggio del nuovo piano osserva la rotta di coda locale per

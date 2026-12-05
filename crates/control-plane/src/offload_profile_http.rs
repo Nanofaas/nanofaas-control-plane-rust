@@ -63,6 +63,15 @@ async fn upload(
 }
 
 pub(crate) fn json_revision(headers: &HeaderMap) -> Result<i64, StatusCode> {
+    require_json(headers)?;
+    headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| spring_long(value).ok().flatten())
+        .ok_or(StatusCode::BAD_REQUEST)
+}
+
+pub(crate) fn require_json(headers: &HeaderMap) -> Result<(), StatusCode> {
     let media = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -70,11 +79,7 @@ pub(crate) fn json_revision(headers: &HeaderMap) -> Result<i64, StatusCode> {
     if !media.is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json")) {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    headers
-        .get(header::IF_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| spring_long(value).ok().flatten())
-        .ok_or(StatusCode::BAD_REQUEST)
+    Ok(())
 }
 
 pub(crate) async fn document(request: Request, limit: usize) -> Result<Bytes, StatusCode> {

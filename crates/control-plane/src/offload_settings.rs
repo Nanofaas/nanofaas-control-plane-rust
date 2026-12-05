@@ -111,6 +111,18 @@ pub(crate) struct Snapshot {
     pub(crate) settings: OneShotSettings,
 }
 
+#[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LogicalWindow {
+    #[serde(deserialize_with = "instant")]
+    pub(crate) starts_at: Timestamp,
+    #[serde(deserialize_with = "instant")]
+    pub(crate) ends_at: Timestamp,
+    #[serde(deserialize_with = "duration")]
+    pub(crate) activation_delay: SignedDuration,
+}
+
 #[derive(Default)]
 pub(crate) struct OneShotConfigurationStore {
     current: Mutex<Option<Arc<Snapshot>>>,
@@ -163,6 +175,18 @@ impl OneShotConfigurationStore {
 }
 
 impl OneShotSettings {
+    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn logical_labels(&self, epoch: i64) -> Option<(i128, i128)> {
+        let period = self.period.as_nanos();
+        let start = self
+            .anchor
+            .as_nanosecond()
+            .checked_add(period.checked_mul(i128::from(epoch))?)?;
+        let end = start.checked_add(period)?;
+        Timestamp::from_nanosecond(end).ok()?;
+        Some((start, end))
+    }
+
     #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
     pub(crate) fn fits_operational_budget(&self) -> bool {
         let auction = self.negotiation.auction_budget.as_nanos();

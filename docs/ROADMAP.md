@@ -872,15 +872,20 @@ locale monta il router con un adattatore peer simulato, pubblica
 una revisione V2 manuale e la passa alla preparazione. Il comando
 riusa i controlli di catalogo e calibrazione e passa dalla stessa
 coda limitata della sessione. Il binario deve ancora montare il
-servizio con il trasporto effettivo. Il comando operativo di
-preparazione dovrà acquisire revisione, sessione, griglia e origine
-monotona prima di interrogare il forecast, perché quell’attesa
-consuma il budget d’asta. Nello stesso router, `POST .../epochs/{epoch}/activate`
+servizio con il trasporto effettivo. Il comando HTTP `prepare`
+acquisisce revisione, sessione, griglia e origine monotona prima
+di interrogare il forecast. Usa l’asta con un solo ingresso
+limitato, restituisce `NEGOTIATED` e lascia l’allocazione al
+comando successivo. Nello stesso router, `POST .../epochs/{epoch}/activate`
 restituisce il piano e i conteggi dal risultato conservato dal
 servizio. Il client può ripetere la richiesta dopo una disconnessione
-senza riavviare l’attivazione. Restano il comando HTTP `prepare`, la
-diagnostica per assegnazione, lo stato operativo e le modalità V1
-e pianificata.
+senza riavviare l’attivazione. Le prove locali esercitano la
+sequenza config, prepare e activate e il rifiuto dopo un cambio
+dei peer. Con forecast indisponibile la preparazione restituisce
+ancora un errore. Rimane il percorso Java che alloca capacità
+locale entro il budget e partecipa alle fasi d’asta senza scambi.
+Restano inoltre il trasporto operativo, la diagnostica per
+assegnazione, lo stato e le modalità V1 e pianificata.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

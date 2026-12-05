@@ -91,18 +91,7 @@ impl LogicalEpochs {
         let (session, epoch) = coordinator
             .logical_identity()
             .ok_or(ActuationError::Phase)?;
-        if self.draining
-            || session != self.session
-            || self.latest.is_some_and(|latest| epoch <= latest)
-            || self
-                .active
-                .as_ref()
-                .is_some_and(|active| active.actuation.readiness_open())
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.activating && pending.actuation.accepts_activation())
-        {
+        if !self.can_stage(session, epoch) {
             return Err(ActuationError::Phase);
         }
         let activation_deadline = coordinator
@@ -154,6 +143,19 @@ impl LogicalEpochs {
         Ok(())
     }
 
+    fn can_stage(&self, session: &str, epoch: i64) -> bool {
+        !self.draining
+            && session == self.session
+            && self.latest.is_none_or(|latest| epoch > latest)
+            && self
+                .active
+                .as_ref()
+                .is_none_or(|active| !active.actuation.readiness_open())
+            && self.pending.as_ref().is_none_or(|pending| {
+                !pending.activating || !pending.actuation.accepts_activation()
+            })
+    }
+
     pub(crate) fn replay_auction_receipt(
         &self,
         peer: &str,
@@ -173,6 +175,21 @@ impl LogicalEpochs {
 
     pub(crate) fn route_view(&self) -> RouteView {
         RouteView(self.routes.subscribe())
+    }
+
+    fn preparation_limits(&self, configuration: Option<&Snapshot>) -> (Duration, Duration) {
+        configuration.map_or(
+            (self.preparation_budget, self.peer_timeout),
+            |configuration| {
+                let settings = &configuration.settings;
+                (
+                    Duration::try_from(settings.preparation_budget)
+                        .expect("positive preparation budget"),
+                    Duration::try_from(settings.negotiation.peer_timeout)
+                        .expect("positive peer timeout"),
+                )
+            },
+        )
     }
 
     fn publish_active(&self) {
@@ -207,6 +224,11 @@ impl LogicalEpochs {
         {
             return Ok(());
         }
+        let (preparation_budget, _) = self.preparation_limits(
+            self.pending
+                .as_ref()
+                .and_then(|pending| pending.configuration.as_deref()),
+        );
         let pending = self
             .pending
             .as_mut()
@@ -216,7 +238,7 @@ impl LogicalEpochs {
             return Err(ActuationError::Phase);
         }
         if !pending.activating {
-            pending.actuation.start_preparation(self.preparation_budget);
+            pending.actuation.start_preparation(preparation_budget);
             pending.activating = true;
         }
         self.routes.send_replace(RoutePublication::Transition {

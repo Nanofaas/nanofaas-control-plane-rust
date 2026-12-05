@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use super::{ConfiguredEpoch, Phase, Progress};
-use crate::offload_round_inbox::InboundPeer;
+use crate::offload_round_inbox::{InboundPeer, Receipt};
 
 const PEER_POLL: Duration = Duration::from_millis(10);
 
@@ -24,6 +24,7 @@ impl ConfiguredEpoch {
         inbound: &mut mpsc::Receiver<InboundPeer>,
         send: &S,
         peers_current: impl Fn() -> bool,
+        rejected: impl FnMut(InboundPeer),
     ) -> Progress
     where
         S: Fn(String, Arc<[u8]>) -> F,
@@ -35,6 +36,7 @@ impl ConfiguredEpoch {
             inbound,
             send,
             peers_current,
+            rejected,
             deadline,
             watch: interval(PEER_POLL),
             inbound_open: true,
@@ -74,20 +76,22 @@ impl ConfiguredEpoch {
     }
 }
 
-struct Exchange<'a, S, L> {
+struct Exchange<'a, S, L, R> {
     inbound: &'a mut mpsc::Receiver<InboundPeer>,
     send: &'a S,
     peers_current: L,
+    rejected: R,
     deadline: Instant,
     watch: Interval,
     inbound_open: bool,
 }
 
-impl<S, F, L> Exchange<'_, S, L>
+impl<S, F, L, R> Exchange<'_, S, L, R>
 where
     S: Fn(String, Arc<[u8]>) -> F,
     F: Future<Output = Option<Vec<u8>>>,
     L: Fn() -> bool,
+    R: FnMut(InboundPeer),
 {
     async fn send_pending(
         &mut self,
@@ -157,7 +161,11 @@ where
     fn deliver(&mut self, epoch: &mut ConfiguredEpoch, incoming: Option<InboundPeer>) {
         if let Some(incoming) = incoming {
             let receipt = epoch.receive(&incoming.sender, &incoming.bytes, (self.peers_current)());
-            let _ = incoming.reply.send(receipt);
+            if receipt == Receipt::Rejected {
+                (self.rejected)(incoming);
+            } else {
+                let _ = incoming.reply.send(receipt);
+            }
         } else {
             self.inbound_open = false;
         }
