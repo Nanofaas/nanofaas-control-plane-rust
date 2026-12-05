@@ -116,6 +116,9 @@ async fn evaluate(
         {
             let state = state.clone();
             probes.spawn(async move {
+                if target.retry().is_some() {
+                    return (target, None);
+                }
                 let status = timeout(
                     OBSERVATION_TIMEOUT,
                     state.replica_counts(&target.generation.function),
@@ -140,6 +143,13 @@ async fn evaluate(
         let history = active
             .entry(generation.id)
             .or_insert_with(|| functions.remove(&generation.id).unwrap_or_default());
+        if let Some((replicas, scale_up)) = target.retry() {
+            let now = Instant::now();
+            if state.autoscale(target, replicas, scale_up).await.is_ok() {
+                history.applied(now, scale_up);
+            }
+            continue;
+        }
         let Some((desired, ready)) = status else {
             continue;
         };
@@ -168,13 +178,14 @@ async fn evaluate(
             continue;
         };
         let decision = calculate(&target.scaling, ready, observations);
+        let scale_up = decision.desired_replicas > desired;
         if history.should_apply(now, desired, ready, decision)
             && state
-                .autoscale(target, decision.desired_replicas)
+                .autoscale(target, decision.desired_replicas, scale_up)
                 .await
                 .is_ok()
         {
-            history.applied(now, decision.desired_replicas > desired);
+            history.applied(now, scale_up);
         }
     }
     *functions = active;

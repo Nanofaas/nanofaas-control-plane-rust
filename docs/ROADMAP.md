@@ -617,8 +617,16 @@ replica. Riutilizza la [fixture Docker su namespace locale](superpowers/plans/20
 con `--features autoscaler,async-queue,container-deployment-provider` e il
 filtro `binary_docker_autoscaler_persists_a_positive_replica_target`.
 
-La composizione `xtask`, la decisione a zero con risveglio, il recupero
-delle scritture fallite e le metriche del controller restano aperti.
+Se il provider fallisce dopo il commit di una decisione automatica, il ciclo
+successivo riapplica lo stesso target senza riscrivere il catalogo. Il
+coordinatore verifica sotto il lock che il retry appartenga ancora alla
+stessa funzione e alla stessa operazione pendente. Un resize manuale può
+sostituire il target pendente. La prova del binario
+`binary_docker_autoscaler_retries_committed_target_after_engine_error`
+inietta un 500 alla rimozione e verifica il retry sullo stesso ID.
+
+La composizione `xtask`, la decisione a zero con risveglio e le metriche
+del controller restano aperte.
 
 ### Offload one-shot
 

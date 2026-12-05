@@ -40,11 +40,31 @@ const WAIT: Duration = Duration::from_secs(10);
 #[tokio::test]
 #[ignore = "requires isolated named-network hosts entries"]
 async fn binary_docker_autoscaler_persists_a_positive_replica_target() {
+    run_binary_docker_autoscaler(false).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "autoscaler",
+    feature = "container-deployment-provider"
+))]
+#[tokio::test]
+#[ignore = "requires isolated named-network hosts entries"]
+async fn binary_docker_autoscaler_retries_committed_target_after_engine_error() {
+    run_binary_docker_autoscaler(true).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "autoscaler",
+    feature = "container-deployment-provider"
+))]
+async fn run_binary_docker_autoscaler(fail_first_removal: bool) {
     use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
     use http_pool_fixture::{Fixture as Runtime, Mode};
 
     const REPLICAS: &str = "/v1/functions/echo/replicas";
-    let fake = FakeDocker::start(vec![
+    let mut replies = vec![
         version_response(),
         ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
         ResponseSpec::json(201, r#"{"Id":"engine-one"}"#),
@@ -52,9 +72,16 @@ async fn binary_docker_autoscaler_persists_a_positive_replica_target() {
         ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
         ResponseSpec::json(201, r#"{"Id":"engine-two"}"#),
         ResponseSpec::empty(204),
-        ResponseSpec::empty(204),
-    ])
-    .await;
+    ];
+    if fail_first_removal {
+        replies.push(ResponseSpec::json(
+            500,
+            r#"{"message":"temporary Engine failure"}"#,
+        ));
+    }
+    replies.push(ResponseSpec::empty(204));
+    let expected_requests = replies.len();
+    let fake = FakeDocker::start(replies).await;
     let _first = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 37], 8080))).await;
     let _second = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 38], 8080))).await;
     let catalog = TempCatalog::new("autoscaling-docker");
@@ -83,11 +110,11 @@ async fn binary_docker_autoscaler_persists_a_positive_replica_target() {
     assert_eq!(registered.status, 201, "{registered:?}");
     let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":2}"#).await;
     assert_eq!(scaled.status, 200, "{scaled:?}");
-    tokio::time::timeout(WAIT, async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let status = request(api, "GET", REPLICAS, &[], &[]).await;
             if status.json() == json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
-                && fake.requests().len() == 8
+                && fake.requests().len() == expected_requests
             {
                 break;
             }
@@ -101,14 +128,12 @@ async fn binary_docker_autoscaler_persists_a_positive_replica_target() {
         stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
         1
     );
-    assert_eq!(fake.requests().len(), 8);
-    assert!(
-        fake.requests()
-            .last()
-            .unwrap()
-            .path
-            .contains("/containers/engine-two")
-    );
+    let requests = fake.requests();
+    assert_eq!(requests.len(), expected_requests);
+    let removals = &requests[7..];
+    assert!(removals.iter().all(|request| {
+        request.method == "DELETE" && request.path.contains("/containers/engine-two?")
+    }));
     stop(process).await;
 }
 

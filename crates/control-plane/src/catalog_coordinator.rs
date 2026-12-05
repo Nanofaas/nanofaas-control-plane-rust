@@ -37,13 +37,13 @@ use crate::deployment_result::ImageValidationError;
 use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
+use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
 ))]
-use crate::registry::Unavailable;
-use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
+use crate::registry::{ScaleSource, Unavailable};
 use crate::resolve::ResolvedFunctionSpec;
 #[cfg(any(
     test,
@@ -140,6 +140,7 @@ enum Mutation {
     Scale {
         name: String,
         replicas: i32,
+        source: ScaleSource,
         #[cfg(any(test, feature = "autoscaler"))]
         observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
@@ -572,6 +573,7 @@ impl CatalogCoordinator {
         self.submit(Mutation::Scale {
             name: name.into(),
             replicas,
+            source: ScaleSource::Explicit,
             #[cfg(any(test, feature = "autoscaler"))]
             observed: None,
         })
@@ -593,10 +595,12 @@ impl CatalogCoordinator {
         self: &Arc<Self>,
         observed: crate::registry::AutoscaleTarget,
         replicas: i32,
+        scale_up: bool,
     ) -> Result<(), MutationError> {
         self.submit(Mutation::Scale {
             name: observed.generation.function.clone(),
             replicas,
+            source: ScaleSource::Autoscaler { scale_up },
             observed: Some(Box::new(observed)),
         })
         .await?;
@@ -885,6 +889,7 @@ impl CatalogCoordinator {
         if let Mutation::Scale {
             name,
             replicas,
+            source,
             #[cfg(any(test, feature = "autoscaler"))]
             observed,
         } = &mutation
@@ -900,11 +905,14 @@ impl CatalogCoordinator {
             }
             #[cfg(any(test, feature = "autoscaler"))]
             if let Some(observed) = observed
-                && !observed.matches(self.lock_registry().replica_target(name)?)
+                && (!observed.matches(self.lock_registry().replica_target(name)?)
+                    || observed.retry().is_some_and(|(desired, scale_up)| {
+                        desired != *replicas || *source != ScaleSource::Autoscaler { scale_up }
+                    }))
             {
                 return Err(MutationError::Provider);
             }
-            return self.run_scale(name, *replicas, None).await;
+            return self.run_scale(name, *replicas, *source, None).await;
         }
         #[cfg(any(
             test,
@@ -1126,21 +1134,22 @@ impl CatalogCoordinator {
         &self,
         name: &str,
         replicas: i32,
+        source: ScaleSource,
         expires_at: Option<Instant>,
     ) -> Result<MutationOutcome, MutationError> {
         let provider = self.managed_backend().ok_or_else(|| {
             MutationError::Unsupported("no managed provider is available for scaling".into())
         })?;
-        let (response, changed, snapshot, spec) = {
+        let (response, snapshot, spec) = {
             let registry = self.lock_registry();
             let record = registry.replica_target(name)?;
             let response = record.response.clone();
             let changed = record.entry.deployment_metadata.desired_replicas != Some(replicas);
-            if !changed && !record.pending_scale {
+            if !changed && record.pending_scale.is_none() {
                 return Ok(MutationOutcome::Function(response));
             }
             let snapshot = (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
-            (response, changed, snapshot, record.entry.spec.clone())
+            (response, snapshot, record.entry.spec.clone())
         };
         if expires_at.is_some_and(|deadline| deadline <= Instant::now()) {
             return Err(MutationError::Provider);
@@ -1153,9 +1162,7 @@ impl CatalogCoordinator {
             entry.deployment_metadata.desired_replicas = Some(replicas);
             self.save_optional(entries).await?;
         }
-        if changed {
-            self.lock_registry().stage_scale(name, replicas);
-        }
+        self.lock_registry().stage_scale(name, replicas, source);
         if expires_at.is_some_and(|deadline| deadline <= Instant::now()) {
             return Err(MutationError::Provider);
         }
@@ -1266,7 +1273,8 @@ impl CatalogCoordinator {
         replicas: i32,
         expires_at: Option<Instant>,
     ) -> Result<crate::deployment_result::ReplicaStatus, MutationError> {
-        self.run_scale(name, replicas, expires_at).await?;
+        self.run_scale(name, replicas, ScaleSource::Explicit, expires_at)
+            .await?;
         // Resize supersedes the earlier pause capability. The logical queue
         // remains paused while the new physical membership is observed.
         let token = provider
@@ -1299,7 +1307,7 @@ impl CatalogCoordinator {
             let record = registry.replica_target(name)?;
             record.generation == change.target.id
                 && !record.pending_update
-                && !record.pending_scale
+                && record.pending_scale.is_none()
                 && record
                     .entry
                     .deployment_metadata

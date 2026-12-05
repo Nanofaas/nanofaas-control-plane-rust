@@ -800,6 +800,7 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
         pull_response(),
         create_response("extra"),
         ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"temporary Engine failure"}"#),
         ResponseSpec::empty(204),
     ])
     .await;
@@ -836,7 +837,7 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
         let catalog = std::fs::read(&path).unwrap();
         async move {
             assert!(matches!(
-                state.autoscale(target, replicas).await,
+                state.autoscale(target, replicas, replicas > 1).await,
                 Err(MutationError::Provider)
             ));
             assert!(
@@ -887,7 +888,7 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
     let stale = {
         let target = state.autoscale_target("echo").unwrap();
         let state = state.clone();
-        tokio::spawn(async move { state.autoscale(target, 1).await })
+        tokio::spawn(async move { state.autoscale(target, 1, false).await })
     };
     let admitted = tokio::time::timeout(Duration::from_secs(2), async {
         while state.catalog_available_admissions() != MAX_PENDING_MUTATIONS - 2 {
@@ -904,10 +905,23 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
         stored["functions"][0]["deploymentMetadata"]["desiredReplicas"].as_i64()
     };
     assert_eq!(desired_replicas(), Some(2));
+
+    let failed = state.autoscale_target("echo").unwrap();
+    assert!(matches!(
+        state.autoscale(failed, 1, false).await,
+        Err(MutationError::Provider)
+    ));
+    assert_eq!(desired_replicas(), Some(1));
+    let retry = state.autoscale_target("echo").unwrap();
+    assert_eq!(retry.retry(), Some((1, false)));
+    // Supersede the pending automatic removal while the replica still serves.
+    state.scale_function("echo", 2).await.unwrap();
+    assert_eq!(check_stale(retry, 1).await, fake.requests().len());
+
     let before_valid = fake.requests().len();
 
     let current = state.autoscale_target("echo").unwrap();
-    state.autoscale(current, 1).await.unwrap();
+    state.autoscale(current, 1, false).await.unwrap();
     assert_eq!(desired_replicas(), Some(1));
     assert_eq!(fake.requests().len(), before_valid + 1);
     state.join_shutdown().await.unwrap();

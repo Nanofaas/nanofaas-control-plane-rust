@@ -101,6 +101,9 @@ The Cargo manifests and build guards determine which artifacts can be built.
   boundary before saving or calling a provider. Registration identity survives
   PATCH, so it only fences replacement. The test pauses a durable operator
   resize and admits a competing decision before the operator resize commits.
+  The pending marker belongs to the catalog. An automatic retry supplies the
+  committed target and the observed pending marker. It does not own a second
+  record of desired replicas or rewrite the already committed target.
 - Runtime configuration serializes PATCH and coherent HTTP snapshots. An
   admitted change belongs to the admin worker even if the request disconnects.
   The invocation lock owns limits with their counters. Scheduler changes commit

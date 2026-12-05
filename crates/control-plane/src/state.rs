@@ -956,7 +956,7 @@ impl AppState {
                 let record = registry.replica_target(&target.function)?;
                 let one_shot = DockerLifecycle::has_one_shot_profile(&record.entry.spec);
                 if record.generation != target.id
-                    || (one_shot && (record.pending_update || record.pending_scale))
+                    || (one_shot && (record.pending_update || record.pending_scale.is_some()))
                 {
                     return Err(MutationError::Provider);
                 }
@@ -1020,12 +1020,13 @@ impl AppState {
         &self,
         observed: crate::registry::AutoscaleTarget,
         replicas: i32,
+        scale_up: bool,
     ) -> Result<(), MutationError> {
         self.inner
             .catalog
             .as_ref()
             .ok_or(MutationError::Provider)?
-            .autoscale(observed, replicas)
+            .autoscale(observed, replicas, scale_up)
             .await
     }
 

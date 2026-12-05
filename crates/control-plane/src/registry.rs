@@ -143,7 +143,23 @@ pub(crate) struct RegisteredFunction {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    pub(crate) pending_scale: bool,
+    /// The catalog target is committed and still needs provider confirmation.
+    /// Only changes made by the autoscaler are retried by its worker.
+    pub(crate) pending_scale: Option<ScaleSource>,
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScaleSource {
+    Explicit,
+    #[cfg(any(test, feature = "autoscaler"))]
+    Autoscaler {
+        scale_up: bool,
+    },
 }
 
 impl RegisteredFunction {
@@ -168,6 +184,7 @@ pub(crate) struct AutoscaleTarget {
     pub(crate) generation: crate::generation::FunctionGeneration,
     pub(crate) scaling: nanofaas_protocol::ScalingConfig,
     desired_replicas: Option<i32>,
+    pending_scale: Option<ScaleSource>,
     concurrency: Option<i32>,
     timeout_ms: Option<i32>,
     max_retries: Option<i32>,
@@ -188,7 +205,7 @@ impl AutoscaleTarget {
         let spec = &record.entry.spec;
         let scaling = spec.scaling_config.as_ref()?;
         if record.pending_update
-            || record.pending_scale
+            || record.pending_scale == Some(ScaleSource::Explicit)
             || scaling.strategy != Some(nanofaas_protocol::ScalingStrategy::Internal)
         {
             return None;
@@ -201,16 +218,26 @@ impl AutoscaleTarget {
             .ok()?,
             scaling: scaling.clone(),
             desired_replicas: record.entry.deployment_metadata.desired_replicas,
+            pending_scale: record.pending_scale,
             concurrency: spec.concurrency,
             timeout_ms: spec.timeout_ms,
             max_retries: spec.max_retries,
         })
     }
 
+    pub(crate) fn retry(&self) -> Option<(i32, bool)> {
+        match self.pending_scale {
+            Some(ScaleSource::Autoscaler { scale_up }) => {
+                self.desired_replicas.map(|desired| (desired, scale_up))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn matches(&self, record: &RegisteredFunction) -> bool {
         let spec = &record.entry.spec;
         !record.pending_update
-            && !record.pending_scale
+            && self.pending_scale == record.pending_scale
             && self.generation.id == record.generation
             && spec.name.as_deref() == Some(&self.generation.function)
             && spec.scaling_config.as_ref() == Some(&self.scaling)
@@ -480,7 +507,7 @@ impl Registry {
                         feature = "k8s-deployment-provider",
                         feature = "container-deployment-provider"
                     ))]
-                    pending_scale: false,
+                    pending_scale: None,
                 },
             );
             registry.bytes = total_bytes;
@@ -611,7 +638,7 @@ impl Registry {
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 ))]
-                pending_scale: false,
+                pending_scale: None,
             },
         );
         self.bytes = total_bytes;
@@ -662,7 +689,7 @@ impl Registry {
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 ))]
-                pending_scale: false,
+                pending_scale: None,
             },
         );
         self.bytes = total_bytes;
@@ -714,7 +741,7 @@ impl Registry {
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 ))]
-                pending_scale: false,
+                pending_scale: None,
             },
         );
         self.bytes = self.bytes.saturating_add(entry_bytes);
@@ -770,7 +797,7 @@ impl Registry {
             feature = "container-deployment-provider"
         ))]
         {
-            function.pending_scale = false;
+            function.pending_scale = None;
         }
         self.bytes = self.bytes.saturating_add(function.bytes);
         self.functions.insert(name, function);
@@ -814,13 +841,13 @@ impl Registry {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    pub(crate) fn stage_scale(&mut self, name: &str, replicas: i32) {
+    pub(crate) fn stage_scale(&mut self, name: &str, replicas: i32, source: ScaleSource) {
         let record = self
             .functions
             .get_mut(name)
             .expect("validated managed target");
         record.entry.deployment_metadata.desired_replicas = Some(replicas);
-        record.pending_scale = true;
+        record.pending_scale = Some(source);
     }
 
     #[cfg(any(
@@ -832,7 +859,7 @@ impl Registry {
         self.functions
             .get_mut(name)
             .expect("serialized managed target")
-            .pending_scale = false;
+            .pending_scale = None;
     }
 
     #[cfg(any(
