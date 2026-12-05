@@ -160,30 +160,29 @@ pub(crate) enum ScaleSource {
     Autoscaler {
         scale_up: bool,
     },
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     WakeUp(WakeUpTransition),
 }
 
-#[cfg(all(
-    feature = "autoscaler",
-    any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
     )
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WakeUpTransition {
+    #[cfg(feature = "autoscaler")]
     Scaling(u64),
     AwaitingReady(u64),
 }
 
-#[cfg(all(
-    feature = "autoscaler",
-    any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
     )
 ))]
 impl ScaleSource {
@@ -195,12 +194,11 @@ impl ScaleSource {
     }
 }
 
-#[cfg(all(
-    feature = "autoscaler",
-    any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
     )
 ))]
 impl WakeUpTransition {
@@ -931,7 +929,7 @@ impl Registry {
 
     /// Registration and reconciliation can finish before the first replicas
     /// are ready. The registration ID identifies this first observation.
-    #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+    #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
     pub(crate) fn await_initial_readiness(&mut self, name: &str) {
         if let Some(record) = self.functions.get_mut(name)
             && record.is_available()
@@ -949,12 +947,11 @@ impl Registry {
         }
     }
 
-    #[cfg(all(
-        feature = "autoscaler",
-        any(
-            test,
-            feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
         )
     ))]
     pub(crate) fn confirm_wake_up(

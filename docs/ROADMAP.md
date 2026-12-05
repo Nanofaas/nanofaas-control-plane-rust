@@ -674,16 +674,17 @@ all'avvio durate non rappresentabili come nanosecondi con segno.
 [Issue Java #329](https://github.com/Nanofaas/nanofaas/issues/329) ·
 [Riproduzione locale](../tools/java-oracles/wake-up-duration-overflow/README.md).
 
-Con `autoscaler` e il provider Kubernetes, registrazione e ripristino di un
-target positivo iniziano con lo stesso controllo di readiness del risveglio.
+Con il provider Kubernetes, registrazione e ripristino di un target positivo
+iniziano con lo stesso controllo di readiness del risveglio. Il controllo
+usa gli stessi timeout e intervallo anche nelle build senza `autoscaler`.
 La prova `binary_kubeconfig_runs_managed_function_in_both_catalog_modes`
 riavvia il binario con due repliche salvate e un EndpointSlice ancora pronto.
 L'invocazione attende `observedGeneration` corrente e poi raggiunge il
-runtime senza ulteriori scritture a `/scale`.
+runtime senza ulteriori scritture a `/scale`. La prova gira con
+`k8s-deployment-provider` da solo e insieme ad `autoscaler,sync-queue`.
 
-Restano aperti il controllo iniziale nei profili Kubernetes senza `autoscaler`,
-la condivisione delle letture concorrenti, il limite di età delle osservazioni,
-le metriche e `xtask`.
+Restano aperti la condivisione delle letture concorrenti, il limite di età
+delle osservazioni, le metriche e `xtask`.
 
 ### Offload one-shot
 

@@ -37,12 +37,11 @@ use crate::deployment_result::ImageValidationError;
 use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
-#[cfg(all(
-    feature = "autoscaler",
-    any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
     )
 ))]
 use crate::registry::WakeUpTransition;
@@ -642,20 +641,17 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(all(
-        feature = "autoscaler",
-        any(
-            test,
-            feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
         )
     ))]
     pub(crate) fn wake_up_target(
         &self,
         target: &FunctionGeneration,
     ) -> Option<(i32, Option<WakeUpTransition>)> {
-        use nanofaas_protocol::ScalingStrategy;
-
         let registry = self.lock_registry();
         let record = registry.replica_target(&target.function).ok()?;
         if record.generation != target.id {
@@ -663,6 +659,9 @@ impl CatalogCoordinator {
         }
         let desired = record.entry.deployment_metadata.desired_replicas?;
         let pending = record.pending_scale.and_then(ScaleSource::wake_up);
+        #[cfg(not(feature = "autoscaler"))]
+        let can_wake_from_zero = false;
+        #[cfg(feature = "autoscaler")]
         let can_wake_from_zero = !record.pending_update
             && record
                 .entry
@@ -670,7 +669,7 @@ impl CatalogCoordinator {
                 .scaling_config
                 .as_ref()
                 .is_some_and(|scaling| {
-                    scaling.strategy == Some(ScalingStrategy::Internal)
+                    scaling.strategy == Some(nanofaas_protocol::ScalingStrategy::Internal)
                         && scaling.min_replicas == Some(0)
                 });
         (desired > 0 || can_wake_from_zero).then_some((desired, pending))
@@ -689,12 +688,11 @@ impl CatalogCoordinator {
         Ok(ScaleSource::WakeUp(WakeUpTransition::Scaling(id)))
     }
 
-    #[cfg(all(
-        feature = "autoscaler",
-        any(
-            test,
-            feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
         )
     ))]
     pub(crate) fn confirm_wake_up(&self, target: &FunctionGeneration, wake: WakeUpTransition) {
@@ -1678,7 +1676,7 @@ impl CatalogCoordinator {
         response: &FunctionResponse,
         generation: u64,
     ) {
-        #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+        #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
         self.mark_initial_readiness(&mut candidate, response);
         let opened = {
             let mut registry = self.lock_registry();
@@ -1929,7 +1927,7 @@ impl CatalogCoordinator {
             let response = registry
                 .get(name)
                 .expect("just restored available function");
-            #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+            #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
             self.mark_initial_readiness(&mut registry, &response);
             let generation = FunctionGeneration::new(name, id)
                 .expect("restored generation is positive and nonblank");
@@ -1951,7 +1949,7 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+    #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
     fn mark_initial_readiness(&self, registry: &mut Registry, response: &FunctionResponse) {
         if self.managed_provider.as_ref().is_some_and(|provider| {
             response.deployment_backend.as_deref() == Some(provider.backend_id())

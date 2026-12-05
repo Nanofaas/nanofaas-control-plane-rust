@@ -1991,7 +1991,6 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             let restored = request(api, "GET", REPLICAS, &[], b"").await;
             assert_eq!(restored.status, 200, "{restored:?}");
             assert_eq!(restored.json()["desiredReplicas"], 2);
-            #[cfg(feature = "autoscaler")]
             if measurement_binary.is_none() {
                 // The EndpointSlice still advertises a reachable endpoint, while
                 // the controller has yet to observe the replacement Deployment.

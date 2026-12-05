@@ -408,7 +408,6 @@ impl AppState {
                             registry
                                 .replace_entry(&name, entry, config.max_registry_bytes)
                                 .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                            #[cfg(feature = "autoscaler")]
                             registry.await_initial_readiness(&name);
                         }
                         Err(error) => {
@@ -538,12 +537,11 @@ impl AppState {
                 Arc::clone(&capacity),
             )
         });
-        #[cfg(all(
-            feature = "autoscaler",
-            any(
-                test,
-                feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            all(
+                feature = "autoscaler",
+                any(test, feature = "container-deployment-provider")
             )
         ))]
         if let Some(catalog) = &catalog {

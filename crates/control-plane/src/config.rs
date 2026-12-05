@@ -68,9 +68,9 @@ pub const DEFAULT_RATE_MAX_PER_SECOND: i32 = 1_000_000;
 
 #[cfg(feature = "autoscaler")]
 pub(crate) const DEFAULT_AUTOSCALER_POLL_INTERVAL_MS: u64 = 5_000;
-#[cfg(feature = "autoscaler")]
+#[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
 pub(crate) const DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT: Duration = Duration::from_secs(30);
-#[cfg(feature = "autoscaler")]
+#[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
 pub(crate) const DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(feature = "concurrency-control")]
 pub const DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS: u64 = 5_000;
@@ -411,9 +411,9 @@ pub struct Config {
     pub concurrency_control_poll_interval_ms: u64,
     #[cfg(feature = "autoscaler")]
     pub autoscaler_poll_interval: Duration,
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     pub deployment_wake_up_timeout: Duration,
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     pub deployment_wake_up_poll_interval: Duration,
     /// `nanofaas.concurrency-control.default-target-in-flight-per-pod`,
     /// normalized to a positive value (default 2). This is the coordinator's
@@ -563,9 +563,9 @@ impl Default for Config {
             concurrency_control_poll_interval_ms: DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
             #[cfg(feature = "autoscaler")]
             autoscaler_poll_interval: Duration::from_millis(DEFAULT_AUTOSCALER_POLL_INTERVAL_MS),
-            #[cfg(feature = "autoscaler")]
+            #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
             deployment_wake_up_timeout: DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT,
-            #[cfg(feature = "autoscaler")]
+            #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
             deployment_wake_up_poll_interval: DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL,
             #[cfg(feature = "concurrency-control")]
             concurrency_control_default_target_in_flight_per_pod:
@@ -904,7 +904,7 @@ impl Config {
         // unrepresentable `Instant` as "never".
         let nanosecond_limit = i64::MAX as u128;
         // Wake-up also uses Java's signed nanosecond range (#329).
-        #[cfg(feature = "autoscaler")]
+        #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
         for (name, value) in [
             (
                 "nanofaas.deployment.wakeup.timeout",

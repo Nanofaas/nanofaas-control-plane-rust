@@ -34,7 +34,11 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(any(
+    feature = "async-queue",
+    feature = "sync-queue",
+    feature = "k8s-deployment-provider"
+))]
 use std::sync::{OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -1133,12 +1137,11 @@ pub struct InvocationShared {
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
     pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
     /// State installs a weak edge because the catalog owns invocation retirement.
-    #[cfg(all(
-        feature = "autoscaler",
-        any(
-            test,
-            feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
         )
     ))]
     pub(crate) wake_up_catalog: OnceLock<Weak<crate::catalog_coordinator::CatalogCoordinator>>,
@@ -1329,12 +1332,11 @@ impl InvocationShared {
             managed_provider: None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             managed_container: None,
-            #[cfg(all(
-                feature = "autoscaler",
-                any(
-                    test,
-                    feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
+            #[cfg(any(
+                feature = "k8s-deployment-provider",
+                all(
+                    feature = "autoscaler",
+                    any(test, feature = "container-deployment-provider")
                 )
             ))]
             wake_up_catalog: OnceLock::new(),
@@ -4296,9 +4298,9 @@ async fn dispatch(
 ))]
 enum ManagedReplicaError {
     Saturated,
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     WakeUpUnavailable,
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     WakeUpTimeout,
 }
 
@@ -4315,13 +4317,13 @@ impl ManagedReplicaError {
                 "No admissible managed replica",
                 Some(503),
             ),
-            #[cfg(feature = "autoscaler")]
+            #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
             Self::WakeUpUnavailable => (
                 "DEPLOYMENT_WAKE_UP_FAILED",
                 "DEPLOYMENT_WAKE_UP_TARGET_UNAVAILABLE",
                 None,
             ),
-            #[cfg(feature = "autoscaler")]
+            #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
             Self::WakeUpTimeout => (
                 "DEPLOYMENT_WAKE_UP_FAILED",
                 "DEPLOYMENT_WAKE_UP_TIMEOUT",
@@ -4347,7 +4349,13 @@ async fn reserve_managed<T>(
             .capacity
             .is_active_id(&generation.function, generation.id)
     };
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
+        )
+    ))]
     if let Some(catalog) = shared.wake_up_catalog.get().and_then(Weak::upgrade)
         && catalog
             .wake_up_target(generation)
@@ -4357,6 +4365,7 @@ async fn reserve_managed<T>(
             .checked_add(shared.config.deployment_wake_up_timeout)
             .ok_or(ManagedReplicaError::WakeUpTimeout)?;
         return tokio::time::timeout_at(deadline, async {
+            #[cfg(feature = "autoscaler")]
             catalog
                 .wake_up(generation, deadline)
                 .await
@@ -4403,12 +4412,11 @@ async fn reserve_managed<T>(
         .ok_or(ManagedReplicaError::Saturated)
 }
 
-#[cfg(all(
-    feature = "autoscaler",
-    any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
     )
 ))]
 async fn wake_up_provider_ready(

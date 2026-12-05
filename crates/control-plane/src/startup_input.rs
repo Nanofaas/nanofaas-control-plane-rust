@@ -268,24 +268,23 @@ const CONTROLLER_INPUTS: &[(&str, &str)] = &[
 #[cfg(not(feature = "concurrency-control"))]
 const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
 
-#[cfg(feature = "autoscaler")]
-const AUTOSCALER_INPUTS: &[(&str, &str)] = &[
+const SCALING_INPUTS: &[(&str, &str)] = &[
+    #[cfg(feature = "autoscaler")]
     (
         "nanofaas.scaling.poll-interval-ms",
         "NANOFAAS_SCALING_POLLINTERVALMS",
     ),
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     (
         "nanofaas.deployment.wakeup.timeout",
         "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
     ),
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     (
         "nanofaas.deployment.wakeup.poll-interval",
         "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
     ),
 ];
-
-#[cfg(not(feature = "autoscaler"))]
-const AUTOSCALER_INPUTS: &[(&str, &str)] = &[];
 
 /// Provider inputs accepted only when the managed Kubernetes provider is
 /// compiled. The core-only binary keeps rejecting them by name.
@@ -397,7 +396,7 @@ fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain(QUEUE_INPUTS.iter().copied())
         .chain(SYNC_INPUTS.iter().copied())
         .chain(CONTROLLER_INPUTS.iter().copied())
-        .chain(AUTOSCALER_INPUTS.iter().copied())
+        .chain(SCALING_INPUTS.iter().copied())
         .chain(PROVIDER_INPUTS.iter().copied())
         .chain(CONTAINER_INPUTS.iter().copied())
         .chain(FORECAST_INPUTS.iter().copied())
@@ -447,13 +446,13 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
         area: "deployment provider modules (M4)",
     },
-    #[cfg(not(feature = "autoscaler"))]
+    #[cfg(not(any(feature = "autoscaler", feature = "k8s-deployment-provider")))]
     UnsupportedInput {
         property: "nanofaas.deployment.wakeup.timeout",
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
         area: "deployment provider modules (M4)",
     },
-    #[cfg(not(feature = "autoscaler"))]
+    #[cfg(not(any(feature = "autoscaler", feature = "k8s-deployment-provider")))]
     UnsupportedInput {
         property: "nanofaas.deployment.wakeup.poll-interval",
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
@@ -1129,7 +1128,7 @@ fn apply_canonical_value(
             )?;
             state.config.autoscaler_poll_interval = crate::config::controller_poll_duration(millis);
         }
-        #[cfg(feature = "autoscaler")]
+        #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
         "nanofaas.deployment.wakeup.timeout" => {
             state.config.deployment_wake_up_timeout = parse_positive_duration(
                 source,
@@ -1137,7 +1136,7 @@ fn apply_canonical_value(
                 crate::config::DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT,
             )?;
         }
-        #[cfg(feature = "autoscaler")]
+        #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
         "nanofaas.deployment.wakeup.poll-interval" => {
             state.config.deployment_wake_up_poll_interval = parse_positive_duration(
                 source,
@@ -3411,7 +3410,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "autoscaler")]
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     #[test]
     fn wake_up_durations_accept_the_java_property_names() {
         let defaults = parse_ok(&[], &[]);
