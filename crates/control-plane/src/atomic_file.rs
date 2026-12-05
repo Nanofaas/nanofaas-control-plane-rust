@@ -25,7 +25,7 @@ pub(crate) fn replace(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    create_parent_dirs(parent).map_err(ReplaceError::NotCommitted)?;
+    create_private_dirs(parent).map_err(ReplaceError::NotCommitted)?;
     let (temporary, file) =
         create_temporary(parent, prefix, suffix).map_err(ReplaceError::NotCommitted)?;
     let outcome = write_and_commit(file, &temporary, parent, path, bytes);
@@ -36,12 +36,12 @@ pub(crate) fn replace(
     outcome
 }
 
-fn create_parent_dirs(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dirs(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() || path.exists() {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        create_parent_dirs(parent)?;
+        create_private_dirs(parent)?;
     }
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]

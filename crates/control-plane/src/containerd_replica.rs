@@ -740,11 +740,13 @@ async fn product_launch_on_native_daemon() {
     let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
 
     // The fixture supplies the identity that the coordinator will persist.
+    let receipt_directory = dir.join("cni-receipts");
     let request = NetworkRequest {
         namespace,
         container_id: id,
         token: [1; 16],
         state_directory: &state_directory,
+        receipt_directory: &receipt_directory,
         plugin_directory: &plugin_directory,
         config_directory: &config_directory,
         network_name: "nanofaas-test",
@@ -753,7 +755,7 @@ async fn product_launch_on_native_daemon() {
         max_conflist_bytes: 4096,
         max_receipt_bytes: 4096,
     };
-    let store = CniAttachmentStore::new(&state_directory, 4096);
+    let store = CniAttachmentStore::new(&receipt_directory, 4096);
     let runtime = env::var("NANOFAAS_NATIVE_CRUN").unwrap();
     let invalid_image = ImageProcess {
         user: Some("missing-image-account".into()),

@@ -237,10 +237,13 @@ The catalog owns the desired state and attempt identity. The private
 containerd state directory holds the CNI configuration and result used
 for cleanup. Associate those files with the same attempt and daemon
 namespace, so recovery can use the original configuration after an
-operator edits the CNI directory. Save the private CNI receipt and
-namespace locations with the attempt, or require the configured locations
-to match the recorded values before recovery. A newly configured directory
-says nothing about whether the original attachment was released.
+operator edits the CNI directory. The Java deployment configures the
+CNI cache and runtime state separately. The CNI fixture exercises a
+separate receipt directory and a state directory for namespaces and
+scratch mounts. Save the effective private locations with the attempt,
+or require the configured locations to match the recorded values before
+recovery. A newly configured directory says nothing about whether the
+original attachment was released.
 
 Store the provider's recovery identity in the existing deployment objects
 map. The registry's in-memory availability marker does not survive catalog

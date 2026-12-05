@@ -18,7 +18,7 @@ export NANOFAAS_NATIVE_CNI=$2
 state=$(mktemp -d /tmp/nanofaas-native-cni.XXXXXX)
 cleanup() {
     status=$?
-    for path in "$state"/*.netns; do
+    for path in "$state"/namespaces/*.netns; do
         if mountpoint -q "$path"; then
             umount "$path" || exit 1
         fi
@@ -28,7 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 ip link set lo up
-export NANOFAAS_NATIVE_CNI_STATE="$state"
+export NANOFAAS_NATIVE_CNI_STATE="$state/namespaces"
 cd "$repo"
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
     --features containerd-backend --lib native_cni_chain -- --ignored --nocapture

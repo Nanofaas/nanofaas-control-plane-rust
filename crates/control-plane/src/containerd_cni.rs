@@ -1105,11 +1105,13 @@ exit {exit}\n",
         let network = CniNetwork::from_directory(fixture.path(), "nanofaas-test", 4096)
             .expect("select fixture configuration by its CNI network name");
 
+        let receipt_directory = fixture.path().join("receipts");
         let request = NetworkRequest {
             namespace: NAMESPACE,
             container_id: CONTAINER,
             token: TOKEN,
             state_directory: &state_directory,
+            receipt_directory: &receipt_directory,
             plugin_directory: &plugin_dir,
             config_directory: fixture.path(),
             network_name: "nanofaas-test",
@@ -1126,7 +1128,10 @@ exit {exit}\n",
         assert_eq!(attached.namespace_path, request.namespace_path());
         assert!(attached.namespace_path.is_file());
 
-        let store = CniAttachmentStore::new(&state_directory, 4096);
+        let store = CniAttachmentStore::new(&receipt_directory, 4096);
+        let receipt_path = format!("{}.json", request.attempt_key());
+        assert!(receipt_directory.join(&receipt_path).is_file());
+        assert!(!state_directory.join(receipt_path).exists());
         let receipt = store
             .read_owned(&request.attempt_key(), NAMESPACE, CONTAINER)
             .expect("the final result is durable before attach returns");

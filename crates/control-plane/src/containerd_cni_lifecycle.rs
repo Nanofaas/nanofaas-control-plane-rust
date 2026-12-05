@@ -45,8 +45,10 @@ pub(crate) struct NetworkRequest<'a> {
     pub(crate) container_id: &'a str,
     /// Random 16-byte attempt token shared with the container metadata label.
     pub(crate) token: [u8; 16],
-    /// Private directory holding the receipt and the attempt namespace.
+    /// Private directory holding the attempt's namespace and scratch mount.
     pub(crate) state_directory: &'a Path,
+    /// Private recovery storage selected by the CNI cache setting.
+    pub(crate) receipt_directory: &'a Path,
     /// CNI plugin directory (`CNI_PATH`).
     pub(crate) plugin_directory: &'a Path,
     /// Operator configuration directory used to select the original conflist.
@@ -118,6 +120,11 @@ impl<'a> NetworkRequest<'a> {
         if !self.state_directory.is_absolute() {
             return Err(NetworkError::InvalidRequest(
                 "state directory must be an absolute path",
+            ));
+        }
+        if !self.receipt_directory.is_absolute() {
+            return Err(NetworkError::InvalidRequest(
+                "receipt directory must be an absolute path",
             ));
         }
         Ok(())
@@ -277,13 +284,18 @@ async fn load_configuration(request: &NetworkRequest<'_>) -> Result<CniNetwork, 
 
 async fn create_receipt(request: &NetworkRequest<'_>, conflist: Value) -> Result<(), NetworkError> {
     let store = store(request);
+    let state_directory = request.state_directory.to_path_buf();
     let key = request.attempt_key();
     let namespace = request.namespace.to_owned();
     let container_id = request.container_id.to_owned();
-    tokio::task::spawn_blocking(move || store.create(&key, &namespace, &container_id, conflist))
-        .await
-        .map_err(|error| NetworkError::Receipt(uncertain_write(error)))?
-        .map_err(NetworkError::Receipt)
+    tokio::task::spawn_blocking(move || {
+        crate::atomic_file::create_private_dirs(&state_directory)
+            .map_err(CniAttachmentError::NotCommitted)?;
+        store.create(&key, &namespace, &container_id, conflist)
+    })
+    .await
+    .map_err(|error| NetworkError::Receipt(uncertain_write(error)))?
+    .map_err(NetworkError::Receipt)
 }
 
 async fn record_result(
@@ -334,10 +346,7 @@ async fn remove_receipt(request: &NetworkRequest<'_>) -> Result<(), NetworkError
 }
 
 fn store(request: &NetworkRequest<'_>) -> CniAttachmentStore {
-    CniAttachmentStore::new(
-        request.state_directory.to_path_buf(),
-        request.max_receipt_bytes,
-    )
+    CniAttachmentStore::new(request.receipt_directory, request.max_receipt_bytes)
 }
 
 fn blocking(error: tokio::task::JoinError) -> NetworkError {
