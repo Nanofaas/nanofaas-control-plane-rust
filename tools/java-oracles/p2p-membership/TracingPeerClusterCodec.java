@@ -2,14 +2,20 @@ package it.unimib.datai.nanofaas.modules.p2pdiscovery;
 
 import io.scalecube.cluster.transport.api.Message;
 import io.scalecube.cluster.transport.api.MessageCodec;
+import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.HexFormat;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 final class TracingPeerClusterCodec implements MessageCodec {
     private static final Set<String> OBSERVATIONS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> CONTROL_SAMPLES = ConcurrentHashMap.newKeySet();
+    private static final boolean CAPTURE_CONTROL = Boolean.getBoolean("nanofaas.oracle.captureControl");
     private final PeerClusterCodec delegate = new PeerClusterCodec();
 
     @Override public Message deserialize(InputStream input) throws Exception {
@@ -19,7 +25,26 @@ final class TracingPeerClusterCodec implements MessageCodec {
     }
 
     @Override public void serialize(Message message, OutputStream output) throws Exception {
-        delegate.serialize(message, output);
+        String qualifier = message.qualifier();
+        if (CAPTURE_CONTROL && qualifier != null && qualifier.startsWith("sc/") && CONTROL_SAMPLES.add(qualifier)) {
+            var bytes = new ByteArrayOutputStream();
+            var tap = new FilterOutputStream(output) {
+                @Override public void write(int value) throws IOException {
+                    out.write(value);
+                    bytes.write(value);
+                }
+
+                @Override public void write(byte[] buffer, int offset, int length) throws IOException {
+                    out.write(buffer, offset, length);
+                    bytes.write(buffer, offset, length);
+                }
+            };
+            delegate.serialize(message, tap);
+            System.out.printf("control\t%s\t%d\t%s%n",
+                    qualifier, bytes.size(), HexFormat.of().formatHex(bytes.toByteArray()));
+        } else {
+            delegate.serialize(message, output);
+        }
         report("send", message);
     }
 

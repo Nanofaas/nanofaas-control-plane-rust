@@ -57,9 +57,10 @@ javac -encoding UTF-8 -cp "$JARS/*" -d "$scratch/classes" \
   "$scratch/PeerCluster.java" "$scratch/PeerClusterCodec.java" "$fixture/"*.java
 # Set PEER_PROBE=PeerFailureProbe to exercise abrupt process loss.
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
-  exec java -Dreactor.netty.ioWorkerCount=2 -Dio.netty.transport.noNative=true -cp "$1" \
+  exec java -Dreactor.netty.ioWorkerCount=2 -Dio.netty.transport.noNative=true \
+    -Dnanofaas.oracle.captureControl="$3" -cp "$1" \
     "it.unimib.datai.nanofaas.modules.p2pdiscovery.$2"' \
-  sh "$scratch/classes:$JARS/*" "${PEER_PROBE:-PeerMembershipProbe}"
+  sh "$scratch/classes:$JARS/*" "${PEER_PROBE:-PeerMembershipProbe}" "${CAPTURE_CONTROL:-false}"
 ```
 
 With tracing enabled, a test-only wrapper delegates both directions to the
@@ -70,3 +71,19 @@ their Java receivers. The sample includes metadata retrieval and direct
 failure-detector pings alongside membership sync, gossip and the application
 echo. Timed messages can vary across runs. The sample contains no payload
 bytes or header values and does not enumerate every protocol case.
+
+To sample genuine outbound membership messages, set `TRACE_MEMBERSHIP=1`
+and `CAPTURE_CONTROL=true` before running the default membership probe.
+The test-only wrapper copies the bytes written by the original serializer
+to the network stream once per control qualifier. It keeps application
+payloads out of those samples.
+
+[Observed control bytes](observed-control-wire.tsv) records the first
+run, one qualifier, byte count and hexadecimal envelope per line. All
+three loopback runs captured the seven observed control qualifiers and
+their Java receivers decoded each qualifier. The synthetic identities,
+ephemeral ports and correlation IDs can change between runs. Compare
+qualifiers and decode the dynamic fields when checking new captures.
+The checked-in bytes give a stable input for the typed Rust codecs.
+This sample covers the join and the observed direct detector exchanges.
+It does not cover indirect failure detection or partition recovery.
