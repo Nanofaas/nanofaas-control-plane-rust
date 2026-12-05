@@ -263,3 +263,12 @@ assente con namespace presente, il rifiuto di un namespace containerd
 diverso e la pulizia dopo la perdita del risultato ADD e del mount.
 Il collegamento tra questo lifecycle, la registrazione e il ripristino
 del catalogo è ancora in lavorazione.
+
+La prova con due namespace di rete Linux mostra che Java passa lo stesso
+`CNI_CONTAINERID` a host-local quando due namespace containerd riusano
+l’ID della replica e la rete. Il secondo ADD fallisce e un DEL per il
+secondo task libera l’allocazione del primo. Rust usa come identità CNI
+il token del singolo tentativo, mantenendo namespace e ID containerd nel
+record di proprietà. La prova nativa collega due tentativi con lo stesso
+ID e verifica che la pulizia del primo lasci intatto l’IP del secondo.
+[Riproduzione Java](../../tools/java-oracles/containerd-cni-identity/README.md) · [Issue Java #342](https://github.com/Nanofaas/nanofaas/issues/342)

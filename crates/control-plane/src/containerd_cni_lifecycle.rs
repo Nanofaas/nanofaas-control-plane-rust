@@ -5,6 +5,8 @@
 //! derives the namespace path and receipt key from the attempt token alone, so
 //! neither depends on the operator's CNI JSON. The 32 lowercase hex form is the
 //! same representation the probe writes into the container metadata owner label.
+//! CNI uses that token as its container ID so attempts in separate daemon
+//! namespaces cannot share an IPAM allocation.
 //!
 //! `attach` persists the original conflist before creating the namespace or
 //! running ADD, and persists the final ADD result before returning the task
@@ -99,7 +101,7 @@ impl<'a> NetworkRequest<'a> {
         CniTarget::new(
             self.plugin_directory.to_path_buf(),
             namespace_path,
-            self.container_id.to_owned(),
+            self.attempt_key(),
             self.interface.to_owned(),
             self.timeout,
         )
@@ -109,6 +111,9 @@ impl<'a> NetworkRequest<'a> {
     fn validate(&self) -> Result<(), NetworkError> {
         if self.namespace.trim().is_empty() {
             return Err(NetworkError::InvalidRequest("daemon namespace is required"));
+        }
+        if self.container_id.trim().is_empty() {
+            return Err(NetworkError::InvalidRequest("container ID is required"));
         }
         if !self.state_directory.is_absolute() {
             return Err(NetworkError::InvalidRequest(

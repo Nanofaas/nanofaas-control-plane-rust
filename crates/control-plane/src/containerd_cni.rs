@@ -1149,6 +1149,20 @@ exit {exit}\n",
         ));
         assert!(attached.namespace_path.exists());
 
+        let peer = NetworkRequest {
+            namespace: "peer-daemon",
+            token: [0x33; 16],
+            ..request
+        };
+        let attached_peer = attach(&peer)
+            .await
+            .expect("another namespace may reuse the containerd container ID");
+        assert_ne!(attached_peer.address, attached.address);
+        let peer_allocation = data_dir
+            .join("nanofaas-test")
+            .join(attached_peer.address.to_string());
+        assert!(peer_allocation.exists());
+
         // The operator's file may change or disappear after attach; release must
         // use the saved receipt instead.
         fs::remove_file(&config_path).expect("simulate removal of the operator's CNI file");
@@ -1164,6 +1178,13 @@ exit {exit}\n",
             store.read_owned(&request.attempt_key(), NAMESPACE, CONTAINER),
             Err(CniAttachmentError::Missing)
         ));
+
+        assert!(
+            peer_allocation.exists(),
+            "cleanup must leave the other attempt intact"
+        );
+        release(&peer).await.unwrap();
+        assert!(!peer_allocation.exists());
 
         release(&request).await.expect("cleanup is idempotent");
         fs::write(&attached.namespace_path, []).unwrap();
@@ -1201,7 +1222,7 @@ exit {exit}\n",
         let target = CniTarget::new(
             plugin_dir.clone(),
             Some(interrupted.namespace_path()),
-            CONTAINER.to_owned(),
+            interrupted.attempt_key(),
             "eth0".to_owned(),
             Duration::from_secs(5),
         )
