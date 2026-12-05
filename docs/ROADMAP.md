@@ -848,6 +848,12 @@ usa etichette UTC nel passato e verifica una durata di cinque secondi e
 un nanosecondo.
 [Fixture delle scadenze](../tools/java-oracles/one-shot-epoch-timing/README.md)
 
+Nella prova Docker locale, l’attuatore V2 riceve l’asta conclusa e usa la
+stessa scadenza per il router e per le ammissioni delle repliche. Il piano
+è disponibile con etichette UTC storiche e viene ritirato dall’instradamento
+alla scadenza monotona. L’integrazione eseguibile e il passaggio tra epoche
+restano aperti.
+
 
 Le assegnazioni dell’asta passano in consegna alla fase READY/READY_ACK.
 Nella simulazione a tre nodi, tre delle quattro unità provvisorie

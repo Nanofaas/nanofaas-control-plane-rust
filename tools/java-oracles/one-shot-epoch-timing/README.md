@@ -18,7 +18,14 @@ l’asta e rifiutare i riscontri READY alla scadenza dell’epoca. V1 usa
 le scadenze fornite dal chiamante. Il solutore conserva i propri limiti
 di lavoro e memoria.
 
-Il controllo esercita il coordinatore compilato nei test. Il collegamento
-alle API, all’attivazione del provider e al ciclo di vita del piano è ancora
-in corso. In Java la tolleranza di mezzo periodo riguarda l’instradamento
-del piano precedente e termina quando l’attivazione successiva lo ritira.
+La prova Unix `docker_one_shot_installs_the_plan_before_opening_admission`
+negozia un’epoca V2 e passa le assegnazioni all’attuatore collegato al
+catalogo, con Docker Engine e runtime simulati in locale. Dimostra che
+il router accetta il piano anche fuori dalle etichette UTC e che alla
+scadenza monotona il router e le ammissioni fisiche e logiche si chiudono.
+Una lease già in corso mantiene il conteggio fino al rilascio.
+
+Questo percorso è compilato nei test. Restano aperti il collegamento
+alle API e il passaggio tra epoche. In Java la tolleranza di mezzo
+periodo riguarda l’instradamento del piano precedente e termina quando
+l’attivazione successiva lo ritira.

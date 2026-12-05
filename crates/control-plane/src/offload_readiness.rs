@@ -59,6 +59,11 @@ impl Readiness {
         (&self.local, self.epoch.quantum)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn is_logical(&self) -> bool {
+        self.epoch.session.is_some()
+    }
+
     pub(crate) fn inbound_grants(&self) -> impl Iterator<Item = &Assignment> {
         self.grants
             .values()

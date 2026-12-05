@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use crate::offload_auction_state::Assignment;
 use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
@@ -115,12 +116,14 @@ pub(crate) struct PlanRouter {
     plan: Arc<RoutingPlan>,
     picks: BTreeMap<String, Picker>,
     local_fallback: bool,
+    logical_expiry: Option<Instant>,
 }
 
 impl PlanRouter {
     pub(crate) fn new(
         plan: impl Into<Arc<RoutingPlan>>,
         local_fallback: bool,
+        logical_expiry: Option<Instant>,
     ) -> Result<Self, RouteError> {
         let plan = plan.into();
         let count = plan
@@ -151,6 +154,7 @@ impl PlanRouter {
             plan,
             picks,
             local_fallback,
+            logical_expiry,
         })
     }
 
@@ -165,7 +169,11 @@ impl PlanRouter {
         draw: f64,
         peer_is_active: impl Fn(&str, &str) -> bool,
     ) -> Result<Route<'_>, RouteError> {
-        if !self.plan.valid_at(now) {
+        let valid = match self.logical_expiry {
+            Some(expiry) => Instant::now() < expiry,
+            None => self.plan.valid_at(now),
+        };
+        if !valid {
             return match origin {
                 Origin::Original => Ok(Route::Cloud),
                 Origin::Neighbor { .. } => Err(RouteError::NoActivePlan),
@@ -324,7 +332,7 @@ mod tests {
 
     #[test]
     fn routes_only_to_active_peer_incarnations_and_falls_back_to_cloud() {
-        let router = PlanRouter::new(plan(), false).unwrap();
+        let router = PlanRouter::new(plan(), false, None).unwrap();
         let peers =
             |node: &str, incarnation: &str| node == "seller-a" && incarnation == "seller-a-run";
         assert_eq!(
@@ -345,7 +353,7 @@ mod tests {
             router.route("f", 2, 10, Origin::Original, 0.0, peers),
             Err(RouteError::FunctionGeneration)
         );
-        let fallback = PlanRouter::new(plan(), true).unwrap();
+        let fallback = PlanRouter::new(plan(), true, None).unwrap();
         assert_eq!(
             fallback.route("f", 1, 10, Origin::Original, 0.0, peers),
             Ok(Route::LocalThenCloud)
@@ -357,21 +365,21 @@ mod tests {
         let mut provisional = plan();
         provisional.functions.get_mut("f").unwrap().outbound[0].ready = false;
         assert!(matches!(
-            PlanRouter::new(provisional, false),
+            PlanRouter::new(provisional, false, None),
             Err(RouteError::ProvisionalAssignment)
         ));
         let mut unbounded = plan();
         unbounded.functions.get_mut("f").unwrap().outbound =
             vec![grant("edge", "seller-a", "a"); MAX_ROUTED_ASSIGNMENTS];
         assert!(matches!(
-            PlanRouter::new(unbounded, false),
+            PlanRouter::new(unbounded, false, None),
             Err(RouteError::AssignmentLimit)
         ));
     }
 
     #[test]
     fn even_delayed_neighbor_work_never_selects_another_hop() {
-        let router = PlanRouter::new(plan(), false).unwrap();
+        let router = PlanRouter::new(plan(), false, None).unwrap();
         let inbound = |epoch, assignment| Origin::Neighbor {
             node: "buyer",
             incarnation: "buyer-run",

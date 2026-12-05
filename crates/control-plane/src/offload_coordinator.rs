@@ -208,7 +208,10 @@ impl EpochCoordinator {
     /// Move the provisional grants while retaining closed-round receipts.
     /// The caller supplies the legacy readiness window. Logical receipts
     /// expire at the original local deadline.
-    pub(crate) fn take_readiness(&mut self, legacy_receive_until: i64) -> Option<Readiness> {
+    pub(crate) fn take_readiness(
+        &mut self,
+        legacy_receive_until: Option<i64>,
+    ) -> Option<Readiness> {
         if self.done != Some(Progress::Completed) || self.readiness_taken {
             return None;
         }
@@ -216,7 +219,8 @@ impl EpochCoordinator {
         let mut epoch = self.inbox.epoch().clone();
         epoch.deadline = self
             .logical_timing()
-            .map_or(legacy_receive_until, |timing| timing.expiry_nanos);
+            .map(|timing| timing.expiry_nanos)
+            .or(legacy_receive_until)?;
         epoch.max_rounds = local.round + 1;
         let peers = self.auction.peers().clone();
         let assignments = self.auction.take_assignments();
@@ -536,8 +540,18 @@ mod tests {
                 assert_eq!(auction.desired_replicas().next(), Some(("f", 2)));
             }
 
-            let mut buyer = nodes.get_mut("a").unwrap().take_readiness(121).unwrap();
-            assert!(nodes.get_mut("a").unwrap().take_readiness(200).is_none());
+            let mut buyer = nodes
+                .get_mut("a")
+                .unwrap()
+                .take_readiness(Some(121))
+                .unwrap();
+            assert!(
+                nodes
+                    .get_mut("a")
+                    .unwrap()
+                    .take_readiness(Some(200))
+                    .is_none()
+            );
             let forecast = BTreeMap::from([("f", 7.2)]);
             let stale = BTreeMap::from([(
                 "f",
@@ -563,7 +577,7 @@ mod tests {
             buyer_plan.advertise(&mut buyer).unwrap();
             for (seller, generation, quantity) in [("b", 7, 1), ("c", 9, 2)] {
                 let coordinator = nodes.get_mut(seller).unwrap();
-                let mut seller_ready = coordinator.take_readiness(200).unwrap();
+                let mut seller_ready = coordinator.take_readiness(Some(200)).unwrap();
                 assert!(seller_ready.request("a", Phase::Ready).unwrap().is_none());
                 let observed = BTreeMap::from([(
                     "f",
@@ -629,7 +643,7 @@ mod tests {
             assert_eq!(plan.functions["f"].memory_mib, 1);
             assert_eq!(plan.functions["f"].forecast_rate, 7.2);
             assert!(plan.valid_at(99));
-            let router = crate::offload_router::PlanRouter::new(plan, false).unwrap();
+            let router = crate::offload_router::PlanRouter::new(plan, false, None).unwrap();
             let route = router.route(
                 "f",
                 3,

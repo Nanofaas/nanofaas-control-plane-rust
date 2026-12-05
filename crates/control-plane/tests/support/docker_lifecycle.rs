@@ -1075,16 +1075,12 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
     runtime.shutdown().await;
 }
 
-fn finalized_echo_auction(
+fn echo_auction(
     generation: u64,
     replicas: i32,
-) -> (
-    crate::offload_auction_state::AuctionState,
-    crate::offload_readiness::Readiness,
-) {
+    ends_at: i128,
+) -> crate::offload_auction_state::AuctionState {
     use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion};
-    use crate::offload_readiness::Readiness;
-    use crate::offload_round_inbox::RoundEpoch;
     use crate::offload_solver::{Function, LocalProblem, LocalReplicaSolver, Model, SolveLimits};
     use std::{collections::BTreeMap, sync::Arc};
 
@@ -1110,17 +1106,16 @@ fn finalized_echo_auction(
     let solver = LocalReplicaSolver::new(|| 0);
     let limits = SolveLimits::new(1_000, 10_000, 100).unwrap();
     let solution = solver.solve(&problem, &limits);
-    let peers = Arc::new(BTreeMap::new());
-    let mut auction = AuctionState::open(
+    AuctionState::open(
         AuctionEpoch {
             node: "edge".into(),
             incarnation: "edge-run".into(),
             epoch: 1,
             start: 0,
-            end: 100,
+            end: ends_at,
             revision: 1,
         },
-        Arc::clone(&peers),
+        Arc::new(BTreeMap::new()),
         problem,
         vec![FunctionVersion {
             version: "v1".into(),
@@ -1128,7 +1123,23 @@ fn finalized_echo_auction(
         }],
         &solution,
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn finalized_echo_auction(
+    generation: u64,
+    replicas: i32,
+) -> (
+    crate::offload_auction_state::AuctionState,
+    crate::offload_readiness::Readiness,
+) {
+    use crate::offload_readiness::Readiness;
+    use crate::offload_round_inbox::RoundEpoch;
+    use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
+
+    let mut auction = echo_auction(generation, replicas, 100);
+    let solver = LocalReplicaSolver::new(|| 0);
+    let limits = SolveLimits::new(1_000, 10_000, 100).unwrap();
     assert!(auction.finalize(&solver, &limits));
     let readiness = Readiness::new(
         auction.envelope("", ""),
@@ -1141,7 +1152,7 @@ fn finalized_echo_auction(
             max_rounds: 1,
             deadline: 100,
         },
-        peers,
+        auction.peers().clone(),
         Vec::new(),
     );
     (auction, readiness)
@@ -1168,7 +1179,12 @@ fn routes_from_observation(generation: u64, replicas: i32) -> (f64, f64) {
 #[tokio::test]
 async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     use crate::offload_actuation::EpochActuation;
+    use crate::offload_auction_state::SellerPrices;
+    use crate::offload_bids::BidOptions;
+    use crate::offload_coordinator::{EpochCoordinator, LogicalEpochStart, Progress};
+    use crate::offload_round_inbox::RoundEpoch;
     use crate::offload_router::{Origin, Route};
+    use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
     use crate::{AppState, Config};
     use std::{collections::BTreeMap, sync::Arc};
 
@@ -1203,9 +1219,49 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     let target = generation_of(&state, "echo");
     let generation = i64::try_from(target.id).unwrap();
     let capacity = state.invocation().capacity();
-    let (auction, readiness) = finalized_echo_auction(target.id, 2);
-    let deadline = lease_deadline();
-    let mut epoch = EpochActuation::new(readiness, deadline);
+    let start = tokio::time::Instant::now();
+    let activation_delay = std::time::Duration::from_secs(5);
+    let period = std::time::Duration::from_secs(60);
+    let deadline = start + activation_delay + period;
+    let ends_at = i128::try_from(period.as_nanos()).unwrap();
+    let mut coordinator = EpochCoordinator::open(
+        echo_auction(target.id, 2, ends_at),
+        RoundEpoch {
+            epoch: 1,
+            starts_at: 0,
+            ends_at,
+            quantum: 1.0,
+            session: Some("session".into()),
+            max_rounds: 1,
+            deadline: i64::MAX,
+        },
+        1,
+        BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
+        SellerPrices::new(0.0, 0.0).unwrap(),
+        Some(LogicalEpochStart {
+            origin: start,
+            started: start,
+            activation_delay,
+            auction_budget: std::time::Duration::from_secs(1),
+        }),
+    )
+    .unwrap();
+    assert!(EpochActuation::from_logical_auction(&mut coordinator).is_none());
+    let solver = LocalReplicaSolver::new(|| i64::try_from(start.elapsed().as_nanos()).unwrap());
+    let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+    for _ in 0..4 {
+        assert_eq!(
+            coordinator.advance(true, &solver, &limits),
+            Progress::Advanced
+        );
+    }
+    assert_eq!(
+        coordinator.advance(true, &solver, &limits),
+        Progress::Completed
+    );
+    let mut epoch = EpochActuation::from_logical_auction(&mut coordinator).unwrap();
+    assert!(EpochActuation::from_logical_auction(&mut coordinator).is_none());
+    let auction = coordinator.auction();
 
     assert!(epoch.router().is_none());
     assert!(epoch.readiness().is_none());
@@ -1213,7 +1269,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     let forecasts = BTreeMap::from([("echo", 4.0)]);
     assert!(
         epoch
-            .stage_local(&state, &auction, &forecasts, false)
+            .stage_local(&state, auction, &forecasts, false)
             .await
             .is_err()
     );
@@ -1222,12 +1278,12 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     assert!(!capacity.can_dispatch(&target));
 
     epoch
-        .stage_local(&state, &auction, &forecasts, false)
+        .stage_local(&state, auction, &forecasts, false)
         .await
         .unwrap();
     assert_eq!(fake.requests().len(), 8);
     let router = epoch.router().unwrap();
-    let route = |draw| router.route("echo", generation, 0, Origin::Original, draw, |_, _| false);
+    let route = |draw| router.route("echo", generation, -1, Origin::Original, draw, |_, _| false);
     assert_eq!(route(0.25), Ok(Route::Local));
     assert_eq!(route(0.75), Ok(Route::Cloud));
     assert!(!capacity.can_dispatch(&target));
@@ -1239,16 +1295,18 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     assert!(capacity.can_dispatch(&target));
     assert!(epoch.readiness().is_some());
     epoch.finish(&state).unwrap();
+    let published = epoch.router().unwrap();
     assert_eq!(
-        epoch
-            .router()
-            .unwrap()
-            .route("echo", generation, 0, Origin::Original, 0.75, |_, _| false),
-        Ok(Route::Cloud),
+        published.route("echo", generation, -1, Origin::Original, 0.75, |_, _| false),
+        Ok(Route::Cloud)
     );
     let active = capacity.try_acquire_direct("echo", 2).unwrap();
     tokio::time::pause();
     tokio::time::advance(deadline - tokio::time::Instant::now()).await;
+    assert_eq!(
+        published.route("echo", generation, 0, Origin::Original, 0.25, |_, _| false),
+        Ok(Route::Cloud)
+    );
     assert!(epoch.router().is_none());
     assert!(!capacity.can_dispatch(&target));
     assert!(capacity.try_acquire_direct("echo", 2).is_none());
@@ -2018,7 +2076,7 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
     let capacity = state.invocation().capacity();
     let (auction, readiness) = finalized_echo_auction(target.id, 2);
     let forecasts = BTreeMap::from([("echo", 2.0)]);
-    let mut epoch = EpochActuation::new(readiness, lease_deadline());
+    let mut epoch = EpochActuation::from_legacy_readiness(readiness, lease_deadline()).unwrap();
     assert!(
         epoch
             .stage_local(&state, &auction, &forecasts, false)

@@ -7,6 +7,7 @@ use crate::AppState;
 use crate::catalog_coordinator::{MutationError, PreparedOneShot};
 use crate::generation::FunctionGeneration;
 use crate::offload_auction_state::{AuctionState, RoundStatus};
+use crate::offload_coordinator::EpochCoordinator;
 use crate::offload_readiness::Readiness;
 use crate::offload_router::{PlanRouter, RouteError};
 use crate::offload_routing_plan::{
@@ -48,7 +49,17 @@ struct ReplicaChange {
 }
 
 impl EpochActuation {
-    pub(crate) fn new(readiness: Readiness, expires_at: Instant) -> Self {
+    pub(crate) fn from_logical_auction(coordinator: &mut EpochCoordinator) -> Option<Self> {
+        let timing = coordinator.logical_timing()?;
+        if Instant::now() >= timing.activation {
+            return None;
+        }
+        let expires_at = timing.expiry;
+        let readiness = coordinator.take_readiness(None)?;
+        Some(Self::new(readiness, expires_at))
+    }
+
+    fn new(readiness: Readiness, expires_at: Instant) -> Self {
         Self {
             readiness,
             changes: BTreeMap::new(),
@@ -58,6 +69,14 @@ impl EpochActuation {
             retiring: false,
             expires_at,
         }
+    }
+
+    pub(crate) fn from_legacy_readiness(readiness: Readiness, expires_at: Instant) -> Option<Self> {
+        (!readiness.is_logical()).then(|| Self::new(readiness, expires_at))
+    }
+
+    fn logical_expiry(&self) -> Option<Instant> {
+        self.readiness.is_logical().then_some(self.expires_at)
     }
 
     pub(crate) fn router(&self) -> Option<&PlanRouter> {
@@ -164,8 +183,12 @@ impl EpochActuation {
             .collect();
         let draft = prepare_local(auction, &self.readiness, &observations, forecasts)
             .map_err(ActuationError::Routing)?;
-        let router = PlanRouter::new(draft.local_plan().clone(), local_fallback)
-            .map_err(ActuationError::Route)?;
+        let router = PlanRouter::new(
+            draft.local_plan().clone(),
+            local_fallback,
+            self.logical_expiry(),
+        )
+        .map_err(ActuationError::Route)?;
         if self.expires_at <= Instant::now() {
             return Err(ActuationError::Phase);
         }
@@ -212,8 +235,10 @@ impl EpochActuation {
                     if Ok(current) == u64::try_from(generation))
             })
             .map_err(ActuationError::Routing)?;
-        self.router =
-            Some(PlanRouter::new(plan, self.local_fallback).map_err(ActuationError::Route)?);
+        self.router = Some(
+            PlanRouter::new(plan, self.local_fallback, self.logical_expiry())
+                .map_err(ActuationError::Route)?,
+        );
         self.readiness.close();
         self.draft = None;
         Ok(())
