@@ -1,9 +1,7 @@
-//! Private bounded subprocess runner for the local container CLI adapter.
+//! Bounded subprocess runner for the local container CLI adapter.
 //!
-//! This module is compiled for tests only. It uses the existing concrete
-//! `ChildProcess` owner, so direct-child lifecycle and reaping have one
-//! authority. The runner owns the two pipe drains and the overall command
-//! deadline.
+//! `ChildProcess` owns the direct child's lifecycle and reaping. The runner
+//! owns the two pipe drains and the overall command deadline.
 //!
 //! `stdout` is the command result the adapter parses; `stderr` is diagnostic
 //! text and is never interpreted as absence. Both streams are drained

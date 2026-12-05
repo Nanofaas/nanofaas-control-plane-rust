@@ -36,7 +36,7 @@ La validazione immagini e l’autoscaler opzionale sono esercitati dal binario
 su loopback. L’inventario immagini è verificato nei test in attesa del
 collector P2P. [Prove con autoscaler e coda sincrona](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
-## Anteprima Docker Engine
+## Anteprima Docker
 
 Il [profilo Docker per funzioni ordinarie e one-shot su rete nominata](superpowers/plans/2026-12-04-local-container-providers.md)
 è disponibile con Cargo e `xtask` su Unix. Le prove locali del binario con Engine
@@ -53,8 +53,16 @@ usa lo stesso lifecycle per funzioni ordinarie e one-shot. Il ripristino
 verifica l’indirizzo riportato dall’Engine prima di adottare una replica.
 [Prova di regressione Java #309](../tools/java-oracles/docker-host-binding/README.md)
 
-L’adattatore CLI Docker, il provider containerd e la verifica con un daemon
-Docker reale restano aperti.
+Il binario accetta anche un eseguibile Docker compatibile tramite
+`runtime-adapter`. La CLI pubblica la porta sull’indirizzo configurato e
+condivide il lifecycle con Engine. Il catalogo registra l’adattatore delle
+nuove funzioni CLI. Per recuperare un catalogo Java via CLI bisogna prima
+identificare l’adattatore proprietario. Il test locale copre anche il
+rifiuto con catalogo privo di adattatore o con adattatore diverso.
+[Configurazione e prova sul binario](superpowers/plans/2026-12-04-local-container-providers.md#docker-cli-process-fixture)
+
+Il provider containerd e la verifica con daemon Docker e Podman reali
+restano aperti.
 
 ## Stato e responsabilità
 

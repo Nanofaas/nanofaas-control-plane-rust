@@ -11,6 +11,22 @@ const RESERVED_ENV: [&str; 6] = [
 ];
 const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
 
+/// Distinguishes an explicit runtime `null` from missing or invalid metadata.
+#[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+pub(crate) fn inspected_timeout_ms(env: &[String]) -> Option<Option<i32>> {
+    let mut timeouts = env
+        .iter()
+        .filter_map(|pair| pair.strip_prefix("TIMEOUT_MS="));
+    let timeout = timeouts.next()?;
+    if timeouts.next().is_some() {
+        return None;
+    }
+    if timeout == "null" {
+        return Some(None);
+    }
+    timeout.parse().ok().map(Some)
+}
+
 /// Shared runtime contract for Kubernetes and locally managed containers.
 /// Keep the default variables first and preserve the submitted environment's
 /// order for transports that expose it. The handler timeout permits override.

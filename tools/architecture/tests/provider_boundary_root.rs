@@ -115,9 +115,11 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/docker_engine.rs", "src/registry.rs"),
             ("src/docker_lifecycle.rs", "src/catalog.rs"),
             ("src/docker_provider.rs", "src/state.rs"),
+            ("src/docker_runtime.rs", "src/state.rs"),
             ("src/invocation.rs", "src/docker_lifecycle.rs"),
             ("src/invocation.rs", "src/docker_provider.rs"),
             ("src/state.rs", "src/docker_engine.rs"),
+            ("src/state.rs", "src/docker_runtime.rs"),
         ])
     );
     let facade_violations: Vec<_> = result.rules[0]

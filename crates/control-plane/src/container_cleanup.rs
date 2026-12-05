@@ -1,5 +1,6 @@
 use crate::container_names::{ContainerIdentity, OwnedReplica, replica_index};
-use crate::docker_engine::{DockerEngineClient, ReplicaAddressing};
+use crate::docker_engine::ReplicaAddressing;
+use crate::docker_runtime::DockerRuntime;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
@@ -13,7 +14,7 @@ pub(crate) struct CleanupFailure {
 /// Discovery fills in missing state after restart. A failed discovery never
 /// establishes absence, even when every previously tracked container is gone.
 pub(crate) async fn cleanup_owned(
-    engine: &DockerEngineClient,
+    runtime: &DockerRuntime,
     identity: &ContainerIdentity,
     addressing: &ReplicaAddressing,
     tracked: &mut Vec<OwnedReplica>,
@@ -29,7 +30,7 @@ pub(crate) async fn cleanup_owned(
         }];
     }
 
-    let discovered = engine
+    let discovered = runtime
         .list_owned(identity.label(), identity.prefix(), addressing)
         .await;
     let discovery = match discovered {
@@ -58,7 +59,7 @@ pub(crate) async fn cleanup_owned(
     tracked.sort_by_key(|replica| Reverse(replica.replica_index));
     let mut removed = HashSet::new();
     for replica in tracked.iter() {
-        match engine.remove_container(&replica.id).await {
+        match runtime.remove_container(&replica.id).await {
             Ok(()) => {
                 removed.insert(replica.id.clone());
             }

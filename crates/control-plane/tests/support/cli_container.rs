@@ -8,12 +8,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cli_command::CommandError;
 use crate::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
-use crate::container_names::OwnedReplica;
 use serde_json::Value;
 
 struct FakeResponse {
@@ -109,6 +109,154 @@ impl Drop for FakeCli {
     }
 }
 
+#[tokio::test]
+async fn cli_acknowledged_create_id_is_available_after_start_failure() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("created-id\n"),
+        FakeResponse::status(1, "", "start failed"),
+        FakeResponse::ok(""),
+    ]);
+    let runtime = fake.runtime();
+    let handle = runtime.create_container(&host_spec()).await.unwrap();
+    assert_eq!(handle.id, "created-id");
+    assert!(matches!(
+        runtime.start_container(&handle.id).await,
+        Err(CliError::Status {
+            operation: "start",
+            status: Some(1)
+        })
+    ));
+    assert!(matches!(
+        runtime.start_container("--help").await,
+        Err(CliError::InvalidSpec(_))
+    ));
+    runtime.remove_container(&handle.id).await.unwrap();
+    let argv = fake.argv();
+    assert_eq!(argv[0][0], "create");
+    assert_eq!(argv[1], ["start", "created-id"]);
+    assert_eq!(argv[2], ["rm", "-f", "created-id"]);
+}
+
+#[tokio::test]
+async fn cli_acknowledged_id_inspection_reads_only_one_timeout() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok(r#"["TIMEOUT_MS=1000","TOKEN=secret-from-inspect"]"#),
+        FakeResponse::ok(r#"["TIMEOUT_MS=null"]"#),
+        FakeResponse::ok(r#"["TIMEOUT_MS=1000","TIMEOUT_MS=2000","TOKEN=secret-from-inspect"]"#),
+        FakeResponse::ok(r#"["TOKEN=secret-from-inspect"]"#),
+    ]);
+    let runtime = fake.runtime();
+    assert_eq!(
+        runtime.container_timeout_ms("created-id").await.unwrap(),
+        Some(1000)
+    );
+    assert_eq!(
+        runtime.container_timeout_ms("created-id").await.unwrap(),
+        None
+    );
+    for _ in 0..2 {
+        let error = runtime
+            .container_timeout_ms("created-id")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, CliError::InvalidSpec(reason) if reason == "invalid inspected container timeout")
+        );
+        assert!(!format!("{error:?}").contains("secret-from-inspect"));
+    }
+    assert!(fake.argv().iter().all(|args| args
+        == &[
+            "container",
+            "inspect",
+            "--format",
+            "{{json .Config.Env}}",
+            "created-id"
+        ]));
+}
+
+#[tokio::test]
+async fn cli_lifecycle_rolls_back_start_failure_then_restores_and_deletes_by_id() {
+    use std::{net::Ipv4Addr, sync::Arc};
+
+    use crate::container_readiness::ReadinessProbe;
+    use crate::docker_lifecycle::DockerLifecycle;
+    use crate::docker_provider::{DockerPlacement, DockerProviderError};
+    use crate::docker_runtime::DockerRuntime;
+    use crate::kubernetes_http_fixture::{Fixture, Reply};
+
+    const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
+    let running = format!("ready-id\t{PREFIX}-r1\trunning\n");
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok(""),
+        FakeResponse::ok("failed-id\n"),
+        FakeResponse::status(1, "", "start failed"),
+        FakeResponse::ok(""),
+        FakeResponse::ok(""),
+        FakeResponse::ok("ready-id\n"),
+        FakeResponse::ok(""),
+        FakeResponse::ok(running.clone()),
+        FakeResponse::ok("127.0.0.1:18080\n"),
+        FakeResponse::ok(r#"["TIMEOUT_MS=1000"]"#),
+        FakeResponse::ok(running),
+        FakeResponse::ok("127.0.0.1:18080\n"),
+        FakeResponse::ok(""),
+    ]);
+    let http = Fixture::start().await;
+    for _ in 0..2 {
+        http.push(
+            "GET",
+            "/health",
+            Reply::Json(200, serde_json::json!({"status":"up"})),
+        );
+    }
+    let new_lifecycle = || {
+        DockerLifecycle::new(
+            DockerRuntime::Cli(Arc::new(fake.runtime())),
+            DockerPlacement::Host {
+                ip: Ipv4Addr::LOCALHOST.into(),
+                ports: Default::default(),
+            },
+            None,
+            ReadinessProbe::loopback(http.addr.port()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap()
+    };
+    let spec = serde_json::from_value(serde_json::json!({
+        "name":"echo", "image":"img:latest", "timeoutMs":1000, "executionMode":"DEPLOYMENT"
+    }))
+    .unwrap();
+    let first = new_lifecycle();
+    assert!(matches!(
+        first.provision(&spec, 1, None).await,
+        Err(DockerProviderError::Cli(CliError::StartFailed { id, .. })) if id == "failed-id"
+    ));
+    first.provision(&spec, 1, None).await.unwrap();
+    drop(first);
+
+    let restarted = new_lifecycle();
+    restarted.reconcile(&spec, 1, None, PREFIX).await.unwrap();
+    restarted.deprovision(&spec, PREFIX).await.unwrap();
+    let args = fake.argv();
+    assert_eq!(args[2], ["start", "failed-id"]);
+    assert_eq!(args[3], ["rm", "-f", "failed-id"]);
+    assert_eq!(args[6], ["start", "ready-id"]);
+    assert_eq!(
+        args[9],
+        [
+            "container",
+            "inspect",
+            "--format",
+            "{{json .Config.Env}}",
+            "ready-id"
+        ]
+    );
+    assert_eq!(args[12], ["rm", "-f", "ready-id"]);
+    assert_eq!(args.len(), 13);
+    http.shutdown().await;
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/local-provider/docker-cli.json"
@@ -175,6 +323,10 @@ fn fixture_run_spec(case: &Value) -> CliRunSpec {
     }
 }
 
+fn loopback() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::LOCALHOST)
+}
+
 fn host_spec() -> CliRunSpec {
     CliRunSpec {
         saved_prefix: "nanofaas-echo".to_string(),
@@ -192,25 +344,25 @@ fn host_spec() -> CliRunSpec {
 }
 
 #[tokio::test]
-async fn fixture_run_builds_the_docker_compatible_argv() {
+async fn fixture_create_preserves_the_java_launch_operands() {
     let case = case("runContainer_buildsDockerCompatibleCommand");
     let expected = &case["expected"];
     let spec = fixture_run_spec(&case);
     let fake = FakeCli::new(vec![FakeResponse::ok("container-id\n")]);
     let runtime = fake.runtime();
 
-    let handle = runtime.run_container(&spec).await.expect("run succeeds");
+    let handle = runtime.create_container(&spec).await.expect("run succeeds");
     assert_eq!(handle.id, "container-id");
     assert_eq!(handle.name, "nanofaas-echo-r1");
     assert_eq!(handle.replica_index, 1);
     assert_eq!(handle.base_url, expected["baseUrl"].as_str().unwrap());
 
-    let fixture_argv = strings(&case["javaArgv"]);
-    assert_eq!(
-        fake.argv(),
-        vec![fixture_argv[1..].to_vec()],
-        "executable is the fake CLI; product argv must match the Java fixture"
-    );
+    let mut fixture_argv = strings(&case["javaArgv"]);
+    fixture_argv.splice(..3, ["create".to_owned()]);
+    let publish = fixture_argv.iter().position(|arg| arg == "-p").unwrap();
+    assert_eq!(fixture_argv[publish + 1], "18080:8080");
+    fixture_argv[publish + 1] = "127.0.0.1:18080:8080".to_owned();
+    assert_eq!(fake.argv(), vec![fixture_argv]);
     assert_eq!(
         fake.program().file_name().and_then(|name| name.to_str()),
         Some("fake-docker")
@@ -233,22 +385,28 @@ async fn corrected_inventory_uses_untruncated_ids_and_stopped_replicas() {
         .await
         .expect("list owned replicas");
 
-    let expected: Vec<OwnedReplica> = case["expected"]
-        .as_array()
-        .expect("expected replicas")
-        .iter()
-        .enumerate()
-        .map(|(index, replica)| OwnedReplica {
-            id: format!("id-r{}", index + 1),
-            name: replica["name"].as_str().unwrap().to_string(),
-            replica_index: replica["replicaIndex"].as_u64().unwrap() as i32,
-            base_url: replica["baseUrl"].as_str().map(str::to_string),
-            running: replica["running"].as_bool().unwrap(),
-        })
-        .collect();
-    assert_eq!(replicas, expected);
+    let expected = case["expected"].as_array().expect("expected replicas");
+    assert_eq!(replicas.len(), expected.len());
+    for (index, (replica, expected)) in replicas.iter().zip(expected).enumerate() {
+        assert_eq!(replica.id, format!("id-r{}", index + 1));
+        assert_eq!(replica.name, expected["name"].as_str().unwrap());
+        assert_eq!(
+            replica.replica_index,
+            expected["replicaIndex"].as_u64().unwrap() as i32
+        );
+        assert_eq!(replica.running, expected["running"].as_bool().unwrap());
+        // The fixture reports 0.0.0.0 while the configured host is 127.0.0.1.
+        // #309 correction: a broad host cannot authorize a dispatch URL, but
+        // the owned Engine ID and replica remain discoverable for cleanup.
+        assert_eq!(replica.base_url, None);
+    }
+    // The pinned Java fixture still records the pre-#309 expectation; it is
+    // immutable, so the corrected Rust behavior is asserted here instead.
+    assert_eq!(
+        expected[0]["baseUrl"].as_str(),
+        Some("http://127.0.0.1:31001")
+    );
     assert!(!replicas[1].running);
-    assert_eq!(replicas[1].base_url, None);
 
     assert_eq!(
         fake.argv()[0],
@@ -470,7 +628,7 @@ async fn run_conflict_returns_an_error_without_removing() {
     )]);
     let runtime = fake.runtime();
 
-    let error = match runtime.run_container(&host_spec()).await {
+    let error = match runtime.create_container(&host_spec()).await {
         Ok(_) => panic!("run conflict is not success"),
         Err(error) => error,
     };
@@ -495,7 +653,7 @@ async fn run_conflict_is_classified_from_stdout_diagnostics_too() {
     )]);
     let runtime = fake.runtime();
 
-    let error = match runtime.run_container(&host_spec()).await {
+    let error = match runtime.create_container(&host_spec()).await {
         Ok(_) => panic!("run conflict is not success"),
         Err(error) => error,
     };
@@ -508,14 +666,14 @@ async fn other_run_failures_remain_conservative_status_errors() {
     let fake = FakeCli::new(vec![FakeResponse::status(1, "", "image not found")]);
     let runtime = fake.runtime();
 
-    let error = match runtime.run_container(&host_spec()).await {
+    let error = match runtime.create_container(&host_spec()).await {
         Ok(_) => panic!("run failure is not success"),
         Err(error) => error,
     };
     assert!(matches!(
         error,
         CliError::Status {
-            operation: "run",
+            operation: "create",
             status: Some(1),
             ..
         }
@@ -534,7 +692,7 @@ async fn caller_supplied_ownership_labels_become_label_flags() {
     let fake = FakeCli::new(vec![FakeResponse::ok("container-labels\n")]);
     let runtime = fake.runtime();
 
-    runtime.run_container(&spec).await.expect("run succeeds");
+    runtime.create_container(&spec).await.expect("run succeeds");
     let argv = &fake.argv()[0];
     assert!(argv.contains(&"--label".to_string()));
     assert!(argv.contains(&"io.nanofaas.function=echo".to_string()));
@@ -611,11 +769,11 @@ async fn run_without_an_engine_result_is_an_error() {
     let fake = FakeCli::new(vec![FakeResponse::ok("")]);
     let runtime = fake.runtime();
 
-    let error = match runtime.run_container(&host_spec()).await {
+    let error = match runtime.create_container(&host_spec()).await {
         Ok(_) => panic!("empty run output is invalid"),
         Err(error) => error,
     };
-    assert!(matches!(error, CliError::MissingOutput("run")));
+    assert!(matches!(error, CliError::MissingOutput("create")));
 }
 
 #[tokio::test]
@@ -638,7 +796,7 @@ async fn stopped_only_inventory_returns_no_urls() {
 async fn comma_separated_aliases_select_the_saved_prefix_name() {
     let fake = FakeCli::new(vec![
         FakeResponse::ok("id-r1\tlegacy-alias,nanofaas-echo-r1\trunning\n"),
-        FakeResponse::ok("0.0.0.0:31001\n"),
+        FakeResponse::ok("127.0.0.1:31001\n"),
     ]);
     let runtime = fake.runtime();
 
@@ -660,13 +818,13 @@ async fn port_probe_retries_transient_failures() {
     let fake = FakeCli::new(vec![
         FakeResponse::status(1, "", "transient"),
         FakeResponse::ok(""),
-        FakeResponse::ok("0.0.0.0:31001\n"),
+        FakeResponse::ok("127.0.0.1:31001\n"),
     ]);
     let runtime = fake.runtime();
 
     assert_eq!(
         runtime
-            .published_port("id-r1")
+            .published_port("id-r1", loopback())
             .await
             .expect("third probe succeeds"),
         Some(31001)
@@ -693,7 +851,7 @@ async fn port_probe_failure_after_three_attempts_is_a_typed_error() {
     ]);
     let runtime = fake.runtime();
 
-    let error = match runtime.published_port("id-r1").await {
+    let error = match runtime.published_port("id-r1", loopback()).await {
         Ok(_) => panic!("a final unsuccessful probe is not a missing binding"),
         Err(error) => error,
     };
@@ -718,7 +876,7 @@ async fn port_probe_successful_empty_after_three_is_no_binding() {
 
     assert_eq!(
         runtime
-            .published_port("id-r1")
+            .published_port("id-r1", loopback())
             .await
             .expect("empty successful probes mean no binding"),
         None
@@ -755,7 +913,7 @@ async fn failed_port_probe_short_circuits_inventory_without_mutation() {
     assert!(!argv.iter().any(|invocation| {
         invocation
             .first()
-            .is_some_and(|program| program == "rm" || program == "run")
+            .is_some_and(|program| program == "rm" || program == "create")
     }));
 }
 
@@ -764,7 +922,7 @@ async fn malformed_port_output_is_an_error() {
     let fake = FakeCli::new(vec![FakeResponse::ok("garbage\n")]);
     let runtime = fake.runtime();
 
-    let error = match runtime.published_port("id-r1").await {
+    let error = match runtime.published_port("id-r1", loopback()).await {
         Ok(_) => panic!("malformed port output must be an error"),
         Err(error) => error,
     };
@@ -824,7 +982,7 @@ async fn leading_dash_operands_are_rejected_before_spawn() {
 
     let mut spec = host_spec();
     spec.name = "-evil-r1".to_string();
-    let error = match runtime.run_container(&spec).await {
+    let error = match runtime.create_container(&spec).await {
         Ok(_) => panic!("leading-dash name must be rejected"),
         Err(error) => error,
     };
@@ -832,7 +990,7 @@ async fn leading_dash_operands_are_rejected_before_spawn() {
 
     let mut spec = host_spec();
     spec.image = "-evil:latest".to_string();
-    let error = match runtime.run_container(&spec).await {
+    let error = match runtime.create_container(&spec).await {
         Ok(_) => panic!("leading-dash image must be rejected"),
         Err(error) => error,
     };
@@ -856,7 +1014,7 @@ async fn strict_memory_requires_a_positive_limit_before_spawn() {
 
     let mut spec = host_spec();
     spec.strict_memory = true;
-    let error = match runtime.run_container(&spec).await {
+    let error = match runtime.create_container(&spec).await {
         Ok(_) => panic!("missing strict memory limit must fail"),
         Err(error) => error,
     };
@@ -869,7 +1027,7 @@ async fn strict_memory_requires_a_positive_limit_before_spawn() {
     spec.strict_memory = true;
     spec.resources =
         Some(serde_json::from_str(r#"{"limits":{"memoryMiB":0}}"#).expect("zero memory limit"));
-    let error = match runtime.run_container(&spec).await {
+    let error = match runtime.create_container(&spec).await {
         Ok(_) => panic!("zero strict memory limit must fail"),
         Err(error) => error,
     };
@@ -893,7 +1051,7 @@ async fn strict_memory_pins_swap_and_cpuset_is_passed_through() {
     let fake = FakeCli::new(vec![FakeResponse::ok("container-strict\n")]);
     let runtime = fake.runtime();
 
-    runtime.run_container(&spec).await.expect("run succeeds");
+    runtime.create_container(&spec).await.expect("run succeeds");
     let argv = &fake.argv()[0];
     assert!(
         argv.windows(2)
@@ -953,7 +1111,7 @@ async fn malformed_ids_cannot_become_cleanup_targets() {
     ]);
     let runtime = fake.runtime();
     assert!(matches!(
-        runtime.run_container(&host_spec()).await,
+        runtime.create_container(&host_spec()).await,
         Err(CliError::InvalidSpec(_))
     ));
     assert!(matches!(
@@ -964,10 +1122,184 @@ async fn malformed_ids_cannot_become_cleanup_targets() {
 }
 
 #[tokio::test]
-async fn port_probe_accepts_a_bare_published_port() {
+async fn bare_port_output_does_not_authorize_dispatch() {
     let fake = FakeCli::new(vec![FakeResponse::ok("31080\n")]);
     assert_eq!(
-        fake.runtime().published_port("id-1").await.unwrap(),
-        Some(31080)
+        fake.runtime()
+            .published_port("id-1", loopback())
+            .await
+            .expect("a bare port is a successful probe"),
+        None,
+        "a port without a host cannot prove the configured binding"
+    );
+    assert_eq!(fake.argv().len(), 1, "no retry for non-empty output");
+}
+
+#[tokio::test]
+async fn run_publishes_the_configured_bind_address_explicitly() {
+    for (bind_host, expected_publish, expected_url) in [
+        (None, "127.0.0.1:18080:8080", "http://127.0.0.1:18080"),
+        (Some("::1"), "[::1]:18080:8080", "http://[::1]:18080"),
+        (
+            Some("0.0.0.0"),
+            "0.0.0.0:18080:8080",
+            "http://127.0.0.1:18080",
+        ),
+        (Some("::"), "[::]:18080:8080", "http://[::1]:18080"),
+    ] {
+        let mut spec = host_spec();
+        spec.bind_host = bind_host.map(str::to_string);
+        let fake = FakeCli::new(vec![FakeResponse::ok("container-id\n")]);
+        let runtime = fake.runtime();
+
+        let handle = runtime.create_container(&spec).await.expect("run succeeds");
+        assert_eq!(handle.base_url, expected_url, "{bind_host:?}");
+
+        let argv = &fake.argv()[0];
+        let publish = argv.iter().position(|arg| arg == "-p").expect("-p");
+        assert_eq!(argv[publish + 1], expected_publish, "{bind_host:?}");
+    }
+}
+
+#[tokio::test]
+async fn list_owned_requires_the_configured_host_and_one_distinct_port() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("id-r1\tnanofaas-echo-r1\trunning\nid-r2\tnanofaas-echo-r2\trunning\n"),
+        FakeResponse::ok("127.0.0.1:31001\n127.0.0.1:31001\n"),
+        FakeResponse::ok("127.0.0.1:31001\n127.0.0.1:31002\n"),
+    ]);
+    let runtime = fake.runtime();
+
+    let replicas = runtime
+        .list_owned("echo", "nanofaas-echo", Some("127.0.0.1"))
+        .await
+        .expect("list owned replicas");
+
+    assert_eq!(replicas.len(), 2);
+    assert_eq!(replicas[0].id, "id-r1");
+    assert_eq!(
+        replicas[0].base_url.as_deref(),
+        Some("http://127.0.0.1:31001")
+    );
+    assert_eq!(replicas[1].id, "id-r2");
+    assert_eq!(replicas[1].base_url, None);
+}
+
+#[tokio::test]
+async fn list_owned_rejects_broad_or_foreign_hosts_without_losing_the_engine_id() {
+    for reported in ["0.0.0.0:31001", "10.0.0.5:31001"] {
+        let fake = FakeCli::new(vec![
+            FakeResponse::ok("id-r1\tnanofaas-echo-r1\trunning\n"),
+            FakeResponse::ok(format!("{reported}\n")),
+        ]);
+        let runtime = fake.runtime();
+
+        let replicas = runtime
+            .list_owned("echo", "nanofaas-echo", Some("127.0.0.1"))
+            .await
+            .expect("list owned replicas");
+        assert_eq!(replicas.len(), 1);
+        assert_eq!(replicas[0].id, "id-r1");
+        assert!(replicas[0].running);
+        assert_eq!(replicas[0].base_url, None, "{reported}");
+        assert_eq!(fake.argv().len(), 2, "{reported}: no retry");
+    }
+}
+
+#[tokio::test]
+async fn list_owned_missing_host_is_not_an_authorized_binding() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("id-r1\tnanofaas-echo-r1\trunning\n"),
+        FakeResponse::ok("31001\n"),
+    ]);
+    let runtime = fake.runtime();
+
+    let replicas = runtime
+        .list_owned("echo", "nanofaas-echo", Some("127.0.0.1"))
+        .await
+        .expect("a bare port retains the owned replica");
+    assert_eq!(replicas.len(), 1);
+    assert_eq!(replicas[0].id, "id-r1");
+    assert_eq!(replicas[0].base_url, None);
+    assert_eq!(fake.argv().len(), 2);
+}
+
+#[tokio::test]
+async fn list_owned_malformed_port_output_is_not_discovery() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("id-r1\tnanofaas-echo-r1\trunning\n"),
+        FakeResponse::ok("0.0.0.0:31001\ngarbage\n"),
+    ]);
+    let runtime = fake.runtime();
+
+    let error = match runtime
+        .list_owned("echo", "nanofaas-echo", Some("127.0.0.1"))
+        .await
+    {
+        Ok(_) => panic!("malformed port output must not authorize discovery"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, CliError::InvalidSpec(reason) if reason.contains("port output")));
+    assert_eq!(fake.argv().len(), 2);
+}
+
+#[tokio::test]
+async fn list_owned_brackets_ipv6_and_uses_loopback_for_wildcards() {
+    for (bind_host, reported, expected_url) in [
+        ("::1", "[::1]:31001", "http://[::1]:31001"),
+        ("0.0.0.0", "0.0.0.0:31001", "http://127.0.0.1:31001"),
+        ("::", "[::]:31001", "http://[::1]:31001"),
+    ] {
+        let fake = FakeCli::new(vec![
+            FakeResponse::ok("id-r1\tnanofaas-echo-r1\trunning\n"),
+            FakeResponse::ok(format!("{reported}\n")),
+        ]);
+        let runtime = fake.runtime();
+
+        let replicas = runtime
+            .list_owned("echo", "nanofaas-echo", Some(bind_host))
+            .await
+            .expect("list owned replicas");
+        assert_eq!(replicas.len(), 1);
+        assert_eq!(
+            replicas[0].base_url.as_deref(),
+            Some(expected_url),
+            "{bind_host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_ip_bind_hosts_are_rejected_before_spawn() {
+    let fake = FakeCli::new(vec![]);
+    let runtime = fake.runtime();
+
+    for bind_host in ["localhost", "[::1]", "127.0.0.1 "] {
+        let mut spec = host_spec();
+        spec.bind_host = Some(bind_host.to_string());
+        let error = match runtime.create_container(&spec).await {
+            Ok(_) => panic!("non-IP bind host must be rejected"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            CliError::InvalidSpec(reason) if reason.contains("not an IP address")
+        ));
+    }
+
+    let error = match runtime
+        .list_owned("echo", "nanofaas-echo", Some("localhost"))
+        .await
+    {
+        Ok(_) => panic!("non-IP bind host must be rejected"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        error,
+        CliError::InvalidSpec(reason) if reason.contains("not an IP address")
+    ));
+    assert!(
+        fake.argv().is_empty(),
+        "rejected bind hosts never spawn the CLI"
     );
 }

@@ -492,6 +492,168 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
 
 #[cfg(all(target_os = "linux", feature = "container-deployment-provider"))]
 #[tokio::test]
+async fn binary_docker_cli_restores_only_with_the_identified_adapter() {
+    use one_shot_runtime::OneShotRuntime;
+
+    const INVOKE: &str = "/v1/functions/echo:invoke";
+    const FUNCTION: &str = "/v1/functions/echo";
+    let catalog = TempCatalog::new("docker-cli");
+    let make_cli = |name| {
+        let directory = catalog.directory().join(name);
+        fs::create_dir(&directory).unwrap();
+        let program = directory.join("container-cli");
+        std::os::unix::fs::symlink(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/fake-container-cli.sh"
+            ),
+            &program,
+        )
+        .unwrap();
+        (directory, program)
+    };
+    let script_responses = |directory: &Path, first: usize, replies: &[&str]| {
+        for (index, reply) in (first..).zip(replies) {
+            fs::write(directory.join(format!("stdout-{index}")), reply).unwrap();
+            fs::write(directory.join(format!("stderr-{index}")), "").unwrap();
+            fs::write(directory.join(format!("exit-{index}")), "0").unwrap();
+        }
+    };
+    let (active_dir, active_cli) = make_cli("active");
+    let (other_dir, other_cli) = make_cli("other");
+    script_responses(&active_dir, 1, &["", "", "cli-replica\n", ""]);
+    script_responses(&other_dir, 1, &["", ""]);
+    let spawn = |executable: &Path| {
+        let (api, management) = free_addr_pair();
+        let mut args = persistent_args(api, management, &catalog.path);
+        args.push(format!(
+            "--nanofaas.container-local.runtime-adapter={}",
+            executable.display()
+        ));
+        args.push("--nanofaas.registry.restore-retry-interval=20ms".to_owned());
+        let process = ServerProcess::spawn(&args, &[("PATH", "/usr/bin:/bin")]);
+        (process, api, management)
+    };
+    let (process, api, management) = spawn(&active_cli);
+    wait_until_ready(management).await;
+    let serve_runtime = async {
+        let port = tokio::time::timeout(WAIT, async {
+            loop {
+                let argv = fs::read_to_string(active_dir.join("argv.log")).unwrap_or_default();
+                if let Some(binding) = argv
+                    .lines()
+                    .find(|line| line.starts_with("create\x1f"))
+                    .and_then(|line| line.split('\x1f').skip_while(|arg| *arg != "-p").nth(1))
+                {
+                    break binding
+                        .strip_prefix("127.0.0.1:")
+                        .unwrap()
+                        .strip_suffix(":8080")
+                        .unwrap()
+                        .parse::<u16>()
+                        .unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("CLI received container create");
+        let runtime = OneShotRuntime::start_at(SocketAddr::from(([127, 0, 0, 1], port))).await;
+        runtime.allow_response();
+        runtime.allow_release();
+        (runtime, port)
+    };
+    let spec =
+        json!({"name":"echo", "image":"img:latest", "executionMode":"DEPLOYMENT", "maxRetries":0});
+    let (registered, (runtime, port)) = tokio::join!(post_function(api, &spec), serve_runtime);
+    assert_eq!(registered.status, 201, "{registered:?}");
+    assert_eq!(
+        request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#)
+            .await
+            .status,
+        200
+    );
+    stop(process).await;
+
+    let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    let objects = &saved["functions"][0]["deploymentMetadata"]["deploymentObjects"];
+    assert_eq!(
+        objects["containerRuntimeAdapter"],
+        active_cli.to_str().unwrap()
+    );
+    let mut legacy = saved.clone();
+    legacy["functions"][0]["deploymentMetadata"]["deploymentObjects"]
+        .as_object_mut()
+        .unwrap()
+        .remove("containerRuntimeAdapter");
+    for rejected_catalog in [&saved, &legacy] {
+        catalog.write(&rejected_catalog.to_string());
+        let (process, api, management) = spawn(&other_cli);
+        wait_until_ready(management).await;
+        let denied = request(api, "DELETE", FUNCTION, &[], &[]).await;
+        assert_eq!(denied.status, 503, "{denied:?}");
+        assert_eq!(denied.json()["error"], "SERVICE_UNAVAILABLE");
+        assert!(
+            denied.json()["message"]
+                .as_str()
+                .unwrap()
+                .contains("runtime adapter")
+        );
+        stop(process).await;
+        assert_eq!(
+            &serde_json::from_slice::<Value>(&catalog.bytes()).unwrap(),
+            rejected_catalog
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(other_dir.join("argv.log")).unwrap(),
+        "version\x1f\nversion\x1f\n"
+    );
+
+    catalog.write(&saved.to_string());
+    let prefix = objects["containerNamePrefix"].as_str().unwrap();
+    let running = format!("cli-replica\t{prefix}-r1\trunning\n");
+    let binding = format!("127.0.0.1:{port}\n");
+    script_responses(
+        &active_dir,
+        5,
+        &[
+            "",
+            &running,
+            &binding,
+            r#"["TIMEOUT_MS=30000"]"#,
+            &running,
+            &binding,
+            "",
+        ],
+    );
+    let (process, api, management) = spawn(&active_cli);
+    wait_until_ready(management).await;
+    assert_eq!(
+        request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(request(api, "DELETE", FUNCTION, &[], &[]).await.status, 204);
+    stop(process).await;
+    let argv = fs::read_to_string(active_dir.join("argv.log")).unwrap();
+    assert_eq!(
+        argv.lines()
+            .filter(|line| line.starts_with("create\x1f"))
+            .count(),
+        1
+    );
+    assert!(
+        argv.lines()
+            .any(|line| line == "rm\x1f-f\x1fcli-replica\x1f")
+    );
+    assert_eq!(runtime.invoke_count(), 2);
+    runtime.shutdown().await;
+}
+
+#[cfg(all(target_os = "linux", feature = "container-deployment-provider"))]
+#[tokio::test]
 async fn binary_docker_publishes_and_restores_a_loopback_function() {
     docker_loopback_publication(false).await;
 }

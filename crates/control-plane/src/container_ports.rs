@@ -1,10 +1,29 @@
 use std::collections::VecDeque;
 use std::io;
-use std::net::{IpAddr, TcpListener};
+use std::net::{AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::sync::Mutex;
 
 const RECENT_PORTS: usize = 1024;
 const MAX_PROBES: usize = 100;
+pub(crate) const FUNCTION_PORT: u16 = 8080;
+
+/// Adapters receive an IP resolved by startup. Empty input defaults to loopback.
+pub(crate) fn parse_bind_ip(host: Option<&str>) -> Result<IpAddr, AddrParseError> {
+    match host.filter(|host| !host.is_empty()) {
+        Some(host) => host.parse(),
+        None => Ok(Ipv4Addr::LOCALHOST.into()),
+    }
+}
+
+/// Dispatch from a wildcard publication uses loopback on the same address family.
+pub(crate) fn host_url(ip: IpAddr, port: u16) -> String {
+    let ip = match ip {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, port))
+}
 
 /// Share one allocator across deployments that publish on the local runtime.
 /// The probe closes before the daemon binds, so an unrelated process can

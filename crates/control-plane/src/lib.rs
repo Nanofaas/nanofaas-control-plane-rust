@@ -8,14 +8,18 @@ pub(crate) mod capacity;
 mod atomic_file;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    all(unix, feature = "container-deployment-provider")
+))]
 mod child_process;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
 mod cli_command;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_command.rs"]
 mod cli_command_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
 mod cli_container;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_container.rs"]
@@ -270,6 +274,9 @@ mod docker_engine_tests;
     all(feature = "container-deployment-provider", unix)
 ))]
 mod docker_provider;
+
+#[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+mod docker_runtime;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 mod kubernetes_resources;

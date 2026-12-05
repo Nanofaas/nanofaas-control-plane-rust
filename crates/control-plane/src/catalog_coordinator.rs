@@ -72,7 +72,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
-use crate::docker_lifecycle::{DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError};
+use crate::docker_lifecycle::{
+    DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError, RUNTIME_ADAPTER_KEY,
+};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::kubernetes_provider::KubernetesProvider;
 
@@ -418,10 +420,7 @@ impl ManagedBackend<'_> {
                         .execution_mode
                         .unwrap_or(ExecutionMode::Deployment),
                     degradation_reason: None,
-                    deployment_objects: std::collections::BTreeMap::from([(
-                        DEPLOYMENT_PREFIX_KEY.to_owned(),
-                        provider.prefix_for(name),
-                    )]),
+                    deployment_objects: provider.recovery_objects(name),
                 })
             }
         }
@@ -463,7 +462,7 @@ impl ManagedBackend<'_> {
             Self::Docker(provider, _) => provider
                 .validate_deprovision_target(
                     &entry.spec,
-                    persisted_container_prefix(entry).map_err(|error| error.to_string())?,
+                    persisted_container_prefix(provider, entry).map_err(|error| error.to_string())?,
                 )
                 .map_err(|error| error.to_string()),
         }
@@ -480,7 +479,7 @@ impl ManagedBackend<'_> {
             Self::Docker(provider, _) => provider
                 .deprovision(
                     &entry.spec,
-                    persisted_container_prefix(entry).map_err(|error| error.cleanup_resources())?,
+                    persisted_container_prefix(provider, entry).map_err(|error| error.cleanup_resources())?,
                 )
                 .await
                 .map_err(|error| error.cleanup_resources()),
@@ -2221,7 +2220,7 @@ pub(crate) async fn reconcile_container_entry(
     entry: &mut CatalogEntry,
     callback_url: Option<&str>,
 ) -> Result<(), DockerLifecycleError> {
-    let prefix = persisted_container_prefix(entry)?;
+    let prefix = persisted_container_prefix(provider, entry)?;
     let result = provider
         .reconcile(
             &entry.spec,
@@ -2240,10 +2239,13 @@ pub(crate) async fn reconcile_container_entry(
 }
 
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-fn persisted_container_prefix(entry: &CatalogEntry) -> Result<&str, DockerLifecycleError> {
-    entry
-        .deployment_metadata
-        .deployment_objects
+fn persisted_container_prefix<'a>(
+    provider: &DockerLifecycle,
+    entry: &'a CatalogEntry,
+) -> Result<&'a str, DockerLifecycleError> {
+    let objects = &entry.deployment_metadata.deployment_objects;
+    provider.validate_runtime_adapter(objects.get(RUNTIME_ADAPTER_KEY).map(String::as_str))?;
+    objects
         .get(DEPLOYMENT_PREFIX_KEY)
         .filter(|prefix| !crate::java_text::java_is_blank(prefix))
         .ok_or(DockerLifecycleError::Identity(

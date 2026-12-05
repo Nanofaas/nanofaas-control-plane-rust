@@ -48,8 +48,8 @@ and preserve exact ownership for recovery and retries. One-shot functions on
 a named network use receipt-based physical release. The Engine profile also
 accepts host publication when `network-name` is absent. `bind-host` selects
 the publication address and defaults to `127.0.0.1`. The process checks use a
-simulated Engine and real local HTTP dispatch. The Docker CLI adapter and real
-Docker startup remain separate acceptance cases.
+simulated Engine or CLI and real local HTTP dispatch. Daemon startup remains
+a separate acceptance case.
 
 Docker startup recovery uses the same owned catalog timer as Kubernetes.
 The positive `nanofaas.registry.restore-retry-interval` defaults to 30 seconds.
@@ -81,13 +81,51 @@ containers. Keep the two-minute command deadline from the Java provider and
 exercise cancellation with the established child reaping contract.
 The [CLI fixture](../../../tests/fixtures/local-provider/docker-cli.json)
 pins the original argument vectors for launch, ownership discovery and the
-absence check after failed removal. Its publication argument records Java's
-behavior pending the host binding decision.
+absence check after failed removal. Its publication argument preserves
+the original Java behavior for comparison with the explicit Rust binding.
 
 The [private CLI adapter checkpoint](../../reviews/2026-12-04-container-cli-adapter.md)
 exercises the original workflows with a static fake executable. An exhausted
 port query now produces a discovery error, preserving the running replica for
 retry. [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
+
+### Docker CLI process fixture
+
+`nanofaas.container-local.runtime-adapter=docker` selects the local executable.
+An explicit path selects a Docker-compatible executable and `docker-java`
+selects the socket API. The CLI uses host publication. It calls `create` and
+records the returned ID before `start`, so rollback can target that ID. It
+publishes the resolved `bind-host` and requires the same address during
+rediscovery. [Docker create command](https://docs.docker.com/reference/cli/docker/container/create/) · [Java issue #309](https://github.com/Nanofaas/nanofaas/issues/309)
+
+New CLI deployments record the configured `containerRuntimeAdapter` string
+under `deploymentObjects`. That metadata is also included in the recovery
+record if a failed registration leaves a replica to clean up.
+Restoring or deleting via CLI requires a matching recorded adapter. To import
+an older Java record, identify the executable that owns its replica inventory
+and record that exact value with the server stopped. The value identifies the
+configured executable. Its daemon endpoint or context still needs to point at
+the owning inventory. An older Engine catalog can continue through the Engine
+path with its existing prefix validation.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features container-deployment-provider --test catalog_restart \
+  binary_docker_cli_restores_only_with_the_identified_adapter
+```
+
+The test starts the Rust binary with the scripted CLI and a loopback HTTP
+runtime. It exercises dispatch, restart and deletion by ID. With a missing
+or mismatched adapter, DELETE returns 503 and the CLI sees only `version`.
+Live Docker and Podman smoke tests remain separate.
+
+DeepSeek used Claude Code with `--effort xhigh` for port publication and
+rediscovery. Its patch has SHA-256
+`a37a5d74e5a6bc109aebc58cfe4b2934e0f733b7a4136aaafb356eb3050de307`.
+The review reused the Engine's IP and URL helpers, validates every reported
+port row before accepting an inventory and tests malformed output after a
+conflicting address. The provider boundary fixture rejects application
+imports of `docker_runtime` and reverse imports from it into application state.
 
 Java shares lifecycle logic across its Docker and containerd adapters in
 `platform/libs/container-deployment-runtime`. The adapter operates on

@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,12 +24,13 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::container_env::inspected_timeout_ms;
 use crate::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
+use crate::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 
 const DOCKER_BASE_URL: &str = "http://localhost";
-const FUNCTION_PORT: u16 = 8080;
 const FUNCTION_PORT_KEY: &str = "8080/tcp";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_PULL_STREAM_BYTES: usize = 16 * 1024 * 1024;
@@ -520,19 +521,7 @@ impl DockerEngineClient {
             || DockerEngineError::InvalidSpec("invalid inspected container timeout".into());
         let config: InspectContainerResponse =
             serde_json::from_slice(&body).map_err(|_| invalid())?;
-        let mut timeouts = config
-            .config
-            .env
-            .iter()
-            .filter_map(|pair| pair.strip_prefix("TIMEOUT_MS="));
-        let timeout = timeouts.next().ok_or_else(invalid)?;
-        if timeouts.next().is_some() {
-            return Err(invalid());
-        }
-        if timeout == "null" {
-            return Ok(None);
-        }
-        timeout.parse().map(Some).map_err(|_| invalid())
+        inspected_timeout_ms(&config.config.env).ok_or_else(invalid)
     }
 
     /// Force-removes a container by its immutable Engine ID. An already absent
@@ -812,22 +801,9 @@ fn split_image(image: &str) -> Result<(&str, &str), DockerEngineError> {
 /// mean IPv4 loopback. Lifecycle passes canonical IP strings; any other
 /// nonempty value is rejected instead of being published on all interfaces.
 fn bind_ip(bind_host: Option<&str>) -> Result<IpAddr, DockerEngineError> {
-    let Some(bind_host) = bind_host.filter(|host| !host.is_empty()) else {
-        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    };
-    bind_host.parse().map_err(|_| {
-        DockerEngineError::InvalidSpec(format!("bind host {bind_host} is not an IP address"))
+    parse_bind_ip(bind_host).map_err(|_| {
+        DockerEngineError::InvalidSpec("configured bind host is not an IP address".to_owned())
     })
-}
-
-/// Explicit wildcard binds use loopback for local dispatch.
-fn host_url(ip: IpAddr, port: u16) -> String {
-    let ip = match ip {
-        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ip => ip,
-    };
-    format!("http://{}", SocketAddr::new(ip, port))
 }
 
 fn base_url(spec: &RunContainerSpec) -> Result<String, DockerEngineError> {

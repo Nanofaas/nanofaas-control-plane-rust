@@ -314,6 +314,7 @@ fn is_local_provider_impl(path: &str) -> bool {
                 | "docker_engine"
                 | "docker_lifecycle"
                 | "docker_provider"
+                | "docker_runtime"
         )
 }
 

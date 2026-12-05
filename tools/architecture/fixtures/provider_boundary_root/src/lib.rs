@@ -11,6 +11,7 @@ mod invocation;
 mod docker_engine;
 mod docker_lifecycle;
 mod docker_provider;
+mod docker_runtime;
 mod container_names;
 mod cli_command;
 mod child_process;

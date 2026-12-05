@@ -1,10 +1,8 @@
-//! Private Docker-compatible CLI container adapter foundation.
+//! Docker-compatible CLI container adapter.
 //!
-//! This module is compiled for tests only and sits on the frozen bounded
-//! subprocess runner. It covers the product operations exercised by the pinned
-//! Java CLI fixture: version availability, pull or immutable inspect, run,
-//! list, port and remove. argv is passed directly to the configured executable;
-//! no shell is inserted and no argv, environment or output bytes are logged.
+//! The bounded subprocess runner calls the configured executable directly for
+//! image, lifecycle and inventory operations. It keeps arguments and output
+//! out of logs.
 //!
 //! Java's CLI properties forbid a named network; this adapter is host
 //! addressing only. The caller supplies the complete container name, saved
@@ -14,10 +12,13 @@
 //! through this same caller-supplied map; the adapter adds no hidden identity
 //! flag.
 //!
-//! Host publication uses the CLI's `-p hostPort:8080` form, which publishes on
-//! all interfaces by default. The explicit bind-address decision remains open,
-//! so no HostIp-equivalent flag is added and publication behavior is exercised
-//! only by private fixtures.
+//! Host publication uses the CLI's `-p host:hostPort:8080` form. The caller's
+//! resolved bind address is written explicitly and defaults to IPv4 loopback;
+//! IPv6 literals are bracketed. Java issue #309: wildcard binds stay wildcard
+//! in publication and become the matching loopback only in the dispatch URL.
+//! Rediscovery authorizes a URL only when every reported 8080/tcp binding uses
+//! that configured address and one distinct nonzero host port. A conflicting
+//! or unreported host retains the owned Engine ID without a dispatch URL.
 //!
 //! The pinned Java baseline lists names and states and removes by name. Rust
 //! uses one authoritative corrected path: `ps --no-trunc` with
@@ -34,19 +35,21 @@
 //! start with `-`, so they cannot be interpreted as options.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use nanofaas_protocol::ResourceSpec;
 
 use crate::cli_command::{CommandError, CommandSpec, run};
+use crate::container_env::inspected_timeout_ms;
 use crate::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
+use crate::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 use crate::cpu_quantity::millicores as shared_millicores;
 
-const FUNCTION_PORT: u16 = 8080;
 const PORT_PROBE_ATTEMPTS: usize = 3;
 
 pub(crate) struct CliContainerRuntime {
@@ -62,6 +65,10 @@ impl CliContainerRuntime {
             stream_limit: crate::cli_command::DEFAULT_STREAM_LIMIT,
             timeout: crate::cli_command::DEFAULT_TIMEOUT,
         }
+    }
+
+    pub(crate) fn executable(&self) -> &OsStr {
+        &self.executable
     }
 
     fn command(&self, args: Vec<OsString>) -> CommandSpec {
@@ -111,9 +118,9 @@ impl CliContainerRuntime {
         }
     }
 
-    /// Starts one detached container on a host port. A failed run (including a
-    /// name conflict) returns the CLI error without issuing any remove command.
-    pub(crate) async fn run_container(
+    /// Return the immutable ID before starting the container so a later start
+    /// failure can be reconciled or rolled back by that ID.
+    pub(crate) async fn create_container(
         &self,
         spec: &CliRunSpec,
     ) -> Result<ContainerHandle, CliError> {
@@ -121,8 +128,15 @@ impl CliContainerRuntime {
         validate_operand("image", &spec.image)?;
         let replica_index = replica_index(&spec.saved_prefix, &spec.name)
             .ok_or_else(|| CliError::InvalidContainerName(spec.name.clone()))?;
-        let base_url = base_url(spec)?;
-        let args = run_argv(spec)?;
+        let ip = bind_ip(spec.bind_host.as_deref())?;
+        let port = spec.host_port;
+        if port == 0 {
+            return Err(CliError::InvalidSpec(
+                "host binding requires a nonzero host port".into(),
+            ));
+        }
+        let base_url = host_url(ip, port);
+        let args = create_argv(spec, SocketAddr::new(ip, port))?;
         let output = run(&self.command(args)).await.map_err(CliError::Command)?;
         if !output.status.success() {
             // Java distinguishes a preexisting name from a failed start by the
@@ -136,15 +150,15 @@ impl CliContainerRuntime {
                 return Err(CliError::Conflict);
             }
             return Err(CliError::Status {
-                operation: "run",
+                operation: "create",
                 status: output.status.code(),
             });
         }
         let id = std::str::from_utf8(&output.stdout)
-            .map_err(|_| CliError::InvalidSpec("run output is not UTF-8".into()))?
+            .map_err(|_| CliError::InvalidSpec("create output is not UTF-8".into()))?
             .trim();
         if id.is_empty() {
-            return Err(CliError::MissingOutput("run"));
+            return Err(CliError::MissingOutput("create"));
         }
         validate_container_id(id)?;
         Ok(ContainerHandle {
@@ -153,6 +167,35 @@ impl CliContainerRuntime {
             replica_index,
             base_url,
         })
+    }
+
+    pub(crate) async fn start_container(&self, id: &str) -> Result<(), CliError> {
+        validate_container_id(id)?;
+        self.run_success("start", vec![OsString::from("start"), OsString::from(id)])
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, CliError> {
+        validate_container_id(id)?;
+        let output = self
+            .run_success(
+                "container inspect",
+                [
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{json .Config.Env}}",
+                    id,
+                ]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+            )
+            .await?;
+        let invalid = || CliError::InvalidSpec("invalid inspected container timeout".into());
+        let env: Vec<String> = serde_json::from_slice(&output.stdout).map_err(|_| invalid())?;
+        inspected_timeout_ms(&env).ok_or_else(invalid)
     }
 
     /// Authoritative inventory: full Engine IDs plus names and states. The
@@ -166,6 +209,9 @@ impl CliContainerRuntime {
         saved_prefix: &str,
         bind_host: Option<&str>,
     ) -> Result<Vec<OwnedReplica>, CliError> {
+        // Resolve once for the whole inventory. A malformed caller address is
+        // rejected before any replica is reported, never silently widened.
+        let bind_ip = bind_ip(bind_host)?;
         let output = self
             .run_success(
                 "ps",
@@ -220,12 +266,9 @@ impl CliContainerRuntime {
             let base_url = if running {
                 // Correlate the immutable Engine ID before using the observed
                 // address; the mutable name is not the port lookup identity.
-                self.published_port(id).await?.map(|port| {
-                    let host = bind_host
-                        .filter(|host| !host.is_empty())
-                        .unwrap_or("127.0.0.1");
-                    format!("http://{host}:{port}")
-                })
+                self.published_port(id, bind_ip)
+                    .await?
+                    .map(|port| host_url(bind_ip, port))
             } else {
                 None
             };
@@ -240,13 +283,21 @@ impl CliContainerRuntime {
         Ok(replicas)
     }
 
-    /// Returns the published host port for the immutable Engine ID. Java
-    /// retries a non-success or empty probe up to three times. A final
+    /// Returns the published host port authorized for the immutable Engine ID.
+    /// Java retries a non-success or empty probe up to three times. A final
     /// unsuccessful probe is a typed error, not `None`, so recovery cannot
     /// treat an unknown address as a reason to delete a live replica. Three
-    /// successful empty results mean no binding. Malformed nonempty output and
-    /// truncated inventory remain distinct errors.
-    pub(crate) async fn published_port(&self, engine_id: &str) -> Result<Option<u16>, CliError> {
+    /// successful empty results mean no binding. A successful nonempty probe
+    /// is authorized only when every reported 8080/tcp binding uses `bind_ip`
+    /// and one distinct nonzero host port; duplicates of that binding are
+    /// allowed. A wrong, broad or missing host yields `None`, retaining the
+    /// replica by its Engine ID. Malformed nonempty output is an error, never a
+    /// successful discovery.
+    pub(crate) async fn published_port(
+        &self,
+        engine_id: &str,
+        bind_ip: IpAddr,
+    ) -> Result<Option<u16>, CliError> {
         validate_container_id(engine_id)?;
         for attempt in 0..PORT_PROBE_ATTEMPTS {
             let output = run(&self.command(vec![
@@ -273,15 +324,7 @@ impl CliContainerRuntime {
                 }
                 return Ok(None);
             }
-            for line in text.lines().map(str::trim) {
-                let port = line.rsplit_once(':').map_or(line, |(_, port)| port);
-                if let Ok(port) = port.parse::<u16>()
-                    && port != 0
-                {
-                    return Ok(Some(port));
-                }
-            }
-            return Err(CliError::InvalidSpec("port output is malformed".into()));
+            return parse_published_port(text, bind_ip);
         }
         Ok(None)
     }
@@ -363,10 +406,13 @@ pub(crate) enum CliError {
         operation: &'static str,
         status: Option<i32>,
     },
-    /// A run failed with a diagnostic phrase identifying a preexisting name.
-    /// This is a private checkpoint heuristic; localized or changed CLI text
-    /// falls back to the conservative status error.
+    /// A create failed with a diagnostic phrase identifying a preexisting name.
+    /// Localized or changed CLI text falls back to the status error.
     Conflict,
+    StartFailed {
+        id: String,
+        source: Box<CliError>,
+    },
     InvalidContainerName(String),
     InvalidSpec(String),
     MissingOutput(&'static str),
@@ -388,6 +434,12 @@ impl fmt::Display for CliError {
                 )
             }
             Self::Conflict => formatter.write_str("container name conflict"),
+            Self::StartFailed { id, source } => {
+                write!(
+                    formatter,
+                    "container CLI could not start container {id}: {source}"
+                )
+            }
             Self::InvalidContainerName(name) => {
                 write!(formatter, "container name {name} has no replica index")
             }
@@ -414,9 +466,38 @@ impl std::error::Error for CliError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Command(error) => Some(error),
+            Self::StartFailed { source, .. } => Some(source),
             _ => None,
         }
     }
+}
+
+/// Parses successful `port` output. Every binding must name the configured
+/// address and the same nonzero host port; duplicates are accepted. A binding
+/// with no host cannot authorize dispatch, but retains the owned Engine ID. A
+/// structurally invalid line is an error, never a successful discovery.
+fn parse_published_port(text: &str, expected: IpAddr) -> Result<Option<u16>, CliError> {
+    let malformed = || CliError::InvalidSpec("port output is malformed".into());
+    let mut port_found = None;
+    let mut matches = true;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (host, port) = line.rsplit_once(':').unwrap_or(("", line));
+        let port: u16 = port.parse().map_err(|_| malformed())?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        let host = (!host.is_empty())
+            .then(|| host.parse::<IpAddr>())
+            .transpose()
+            .map_err(|_| malformed())?;
+        if port == 0 {
+            continue;
+        }
+        matches &= host == Some(expected) && port_found.is_none_or(|first| first == port);
+        port_found = Some(port);
+    }
+    if matches { Ok(port_found) } else { Ok(None) }
 }
 
 /// A failed remove may conclude absence only from a well-formed UTF-8 ID
@@ -460,10 +541,9 @@ fn validate_operand(kind: &str, value: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn run_argv(spec: &CliRunSpec) -> Result<Vec<OsString>, CliError> {
+fn create_argv(spec: &CliRunSpec, binding: SocketAddr) -> Result<Vec<OsString>, CliError> {
     let mut args = vec![
-        OsString::from("run"),
-        OsString::from("-d"),
+        OsString::from("create"),
         OsString::from("--name"),
         OsString::from(spec.name.as_str()),
     ];
@@ -472,10 +552,7 @@ fn run_argv(spec: &CliRunSpec) -> Result<Vec<OsString>, CliError> {
         args.push(OsString::from(format!("{key}={value}")));
     }
     args.push(OsString::from("-p"));
-    args.push(OsString::from(format!(
-        "{}:{FUNCTION_PORT}",
-        spec.host_port
-    )));
+    args.push(OsString::from(format!("{binding}:{FUNCTION_PORT}")));
 
     let requests = spec
         .resources
@@ -572,13 +649,11 @@ fn format_cpus(milli: i64) -> Result<String, CliError> {
     Ok(value)
 }
 
-fn base_url(spec: &CliRunSpec) -> Result<String, CliError> {
-    let host = spec
-        .bind_host
-        .as_deref()
-        .filter(|host| !host.is_empty())
-        .unwrap_or("127.0.0.1");
-    Ok(format!("http://{host}:{}", spec.host_port))
+/// Resolves the lifecycle-supplied bind address. `None` and the empty string
+/// mean IPv4 loopback; any other nonempty value must already be an IP literal.
+fn bind_ip(bind_host: Option<&str>) -> Result<IpAddr, CliError> {
+    parse_bind_ip(bind_host)
+        .map_err(|_| CliError::InvalidSpec("configured bind host is not an IP address".into()))
 }
 
 fn is_immutable(image: &str) -> bool {

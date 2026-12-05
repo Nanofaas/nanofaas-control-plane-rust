@@ -1,9 +1,9 @@
 //! Concrete multi-function Docker lifecycle entry point.
 //!
-//! One shared Engine client and a narrow function map of per-function
+//! One shared runtime and a narrow function map of per-function
 //! `DockerProvider` handles. The catalog owns the desired spec/replica count
 //! and serializes lifecycle mutations; this type stores no desired state.
-//! The map lock is released before every Engine or readiness await. A failed
+//! The map lock is released before every runtime or readiness await. A failed
 //! registration releases a provider only when it owns no cleanup identity;
 //! uncertain rollbacks and pending removals remain retryable.
 
@@ -16,6 +16,8 @@ use std::{ffi::OsStr, path::PathBuf};
 use nanofaas_protocol::FunctionSpec;
 
 #[cfg(feature = "container-deployment-provider")]
+use crate::cli_container::CliContainerRuntime;
+#[cfg(feature = "container-deployment-provider")]
 use crate::config::ContainerLocalConfig;
 use crate::container_names::{ContainerIdentity, container_prefix, validate_namespace};
 use crate::container_one_shot::{OneShotLease, enabled_for};
@@ -23,17 +25,20 @@ use crate::container_one_shot::{OneShotLease, enabled_for};
 use crate::container_ports::HostPortAllocator;
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
+#[cfg(feature = "container-deployment-provider")]
 use crate::docker_engine::DockerEngineClient;
 #[cfg(test)]
 use crate::docker_provider::{AdmissionPause, ResumeAdmission};
 use crate::docker_provider::{
     BACKEND_ID, DockerPlacement, DockerProvider, DockerProviderError, OrdinaryLease,
 };
+use crate::docker_runtime::DockerRuntime;
 use crate::java_text::java_is_blank;
 
 /// Facade-owned durable keys and error type. Consumers of the lifecycle do not
 /// import provider internals; they use these concrete lifecycle-level values.
 pub(crate) const DEPLOYMENT_PREFIX_KEY: &str = crate::docker_provider::DEPLOYMENT_PREFIX_KEY;
+pub(crate) const RUNTIME_ADAPTER_KEY: &str = "containerRuntimeAdapter";
 pub(crate) type DockerLifecycleError = DockerProviderError;
 
 pub(crate) enum DockerLease {
@@ -58,7 +63,7 @@ impl DockerLease {
 }
 
 pub(crate) struct DockerLifecycle {
-    engine: DockerEngineClient,
+    runtime: DockerRuntime,
     placement: DockerPlacement,
     namespace: Option<String>,
     readiness: ReadinessProbe,
@@ -71,7 +76,7 @@ pub(crate) struct DockerLifecycle {
 
 impl DockerLifecycle {
     pub(crate) fn new(
-        engine: DockerEngineClient,
+        runtime: impl Into<DockerRuntime>,
         placement: DockerPlacement,
         namespace: Option<&str>,
         readiness: ReadinessProbe,
@@ -87,7 +92,7 @@ impl DockerLifecycle {
             validate_namespace(namespace).map_err(DockerProviderError::Identity)?;
         }
         Ok(Self {
-            engine,
+            runtime: runtime.into(),
             placement,
             namespace: namespace.map(str::to_owned),
             readiness,
@@ -104,11 +109,7 @@ impl DockerLifecycle {
         settings: &ContainerLocalConfig,
         docker_host: Option<&OsStr>,
     ) -> Result<Self, DockerProviderError> {
-        if settings.runtime_adapter != "docker-java" {
-            return Err(DockerProviderError::InvalidSpec(
-                "container-local runtime adapter must be docker-java".to_owned(),
-            ));
-        }
+        let use_engine = settings.runtime_adapter.eq_ignore_ascii_case("docker-java");
         if let Some(namespace) = settings.namespace.as_deref() {
             validate_namespace(namespace).map_err(DockerProviderError::Identity)?;
         }
@@ -117,7 +118,12 @@ impl DockerLifecycle {
             .as_deref()
             .filter(|name| !java_is_blank(name))
         {
-            Some(name) => DockerPlacement::Network(name.to_owned()),
+            Some(name) if use_engine => DockerPlacement::Network(name.to_owned()),
+            Some(_) => {
+                return Err(DockerProviderError::InvalidSpec(
+                    "container-local named network requires docker-java".to_owned(),
+                ));
+            }
             None => {
                 let host = settings.bind_host.as_str();
                 let host = host
@@ -153,9 +159,17 @@ impl DockerLifecycle {
         }
         let readiness = ReadinessProbe::new()
             .map_err(|error| DockerProviderError::InvalidSpec(error.to_string()))?;
-        let engine = DockerEngineClient::connect(engine_socket_path(docker_host)?).await?;
+        let runtime = if use_engine {
+            DockerEngineClient::connect(engine_socket_path(docker_host)?)
+                .await?
+                .into()
+        } else {
+            let cli = CliContainerRuntime::new(&settings.runtime_adapter);
+            cli.version().await.map_err(DockerProviderError::Cli)?;
+            DockerRuntime::Cli(Arc::new(cli))
+        };
         let mut lifecycle = Self::new(
-            engine,
+            runtime,
             placement,
             settings.namespace.as_deref(),
             readiness,
@@ -230,6 +244,43 @@ impl DockerLifecycle {
         container_prefix(function, self.namespace.as_deref())
     }
 
+    pub(crate) fn recovery_objects(&self, function: &str) -> BTreeMap<String, String> {
+        let mut objects =
+            BTreeMap::from([(DEPLOYMENT_PREFIX_KEY.to_owned(), self.prefix_for(function))]);
+        self.add_runtime_adapter(&mut objects);
+        objects
+    }
+
+    fn add_runtime_adapter(&self, objects: &mut BTreeMap<String, String>) {
+        if let Some(adapter) = self.runtime.cli_adapter() {
+            objects.insert(
+                RUNTIME_ADAPTER_KEY.to_owned(),
+                adapter.to_string_lossy().into_owned(),
+            );
+        }
+    }
+
+    pub(crate) fn validate_runtime_adapter(
+        &self,
+        saved: Option<&str>,
+    ) -> Result<(), DockerLifecycleError> {
+        if let Some(adapter) = self.runtime.cli_adapter() {
+            if saved.is_none() {
+                return Err(DockerProviderError::Identity(
+                    "persisted container runtime adapter is missing",
+                ));
+            }
+            if saved.is_some_and(|saved| std::ffi::OsStr::new(saved) == adapter) {
+                return Ok(());
+            }
+        } else if saved.is_none_or(|saved| saved == "docker-java") {
+            return Ok(());
+        }
+        Err(DockerProviderError::Identity(
+            "persisted container runtime adapter does not match the configured adapter",
+        ))
+    }
+
     /// The map lock covers only lookup/insertion and provider construction,
     /// which performs no Engine or readiness I/O. The function name is derived
     /// from the spec; there is no independent function/spec identity.
@@ -252,7 +303,7 @@ impl DockerLifecycle {
             return Ok(Arc::clone(existing));
         }
         let mut provider = DockerProvider::new(
-            self.engine.clone(),
+            self.runtime.clone(),
             function,
             self.namespace.as_deref(),
             saved_prefix,
@@ -283,7 +334,10 @@ impl DockerLifecycle {
             .provision(spec, desired_replicas, callback_url)
             .await
         {
-            Ok(result) => Ok(result),
+            Ok(mut result) => {
+                self.add_runtime_adapter(&mut result.deployment_objects);
+                Ok(result)
+            }
             Err(error) => {
                 if provider.is_vacant() {
                     self.release(function, &provider);
@@ -302,9 +356,11 @@ impl DockerLifecycle {
         saved_prefix: &str,
     ) -> Result<ProvisionResult, DockerProviderError> {
         let provider = self.provider_for(function_name(spec)?, saved_prefix, enabled_for(spec))?;
-        provider
+        let mut result = provider
             .reconcile(spec, desired_replicas, callback_url)
-            .await
+            .await?;
+        self.add_runtime_adapter(&mut result.deployment_objects);
+        Ok(result)
     }
 
     /// Validate that the persisted prefix belongs to this function and the

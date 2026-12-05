@@ -762,7 +762,7 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
     let identity = ContainerIdentity::for_saved("echo", Some("lab"), "lab-nanofaas-echo")
         .expect("legacy identity in the current namespace");
     let mut tracked = Vec::new();
-    let failures = cleanup_owned(&client, &identity, &host_context(), &mut tracked).await;
+    let failures = cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut tracked).await;
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].resource, "lab-nanofaas-echo-r2");
     assert_eq!(tracked.len(), 1);
@@ -772,7 +772,7 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
     let client = connect(&server).await;
     let mut restarted = Vec::new();
     assert!(
-        cleanup_owned(&client, &identity, &host_context(), &mut restarted)
+        cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut restarted)
             .await
             .is_empty()
     );
@@ -868,7 +868,7 @@ async fn lifecycle_cleanup_keeps_discovery_failure_even_after_tracked_removal() 
         running: true,
         base_url: None,
     }];
-    let failures = cleanup_owned(&client, &identity, &host_context(), &mut tracked).await;
+    let failures = cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut tracked).await;
     assert_eq!(failures.len(), 1);
     assert_eq!(
         failures[0].resource,
@@ -897,7 +897,7 @@ async fn lifecycle_cleanup_refuses_ambiguous_inventory_before_mutation() {
     assert!(ContainerIdentity::for_saved("echo", Some("lab"), "nanofaas-echo").is_err());
     let identity = ContainerIdentity::for_saved("echo", None, "nanofaas-echo").unwrap();
     let mut tracked = Vec::new();
-    let failures = cleanup_owned(&client, &identity, &host_context(), &mut tracked).await;
+    let failures = cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut tracked).await;
     assert_eq!(failures.len(), 1);
     assert!(failures[0].cause.to_string().contains("duplicate replica"));
     assert_eq!(server.requests().len(), 2);

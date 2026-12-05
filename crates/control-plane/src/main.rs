@@ -229,7 +229,7 @@ fn print_usage() {
     #[cfg(feature = "container-deployment-provider")]
     {
         println!(
-            "  --nanofaas.container-local.runtime-adapter NAME    Select docker-java for this profile (NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER)."
+            "  --nanofaas.container-local.runtime-adapter NAME    Docker CLI executable or docker-java for the Engine API (NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER)."
         );
         println!(
             "  --nanofaas.container-local.network-name NAME       Docker network (NANOFAAS_CONTAINERLOCAL_NETWORKNAME)."

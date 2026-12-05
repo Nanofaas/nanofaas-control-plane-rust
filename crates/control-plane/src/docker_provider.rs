@@ -34,6 +34,7 @@ use tokio::sync::{Mutex as TokioMutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, sleep};
 
+use crate::cli_container::CliError;
 use crate::container_cleanup::{CleanupFailure, cleanup_owned};
 use crate::container_env::runtime_environment;
 use crate::container_names::{
@@ -43,9 +44,8 @@ use crate::container_one_shot::{OneShotLease, OneShotReplica};
 use crate::container_ports::HostPortAllocator;
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
-use crate::docker_engine::{
-    DockerEngineClient, DockerEngineError, ReplicaAddressing, RunContainerSpec,
-};
+use crate::docker_engine::{DockerEngineError, ReplicaAddressing, RunContainerSpec};
+use crate::docker_runtime::{DockerRuntime, RuntimeError};
 use crate::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
@@ -61,6 +61,7 @@ const DEFAULT_FUNCTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) enum DockerProviderError {
     Engine(DockerEngineError),
+    Cli(CliError),
     Identity(&'static str),
     InvalidSpec(String),
     PortAllocation(std::io::Error),
@@ -78,6 +79,7 @@ impl fmt::Display for DockerProviderError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Engine(error) => write!(formatter, "Docker Engine: {error}"),
+            Self::Cli(error) => error.fmt(formatter),
             Self::Identity(reason) => write!(formatter, "container identity: {reason}"),
             Self::InvalidSpec(reason) => write!(formatter, "invalid specification: {reason}"),
             Self::PortAllocation(error) => {
@@ -129,6 +131,7 @@ impl std::error::Error for DockerProviderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Engine(error) => Some(error),
+            Self::Cli(error) => Some(error),
             Self::PortAllocation(error) => Some(error),
             Self::Rollback { cause, .. } => Some(cause.as_ref()),
             _ => None,
@@ -160,6 +163,15 @@ impl DockerProviderError {
 impl From<DockerEngineError> for DockerProviderError {
     fn from(error: DockerEngineError) -> Self {
         Self::Engine(error)
+    }
+}
+
+impl From<RuntimeError> for DockerProviderError {
+    fn from(error: RuntimeError) -> Self {
+        match error {
+            RuntimeError::Engine(error) => Self::Engine(error),
+            RuntimeError::Cli(error) => Self::Cli(error),
+        }
     }
 }
 
@@ -334,7 +346,7 @@ pub(crate) enum DockerPlacement {
 }
 
 pub(crate) struct DockerProvider {
-    engine: DockerEngineClient,
+    runtime: DockerRuntime,
     function: String,
     identity: ContainerIdentity,
     placement: DockerPlacement,
@@ -353,7 +365,7 @@ pub(crate) struct DockerProvider {
 
 impl DockerProvider {
     pub(crate) fn new(
-        engine: DockerEngineClient,
+        runtime: impl Into<DockerRuntime>,
         function: &str,
         namespace: Option<&str>,
         saved_prefix: &str,
@@ -369,7 +381,7 @@ impl DockerProvider {
             ));
         }
         Ok(Self {
-            engine,
+            runtime: runtime.into(),
             function: function.to_owned(),
             identity,
             placement,
@@ -701,7 +713,7 @@ impl DockerProvider {
             return Err(DockerProviderError::Cleanup(cleanup_failures));
         }
         let discovered = self
-            .engine
+            .runtime
             .list_owned(
                 self.identity.label(),
                 self.identity.prefix(),
@@ -731,7 +743,7 @@ impl DockerProvider {
             }
             let in_range = replica.running && replica.replica_index <= desired_replicas;
             let timeout_matches = !in_range
-                || self.engine.container_timeout_ms(&replica.id).await? == spec.timeout_ms;
+                || self.runtime.container_timeout_ms(&replica.id).await? == spec.timeout_ms;
             if !in_range || !timeout_matches {
                 // A tracked matching Engine ID owns admission and must be
                 // fenced. An untracked excess replica has no provider slot;
@@ -818,7 +830,7 @@ impl DockerProvider {
             }
         }
         for (replica, slot) in remove {
-            self.engine.remove_container(&replica.id).await?;
+            self.runtime.remove_container(&replica.id).await?;
             if let Some(slot) = slot {
                 let _ = slot.confirm_removed(&replica.id);
             }
@@ -939,7 +951,7 @@ impl DockerProvider {
             (None, None) => true,
         };
         let result = if drained {
-            self.engine
+            self.runtime
                 .remove_container(&id)
                 .await
                 .map_err(DockerProviderError::from)
@@ -1005,7 +1017,7 @@ impl DockerProvider {
         };
 
         let image = image(spec)?;
-        self.engine.ensure_image(image).await?;
+        self.runtime.ensure_image(image).await?;
         for index in std::iter::once(first).chain(missing) {
             self.start_live_replica(spec, image, index, callback_url)
                 .await?;
@@ -1056,7 +1068,7 @@ impl DockerProvider {
             .filter(|index| current.get(index) != Some(&spec.timeout_ms));
         if let Some(first) = outstanding.next() {
             let image = image(spec)?;
-            self.engine.ensure_image(image).await?;
+            self.runtime.ensure_image(image).await?;
             for index in std::iter::once(first).chain(outstanding) {
                 if current.contains_key(&index) {
                     self.drain_and_remove_replica(spec, index, pool.as_deref())
@@ -1083,13 +1095,13 @@ impl DockerProvider {
         callback_url: Option<&str>,
     ) -> Result<(), DockerProviderError> {
         let handle = self
-            .engine
-            .create_container(&self.run_spec(spec, image, index, callback_url)?)
+            .runtime
+            .create_container(self.run_spec(spec, image, index, callback_url)?)
             .await?;
         // Hold the acknowledged ID from create through start and
         // readiness. Neither await can leave it outside observed state.
         self.record_unpublished(&handle);
-        if let Err(error) = self.engine.start_container(&handle).await {
+        if let Err(error) = self.runtime.start_container(&handle).await {
             return Err(self.fail_scale_up(error.into(), handle).await);
         }
         if !self
@@ -1170,7 +1182,7 @@ impl DockerProvider {
         let cleanup = { self.state().cleanup.clone() };
         let mut failures = Vec::new();
         for owned in cleanup {
-            match self.engine.remove_container(&owned.id).await {
+            match self.runtime.remove_container(&owned.id).await {
                 Ok(()) => {
                     self.state()
                         .cleanup
@@ -1190,7 +1202,7 @@ impl DockerProvider {
         cause: DockerProviderError,
         handle: ContainerHandle,
     ) -> DockerProviderError {
-        match self.engine.remove_container(&handle.id).await {
+        match self.runtime.remove_container(&handle.id).await {
             Ok(()) => {
                 self.state()
                     .cleanup
@@ -1418,7 +1430,7 @@ impl DockerProvider {
             .filter_map(|replica| replica.slot.map(|slot| (replica.owned.id, slot)))
             .collect();
         let mut failures = cleanup_owned(
-            &self.engine,
+            &self.runtime,
             &self.identity,
             &self.addressing(),
             &mut tracked,
@@ -1469,22 +1481,18 @@ impl DockerProvider {
             return Ok(Vec::new());
         }
         let image = image(spec)?;
-        self.engine.ensure_image(image).await?;
+        self.runtime.ensure_image(image).await?;
         let mut created = Vec::new();
         for index in indices {
             let run_spec = match self.run_spec(spec, image, index, callback_url) {
                 Ok(run_spec) => run_spec,
                 Err(error) => return Err(self.rollback_error(error, &created, None).await),
             };
-            match self.engine.run_container(&run_spec).await {
+            match self.runtime.run_container(run_spec).await {
                 Ok(handle) => created.push(handle),
                 Err(error) => {
-                    let failed = match &error {
-                        DockerEngineError::StartFailed { id, .. } => {
-                            Some(failed_handle(&self.identity, index, id))
-                        }
-                        _ => None,
-                    };
+                    let failed = error.failed_start_id()
+                        .map(|id| failed_handle(&self.identity, index, id));
                     return Err(self.rollback_error(error.into(), &created, failed).await);
                 }
             }
@@ -1560,7 +1568,7 @@ impl DockerProvider {
     ) -> DockerProviderError {
         let mut survivors = Vec::new();
         for handle in handles.iter().chain(&failed).rev() {
-            if self.engine.remove_container(&handle.id).await.is_err() {
+            if self.runtime.remove_container(&handle.id).await.is_err() {
                 survivors.push(OwnedReplica {
                     id: handle.id.clone(),
                     name: handle.name.clone(),
