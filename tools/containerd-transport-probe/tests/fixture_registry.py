@@ -1,4 +1,4 @@
-"""A read-only registry with a multiarch index and one synthetic layer."""
+"""A read-only registry for the native containerd fixtures."""
 
 import gzip
 import hashlib
@@ -72,13 +72,26 @@ objects = {
 }
 
 
-def image(arch, process=None):
+def image(arch, process=None, overlay=None):
     target = {"architecture": arch, "os": "linux"}
     if arch == "arm64":
         target["variant"] = "v8"
+    diff_ids = [diff_id]
+    layers = [descriptor(layer_type, layer)]
+    if overlay is not None:
+        content = io.BytesIO()
+        with tarfile.open(fileobj=content, mode="w", dereference=True) as archive:
+            for entry in sorted(overlay.iterdir()):
+                archive.add(entry, arcname=entry.name)
+        raw = content.getvalue()
+        compressed = gzip.compress(raw, mtime=0)
+        diff_ids.append(digest(raw))
+        overlay_layer = descriptor(layer_type, compressed)
+        objects[base + "/blobs/" + overlay_layer["digest"]] = (layer_type, compressed)
+        layers.append(overlay_layer)
     config = encode({
         **target,
-        "rootfs": {"type": "layers", "diff_ids": [diff_id]},
+        "rootfs": {"type": "layers", "diff_ids": diff_ids},
         "config": process if process is not None else {
             "Entrypoint": ["/fixture"], "Cmd": [arch],
             "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": "1000:1000",
@@ -88,7 +101,7 @@ def image(arch, process=None):
     manifest = encode({
         "schemaVersion": 2,
         "config": config_descriptor,
-        "layers": [descriptor(layer_type, layer)],
+        "layers": layers,
     })
     objects[base + "/blobs/" + digest(config)] = (config_type, config)
     objects[base + "/manifests/" + digest(manifest)] = (manifest_type, manifest)
@@ -131,6 +144,16 @@ if busybox:
         "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": user,
     })
     objects[base + "/manifests/task"] = objects[base + "/manifests/" + task["digest"]]
+    if sdk_rootfs := os.environ.get("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS"):
+        rootfs = Path(sdk_rootfs)
+        if not (rootfs / "bin/fixture").is_file():
+            raise ValueError("the SDK fixture needs bin/fixture in its rootfs")
+        sdk, _ = image(architecture, {
+            "Entrypoint": ["/bin/fixture"], "WorkingDir": "/app", "User": user,
+            "Env": ["PORT=8080", "NANOFAAS_ONE_SHOT_PROFILE=true",
+                    "NANOFAAS_MAX_CONCURRENT_HANDLERS=1"],
+        }, rootfs)
+        objects[base + "/manifests/sdk"] = objects[base + "/manifests/" + sdk["digest"]]
 directory.joinpath("config-digest").write_text(native_digest)
 directory.joinpath("foreign-config-digest").write_text(foreign_digest)
 directory.joinpath("diff-id").write_text(diff_id)

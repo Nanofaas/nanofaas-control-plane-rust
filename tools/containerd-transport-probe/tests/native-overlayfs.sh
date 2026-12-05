@@ -92,7 +92,13 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-mount -t tmpfs -o size=32m tmpfs "$fixture"
+size=32m
+if [ -n "${NANOFAAS_NATIVE_ONE_SHOT_ROOTFS-}" ]; then
+    test -x "$NANOFAAS_NATIVE_ONE_SHOT_ROOTFS/bin/fixture"
+    test "${NANOFAAS_NATIVE_CNI_INGRESS-}" = 1 || test "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1
+    size=64m
+fi
+mount -t tmpfs -o "size=$size" tmpfs "$fixture"
 # containerd also creates its default shim directory even with a custom state dir.
 mkdir "$fixture/run"
 mount --bind "$fixture/run" /run

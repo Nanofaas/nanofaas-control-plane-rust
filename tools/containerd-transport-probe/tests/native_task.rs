@@ -26,7 +26,6 @@ use tokio::{
 const TIMEOUT: Duration = Duration::from_secs(8);
 const NAMESPACE: &str = "nanofaas-test";
 const ID: &str = "native-task-example-r1";
-const IMAGE: &str = "registry.invalid/nanofaas/probe:task";
 
 #[tokio::test]
 #[ignore = "requires a disposable containerd daemon, OCI registry and crun"]
@@ -35,6 +34,12 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         .map(PathBuf::from)
         .expect("missing disposable containerd fixture directory");
     let crun = env::var("NANOFAAS_NATIVE_CRUN").expect("missing fixture crun path");
+    let sdk = env::var_os("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS").is_some_and(|path| !path.is_empty());
+    let image_reference = if sdk {
+        "registry.invalid/nanofaas/probe:sdk"
+    } else {
+        "registry.invalid/nanofaas/probe:task"
+    };
     let namespace = NAMESPACE.parse::<AsciiMetadataValue>().unwrap();
     let socket = dir.join("containerd.sock");
     let (mut client, daemon_version) = connect_version(&socket, &namespace, TIMEOUT).await.unwrap();
@@ -53,16 +58,23 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     pull_overlayfs(
         &client,
         &namespace,
-        IMAGE,
+        image_reference,
         Some(&dir.join("registry-hosts")),
         platform.clone(),
         TIMEOUT,
     )
     .await
     .unwrap();
-    let image = load_image(&client, NAMESPACE, IMAGE, &platform, 1024 * 1024, TIMEOUT)
-        .await
-        .unwrap();
+    let image = load_image(
+        &client,
+        NAMESPACE,
+        image_reference,
+        &platform,
+        1024 * 1024,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
     let lease_id = "nanofaas-task-test-lease";
     let lease = LeaseRecord::new(&namespace, lease_id, [1; 16]).unwrap();
     let foreign_lease = LeaseRecord::new(&namespace, lease_id, [2; 16]).unwrap();
@@ -145,7 +157,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     let foreign = ContainerRecord::new(&namespace, ID, ID, [2; 16]).unwrap();
     let container = Container {
         id: ID.to_owned(),
-        image: IMAGE.to_owned(),
+        image: image_reference.to_owned(),
         snapshotter: "overlayfs".to_owned(),
         snapshot_key: ID.to_owned(),
         spec: Some(spec),
@@ -247,8 +259,16 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         assert_eq!(exit, Some(if mode == "kill" { 137 } else { 43 }));
     } else {
         if env::var("NANOFAAS_NATIVE_CNI_INGRESS").as_deref() == Ok("1") {
-            let marker = task_ready.as_ref().unwrap();
-            wait_task_ready(marker).await;
+            let netns = Path::new(namespace_path.as_ref().unwrap());
+            let result = std::fs::read(env::var_os("NANOFAAS_NATIVE_CNI_RESULT").unwrap()).unwrap();
+            let result = serde_json::from_slice(&result).unwrap();
+            let address = first_task_address(&result, netns, "eth0").unwrap().unwrap();
+            let sdk_status = if sdk {
+                Some(wait_sdk_ready(address).await)
+            } else {
+                wait_task_ready(task_ready.as_ref().unwrap()).await;
+                None
+            };
             if env::var("NANOFAAS_NATIVE_RESTART").as_deref() == Ok("1") {
                 std::fs::write(dir.join("restart-request"), b"").unwrap();
                 wait_task_ready(&dir.join("daemon-restarted")).await;
@@ -274,14 +294,17 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
                 observed.map(|process| (process.status, process.pid)),
                 Some((Status::Running, created))
             );
-            let netns = Path::new(namespace_path.as_ref().unwrap());
-            let result = std::fs::read(env::var_os("NANOFAAS_NATIVE_CNI_RESULT").unwrap()).unwrap();
-            let result = serde_json::from_slice(&result).unwrap();
-            let address = first_task_address(&result, netns, "eth0").unwrap().unwrap();
-            assert_task_http(address, "/health", "ready\n").await;
-            assert_task_http(address, "/cgi-bin/echo", "nanofaas-task-http\n").await;
+            if let Some(before) = sdk_status {
+                assert_sdk_invocation(address, &before["incarnation"]).await;
+                assert!(task.stop_owned(&client, TIMEOUT).await.unwrap().is_some());
+            } else {
+                assert_task_http(address, "/health", "ready\n").await;
+                assert_task_http(address, "/cgi-bin/echo", "nanofaas-task-http\n").await;
+            }
         }
-        assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
+        if !sdk {
+            assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
+        }
     }
     task.delete_exited(&client, TIMEOUT).await.unwrap();
     task.delete_exited(&client, TIMEOUT).await.unwrap();
@@ -301,21 +324,29 @@ async fn wait_task_ready(marker: &std::path::Path) {
 }
 
 async fn assert_task_http(address: IpAddr, path: &str, expected_body: &str) {
+    let response = task_http(address, &format!("GET {path} HTTP/1.0\r\n\r\n"))
+        .await
+        .unwrap();
+    assert_eq!(ok_body(&response), expected_body, "{path}");
+}
+
+async fn task_http(address: IpAddr, request: &str) -> std::io::Result<String> {
     let response = tokio::time::timeout(TIMEOUT, async {
-        let mut connection = TcpStream::connect((address, 8080)).await.unwrap();
-        let request = format!("GET {path} HTTP/1.0\r\n\r\n");
-        connection.write_all(request.as_bytes()).await.unwrap();
+        let mut connection = TcpStream::connect((address, 8080)).await?;
+        connection.write_all(request.as_bytes()).await?;
         let mut response = Vec::new();
         connection
-            .take(4096)
+            .take(64 * 1024)
             .read_to_end(&mut response)
-            .await
-            .unwrap();
-        response
+            .await?;
+        Ok::<_, std::io::Error>(response)
     })
     .await
-    .unwrap();
-    let response = std::str::from_utf8(&response).unwrap();
+    .map_err(std::io::Error::other)??;
+    String::from_utf8(response).map_err(std::io::Error::other)
+}
+
+fn ok_body(response: &str) -> &str {
     let (headers, body) = response
         .split_once("\r\n\r\n")
         .expect("valid HTTP response");
@@ -323,9 +354,68 @@ async fn assert_task_http(address: IpAddr, path: &str, expected_body: &str) {
     assert_eq!(
         status.split_ascii_whitespace().nth(1),
         Some("200"),
-        "{path}: {status}"
+        "{status}: {body}"
     );
-    assert_eq!(body, expected_body);
+    body
+}
+
+async fn wait_sdk_ready(address: IpAddr) -> serde_json::Value {
+    let response = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Ok(response) = task_http(address, "GET /health HTTP/1.0\r\n\r\n").await
+                && response
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.split_ascii_whitespace().nth(1) == Some("200"))
+            {
+                return task_http(address, "GET /runtime/status HTTP/1.0\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("SDK becomes healthy over CNI");
+    let status: serde_json::Value = serde_json::from_str(ok_body(&response)).unwrap();
+    assert_eq!(status["maxConcurrentHandlers"], 1);
+    assert_eq!(status["activeHandlers"], 0);
+    assert_eq!(status["physicalReleaseProof"], true);
+    assert!(
+        status["incarnation"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    status
+}
+
+async fn assert_sdk_invocation(address: IpAddr, incarnation: &serde_json::Value) {
+    assert_eq!(&wait_sdk_ready(address).await["incarnation"], incarnation);
+    for seed in [23, 24] {
+        let id = format!("native-sdk-{seed}");
+        let input = serde_json::json!({
+            "input": {"iterations": 0, "working_set_bytes": 0, "seed": seed}
+        })
+        .to_string();
+        let request = format!(
+            "POST /invoke HTTP/1.0\r\nContent-Type: application/json\r\nX-Execution-Id: {id}\r\nX-Dispatch-Attempt: 1\r\nContent-Length: {}\r\n\r\n{input}",
+            input.len()
+        );
+        let response = task_http(address, &request).await.unwrap();
+        let value: u64 = serde_json::from_str(ok_body(&response)).unwrap();
+        assert_eq!(value, seed);
+        let receipt = task_http(
+            address,
+            &format!("GET /runtime/executions/{id} HTTP/1.0\r\n\r\n"),
+        )
+        .await
+        .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(ok_body(&receipt)).unwrap();
+        assert_eq!(receipt["state"], "RELEASED");
+        assert_eq!(receipt["executionId"], id);
+        assert_eq!(receipt["dispatchAttempt"], "1");
+        assert_eq!(&receipt["incarnation"], incarnation);
+    }
 }
 
 fn scoped<T>(namespace: &AsciiMetadataValue, message: T) -> Request<T> {

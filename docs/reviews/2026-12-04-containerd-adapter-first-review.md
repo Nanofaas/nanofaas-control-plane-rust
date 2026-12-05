@@ -237,6 +237,34 @@ La prossima prova deve usare la normale mutazione gestita dal coordinatore
 per salvataggio iniziale, avvio, readiness e pubblicazione finale, anche
 quando il chiamante si disconnette durante il salvataggio.
 
+## SDK Rust originale nel task containerd
+
+La fixture delegata ha avviato il binario `one-shot-workload` compilato con
+l’SDK Rust dal commit Java `8a681ff4a83badd28f8350f68f227737e8cb5ce8`.
+Dopo il riavvio di containerd il task conserva PID e incarnazione.
+Attraverso il bridge CNI, il test legge `/health` e
+`/runtime/status`, invia due `POST /invoke` e verifica output 23 e 24.
+Entrambe le ricevute riportano `RELEASED` con l’identificatore di
+esecuzione e il tentativo attesi. La prova copre il trasporto nativo e
+il contratto runtime dell’SDK.
+
+Per riprodurla, usare il [binario originale compilato per la prova Docker](../testing/m4-docker-release-preview.md#one-shot-con-sdk-rust-su-docker-engine-reale).
+Il registry temporaneo offre `registry.invalid/nanofaas/probe:sdk` quando
+`NANOFAAS_NATIVE_ONE_SHOT_ROOTFS` indica la directory seguente. Oltre
+all’SDK servono i parametri della fixture delegata per crun, BusyBox e CNI.
+
+```sh
+rootfs=$(mktemp -d)
+install -D -m 755 "$workload" "$rootfs/bin/fixture"
+ldd "$workload" |
+  awk '$2 == "=>" && $3 ~ /^\// {print $3}; $1 ~ /^\// {print $1}' |
+  while IFS= read -r library; do
+    install -D -m 755 "$library" "$rootfs$library"
+  done
+NANOFAAS_NATIVE_ONE_SHOT_ROOTFS="$rootfs" \
+  sh tools/containerd-transport-probe/tests/native-delegated.sh "$containerd"
+```
+
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
 salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione
