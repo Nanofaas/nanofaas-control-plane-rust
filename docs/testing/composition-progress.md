@@ -348,3 +348,34 @@ components and emitting the final distribution report remain M6 work.
 image ID    sha256:75189aef4440ecf37b89e3696252c81fc573dc19baa5368531dafffbf6112f5e
 archive SHA 23b73634a6991f0a80910f37f9c887696736c445b49560256f85c4f56e0be95d
 ```
+
+
+### Java recipe conversion
+
+`recipe convert` imports the name and exact module selection from Java
+schema versions 1 and 2. The caller supplies the Cargo profile. The
+converter validates the projected fields and reports each omitted
+section by path. The destination must be new.
+
+```sh
+cargo test --locked --offline -p xtask
+java_repo=../nanofaas
+baseline=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+work=$(mktemp -d)
+git -C "$java_repo" archive "$baseline" recipes | tar -xf - -C "$work"
+for recipe in "$work"/recipes/*.yaml; do
+  converted="$work/rust-${recipe##*/}"
+  cargo run --locked --offline -p xtask -- recipe convert \
+    --recipe "$recipe" --profile release --output "$converted" || exit 1
+  cargo run --locked --offline -p xtask -- recipe validate \
+    --recipe "$converted" || exit 1
+done
+```
+
+All 47 xtask tests passed. The CLI covered both versions, duplicate
+YAML keys, multiple documents, invalid selections, and refusal to
+overwrite the source, an existing destination, or a dangling symlink.
+All four archived recipes converted and passed Rust validation.
+`local-demo` is buildable. The three one-shot recipes retain their
+selected modules and report `offload` and `p2p-discovery` as unavailable
+for assembly. This conversion covers the control-plane recipe.
