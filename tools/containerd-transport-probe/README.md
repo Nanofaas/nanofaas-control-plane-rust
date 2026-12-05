@@ -144,14 +144,29 @@ essere verificato con la richiesta al gateway. Il client apre una nuova
 connessione, verifica i metadati con il token di proprietà, rifiuta un
 token estraneo e conferma lo stesso PID in stato Running prima dell’HTTP.
 
-Questa prova conserva il daemon. In una prova separata con containerd
-2.2.2 e crun 1.8.1 senza cgroup, `Tasks/ListPids` falliva già prima del
-riavvio del daemon con «the container is not using cgroups». Al riavvio
-i metadati sono rimasti leggibili, ma il daemon ha escluso lo shim dal
-proprio inventario e `Tasks/Get` ha restituito NotFound. Il recupero dopo
-il riavvio del daemon richiede ancora una prova locale con cgroup delegato.
-Il lifecycle deve tenere distinti un task assente dall’inventario e una
-replica di cui sia stata verificata la terminazione.
+### Riavvio del daemon con cgroup delegato
+
+Con systemd utente, cgroup v2 e gli stessi plugin CNI, seleziona il
+binario crun reale. Lo script crea uno scope utente temporaneo e rende
+visibile a crun soltanto il sottalbero di quello scope.
+
+```sh
+NANOFAAS_NATIVE_CRUN=/percorso/crun \
+NANOFAAS_NATIVE_BUSYBOX=/percorso/busybox \
+NANOFAAS_NATIVE_CNI=/percorso/plugin-cni \
+sh tools/containerd-transport-probe/tests/native-delegated.sh /percorso/containerd
+```
+
+La prova autentica prima il PID con `Tasks/ListPids`, termina il solo
+daemon della fixture, lo riavvia sullo stesso stato e verifica proprietà,
+PID invariato, HTTP e pulizia. Riprodotta in locale con containerd 2.2.2
+e crun 1.8.1. Usa la stessa rete CNI sintetica della prova precedente.
+
+Con il wrapper senza cgroup, `Tasks/ListPids` fallisce prima del riavvio
+con «the container is not using cgroups». Dopo il riavvio i metadati
+restano leggibili e `Tasks/Get` restituisce NotFound perché il daemon
+esclude lo shim dal proprio inventario. Il lifecycle deve distinguere
+questa assenza dalla terminazione verificata della replica.
 
 Imposta anche `NANOFAAS_NATIVE_SUBUIDS=1` per verificare l’avvio come
 utente nominato non root. Questa modalità usa le mappe subordinate già

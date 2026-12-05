@@ -35,12 +35,21 @@ fi
 if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
     test "$test_target" = native_task
 fi
+if [ "${NANOFAAS_NATIVE_RESTART-}" = 1 ]; then
+    test "${NANOFAAS_NATIVE_CNI_INGRESS-}" = 1
+    test -n "${NANOFAAS_NATIVE_CGROUP-}"
+fi
 fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
 registry_pid=
 daemon_pid=
+tester_pid=
 cni_attempted=
 cleanup() {
     status=$?
+    if [ -n "$tester_pid" ]; then
+        kill "$tester_pid" 2>/dev/null || true
+        wait "$tester_pid" 2>/dev/null || true
+    fi
     if [ -n "$registry_pid" ]; then
         kill "$registry_pid" 2>/dev/null || true
         wait "$registry_pid" 2>/dev/null || true
@@ -99,21 +108,48 @@ address = "$fixture/containerd.sock"
 TOML
 python3 "$test_dir/fixture_registry.py" "$fixture" >"$fixture/registry.log" 2>&1 &
 registry_pid=$!
-"$daemon" --config "$fixture/config.toml" >"$fixture/daemon.log" 2>&1 &
-daemon_pid=$!
-
-# Wait for both endpoints. A crashed process fails without waiting for the full deadline.
-for attempt in $(seq 1 50); do
-    if [ -S "$fixture/containerd.sock" ] && [ -f "$fixture/registry-ready" ]; then
-        break
+start_daemon() {
+    "$daemon" --config "$fixture/config.toml" >>"$fixture/daemon.log" 2>&1 &
+    daemon_pid=$!
+    for attempt in $(seq 1 50); do
+        if [ -S "$fixture/containerd.sock" ] && [ -f "$fixture/registry-ready" ]; then
+            return 0
+        fi
+        kill -0 "$daemon_pid" 2>/dev/null && kill -0 "$registry_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    return 1
+}
+run_test() {
+    cargo test --locked --offline --manifest-path "$workspace/Cargo.toml" \
+        --test "$test_target" -- --ignored
+}
+run_with_restart() {
+    run_test &
+    tester_pid=$!
+    while [ ! -f "$fixture/restart-request" ] && kill -0 "$tester_pid" 2>/dev/null; do
+        sleep 0.1
+    done
+    if [ -f "$fixture/restart-request" ]; then
+        kill "$daemon_pid" && wait "$daemon_pid" || return 1
+        rm -f "$fixture/containerd.sock" "$fixture/containerd.sock.ttrpc" || return 1
+        start_daemon && touch "$fixture/daemon-restarted" || return 1
     fi
-    kill -0 "$daemon_pid" 2>/dev/null && kill -0 "$registry_pid" 2>/dev/null || break
-    sleep 0.1
-done
+    result=0
+    wait "$tester_pid" || result=$?
+    tester_pid=
+    if [ "$result" -eq 0 ] && [ ! -f "$fixture/daemon-restarted" ]; then
+        printf '%s\n' 'native restart was requested but the daemon was never restarted' >&2
+        return 1
+    fi
+    return "$result"
+}
 export NANOFAAS_NATIVE_CONTAINERD_DIR="$fixture"
-if [ ! -S "$fixture/containerd.sock" ] || [ ! -f "$fixture/registry-ready" ] || \
-    ! cargo test --locked --offline --manifest-path "$workspace/Cargo.toml" \
-        --test "$test_target" -- --ignored; then
+action=run_test
+if [ "${NANOFAAS_NATIVE_RESTART-}" = 1 ]; then
+    action=run_with_restart
+fi
+if ! start_daemon || ! "$action"; then
     cat "$fixture/daemon.log" "$fixture/registry.log" >&2
     exit 1
 fi

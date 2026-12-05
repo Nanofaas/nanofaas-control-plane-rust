@@ -10,7 +10,7 @@ use std::{
 
 use containerd_client::{
     Client,
-    services::v1::{Container, ListResourcesRequest, container::Runtime},
+    services::v1::{Container, ListPidsRequest, ListResourcesRequest, container::Runtime},
     tonic::{Code, Request, metadata::AsciiMetadataValue},
     types::{Platform, v1::Status},
 };
@@ -129,7 +129,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     );
     let user = user.unwrap();
     let namespace_path = env::var("NANOFAAS_NATIVE_NETNS").ok();
-    let spec = compose_oci_spec_any(
+    let mut spec = compose_oci_spec_any(
         &image.process,
         &user,
         OciProcessOverrides {
@@ -138,6 +138,12 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         },
     )
     .unwrap();
+    let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
+    if let Some(path) = &cgroup {
+        let mut document: serde_json::Value = serde_json::from_slice(&spec.value).unwrap();
+        document["linux"]["cgroupsPath"] = serde_json::Value::String(path.clone());
+        spec.value = serde_json::to_vec(&document).unwrap();
+    }
     let runtime = RuntimeOptions {
         no_new_keyring: true,
         binary_name: crun,
@@ -194,6 +200,21 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     let created = task.create(&client, mounts, TIMEOUT).await.unwrap();
     assert_ne!(created, 0);
     assert_eq!(task.start(&client, TIMEOUT).await.unwrap(), created);
+    if cgroup.is_some() {
+        let pids = client
+            .tasks()
+            .list_pids(scoped(
+                &namespace,
+                ListPidsRequest {
+                    container_id: ID.to_owned(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .processes;
+        assert!(pids.iter().any(|process| process.pid == created));
+    }
     if let Ok(mode) = env::var("NANOFAAS_NATIVE_STOP") {
         wait_task_ready(task_ready.as_ref().unwrap()).await;
         let grace = if mode == "kill" {
@@ -207,6 +228,10 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         if env::var("NANOFAAS_NATIVE_CNI_INGRESS").as_deref() == Ok("1") {
             let marker = task_ready.as_ref().unwrap();
             wait_task_ready(marker).await;
+            if env::var("NANOFAAS_NATIVE_RESTART").as_deref() == Ok("1") {
+                std::fs::write(dir.join("restart-request"), b"").unwrap();
+                wait_task_ready(&dir.join("daemon-restarted")).await;
+            }
             drop(client);
             client = Client::from_path(dir.join("containerd.sock"))
                 .await
