@@ -39,6 +39,8 @@ mod containerd_cni;
 mod containerd_cni_attachment;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_cni_lifecycle;
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+mod containerd_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]

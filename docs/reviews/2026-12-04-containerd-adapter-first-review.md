@@ -214,6 +214,16 @@ L’accettazione richiede ancora l’uso di entrambi nella registrazione e nel
 recupero dopo un arresto prima della pubblicazione.
 [Confini del catalogo e piano di accettazione](../superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance)
 
+La composizione privata prepara l’immagine nella cache di containerd e
+restituisce l’identità che il coordinatore dovrà salvare. Nella stessa
+fixture nativa la preparazione lascia assenti metadati del container,
+task e nuove ricevute CNI. La prova serializza il record, avvia il task
+e riceve il codice di uscita 42 dopo l’accesso HTTP dal task. Un tentativo
+di pulizia con la cache CNI spostata lascia intatto l’indirizzo assegnato.
+Con la cache originale, lo stesso record permette di rimuovere task,
+metadati e allocazione IP anche dopo aver rimosso la configurazione di
+rete operativa. Una seconda pulizia termina con successo.
+
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
 salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione

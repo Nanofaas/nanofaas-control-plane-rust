@@ -62,7 +62,7 @@ pub(crate) struct LaunchRequest<'a> {
     pub overrides: OciProcessOverrides<'a>,
     pub resources: Option<&'a ResourceSpec>,
     /// runc options supplied by the caller's deployment configuration.
-    pub runtime: RuntimeOptions,
+    pub runtime: &'a RuntimeOptions,
     pub timeout: Duration,
 }
 
@@ -686,6 +686,10 @@ fn task_create_may_exist(error: &TaskError) -> bool {
 async fn product_launch_on_native_daemon() {
     use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
     use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
+    use crate::containerd_lifecycle::{ContainerdConfig, LifecycleError, cleanup, prepare};
+    use crate::containerd_recovery::{
+        AttemptPhase, RecordError, RecoveryLocation, read, store as save_record,
+    };
     use nanofaas_containerd_transport_probe::{
         Platform, connect_version, first_task_address, load_image, pull_overlayfs,
     };
@@ -761,6 +765,12 @@ async fn product_launch_on_native_daemon() {
         user: Some("missing-image-account".into()),
         ..ImageProcess::default()
     };
+    let runtime_options = RuntimeOptions {
+        no_new_keyring: true,
+        binary_name: runtime.clone(),
+        root: dir.join("crun").to_str().unwrap().into(),
+        ..RuntimeOptions::default()
+    };
     let launch_request = |owner, image_process| LaunchRequest {
         namespace,
         container_id: id,
@@ -776,12 +786,7 @@ async fn product_launch_on_native_daemon() {
             ..OciProcessOverrides::default()
         },
         resources: None,
-        runtime: RuntimeOptions {
-            no_new_keyring: true,
-            binary_name: runtime.clone(),
-            root: dir.join("crun").to_str().unwrap().into(),
-            ..RuntimeOptions::default()
-        },
+        runtime: &runtime_options,
         timeout,
     };
     let cleanup_request = |owner| CleanupRequest {
@@ -1116,4 +1121,98 @@ async fn product_launch_on_native_daemon() {
     )
     .await
     .expect("cleanup is retryable after a failed user resolution");
+
+    // Exercise the same native daemon through the coordinator-facing facade.
+    let path_text = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let mut config = ContainerdConfig {
+        location: RecoveryLocation {
+            socket_path: path_text(&dir.join("containerd.sock")),
+            namespace: namespace.to_owned(),
+            state_directory: path_text(&state_directory),
+            receipt_directory: path_text(&receipt_directory),
+        },
+        plugin_directory,
+        config_directory,
+        network_name: "nanofaas-test".to_owned(),
+        timeout,
+        max_conflist_bytes: 4096,
+        max_receipt_bytes: 4096,
+        max_account_bytes: 65_536,
+        max_blob_bytes: 1_048_576,
+        registry_hosts: Some(dir.join("registry-hosts")),
+        platform,
+        runtime: RuntimeOptions {
+            no_new_keyring: true,
+            binary_name: runtime,
+            root: path_text(&dir.join("crun")),
+            ..RuntimeOptions::default()
+        },
+    };
+    std::fs::write(&config_path, &conflist_bytes).unwrap();
+    let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
+    let prepared = prepare(&config, image_id).await.unwrap();
+    let mut objects = std::collections::BTreeMap::new();
+    save_record(&mut objects, prepared.record(), 4096).unwrap();
+    let persisted = read(&objects, 4096).unwrap().unwrap();
+    let identity = &persisted.identity;
+    let metadata = ContainerRecord::new(
+        &metadata_namespace,
+        &identity.container_id,
+        &identity.snapshot_key,
+        identity.token,
+    )
+    .unwrap();
+    let task = Task::new(&metadata_namespace, &identity.container_id).unwrap();
+    assert!(
+        metadata
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(task.observe(&client, timeout).await.unwrap().is_none());
+    assert_eq!(
+        std::fs::read_dir(&receipt_directory).unwrap().count(),
+        receipt_count
+    );
+
+    let started = prepared
+        .launch(
+            &config,
+            OciProcessOverrides {
+                cgroups_path: cgroup.as_deref(),
+                ..OciProcessOverrides::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
+    let allocation = ipam_directory.join(started.address.to_string());
+    assert!(allocation.exists());
+
+    assert_eq!(persisted.phase, AttemptPhase::Pending);
+    let actual_receipt_directory = std::mem::replace(
+        &mut config.location.receipt_directory,
+        path_text(&dir.join("unrelated-receipts")),
+    );
+    assert!(matches!(
+        cleanup(&config, &persisted).await,
+        Err(LifecycleError::Record(RecordError::LocationMismatch))
+    ));
+    assert!(allocation.exists());
+    config.location.receipt_directory = actual_receipt_directory;
+    config.platform = Platform::default();
+    std::fs::remove_file(config_path).unwrap();
+    cleanup(&config, &persisted).await.unwrap();
+    cleanup(&config, &persisted).await.unwrap();
+    assert!(!allocation.exists());
+    assert!(task.observe(&client, timeout).await.unwrap().is_none());
+    assert!(
+        metadata
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

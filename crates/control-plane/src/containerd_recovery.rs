@@ -29,6 +29,24 @@ pub(crate) struct RecoveryLocation {
     pub(crate) receipt_directory: String,
 }
 
+impl RecoveryLocation {
+    pub(crate) fn validate(&self) -> Result<(), RecordError> {
+        for path in [
+            &self.socket_path,
+            &self.state_directory,
+            &self.receipt_directory,
+        ] {
+            if !Path::new(path).is_absolute() || path.contains('\0') {
+                return Err(RecordError::InvalidIdentity);
+            }
+        }
+        if self.namespace.trim().is_empty() || self.namespace.contains('\0') {
+            return Err(RecordError::InvalidIdentity);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AttemptIdentity {
@@ -66,24 +84,14 @@ impl AttemptRecord {
         Ok(())
     }
 
-    fn validate(&self) -> Result<(), RecordError> {
+    pub(crate) fn validate(&self) -> Result<(), RecordError> {
         if self.version != VERSION {
             return Err(RecordError::UnsupportedVersion(self.version));
         }
-        let location = &self.location;
-        for path in [
-            &location.socket_path,
-            &location.state_directory,
-            &location.receipt_directory,
-        ] {
-            if !Path::new(path).is_absolute() || path.contains('\0') {
-                return Err(RecordError::InvalidIdentity);
-            }
-        }
+        self.location.validate()?;
         let identity = &self.identity;
         let mut lease_id = identity.lease_id.bytes();
         if [
-            &location.namespace,
             &identity.container_id,
             &identity.snapshot_key,
             &identity.parent_chain_id,
