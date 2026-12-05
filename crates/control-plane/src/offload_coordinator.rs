@@ -1,7 +1,10 @@
 //! Drives one auction epoch with detached peer requests and phase barriers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+use tokio::time::Instant;
 
+use crate::java_text::java_is_blank;
 use crate::offload_auction_codec::{
     Batch, CodecError, LogicalBatch, MAX_BATCH_MESSAGES, Phase, RoundPayload,
 };
@@ -42,6 +45,62 @@ pub(crate) enum Progress {
     AuctionFailed,
 }
 
+/// Capture `started` at acceptance, before freezing inputs. The caller uses
+/// elapsed nanos from the same origin for incoming receipts and the solver.
+pub(crate) struct LogicalEpochStart {
+    pub(crate) origin: Instant,
+    pub(crate) started: Instant,
+    pub(crate) activation_delay: Duration,
+    pub(crate) auction_budget: Duration,
+}
+
+pub(crate) struct LogicalEpochTiming {
+    pub(crate) activation: Instant,
+    pub(crate) expiry: Instant,
+    expiry_nanos: i64,
+}
+
+impl LogicalEpochTiming {
+    fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
+        const DAY: Duration = Duration::from_secs(86_400);
+        let session = epoch.session.as_deref()?;
+        if java_is_blank(session)
+            || session.encode_utf16().take(257).count() > 256
+            || start.started < start.origin
+            || start.activation_delay.is_zero()
+            || start.activation_delay > DAY
+            || start.auction_budget.is_zero()
+            || start.auction_budget > DAY
+        {
+            return None;
+        }
+        let period = Duration::from_nanos(
+            epoch
+                .ends_at
+                .checked_sub(epoch.starts_at)?
+                .try_into()
+                .ok()?,
+        );
+        if period.is_zero() || period > DAY {
+            return None;
+        }
+        let auction = start
+            .started
+            .checked_add(start.auction_budget.min(start.activation_delay))?;
+        let activation = start.started.checked_add(start.activation_delay)?;
+        let expiry = activation.checked_add(period)?;
+        let nanos = |instant: Instant| i64::try_from((instant - start.origin).as_nanos()).ok();
+        Some((
+            nanos(auction)?,
+            Self {
+                activation,
+                expiry,
+                expiry_nanos: nanos(expiry)?,
+            },
+        ))
+    }
+}
+
 pub(crate) struct EpochCoordinator {
     auction: AuctionState,
     inbox: RoundInbox,
@@ -52,15 +111,17 @@ pub(crate) struct EpochCoordinator {
     prices: SellerPrices,
     done: Option<Progress>,
     readiness_taken: bool,
+    logical_timing: Option<LogicalEpochTiming>,
 }
 
 impl EpochCoordinator {
     pub(crate) fn open(
         auction: AuctionState,
-        epoch: RoundEpoch,
+        mut epoch: RoundEpoch,
         capacity: usize,
         bid_options: BidOptions,
         prices: SellerPrices,
+        logical_start: Option<LogicalEpochStart>,
     ) -> Option<Self> {
         let local = auction.envelope("", "");
         if (local.epoch, local.start, local.end, local.round)
@@ -69,6 +130,15 @@ impl EpochCoordinator {
         {
             return None;
         }
+        let logical_timing = match (epoch.session.is_some(), logical_start) {
+            (true, Some(start)) => {
+                let (deadline, timing) = LogicalEpochTiming::capture(&epoch, start)?;
+                epoch.deadline = deadline;
+                Some(timing)
+            }
+            (false, None) => None,
+            _ => return None,
+        };
         let inbox = RoundInbox::new(epoch, auction.peers().clone(), capacity)?;
         Some(Self {
             auction,
@@ -80,6 +150,7 @@ impl EpochCoordinator {
             prices,
             done: None,
             readiness_taken: false,
+            logical_timing,
         })
     }
 
@@ -130,15 +201,22 @@ impl EpochCoordinator {
         &self.auction
     }
 
+    pub(crate) fn logical_timing(&self) -> Option<&LogicalEpochTiming> {
+        self.logical_timing.as_ref()
+    }
+
     /// Move the provisional grants while retaining closed-round receipts.
-    /// The caller supplies the readiness receive window, which can outlast preparation.
-    pub(crate) fn take_readiness(&mut self, receive_until: i64) -> Option<Readiness> {
+    /// The caller supplies the legacy readiness window. Logical receipts
+    /// expire at the original local deadline.
+    pub(crate) fn take_readiness(&mut self, legacy_receive_until: i64) -> Option<Readiness> {
         if self.done != Some(Progress::Completed) || self.readiness_taken {
             return None;
         }
         let local = self.auction.envelope("", "");
         let mut epoch = self.inbox.epoch().clone();
-        epoch.deadline = receive_until;
+        epoch.deadline = self
+            .logical_timing()
+            .map_or(legacy_receive_until, |timing| timing.expiry_nanos);
         epoch.max_rounds = local.round + 1;
         let peers = self.auction.peers().clone();
         let assignments = self.auction.take_assignments();
@@ -321,6 +399,7 @@ mod tests {
             &initial,
         )
         .unwrap();
+        let origin = Instant::now();
         EpochCoordinator::open(
             auction,
             RoundEpoch {
@@ -330,11 +409,17 @@ mod tests {
                 quantum: 1.0,
                 session: session.map(str::to_owned),
                 max_rounds: 2,
-                deadline: 100,
+                deadline: if session.is_some() { i64::MAX } else { 100 },
             },
             8,
             BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
             SellerPrices::new(0.0, 0.0).unwrap(),
+            session.map(|_| LogicalEpochStart {
+                origin,
+                started: origin,
+                activation_delay: Duration::from_nanos(100),
+                auction_budget: Duration::from_nanos(100),
+            }),
         )
         .unwrap()
     }
@@ -451,7 +536,7 @@ mod tests {
                 assert_eq!(auction.desired_replicas().next(), Some(("f", 2)));
             }
 
-            let mut buyer = nodes.get_mut("a").unwrap().take_readiness(200).unwrap();
+            let mut buyer = nodes.get_mut("a").unwrap().take_readiness(121).unwrap();
             assert!(nodes.get_mut("a").unwrap().take_readiness(200).is_none());
             let forecast = BTreeMap::from([("f", 7.2)]);
             let stale = BTreeMap::from([(
@@ -504,6 +589,15 @@ mod tests {
                 assert_eq!(
                     buyer.receive(seller, &ready, 120, true, |_, generation| generation == 3),
                     Receipt::Accepted
+                );
+                let expires_at = if session.is_some() { 200 } else { 121 };
+                assert_eq!(
+                    buyer.receive(seller, &ready, expires_at - 1, true, |_, _| true),
+                    Receipt::Accepted
+                );
+                assert_eq!(
+                    buyer.receive(seller, &ready, expires_at, true, |_, _| true),
+                    Receipt::Rejected
                 );
                 assert!(buyer.received_ready(seller));
                 assert!(buyer.committed().all(|grant| grant.seller != seller));
@@ -596,13 +690,14 @@ mod tests {
         let clock = std::cell::Cell::new(0);
         let solver = LocalReplicaSolver::new(|| clock.get());
         let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
-        for (now, viable, expected) in [
-            (100, true, Progress::Expired),
-            (0, false, Progress::PeerChanged),
+        for (session, now, viable, expected) in [
+            (None, 100, true, Progress::Expired),
+            (Some("session"), 100, true, Progress::Expired),
+            (None, 0, false, Progress::PeerChanged),
         ] {
             clock.set(0);
-            let mut local = node("a", None, 0.0, 3, &solver, &limits);
-            let peer = node("b", None, 0.0, 7, &solver, &limits);
+            let mut local = node("a", session, 0.0, 3, &solver, &limits);
+            let peer = node("b", session, 0.0, 7, &solver, &limits);
             let bytes = peer.request("a").unwrap().unwrap();
             clock.set(now);
             assert_eq!(local.advance(viable, &solver, &limits), expected);
@@ -612,5 +707,52 @@ mod tests {
             assert_eq!(local.receive("b", &bytes, 0, true), Receipt::Rejected);
             assert_eq!(local.auction().status(), RoundStatus::Negotiating);
         }
+    }
+
+    #[test]
+    fn logical_deadlines_use_monotonic_start_and_clip_the_auction() {
+        let origin = tokio::time::Instant::now();
+        let started = origin + Duration::from_secs(3);
+        let mut epoch = RoundEpoch {
+            epoch: 1,
+            starts_at: -1_000_000_000_000_000_000,
+            ends_at: -999_999_994_999_999_999,
+            quantum: 1.0,
+            session: Some("session".into()),
+            max_rounds: 2,
+            deadline: i64::MAX,
+        };
+        let capture = |epoch: &RoundEpoch, budget| {
+            LogicalEpochTiming::capture(
+                epoch,
+                LogicalEpochStart {
+                    origin,
+                    started,
+                    activation_delay: Duration::from_secs(2),
+                    auction_budget: budget,
+                },
+            )
+        };
+        let java = include_str!("../../../tools/java-oracles/one-shot-epoch-timing/results.tsv");
+        let mut results = String::new();
+        for budget in [1, 4] {
+            use std::fmt::Write as _;
+            let (deadline, timing) = capture(&epoch, Duration::from_secs(budget)).unwrap();
+            assert_eq!(
+                (timing.expiry - origin).as_nanos(),
+                timing.expiry_nanos as u128
+            );
+            writeln!(
+                results,
+                "{budget}\t{deadline}\t{}\t{}",
+                (timing.activation - origin).as_nanos(),
+                timing.expiry_nanos,
+            )
+            .unwrap();
+        }
+        assert_eq!(results, java);
+        assert!(capture(&epoch, Duration::ZERO).is_none());
+        epoch.ends_at = i128::MAX;
+        assert!(capture(&epoch, Duration::from_secs(1)).is_none());
     }
 }

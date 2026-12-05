@@ -840,6 +840,14 @@ assegnano quattro unità provvisorie al compratore sia con V1 sia con
 V2. Il coordinatore arresta l’epoca alla scadenza o a un cambio di
 peer. [Prova del coordinatore](testing/one-shot-round-coordinator.md)
 
+Il coordinatore V2 calcola la scadenza dell’asta, l’attivazione e la
+scadenza dell’epoca a partire dall’istante monotono di accettazione.
+Il budget dell’asta viene limitato dal ritardo di attivazione. I riscontri
+READY si chiudono alla scadenza originale dell’epoca. Il confronto con Java
+usa etichette UTC nel passato e verifica una durata di cinque secondi e
+un nanosecondo.
+[Fixture delle scadenze](../tools/java-oracles/one-shot-epoch-timing/README.md)
+
 
 Le assegnazioni dell’asta passano in consegna alla fase READY/READY_ACK.
 Nella simulazione a tre nodi, tre delle quattro unità provvisorie
