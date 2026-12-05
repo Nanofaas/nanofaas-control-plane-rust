@@ -17,7 +17,7 @@ invocation response on `202`. Other HTTP statuses are CLI errors.
 
 The local process check sends the same payload from stdin twice with one
 idempotency key and verifies that both commands return the same execution ID.
-It then reads the completed result with `nanofaas exec get` and verifies that
+It then reads the completed result with `nanofaas exec get --watch` and verifies that
 the upstream received one invocation and the monitored resources drained.
 The CLI contract test separately exercises core capability refusal, path
 escaping, header propagation and rejection of an unexpected status or body.
@@ -28,6 +28,22 @@ cargo build --locked --offline -p nanofaas-control-plane --features async-queue 
 python3 scripts/check_async_queue_local.py --case cli \
   --binary target/debug/nanofaas-control-plane --cli target/debug/nanofaas
 ```
+
+## Execution watching
+
+`nanofaas exec get <execution-id> --watch` prints one JSON line for each
+response. It exits successfully when the execution reports `success`,
+`error` or `timeout`. The polling interval defaults to `PT1S` and the
+overall timeout to `PT5M`. Both accept Java-style ISO durations. A timeout
+ends the watch with exit 70 and does not change the execution.
+
+The watch uses one monotonic deadline for sleeps and HTTP requests. It
+starts no poll after expiry and gives a response arriving at or after the
+deadline no effect. This corrects [Java issue #327](https://github.com/Nanofaas/nanofaas/issues/327).
+The pinned command returned success after 1,021 ms with a 400 ms timeout.
+The [Java oracle](../../tools/java-oracles/cli-watch-timeout/run.sh) uses the
+unchanged watch loop with a controlled status source. The local CLI tests
+exercise a long interval and a stalled HTTP response separately.
 
 ## Workspace
 
@@ -57,7 +73,6 @@ The initial M1 slice rejected the following as invalid CLI usage (exit 2):
 - Unsupported commands (`deploy`, `controlplane`, `fn update`,
   `fn test`, `fn replicas`, `exec watch`, …).
 - `fn apply --replace` (destructive replacement is M5).
-- `exec get --watch`, `--interval`, `--timeout` (execution watching is M5).
 - Any unknown option or extra positional argument.
 
 ## Configuration and endpoint precedence

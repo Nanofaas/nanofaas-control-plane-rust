@@ -1,5 +1,6 @@
 mod client;
 mod config;
+mod execution;
 mod input;
 mod runtime_config;
 mod spec;
@@ -94,10 +95,12 @@ Options:
 ";
 
 const HELP_EXEC_GET: &str = "\
-Usage: nanofaas exec get <execution-id> [--endpoint <url>] [--config <path>]
+Usage: nanofaas exec get <execution-id> [--watch] [--endpoint <url>] [--config <path>]
 
-Prints the execution status JSON.
---watch, --interval and --timeout are not available until M5.
+Options:
+  --watch                 Print statuses until the execution finishes.
+  --interval <duration>   Polling interval (default: PT1S).
+  --timeout <duration>    Overall polling timeout (default: PT5M).
 ";
 
 const HELP_CONTROL_PLANE: &str = "\
@@ -172,6 +175,7 @@ enum Command {
     },
     ExecGet {
         execution_id: String,
+        watch: Option<execution::Watch>,
     },
     RuntimeConfig(runtime_config::Command),
 }
@@ -303,14 +307,11 @@ fn run() -> Result<i32, CliError> {
             println!("{json}");
             Ok(0)
         }),
-        Command::ExecGet { execution_id } => run_http(&globals, |client| async move {
-            let body = client
-                .get_execution_json(&execution_id)
-                .await
-                .map_err(ClientError::into_cli)?;
-            let text = String::from_utf8_lossy(&body);
-            println!("{}", text.trim());
-            Ok(0)
+        Command::ExecGet {
+            execution_id,
+            watch,
+        } => run_http(&globals, |client| async move {
+            execution::get(client, &execution_id, watch).await
         }),
         Command::RuntimeConfig(command) => {
             run_http(&globals, |client| runtime_config::run(client, command))
@@ -342,6 +343,9 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut idempotency_key: Option<String> = None;
     let mut name: Option<String> = None;
     let mut execution_id: Option<String> = None;
+    let mut watch = false;
+    let mut watch_interval = "PT1S".to_string();
+    let mut watch_timeout = "PT5M".to_string();
 
     let mut index = 0;
     while index < args.len() {
@@ -471,19 +475,25 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
             }
             State::ExecGet => {
-                if argument == "--watch" || argument.starts_with("--watch=") {
-                    return Err(unsupported("--watch", "execution watching is"));
-                }
-                if argument == "--interval" || argument.starts_with("--interval=") {
-                    return Err(unsupported("--interval", "execution watching is"));
-                }
-                if argument == "--timeout" || argument.starts_with("--timeout=") {
-                    return Err(unsupported("--timeout", "execution watching is"));
-                }
-                if argument.starts_with('-') {
+                if argument == "--watch" {
+                    watch = true;
+                } else if let Some(value) = argument.strip_prefix("--watch=") {
+                    watch = value.parse().map_err(|_| {
+                        CliError::Usage(format!("Invalid value for '--watch': '{value}'"))
+                    })?;
+                } else if argument == "--interval" {
+                    watch_interval = take_value(args, &mut index, argument)?;
+                    continue;
+                } else if let Some(value) = argument.strip_prefix("--interval=") {
+                    watch_interval = value.to_string();
+                } else if argument == "--timeout" {
+                    watch_timeout = take_value(args, &mut index, argument)?;
+                    continue;
+                } else if let Some(value) = argument.strip_prefix("--timeout=") {
+                    watch_timeout = value.to_string();
+                } else if argument.starts_with('-') {
                     return Err(unknown_option(argument));
-                }
-                if execution_id.is_none() {
+                } else if execution_id.is_none() {
                     execution_id = Some(argument.clone());
                 } else {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
@@ -605,7 +615,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             };
             Ok(Parsed {
                 globals,
-                command: Command::ExecGet { execution_id },
+                command: Command::ExecGet {
+                    execution_id,
+                    watch: watch
+                        .then(|| execution::Watch::parse(&watch_interval, &watch_timeout))
+                        .transpose()?,
+                },
             })
         }
         State::RuntimeConfigGet => Ok(Parsed {

@@ -431,18 +431,18 @@ def check_cli(binary, root, cli):
                                     input=data, capture_output=True, text=True, timeout=10,
                                     cwd=root, env=env)
             assert output.returncode == 0, output.stderr
-            return json.loads(output.stdout)
+            return output.stdout
 
         args = ('enqueue', 'work', '-d', '@-', '--idempotency-key', 'enqueue-from-cli')
-        first = run(*args, data='{"job":42}')
+        first = json.loads(run(*args, data='{"job":42}'))
         assert first['status'] == 'queued', first
         assert entered.wait(5)
-        second = run(*args, data='{"job":42}')
+        second = json.loads(run(*args, data='{"job":42}'))
         execution_id = first['executionId']
         assert second['executionId'] == execution_id, (first, second)
         release.set()
-        until(lambda: terminal(api, execution_id))
-        completed = run('exec', 'get', execution_id)
+        watch = run('exec', 'get', execution_id, '--watch', '--interval', 'PT0.01S', '--timeout', 'PT5S')
+        completed = json.loads(watch.splitlines()[-1])
         assert completed['status'] == 'success' and completed['output'] == {'seen': {'job': 42}}, completed
         until(lambda: drained(management))
         assert count[0] == 1, count

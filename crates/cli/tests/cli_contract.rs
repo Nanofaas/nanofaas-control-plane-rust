@@ -240,6 +240,7 @@ struct FakeResponse {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    delay: Duration,
 }
 
 impl FakeResponse {
@@ -248,6 +249,7 @@ impl FakeResponse {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            delay: Duration::ZERO,
         }
     }
 
@@ -256,6 +258,7 @@ impl FakeResponse {
             status,
             headers: vec![("Content-Type".to_string(), "application/json".to_string())],
             body: serde_json::to_vec(&value).expect("fake response JSON"),
+            delay: Duration::ZERO,
         }
     }
 
@@ -264,6 +267,7 @@ impl FakeResponse {
             status,
             headers: Vec::new(),
             body,
+            delay: Duration::ZERO,
         }
     }
 
@@ -357,6 +361,9 @@ impl Drop for FakeServer {
 
 fn handle_connection(mut stream: TcpStream, response: &FakeResponse) -> Option<RecordedRequest> {
     let request = read_request(&mut stream).ok()?;
+    if !response.delay.is_zero() {
+        thread::sleep(response.delay);
+    }
     write_response(&mut stream, response);
     Some(request)
 }
@@ -781,12 +788,7 @@ fn unknown_command_is_a_usage_error() {
 #[test]
 fn unsupported_m5_flags_are_rejected_explicitly() {
     let home = TempDir::new();
-    let cases: &[&[&str]] = &[
-        &["exec", "get", "e1", "--watch"],
-        &["exec", "get", "e1", "--interval", "PT1S"],
-        &["exec", "get", "e1", "--timeout", "PT5M"],
-        &["fn", "apply", "--replace"],
-    ];
+    let cases: &[&[&str]] = &[&["fn", "apply", "--replace"]];
     for args in cases {
         let run = run_cli(args, &[], None, home.path());
         assert_exit(&run, 2);
@@ -2108,6 +2110,124 @@ fn exec_get_prints_the_execution_json() {
     assert_stdout_json(&run, &body);
     assert_eq!(server.requests()[0].method, "GET");
     assert_eq!(server.requests()[0].target, "/v1/executions/e1");
+}
+
+#[test]
+fn exec_watch_prints_intermediate_status_and_stops_at_terminal_status() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![
+        FakeResponse::body(200, b"{\n  \"status\":\"queued\"\n}".to_vec()),
+        FakeResponse::json(200, json!({"status":"running"})),
+        FakeResponse::json(200, execution_status()),
+    ]);
+    let run = run_cli(
+        &[
+            "exec",
+            "get",
+            "e1",
+            "--watch",
+            "--interval=pt0,001s",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    let statuses = run
+        .stdout
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(statuses, ["queued", "running", "success"]);
+    assert_eq!(server.request_count(), 3);
+}
+
+#[test]
+fn exec_watch_never_polls_again_after_its_deadline() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![
+        FakeResponse::json(200, json!({"status":"queued"})),
+        FakeResponse::json(200, execution_status()),
+    ]);
+    let run = run_cli(
+        &[
+            "exec",
+            "get",
+            "e1",
+            "--watch",
+            "--timeout=PT0.4S",
+            "--interval",
+            "PT1S",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert_eq!(
+        run.stdout.lines().collect::<Vec<_>>(),
+        [r#"{"status":"queued"}"#]
+    );
+    assert!(run.stderr.contains("Timeout waiting for execution: e1"));
+    assert_eq!(server.request_count(), 1);
+}
+
+#[test]
+fn exec_watch_bounds_the_wait_for_a_response() {
+    let home = TempDir::new();
+    let mut slow = FakeResponse::json(200, execution_status());
+    slow.delay = Duration::from_secs(1);
+    let server = FakeServer::start(vec![slow]);
+    let run = run_cli(
+        &[
+            "exec",
+            "get",
+            "e1",
+            "--watch",
+            "--timeout",
+            "PT0.4S",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(run.stdout.is_empty());
+    assert!(run.stderr.contains("Timeout waiting for execution: e1"));
+}
+
+#[test]
+fn exec_watch_rejects_negative_polling_interval_before_contacting_the_server() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![]);
+    let run = run_cli(
+        &[
+            "exec",
+            "get",
+            "e1",
+            "--watch",
+            "--interval=-PT1S",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(run.stderr.contains("Invalid --interval duration: -PT1S"));
+    assert_eq!(server.request_count(), 0);
 }
 
 #[test]
