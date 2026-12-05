@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,8 @@ class MeasurementTest(unittest.TestCase):
             self.assertEqual(report["offered"], 40)
             self.assertGreater(report["sent"], 0)
             self.assertLess(report["sent"], report["offered"])
+            self.assertGreater(report["concurrencySkipped"], 0)
+            self.assertEqual(report["offered"], report["attempted"] + report["lateArrivals"] + report["concurrencySkipped"])
             self.assertEqual(report["sent"], len(seen))
             self.assertEqual(report["completed"], report["sent"])
             self.assertEqual(report["rejected"], report["completed"])
@@ -77,6 +80,18 @@ class MeasurementTest(unittest.TestCase):
             upstream.shutdown()
             upstream.server_close()
             thread.join(timeout=3)
+
+    def test_late_arrival_is_distinct_from_a_busy_driver(self):
+        clock = mock.Mock()
+        clock.monotonic.side_effect = [0, 0, 2, 2, 2, 2]
+        with mock.patch.object(measure, "time", clock):
+            report = measure.run_load("http://127.0.0.1:1/invoke", b"{}", 1,
+                                      duration=1, rate=1, concurrency=1)
+        self.assertEqual(report["offered"], 1)
+        self.assertEqual(report["attempted"], 0)
+        self.assertEqual(report["lateArrivals"], 1)
+        self.assertEqual(report["concurrencySkipped"], 0)
+        self.assertIn("Offered request rate was not sustained", report["inconclusiveReasons"])
 
     def test_transport_failures_are_reported_separately(self):
         # Reserve a port without listening, so no unrelated listener can take it.

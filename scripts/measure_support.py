@@ -69,6 +69,7 @@ def run_load(url, body, expected_output, *, duration, rate, concurrency, timeout
     counts successful HTTP request writes, completed counts full HTTP responses.
     rejected is a subset of completed; errors counts transport failures.
     responseErrors counts other unsuccessful or unexpected HTTP responses.
+    lateArrivals and concurrencySkipped explain scheduled slots the driver never attempted.
     """
     if any(not math.isfinite(value) or value <= 0 for value in (duration, rate, timeout)):
         raise ValueError('Duration, rate and timeout must be positive finite values')
@@ -84,7 +85,8 @@ def run_load(url, body, expected_output, *, duration, rate, concurrency, timeout
     path = endpoint.path or '/'
     if endpoint.query:
         path += '?' + endpoint.query
-    counters = dict(offered=offered, attempted=0, sent=0, completed=0, rejected=0, errors=0, responseErrors=0)
+    counters = dict(offered=offered, attempted=0, sent=0, completed=0, rejected=0, errors=0,
+                    responseErrors=0, lateArrivals=0, concurrencySkipped=0)
     latencies = []
     lock = threading.Lock()
     slots = threading.BoundedSemaphore(concurrency)
@@ -128,11 +130,14 @@ def run_load(url, body, expected_output, *, duration, rate, concurrency, timeout
                 time.sleep(remaining)
             # Missed arrivals are counted, not replayed later as a catch-up burst.
             if time.monotonic() > scheduled + 1 / rate:
+                counters['lateArrivals'] += 1
                 continue
             if slots.acquire(blocking=False):
                 with lock:
                     counters['attempted'] += 1
                 executor.submit(invoke)
+            else:
+                counters['concurrencySkipped'] += 1
         remaining = started + duration - time.monotonic()
         if remaining > 0:
             time.sleep(remaining)

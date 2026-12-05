@@ -484,3 +484,38 @@ NANOFAAS_NATIVE_ONE_SHOT_BINARY="$workload" sh scripts/test-docker-native.sh \
 NANOFAAS_NATIVE_ONE_SHOT_BINARY="$workload" sh scripts/test-docker-native.sh \
   - "$artifact_dir/nanofaas-control-plane" "$podman_adapter"
 ```
+
+### Full-duration core memory checkpoint
+
+The core release from `2f9652d64ccb1b8cf2b1859f58ccb387408520c3` ran the
+nominal protocol on the local Linux x86_64 development host. Three
+processes each ran 60 seconds of idle sampling and 600 seconds at 100
+scheduled requests/s. Another process ran five 60-second load/drain
+cycles. Each request and result carried 1 KiB of JSON. The loopback
+upstream waited 5 ms, client and function concurrency were 16, and retry
+was zero. The executable weighed 7,576,376 bytes with SHA-256
+`853dd65bdb9c3ad104987de54548da0dc2273b91fb30a6374eb7eb8c45bc6bbf`.
+
+| Phase | Control-plane peak RSS | Requests completed |
+| --- | ---: | ---: |
+| Trial 1 | 8,445,952 bytes | 60,000 |
+| Trial 2 | 8,368,128 bytes | 59,999 |
+| Trial 3 | 8,310,784 bytes | 60,000 |
+| Five cycles | 8,478,720 bytes | 30,000 |
+
+The median trial peak was 8,368,128 bytes (7.98 MiB). All eight drains
+returned the five tracked gauges to zero in 30.44–30.55 seconds with
+30-second retention. The server completed all 209,999 requests actually
+sent, with zero rejections, transport errors or unexpected responses.
+The host was also running build and test work. The strict result is
+**inconclusive** because one scheduled slot in trial 2 was never attempted.
+The report from this run cannot distinguish a late slot from the driver's
+concurrency limit. The benchmark now records these separately as
+`lateArrivals` and `concurrencySkipped` and applies the same nominal rule.
+The measurements refer to the core process on this host.
+
+```sh
+python3 scripts/measure_local.py \
+  --binary "$artifact_dir/nanofaas-control-plane" \
+  --manifest "$artifact_dir/artifact-manifest.json" --output "$measurement_dir"
+```
