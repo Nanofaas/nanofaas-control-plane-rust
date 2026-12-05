@@ -24,6 +24,13 @@ mod clock_health;
 pub(crate) use clock_health::ClockHealth;
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_initiation.rs"]
+mod initiation;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_initiation_codec.rs"]
+mod initiation_codec;
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_epoch_events.rs"]
 mod epoch_events;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]

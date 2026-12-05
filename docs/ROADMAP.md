@@ -914,7 +914,15 @@ assegnazione, ordinate per ID. Conserva lo stesso report al replay.
 Le quantità sono in quanta e il flusso cloud proviene dal piano
 finalizzato. [Prove locali](testing/one-shot-offload-actuation.md#diagnostica-per-assegnazione).
 
-Restano il trasporto operativo e le modalità V1 e pianificata.
+La pianificazione V2 ha un codec e uno stato di sessione verificati
+in locale. Il recupero richiede uno STATUS correlato da un peer
+ancora attivo. Un’unica richiesta STATUS appartiene allo stato
+armato e viene annullata quando una proposta contigua la sostituisce
+o al disarmo. [Prove](testing/one-shot-offload-actuation.md#pianificazione-v2)
+e [riproduzione Java #333](../tools/java-oracles/one-shot-status-overlap/README.md).
+
+Restano il collegamento della pianificazione al task della sessione,
+la relativa API amministrativa, il trasporto operativo e la modalità V1.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

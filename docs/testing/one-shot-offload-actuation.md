@@ -293,3 +293,40 @@ cargo test --locked --offline -p nanofaas-control-plane --features forecasting,o
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib confirmation_retries_without_routing
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib docker_one_shot
 ```
+
+
+## Pianificazione V2
+
+Il codec di `nanofaas.oneshot.epochs.v2` valida messaggi `PROPOSE`,
+`STATUS_REQUEST` e `STATUS` entro 8 KiB. La griglia UTC identifica
+le epoche. Il tempo di attivazione è relativo al momento in
+cui il nodo accetta la proposta, misurato con l’orologio monotono locale.
+
+La macchina di stato acquisisce una sola volta una proposta contigua.
+Per un salto richiede una risposta `STATUS` dal peer proponente e
+ricontrolla identità, incarnazione, sessione, epoca e griglia al ritorno.
+Il recupero usa il lead time locale. Disarmo o acquisizione di un’epoca
+contigua rilasciano il future del probe. Java può mantenere due probe
+in corso e ne annulla soltanto uno al disarmo.
+[Issue Java #333 e riproduzione](../../tools/java-oracles/one-shot-status-overlap/README.md)
+
+Le fixture usano un orologio virtuale e peer simulati. Verificano
+propagazione su tre nodi, deduplicazione, attivazione e successore
+sul clock monotono, recupero con peer corrente e cancellazione sia
+alla sostituzione sia al disarmo. Il modulo non ha un task proprio.
+Il task della sessione deve ancora montare il timer, armare o
+disarmare tramite API, inoltrare le proposte con retry limitati,
+eseguire prepare e activate e drenare le repliche durante il recupero.
+La configurazione del router corrente accetta V2 manuale.
+
+DeepSeek via Claude Code `--effort xhigh` ha preparato il codec
+e le fixture (SHA-256 del file originale
+`5c7260ebf6852fa7ea7e314c877b742eb3fa81c3c2effdaaa7362c3d9498d128`).
+Codex ha sostituito il visitor manuale con il decoder derivato
+e `JsonObject`. I test verificano che campi duplicati, sconosciuti
+o mancanti siano rifiutati. La validazione del ritardo massimo
+è condivisa con la macchina di stato.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib offload_
+```
