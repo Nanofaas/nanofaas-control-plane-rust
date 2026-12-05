@@ -4372,3 +4372,7 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
+
+#[cfg(feature = "container-deployment-provider")]
+#[path = "docker_offload_native.rs"]
+mod native_offload;

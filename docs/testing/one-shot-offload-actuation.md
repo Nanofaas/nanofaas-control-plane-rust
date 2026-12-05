@@ -418,3 +418,35 @@ cargo tree --locked --offline --no-default-features --features "$features" \
 cargo tree --locked --offline --no-default-features --features "$features" \
   -p nanofaas-control-plane -e normal,build,dev,features -i jiff
 ```
+
+## Attuazione locale su Docker Engine reale
+
+La prova privata `docker_native_one_shot_epoch_opens_and_retires_real_replicas`
+usa Docker Engine 20.10.24 in un namespace locale isolato e l’immagine
+costruita con lo stesso eseguibile SDK originale della
+[prova one-shot del provider](m4-docker-release-preview.md).
+L’asta è deterministica e senza peer. Lo staging rende pronte due repliche
+fisiche mentre l’API rifiuta l’invocazione. Dopo la pubblicazione del piano
+l’API accetta la stessa richiesta e l’SDK restituisce `37`. Il ritiro
+rimuove la route e porta le repliche pronte a zero. La successiva
+cancellazione termina con 204. La prova in memoria con Docker simulato
+continua a passare separatamente.
+
+Con un daemon locale usa e getta, preparare una rootfs SDK come nella
+prova one-shot, con l’eseguibile in `/bin/fixture` e le sue librerie.
+Il test crea un catalogo accanto al socket, nella directory privata del
+daemon. Il socket e l’immagine devono appartenere allo stesso daemon.
+
+```sh
+image_id=$(tar -C "$sdk_rootfs" -cf - . |
+  docker --host "unix://$test_docker_socket" import --change 'CMD ["/bin/fixture"]' -)
+NANOFAAS_NATIVE_OFFLOAD_DOCKER_SOCKET="$test_docker_socket" \
+NANOFAAS_NATIVE_OFFLOAD_IMAGE_ID="$image_id" \
+  cargo test --locked --offline --no-default-features \
+    --features container-deployment-provider -p nanofaas-control-plane \
+    --lib docker_native_one_shot_epoch_opens_and_retires_real_replicas -- --ignored
+```
+
+La fixture richiama il lifecycle da un test Rust e usa il router HTTP in
+memoria. La configurazione dal binario, lo scambio tra peer, la selezione
+instradata del piano e la sua esposizione nelle ricette restano prove distinte.
