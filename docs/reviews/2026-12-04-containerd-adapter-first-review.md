@@ -776,3 +776,14 @@ setting, the fixture timed out awaiting the final catalog save. With
 the configured value injected, the delegated native suite passed in
 85.68 seconds, including the original SDK fixture. No callback delivery
 was required for this environment check.
+
+### Configured CPU affinity
+
+The private containerd facade passes its configured cpuset into the
+existing OCI CPU resource builder. The configuration value takes
+precedence when specified. Blank configuration leaves any existing
+attempt override in place. The targeted test checks the encoded
+`linux.resources.cpu.cpus` field and the cgroup path for configured,
+blank and absent inputs. The local user scope delegates CPU, memory
+and PID controllers. Applying the cpuset in the kernel still needs a
+native run with the cpuset controller delegated.

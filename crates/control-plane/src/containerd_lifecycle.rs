@@ -46,6 +46,7 @@ pub(crate) struct ContainerdConfig {
     pub(crate) config_directory: PathBuf,
     pub(crate) network_name: String,
     pub(crate) callback_url: Option<String>,
+    pub(crate) cpuset: Option<String>,
     /// Bounded RPC and management observation timeout.
     pub(crate) timeout: Duration,
     pub(crate) stop_timeout: Duration,
@@ -748,10 +749,8 @@ impl PreparedAttempt {
                 config.runtime.systemd_cgroup,
             )
         });
-        let overrides = OciProcessOverrides {
-            cgroups_path: cgroups_path.as_deref(),
-            ..overrides
-        };
+        let overrides =
+            owned_process_overrides(overrides, cgroups_path.as_deref(), config.cpuset.as_deref());
         let network = config.network(identity);
         let request = LaunchRequest {
             namespace: &self.record.location.namespace,
@@ -771,6 +770,47 @@ impl PreparedAttempt {
         begin_attempt(&client, &network, request)
             .await
             .map_err(LifecycleError::Attempt)
+    }
+}
+
+fn owned_process_overrides<'a>(
+    mut overrides: OciProcessOverrides<'a>,
+    cgroups_path: Option<&'a str>,
+    configured_cpuset: Option<&'a str>,
+) -> OciProcessOverrides<'a> {
+    overrides.cgroups_path = cgroups_path;
+    if let Some(cpuset) = configured_cpuset.filter(|value| !crate::java_text::java_is_blank(value))
+    {
+        overrides.cpuset_cpus = Some(cpuset);
+    }
+    overrides
+}
+
+#[cfg(test)]
+#[test]
+fn configured_cpuset_reaches_the_oci_cpu_resources() {
+    use nanofaas_containerd_transport_probe::{ImageUser, compose_oci_spec_any};
+
+    let placement = "user.slice:nanofaas:nanofaas-test";
+    for (cpuset, per_attempt, expected) in [
+        (Some("2,4-5"), None, Some("2,4-5")),
+        (Some("3"), Some("1"), Some("3")),
+        (Some("  "), Some("1"), Some("1")),
+        (None, None, None),
+    ] {
+        let overrides = owned_process_overrides(
+            OciProcessOverrides {
+                cpuset_cpus: per_attempt,
+                ..OciProcessOverrides::default()
+            },
+            Some(placement),
+            cpuset,
+        );
+        let spec = compose_oci_spec_any(&ImageProcess::default(), &ImageUser::default(), overrides)
+            .unwrap();
+        let spec: serde_json::Value = serde_json::from_slice(&spec.value).unwrap();
+        assert_eq!(spec["linux"]["cgroupsPath"], placement);
+        assert_eq!(spec["linux"]["resources"]["cpu"]["cpus"].as_str(), expected);
     }
 }
 
