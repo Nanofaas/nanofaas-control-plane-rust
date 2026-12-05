@@ -18,6 +18,7 @@ use std::process::Command;
 /// the pinned descriptor set is architecturally selectable but not buildable.
 pub const IMPLEMENTED_MODULES: &[&str] = &[
     "async-queue",
+    "autoscaler",
     "build-metadata",
     "concurrency-control",
     #[cfg(unix)]
@@ -726,7 +727,7 @@ mod tests {
         let modules = resolve_selection(Some("java-default"), None).unwrap();
         let (buildable, missing) = buildability(&modules);
         assert!(!buildable);
-        assert_eq!(missing, ["autoscaler", "offload"]);
+        assert_eq!(missing, ["offload"]);
         assert!(describe_selection(&modules).contains("buildable now: no"));
         let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
         assert_eq!(async_queue, ["async-queue"]);

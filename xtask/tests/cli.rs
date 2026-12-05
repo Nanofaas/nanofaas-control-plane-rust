@@ -83,6 +83,26 @@ fn rust_recipe_previews_the_same_feature_selection_as_a_build() {
 }
 
 #[test]
+fn kubernetes_autoscaler_recipe_is_buildable() {
+    let output = xtask(&[
+        "recipe",
+        "validate",
+        "--recipe",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../recipes/kubernetes-autoscaler.yaml"
+        ),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains("autoscaler,k8s-deployment-provider,sync-queue"),
+        "{text}"
+    );
+    assert!(text.contains("buildable now: yes"), "{text}");
+}
+
+#[test]
 fn invalid_recipe_never_creates_artifact_output() {
     let dir = temp_output("invalid-recipes");
     std::fs::create_dir(&dir).unwrap();

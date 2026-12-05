@@ -691,8 +691,11 @@ esegue la GET, quello in attesa può riprendere la lettura. Le prove
 e `binary_kubernetes_wake_up_uses_the_configured_deadline` tengono aperta
 la GET per esercitare entrambi i percorsi.
 
-Restano aperti il limite di età delle osservazioni riutilizzabili tra poll,
-le metriche e `xtask`.
+`xtask` può comporre `autoscaler` con almeno una coda secondo il descriptor
+Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
+con la coda sincrona produce binario e manifest. Rimane un'anteprima.
+Restano aperti il limite di età delle osservazioni riutilizzabili tra poll
+e le metriche specifiche dell'autoscaler.
 
 ### Offload one-shot
 

@@ -1580,8 +1580,11 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             "--nanofaas.deployment.wakeup.poll-interval=25ms".into(),
         ]);
     }
+    let tested_binary = std::env::var_os("NANOFAAS_TEST_K8S_AUTOSCALER_BINARY").map(PathBuf::from);
     let process = ServerProcess::spawn_binary(
-        Path::new(common::process::BINARY),
+        tested_binary
+            .as_deref()
+            .unwrap_or_else(|| Path::new(common::process::BINARY)),
         &args,
         &[
             ("KUBECONFIG", kubeconfig.to_str().unwrap()),
