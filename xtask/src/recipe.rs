@@ -1,10 +1,12 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_yaml::Mapping;
 use xtask::{Profile, modules};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecipeFile {
     kind: RecipeKind,
@@ -13,13 +15,13 @@ struct RecipeFile {
     control_plane: ControlPlane,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 enum RecipeKind {
     #[serde(rename = "nanofaas-rust")]
     Rust,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ControlPlane {
     modules: Vec<String>,
@@ -50,19 +52,8 @@ impl Recipe {
                 "unsupported Rust recipe schemaVersion {schema_version}"
             ));
         }
-        if !name.split('-').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        }) {
-            return Err(
-                "name must contain lowercase ASCII letters or digits separated by hyphens".into(),
-            );
-        }
-        let requested: Vec<_> = control_plane.modules.iter().map(String::as_str).collect();
-        let modules = modules::validate(&requested)
-            .map_err(|error| format!("controlPlane.modules: {error}"))?;
+        validate_name(&name)?;
+        let modules = validate_modules(&control_plane.modules)?;
         let profile = Profile::parse(&control_plane.profile)
             .map_err(|error| format!("controlPlane.profile: {error}"))?;
         Ok(Self {
@@ -71,4 +62,106 @@ impl Recipe {
             profile,
         })
     }
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    if name.split('-').all(|segment| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    }) {
+        Ok(())
+    } else {
+        Err("name must contain lowercase ASCII letters or digits separated by hyphens".into())
+    }
+}
+
+fn validate_modules(requested: &[String]) -> Result<Vec<String>, String> {
+    let ids: Vec<_> = requested.iter().map(String::as_str).collect();
+    modules::validate(&ids).map_err(|error| format!("controlPlane.modules: {error}"))
+}
+
+pub(crate) fn convert(source: &Path, profile: &str, output: &Path) -> Result<(), String> {
+    let profile = Profile::parse(profile).map_err(|error| format!("--profile: {error}"))?;
+    let (recipe, omissions) =
+        project_java(source, profile).map_err(|error| format!("{}: {error}", source.display()))?;
+    let yaml = serde_yaml::to_string(&recipe).map_err(|error| error.to_string())?;
+    write_new(output, yaml.as_bytes()).map_err(|error| format!("{}: {error}", output.display()))?;
+
+    for field in omissions {
+        eprintln!("warning: {field}: omitted from the Rust control-plane recipe");
+    }
+    println!("converted recipe: {}", output.display());
+    Ok(())
+}
+
+fn project_java(source: &Path, profile: Profile) -> Result<(RecipeFile, Vec<String>), String> {
+    let reader = File::open(source).map_err(|error| error.to_string())?;
+    let mut document: Mapping =
+        serde_yaml::from_reader(reader).map_err(|error| error.to_string())?;
+    if document.contains_key("kind") {
+        return Err("expected a Java recipe without a kind field".into());
+    }
+    let version: u32 = take_field(&mut document, "", "schemaVersion")?;
+    if !matches!(version, 1 | 2) {
+        return Err(format!(
+            "unsupported Java recipe schemaVersion {version}; expected 1 or 2"
+        ));
+    }
+
+    let name: String = take_field(&mut document, "", "name")?;
+    validate_name(&name).map_err(|error| format!("name: {error}"))?;
+    let mut control_plane: Mapping = take_field(&mut document, "", "controlPlane")?;
+    let requested: Vec<String> = take_field(&mut control_plane, "controlPlane.", "modules")?;
+    let modules = validate_modules(&requested)?;
+    if !control_plane
+        .get("build")
+        .is_some_and(serde_yaml::Value::is_mapping)
+    {
+        return Err("controlPlane.build: expected the Java build mapping".into());
+    }
+
+    let mut omissions = Vec::new();
+    for (prefix, fields) in [("", &document), ("controlPlane.", &control_plane)] {
+        for key in fields.keys() {
+            let key = key
+                .as_str()
+                .ok_or_else(|| format!("{prefix}expected a string field name"))?;
+            omissions.push(format!("{prefix}{}", key.escape_debug()));
+        }
+    }
+    omissions.sort_unstable();
+
+    let recipe = RecipeFile {
+        kind: RecipeKind::Rust,
+        schema_version: 1,
+        name,
+        control_plane: ControlPlane {
+            modules,
+            profile: profile.as_str().to_owned(),
+        },
+    };
+    Ok((recipe, omissions))
+}
+
+fn take_field<T: DeserializeOwned>(
+    fields: &mut Mapping,
+    prefix: &str,
+    name: &str,
+) -> Result<T, String> {
+    let value = fields
+        .remove(name)
+        .ok_or_else(|| format!("{prefix}{name}: required"))?;
+    serde_yaml::from_value(value).map_err(|error| format!("{prefix}{name}: {error}"))
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }

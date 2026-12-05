@@ -257,8 +257,19 @@ La [ricetta Kubernetes con autoscaler](recipes/kubernetes-autoscaler.yaml)
 compone il provider, l'autoscaler interno e la coda sincrona in un artefatto
 release. È un'anteprima verificata con API Kubernetes simulate su loopback.
 
-La ricetta Rust v1 copre il control plane. Funzioni, servizi, immagini e
-pubblicazione appartengono ancora al lavoro di distribuzione. Le ricette Java
+`recipe convert` importa nome e selezione esatta dei moduli da una ricetta
+Java v1 o v2. Scegliere il profilo Cargo esplicitamente e indicare un file
+di destinazione nuovo.
+
+```bash
+cargo run -p xtask --locked -- recipe convert --recipe ../nanofaas/recipes/local-demo.yaml --profile release --output local-demo-rust.yaml
+cargo run -p xtask --locked -- recipe validate --recipe local-demo-rust.yaml
+```
+
+La conversione controlla i campi importati e segnala su stderr le sezioni da
+migrare, incluse configurazione Spring, funzioni, servizi e registry. La
+validazione Rust indica se tutti i moduli sono già costruibili. Immagini e
+pubblicazione appartengono al lavoro di distribuzione. Le ricette Java
 originali continuano a usare `io.github.nanofaas.build`.
 
 Gradle resta negli SDK e negli altri componenti Java originali. Le prove con

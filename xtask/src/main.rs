@@ -32,24 +32,40 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecipeCommand {
+    Validate,
+    Assemble,
+    Convert,
+}
+
 fn recipe_command(args: &[String]) -> Result<(), String> {
-    let (assemble, options) = match args.split_first() {
-        Some((command, options)) if command == "validate" => (false, options),
-        Some((command, options)) if command == "assemble" => (true, options),
-        _ => return Err("expected recipe validate or recipe assemble".into()),
+    let (command, options) = match args.split_first() {
+        Some((command, options)) if command == "validate" => (RecipeCommand::Validate, options),
+        Some((command, options)) if command == "assemble" => (RecipeCommand::Assemble, options),
+        Some((command, options)) if command == "convert" => (RecipeCommand::Convert, options),
+        _ => return Err("expected recipe validate, recipe assemble or recipe convert".into()),
     };
     let mut recipe_path = None;
     let mut output = None;
+    let mut profile = None;
     let mut index = 0;
     while let Some(argument) = options.get(index) {
         if let Some(value) = take_option_value(options, &mut index, "--recipe")? {
             if recipe_path.replace(PathBuf::from(value)).is_some() {
                 return Err("--recipe specified more than once".into());
             }
-        } else if assemble && let Some(value) = take_option_value(options, &mut index, "--output")?
+        } else if command != RecipeCommand::Validate
+            && let Some(value) = take_option_value(options, &mut index, "--output")?
         {
             if output.replace(PathBuf::from(value)).is_some() {
                 return Err("--output specified more than once".into());
+            }
+        } else if command == RecipeCommand::Convert
+            && let Some(value) = take_option_value(options, &mut index, "--profile")?
+        {
+            if profile.replace(value).is_some() {
+                return Err("--profile specified more than once".into());
             }
         } else {
             return Err(format!("unexpected recipe argument {argument}"));
@@ -57,24 +73,35 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
         index += 1;
     }
 
-    let path = recipe_path.ok_or("--recipe <file> is required")?;
-    let recipe = recipe::Recipe::load(&path)?;
-    if assemble {
-        let output = output.ok_or("--output <directory> is required")?;
-        let result = run_build(
-            &recipe.modules,
-            recipe.profile,
-            &output,
-            &repository_root()?,
-        )?;
-        println!("artifact manifest: {}", result.manifest_path.display());
-    } else {
-        println!(
-            "recipe: {}\nprofile: {}\n{}",
-            recipe.name,
-            recipe.profile.as_str(),
-            describe_selection(&recipe.modules)
-        );
+    match command {
+        RecipeCommand::Validate => {
+            let path = recipe_path.ok_or("--recipe <file> is required")?;
+            let recipe = recipe::Recipe::load(&path)?;
+            println!(
+                "recipe: {}\nprofile: {}\n{}",
+                recipe.name,
+                recipe.profile.as_str(),
+                describe_selection(&recipe.modules)
+            );
+        }
+        RecipeCommand::Assemble => {
+            let path = recipe_path.ok_or("--recipe <file> is required")?;
+            let recipe = recipe::Recipe::load(&path)?;
+            let output = output.ok_or("--output <directory> is required")?;
+            let result = run_build(
+                &recipe.modules,
+                recipe.profile,
+                &output,
+                &repository_root()?,
+            )?;
+            println!("artifact manifest: {}", result.manifest_path.display());
+        }
+        RecipeCommand::Convert => {
+            let path = recipe_path.ok_or("--recipe <file> is required")?;
+            let profile = profile.ok_or("--profile <release|dev> is required")?;
+            let output = output.ok_or("--output <file> is required")?;
+            recipe::convert(&path, &profile, &output)?;
+        }
     }
     Ok(())
 }
@@ -223,6 +250,9 @@ fn print_usage() {
     println!("  xtask build --modules <comma,list> --profile release|dev --output <directory>");
     println!("  xtask recipe validate --recipe <file>");
     println!("  xtask recipe assemble --recipe <file> --output <directory>");
+    println!(
+        "  xtask recipe convert --recipe <java-file> --profile release|dev --output <new-file>"
+    );
     println!();
     println!("--preset and --modules are mutually exclusive. --profile defaults to release.");
     println!("Builds are server-only, locked, with no default features and the exact module set.");
