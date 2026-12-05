@@ -18,6 +18,7 @@ impl Receipt {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RoundEpoch {
     pub(crate) epoch: i64,
     pub(crate) starts_at: i128,

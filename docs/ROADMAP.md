@@ -686,3 +686,11 @@ peer. Nella simulazione con tre nodi e due round, i venditori
 assegnano quattro unità provvisorie al compratore sia con V1 sia con
 V2. Il coordinatore arresta l’epoca alla scadenza o a un cambio di
 peer. [Prova del coordinatore](testing/one-shot-round-coordinator.md)
+
+
+Le assegnazioni dell’asta passano in consegna alla fase READY/READY_ACK.
+Nella simulazione a tre nodi, tre delle quattro unità provvisorie
+risultano confermate dopo la risposta del venditore, sia in V1 sia in V2.
+Rust corregge il rifiuto atomico delle conferme discordanti nello stesso
+batch. Il trasporto, le repliche fisiche e l’instradamento rimangono
+da collegare. [Prova di conferma e issue Java #325](../tools/java-oracles/one-shot-readiness/README.md)

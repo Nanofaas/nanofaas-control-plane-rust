@@ -8,6 +8,7 @@ use crate::offload_auction_codec::{
 use crate::offload_auction_state::Assignment;
 use crate::offload_auction_state::{AuctionState, RoundStatus, SellerPrices};
 use crate::offload_bids::{Bid, BidOptions, Offer};
+use crate::offload_readiness::Readiness;
 use crate::offload_round_inbox::{Receipt, RoundEpoch, RoundInbox};
 use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
 
@@ -50,6 +51,7 @@ pub(crate) struct EpochCoordinator {
     bid_options: BidOptions,
     prices: SellerPrices,
     done: Option<Progress>,
+    readiness_taken: bool,
 }
 
 impl EpochCoordinator {
@@ -77,6 +79,7 @@ impl EpochCoordinator {
             bid_options,
             prices,
             done: None,
+            readiness_taken: false,
         })
     }
 
@@ -125,6 +128,22 @@ impl EpochCoordinator {
 
     pub(crate) fn auction(&self) -> &AuctionState {
         &self.auction
+    }
+
+    /// Move the provisional grants while retaining closed-round receipts.
+    /// The caller supplies the readiness receive window, which can outlast preparation.
+    pub(crate) fn take_readiness(&mut self, receive_until: i64) -> Option<Readiness> {
+        if self.done != Some(Progress::Completed) || self.readiness_taken {
+            return None;
+        }
+        let local = self.auction.envelope("", "");
+        let mut epoch = self.inbox.epoch().clone();
+        epoch.deadline = receive_until;
+        epoch.max_rounds = local.round + 1;
+        let peers = self.auction.peers().clone();
+        let assignments = self.auction.take_assignments();
+        self.readiness_taken = true;
+        Some(Readiness::new(local, epoch, peers, assignments))
     }
 
     pub(crate) fn advance<C: Fn() -> i64>(
@@ -406,6 +425,43 @@ mod tests {
                 assert_eq!(auction.assignments()[0].quantity, 2);
                 assert_eq!(auction.desired_replicas().next(), Some(("f", 2)));
             }
+
+            let mut buyer = nodes.get_mut("a").unwrap().take_readiness(200).unwrap();
+            assert!(nodes.get_mut("a").unwrap().take_readiness(200).is_none());
+            for (seller, generation, quantity) in [("b", 7, 1), ("c", 9, 2)] {
+                let coordinator = nodes.get_mut(seller).unwrap();
+                let id = coordinator.auction().assignments()[0].id.clone();
+                let mut seller_ready = coordinator.take_readiness(200).unwrap();
+                assert!(seller_ready.request("a", Phase::Ready).unwrap().is_none());
+                assert!(seller_ready.local_ready(&id, quantity));
+                let ready = seller_ready.request("a", Phase::Ready).unwrap().unwrap();
+                assert_eq!(
+                    buyer.receive(seller, &ready, 120, true, |_, generation| generation == 3),
+                    Receipt::Accepted
+                );
+                assert!(buyer.received_ready(seller));
+                assert!(buyer.committed().all(|grant| grant.seller != seller));
+                let acknowledgement = buyer.request(seller, Phase::ReadyAck).unwrap().unwrap();
+                assert!(!buyer.acknowledge(seller, &acknowledgement, &[0], 120, true, |_, _| true));
+                let reply = seller_ready.receive("a", &acknowledgement, 120, true, |_, current| {
+                    current == generation
+                });
+                assert_eq!(reply, Receipt::Accepted);
+                assert_eq!(seller_ready.committed().next().unwrap().quantity, quantity);
+                assert!(buyer.acknowledge(
+                    seller,
+                    &acknowledgement,
+                    &reply.wire(),
+                    120,
+                    true,
+                    |_, generation| generation == 3
+                ));
+                seller_ready.close();
+            }
+            assert_eq!(
+                buyer.committed().map(|grant| grant.quantity).sum::<i64>(),
+                3
+            );
         }
     }
 

@@ -108,6 +108,9 @@ mod offload_round_inbox;
 mod offload_coordinator;
 
 #[cfg(test)]
+mod offload_readiness;
+
+#[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 

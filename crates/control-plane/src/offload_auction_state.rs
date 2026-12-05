@@ -67,7 +67,7 @@ pub(crate) struct Assignment {
 }
 
 impl Assignment {
-    fn confirmed(&self, quantity: i64) -> Option<Self> {
+    pub(crate) fn confirmed(&self, quantity: i64) -> Option<Self> {
         (0..=self.quantity).contains(&quantity).then(|| Self {
             quantity,
             ready: true,
@@ -201,6 +201,10 @@ impl AuctionState {
     pub(crate) fn status(&self) -> RoundStatus {
         self.status
     }
+    pub(crate) fn take_assignments(&mut self) -> Vec<Assignment> {
+        std::mem::take(&mut self.assignments)
+    }
+
     pub(crate) fn assignments(&self) -> &[Assignment] {
         &self.assignments
     }

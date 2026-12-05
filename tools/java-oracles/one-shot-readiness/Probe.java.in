@@ -1,0 +1,65 @@
+import it.unimib.datai.nanofaas.modules.offload.oneshot.auction.Assignment;
+import it.unimib.datai.nanofaas.modules.offload.oneshot.auction.AuctionMessage;
+import it.unimib.datai.nanofaas.modules.offload.oneshot.coordination.AuctionCodec;
+import java.time.Instant;
+import java.util.*;
+
+final class Probe {
+    private static final Instant FROM = Instant.parse("2026-10-04T10:00:00Z");
+    private static final Instant UNTIL = FROM.plusSeconds(5);
+    private static final Assignment GRANT = new Assignment(
+            "assignment-1", "buyer", "b-run", "seller", "s-run", "f", "v1", 3, 9, 42, 4, false);
+
+    record Identity(long generation) {}
+    record Input(double flowQuantum) {}
+    record Outcome(Input input) {}
+    record Snapshot(String nodeId, Map<String, String> peerIncarnations, long epoch, int round,
+                    Instant validFrom, Instant validUntil, Map<String, Assignment> assignments,
+                    Map<String, Identity> identities) {}
+    static final class Preparation {
+        final Snapshot snapshot = new Snapshot("buyer", Map.of("seller", "s-run"), 42, 2, FROM, UNTIL,
+                Map.of(GRANT.id(), GRANT), Map.of("f", new Identity(9)));
+        final Outcome outcome = new Outcome(new Input(0.001));
+        final long lifecycle = 1;
+        final boolean failed = false, closed = false;
+        final Map<String, Assignment> received = new HashMap<>();
+        final Set<String> receivedClosures = new HashSet<>();
+        final Map<String, Assignment> localReady = Map.of();
+        final Map<String, Assignment> committedInbound = new HashMap<>();
+    }
+
+    private final long lifecycle = 1;
+    private boolean windowOpen(Preparation p) { return true; }
+    private boolean generation(String function, long generation) {
+        return function.equals("f") && generation == 9;
+    }
+
+    private byte deliver(Preparation p, long... quantities) {
+        var messages = new ArrayList<AuctionMessage>();
+        for (long quantity : quantities) {
+            var envelope = new AuctionMessage.Envelope(1, "seller", "s-run", 42, 2,
+                    "ready-" + messages.size(), 7, FROM, UNTIL);
+            messages.add(new AuctionMessage(envelope, AuctionMessage.Kind.READY_CONFIRM, "buyer",
+                    null, null, GRANT.confirm(quantity)));
+        }
+        var batch = new AuctionCodec.Batch(1, "seller", "s-run", 42, 2, AuctionCodec.Phase.READY,
+                FROM, UNTIL, false, messages, 0.001);
+        var codec = new AuctionCodec();
+        return receiveBatch(p, "seller", codec.decode(codec.encode(batch)))[0];
+    }
+
+    private void run() {
+        var inBatch = new Preparation();
+        System.out.printf("conflict-in-batch\t%d\t%d%n", deliver(inBatch, 2, 3),
+                inBatch.received.get(GRANT.id()).quantity());
+        var reversed = new Preparation();
+        System.out.printf("reversed-in-batch\t%d\t%d%n", deliver(reversed, 3, 2),
+                reversed.received.get(GRANT.id()).quantity());
+        var distinctBatches = new Preparation();
+        System.out.printf("conflict-across-batches\t%d\t%d\t%d%n", deliver(distinctBatches, 2),
+                deliver(distinctBatches, 3), distinctBatches.received.get(GRANT.id()).quantity());
+    }
+
+    public static void main(String[] args) { new Probe().run(); }
+
+    // run.sh appends the original pinned ReplicaPlanActuator.receiveBatch method verbatim.

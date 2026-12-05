@@ -378,6 +378,8 @@ pub(crate) enum RoundPayload<'a> {
     Bids(&'a [Bid]),
     Grants(&'a [Assignment]),
     Check(bool),
+    Ready(&'a [Assignment]),
+    ReadyAck(&'a [Assignment]),
 }
 
 impl RoundPayload<'_> {
@@ -388,6 +390,8 @@ impl RoundPayload<'_> {
             Self::Bids(_) => Phase::Bids,
             Self::Grants(_) => Phase::Grants,
             Self::Check(_) => Phase::Check,
+            Self::Ready(_) => Phase::Ready,
+            Self::ReadyAck(_) => Phase::ReadyAck,
         }
     }
 }
@@ -459,6 +463,20 @@ impl Batch {
                     )
                 })
                 .collect(),
+            RoundPayload::Ready(assignments) | RoundPayload::ReadyAck(assignments) => assignments
+                .iter()
+                .take(MAX_BATCH_MESSAGES + 1)
+                .enumerate()
+                .map(|(index, assignment)| {
+                    message(
+                        index,
+                        Kind::ReadyConfirm,
+                        None,
+                        None,
+                        Some(WireAssignment(assignment.clone())),
+                    )
+                })
+                .collect(),
             RoundPayload::Hello | RoundPayload::Check(_) => Vec::new(),
         };
 
@@ -474,6 +492,15 @@ impl Batch {
             changed: matches!(payload, RoundPayload::Check(true)),
             messages,
             flow_quantum: quantum,
+        })
+    }
+
+    pub(crate) fn confirmations(&self) -> impl Iterator<Item = (&str, &Assignment)> {
+        self.messages.iter().filter_map(|message| {
+            message
+                .assignment
+                .as_ref()
+                .map(|assignment| (message.target.as_str(), &assignment.0))
         })
     }
 
