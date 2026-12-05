@@ -15,6 +15,17 @@ refused and its report was preserved. An executable with different bytes
 from its manifest was rejected with no final output. The disposable daemon
 was empty after cleanup.
 
+The same frozen script also packaged and reloaded the two combined
+release profiles, each with nine optional modules. The Docker profile
+from `bb2b82e` produced a 15,766,528-byte archive and started with the
+isolated daemon socket mounted and the Engine API adapter selected.
+The first startup without that socket failed. The Kubernetes profile from
+`2debe3a` produced a 23,897,088-byte archive and started locally without
+configuring a cluster. Both preserved the manifest's exact module list
+and executable, answered health and function listing, and stopped
+cleanly. These runs exercise package assembly and startup. Backend
+deployment lifecycles have separate acceptance evidence.
+
 ## Acceptance findings
 
 - **Blocking, artifact identity.** The script hashes the input file, then
