@@ -144,6 +144,18 @@ enum Mutation {
         #[cfg(any(test, feature = "autoscaler"))]
         observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    WakeUp {
+        target: FunctionGeneration,
+        deadline: Instant,
+    },
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
@@ -607,6 +619,54 @@ impl CatalogCoordinator {
         Ok(())
     }
 
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn wake_up_target(&self, target: &FunctionGeneration) -> Option<(i32, bool)> {
+        use nanofaas_protocol::ScalingStrategy;
+
+        let registry = self.lock_registry();
+        let record = registry.replica_target(&target.function).ok()?;
+        let scaling = record.entry.spec.scaling_config.as_ref()?;
+        if record.generation != target.id
+            || record.pending_update
+            || scaling.strategy != Some(ScalingStrategy::Internal)
+            || scaling.min_replicas != Some(0)
+        {
+            return None;
+        }
+        let desired = record.entry.deployment_metadata.desired_replicas?;
+        let pending_wake_up = desired == 1
+            && record.pending_scale == Some(ScaleSource::Autoscaler { scale_up: true });
+        Some((desired, pending_wake_up))
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) async fn wake_up(
+        self: &Arc<Self>,
+        target: &FunctionGeneration,
+        deadline: Instant,
+    ) -> Result<(), MutationError> {
+        self.submit(Mutation::WakeUp {
+            target: target.clone(),
+            deadline,
+        })
+        .await?;
+        Ok(())
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) async fn prepare_one_shot(
         self: &Arc<Self>,
@@ -914,6 +974,42 @@ impl CatalogCoordinator {
             }
             return self.run_scale(name, *replicas, *source, None).await;
         }
+        #[cfg(all(
+            feature = "autoscaler",
+            any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        ))]
+        if let Mutation::WakeUp { target, deadline } = &mutation {
+            let (desired, pending) = self.wake_up_target(target).ok_or(MutationError::Provider)?;
+            if desired > 0 && !pending {
+                let response = self
+                    .lock_registry()
+                    .replica_target(&target.function)?
+                    .response
+                    .clone();
+                return Ok(MutationOutcome::Function(response));
+            }
+            #[cfg(all(test, unix))]
+            if self
+                .lock_inner()
+                .one_shot
+                .get(&target.function)
+                .is_some_and(|phase| phase.phase != OneShotPhase::Released)
+            {
+                return Err(MutationError::Provider);
+            }
+            return self
+                .run_scale(
+                    &target.function,
+                    1,
+                    ScaleSource::Autoscaler { scale_up: true },
+                    Some(*deadline),
+                )
+                .await;
+        }
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
@@ -964,6 +1060,15 @@ impl CatalogCoordinator {
                 feature = "container-deployment-provider",
             ))]
             Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
+            #[cfg(all(
+                feature = "autoscaler",
+                any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                )
+            ))]
+            Mutation::WakeUp { .. } => unreachable!("handled under the serial lock"),
             #[cfg(any(
                 test,
                 feature = "k8s-deployment-provider",
@@ -1012,6 +1117,15 @@ impl CatalogCoordinator {
                     feature = "container-deployment-provider",
                 ))]
                 Mutation::Scale { .. } => unreachable!("handled under the serial lock"),
+                #[cfg(all(
+                    feature = "autoscaler",
+                    any(
+                        test,
+                        feature = "k8s-deployment-provider",
+                        feature = "container-deployment-provider"
+                    )
+                ))]
+                Mutation::WakeUp { .. } => unreachable!("handled under the serial lock"),
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",

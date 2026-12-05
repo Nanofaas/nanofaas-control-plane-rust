@@ -35,6 +35,113 @@ const WAIT: Duration = Duration::from_secs(10);
 #[cfg(all(
     target_os = "linux",
     feature = "autoscaler",
+    feature = "async-queue",
+    feature = "container-deployment-provider"
+))]
+#[tokio::test]
+#[ignore = "requires isolated named-network hosts entries"]
+async fn binary_docker_autoscaler_wakes_zero_replica_function() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::stalled(200, r#"{"status":"Pulled"}"#, Duration::from_millis(150)),
+        ResponseSpec::json(201, r#"{"Id":"engine-woken"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 37], 8080))).await;
+    let catalog = TempCatalog::new("zero-docker");
+    let docker_host = format!("unix://{}", fake.socket().display());
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.extend([
+        "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+        "--nanofaas.container-local.network-name=probe-network".to_owned(),
+    ]);
+    let process = ServerProcess::spawn_binary(
+        Path::new(common::process::BINARY),
+        &args,
+        &[("DOCKER_HOST", &docker_host)],
+    );
+    wait_until_ready(management).await;
+    let registered = post_function(
+        api,
+        &json!({
+            "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT",
+            "maxRetries":0, "scalingConfig":{"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3}
+        }),
+    )
+    .await;
+    assert_eq!(registered.status, 201, "{registered:?}");
+    let status = request(api, "GET", "/v1/functions/echo/replicas", &[], &[]).await;
+    assert_eq!(
+        status.json(),
+        json!({"name":"echo","desiredReplicas":0,"readyReplicas":0})
+    );
+    assert_eq!(
+        fake.requests().len(),
+        1,
+        "registration must not create a replica"
+    );
+
+    let headers = json_headers();
+    let (invoked, enqueued) = tokio::join!(
+        request(
+            api,
+            "POST",
+            "/v1/functions/echo:invoke",
+            &headers,
+            br#"{"input":1}"#
+        ),
+        request(
+            api,
+            "POST",
+            "/v1/functions/echo:enqueue",
+            &headers,
+            br#"{"input":2}"#
+        ),
+    );
+    assert_eq!(invoked.status, 200, "{invoked:?}");
+    assert_eq!(invoked.json()["status"], "success");
+    assert_eq!(enqueued.status, 202, "{enqueued:?}");
+    let queued = enqueued.json();
+    let execution_id = queued["executionId"].as_str().unwrap();
+    let execution_path = format!("/v1/executions/{execution_id}");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let result = request(api, "GET", &execution_path, &[], &[]).await;
+            assert_eq!(result.status, 200);
+            match result.json()["status"].as_str() {
+                Some("success") => break,
+                Some("error") => panic!("queued invocation failed: {result:?}"),
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .expect("queued invocation should use the woken replica");
+    assert_eq!(
+        runtime
+            .paths()
+            .iter()
+            .filter(|path| path.as_str() == "/invoke")
+            .count(),
+        2
+    );
+    assert_eq!(fake.requests().len(), 4);
+    let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+        1
+    );
+    stop(process).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "autoscaler",
     feature = "container-deployment-provider"
 ))]
 #[tokio::test]

@@ -536,6 +536,17 @@ impl AppState {
                 Arc::clone(&capacity),
             )
         });
+        #[cfg(all(
+            feature = "autoscaler",
+            any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        ))]
+        if let Some(catalog) = &catalog {
+            let _ = invocation.wake_up_catalog.set(Arc::downgrade(catalog));
+        }
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",

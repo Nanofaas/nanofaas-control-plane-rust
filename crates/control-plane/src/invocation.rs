@@ -1132,6 +1132,16 @@ pub struct InvocationShared {
     pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
     pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
+    /// State installs a weak edge because the catalog owns invocation retirement.
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) wake_up_catalog: OnceLock<Weak<crate::catalog_coordinator::CatalogCoordinator>>,
     backoff: RetryBackoff,
     gate: Arc<dyn GenerationGate>,
     capacity: Arc<CapacityRegistry>,
@@ -1319,6 +1329,15 @@ impl InvocationShared {
             managed_provider: None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             managed_container: None,
+            #[cfg(all(
+                feature = "autoscaler",
+                any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                )
+            ))]
+            wake_up_catalog: OnceLock::new(),
             backoff,
             gate,
             capacity,
@@ -4199,17 +4218,13 @@ async fn dispatch(
                         .capacity
                         .is_active_id(&generation.function, generation.id)
                 };
-                let reservation = if active() {
+                let mut replica = match reserve_managed(shared, generation, || {
                     provider.acquire(&generation.function)
-                } else {
-                    None
-                };
-                let Some(mut replica) = reservation else {
-                    return TerminalAnswer::error(
-                        "RUNTIME_HANDLER_SATURATED",
-                        "No admissible managed replica".into(),
-                        Some(503),
-                    );
+                })
+                .await
+                {
+                    Ok(replica) => replica,
+                    Err(error) => return error.into_answer(),
                 };
                 let mut context = context;
                 context.spec.endpoint_url = Some(replica.endpoint_url());
@@ -4230,17 +4245,13 @@ async fn dispatch(
                         .capacity
                         .is_active_id(&generation.function, generation.id)
                 };
-                let reservation = if active() {
+                let mut replica = match reserve_managed(shared, generation, || {
                     provider.acquire(&generation.function, &context.execution_id, context.attempt)
-                } else {
-                    None
-                };
-                let Some(mut replica) = reservation else {
-                    return TerminalAnswer::error(
-                        "RUNTIME_HANDLER_SATURATED",
-                        "No admissible managed replica".into(),
-                        Some(503),
-                    );
+                })
+                .await
+                {
+                    Ok(replica) => replica,
+                    Err(error) => return error.into_answer(),
                 };
                 let mut context = context;
                 context.spec.endpoint_url = Some(replica.endpoint_url());
@@ -4260,6 +4271,129 @@ async fn dispatch(
             )
         }
     }
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+enum ManagedReplicaError {
+    Saturated,
+    #[cfg(feature = "autoscaler")]
+    WakeUpUnavailable,
+    #[cfg(feature = "autoscaler")]
+    WakeUpTimeout,
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+impl ManagedReplicaError {
+    fn into_answer(self) -> TerminalAnswer {
+        let (code, message, status_code) = match self {
+            Self::Saturated => (
+                "RUNTIME_HANDLER_SATURATED",
+                "No admissible managed replica",
+                Some(503),
+            ),
+            #[cfg(feature = "autoscaler")]
+            Self::WakeUpUnavailable => (
+                "DEPLOYMENT_WAKE_UP_FAILED",
+                "DEPLOYMENT_WAKE_UP_TARGET_UNAVAILABLE",
+                None,
+            ),
+            #[cfg(feature = "autoscaler")]
+            Self::WakeUpTimeout => (
+                "DEPLOYMENT_WAKE_UP_FAILED",
+                "DEPLOYMENT_WAKE_UP_TIMEOUT",
+                None,
+            ),
+        };
+        TerminalAnswer::error(code, message.into(), status_code)
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+async fn reserve_managed<T>(
+    shared: &InvocationShared,
+    generation: &FunctionGeneration,
+    mut acquire: impl FnMut() -> Option<T>,
+) -> Result<T, ManagedReplicaError> {
+    let active = || {
+        shared
+            .capacity
+            .is_active_id(&generation.function, generation.id)
+    };
+    #[cfg(feature = "autoscaler")]
+    if let Some(catalog) = shared.wake_up_catalog.get().and_then(Weak::upgrade)
+        && catalog
+            .wake_up_target(generation)
+            .is_some_and(|(desired, pending)| desired == 0 || pending)
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        return tokio::time::timeout_at(deadline, async {
+            catalog
+                .wake_up(generation, deadline)
+                .await
+                .map_err(|_| ManagedReplicaError::WakeUpUnavailable)?;
+            loop {
+                if shared.is_closed() || !active() {
+                    return Err(ManagedReplicaError::WakeUpUnavailable);
+                }
+                if wake_up_provider_ready(shared, generation).await
+                    && active()
+                    && catalog
+                        .wake_up_target(generation)
+                        .is_some_and(|(desired, pending)| desired > 0 && !pending)
+                    && let Some(replica) = acquire()
+                {
+                    return Ok(replica);
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .unwrap_or(Err(ManagedReplicaError::WakeUpTimeout));
+    }
+    active()
+        .then(&mut acquire)
+        .flatten()
+        .ok_or(ManagedReplicaError::Saturated)
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+async fn wake_up_provider_ready(
+    shared: &InvocationShared,
+    generation: &FunctionGeneration,
+) -> bool {
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    if let Some(provider) = &shared.managed_provider {
+        return provider
+            .replica_status(&generation.function)
+            .await
+            .is_ok_and(|status| {
+                // The provider requires a current Deployment observation and
+                // reachable EndpointSlices, both for the active desired target.
+                status.desired_replicas > 0 && status.ready_replicas > 0
+            });
+    }
+    // Docker publishes ordinary acquisition only after its readiness probe.
+    let _ = (shared, generation);
+    true
 }
 
 async fn dispatch_http(

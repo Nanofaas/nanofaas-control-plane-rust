@@ -625,8 +625,21 @@ sostituire il target pendente. La prova del binario
 `binary_docker_autoscaler_retries_committed_target_after_engine_error`
 inietta un 500 alla rimozione e verifica il retry sullo stesso ID.
 
-La composizione `xtask`, la decisione a zero con risveglio e le metriche
-del controller restano aperte.
+Le invocazioni sincrone e accodate possono risvegliare un deployment
+`INTERNAL` con minimo zero. Il catalogo applica il passaggio da zero a
+una replica solo alla generazione richiesta. Se la replica è già stata
+richiesta, il comando lascia intatto il target positivo. Il dispatch
+ricontrolla generazione, target e disponibilità prima di acquisire la
+replica. La prova `binary_docker_autoscaler_wakes_zero_replica_function`
+esercita due invocazioni concorrenti, un solo avvio del container e il
+target persistente. Usa la stessa composizione Docker e lo stesso namespace
+della prova sui target positivi.
+
+La discesa automatica a zero resta disabilitata fino al collegamento
+della protezione contro lavoro appena ammesso e risvegli in corso. Restano
+da verificare il risveglio sul processo Kubernetes simulato, la condivisione
+completa delle attese concorrenti, la configurazione Java del risveglio,
+le metriche e la composizione `xtask`.
 
 ### Offload one-shot
 

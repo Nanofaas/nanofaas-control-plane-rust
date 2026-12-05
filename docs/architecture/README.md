@@ -104,6 +104,12 @@ The Cargo manifests and build guards determine which artifacts can be built.
   The pending marker belongs to the catalog. An automatic retry supplies the
   committed target and the observed pending marker. It does not own a second
   record of desired replicas or rewrite the already committed target.
+- Managed invocation can upgrade a weak catalog handle to request wake-up.
+  The catalog serializes the zero-to-one mutation with other replica changes.
+  Waiting stays within the invocation's existing leased attempt and a wake-up
+  deadline. The invocation rechecks the live generation and a positive target
+  before reserving a replica. The weak edge keeps invocation retirement owned
+  by the catalog without a strong ownership cycle.
 - Runtime configuration serializes PATCH and coherent HTTP snapshots. An
   admitted change belongs to the admin worker even if the request disconnects.
   The invocation lock owns limits with their counters. Scheduler changes commit

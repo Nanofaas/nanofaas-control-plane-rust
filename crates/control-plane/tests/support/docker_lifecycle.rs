@@ -718,6 +718,76 @@ fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::Func
 
 #[cfg(feature = "autoscaler")]
 #[tokio::test]
+async fn autoscaler_wake_up_checks_generation_and_preserves_a_positive_manual_target() {
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+    use tokio::time::Instant;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, "[]"),
+        pull_response(),
+        create_response("manual-one"),
+        ResponseSpec::empty(204),
+        create_response("manual-two"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..2 {
+        runtime.push("GET", "/health", Reply::Status(200));
+    }
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let resolve = || {
+        let mut function = spec("echo", false);
+        function.scaling_config = Some(
+            serde_json::from_value(json!({
+                "strategy": "INTERNAL", "minReplicas": 0, "maxReplicas": 3
+            }))
+            .unwrap(),
+        );
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap()
+    };
+    let (function, replacement) = (resolve(), resolve());
+    let state = AppState::new_with_container_provider(
+        config,
+        Arc::new(manager(&fake, &runtime).await),
+        None,
+    )
+    .await
+    .unwrap();
+    let catalog = state
+        .invocation()
+        .wake_up_catalog
+        .get()
+        .and_then(std::sync::Weak::upgrade)
+        .unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(2);
+    state.register_function(function).await.unwrap();
+    let old = generation_of(&state, "echo");
+    assert_eq!(catalog.wake_up_target(&old), Some((0, false)));
+    state.remove_function("echo").await.unwrap();
+    state.register_function(replacement).await.unwrap();
+    assert!(catalog.wake_up(&old, deadline()).await.is_err());
+    assert_eq!(state.replica_counts("echo").await.unwrap(), (0, 0));
+    assert_eq!(fake.requests().len(), 2);
+
+    let current = generation_of(&state, "echo");
+    state.scale_function("echo", 2).await.unwrap();
+    catalog.wake_up(&current, deadline()).await.unwrap();
+    assert_eq!(state.replica_counts("echo").await.unwrap(), (2, 2));
+    assert_eq!(fake.requests().len(), 7);
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[cfg(feature = "autoscaler")]
+#[tokio::test]
 async fn autoscaler_background_applies_a_positive_replica_target() {
     use crate::{AppState, Config};
     use std::{sync::Arc, time::Duration};
