@@ -68,6 +68,11 @@ struct ReplicaChange {
 }
 
 impl EpochActuation {
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn possibly_owned_functions(&self) -> impl Iterator<Item = &String> {
+        self.changes.keys()
+    }
+
     pub(crate) fn from_logical_auction(
         coordinator: &mut EpochCoordinator,
         drain_grace: Duration,

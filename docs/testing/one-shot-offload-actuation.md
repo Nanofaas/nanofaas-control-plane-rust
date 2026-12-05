@@ -84,6 +84,14 @@ che l’epoca ritirata non possa riaprire le ammissioni.
 
 
 La prova `docker_one_shot_freezes_uploaded_profile_and_app_forecast`
+pubblica la configurazione V2 manuale da `PUT /v1/admin/offload/one-shot/config`
+su un router montato dal test. Verifica la risposta con la
+configurazione installata, il conflitto di revisione, il limite di
+8 MiB e il rifiuto della modalità pianificata. La revisione
+pubblicata alimenta profilo, forecast e asta. La composizione
+del router nel binario resta da collegare.
+
+La stessa prova
 interrompe l’attivazione dopo l’apertura del percorso locale, mentre
 READY è in attesa. Il nuovo tentativo riprende la stessa epoca e
 restituisce `DEGRADED` quando la risposta del peer va persa, anche

@@ -866,13 +866,16 @@ corrente. Alla scadenza del piano il fallback legge la revisione
 corrente e la ricontrolla al dispatch. Restano l’invio ai peer e
 il collegamento al servizio di produzione.
 
-Il collegamento operativo parte da `PUT /v1/admin/offload/one-shot/config`
-con `If-Match` e dalla preparazione V2 manuale. Il servizio dovrà
-congelare sessione, anchor e periodo quando prende in carico la
-preparazione, conservare il perimetro delle funzioni fino al rilascio
-e usare il catalogo esistente per verificare la generazione. Le
-ricette usano la coppia di comandi prepare/activate e il controllo
-di stato per osservare la revisione e il piano installato.
+Il servizio della sessione ora espone un router per
+`PUT /v1/admin/offload/one-shot/config` con `If-Match`. La prova
+locale monta il router con un adattatore peer simulato, pubblica
+una revisione V2 manuale e la passa alla preparazione. Il comando
+riusa i controlli di catalogo e calibrazione e passa dalla stessa
+coda limitata della sessione. Il binario deve ancora montare il
+servizio con il trasporto effettivo. Il comando operativo di
+preparazione dovrà acquisire sessione e griglia prima della
+negoziazione. Restano le API prepare/activate, lo stato operativo
+e le modalità V1 e pianificata.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

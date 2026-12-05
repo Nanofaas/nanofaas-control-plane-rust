@@ -13,6 +13,15 @@ use crate::offload_actuation::{ActivationOutcome, ActuationError};
 use crate::offload_coordinator::EpochCoordinator;
 use crate::offload_round_inbox::{InboundPeer, Receipt};
 
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_configuration_http.rs"]
+mod configuration_http;
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+use crate::offload_epoch_input::InputError;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
+
 type Outcome = Result<Arc<ActivationOutcome>, Arc<ActuationError>>;
 
 #[derive(Clone)]
@@ -36,8 +45,23 @@ struct Stage {
     reply: oneshot::Sender<Result<(), ActuationError>>,
 }
 
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+struct Configure {
+    expected: i64,
+    settings: OneShotSettings,
+    reply: oneshot::Sender<Result<Arc<Snapshot>, ConfigureError>>,
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+enum ConfigureError {
+    Conflict,
+    Invalid(&'static str),
+}
+
 enum Command {
     Stage(Box<Stage>),
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    Configure(Box<Configure>),
     Shutdown(oneshot::Sender<Result<(), ActuationError>>),
 }
 
@@ -175,6 +199,8 @@ impl Owner {
                 }
                 command = self.inbox.recv() => match command {
                     Some(Command::Stage(stage)) => self.stage(*stage).await,
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    Some(Command::Configure(command)) => self.configure(*command),
                     Some(Command::Shutdown(reply)) => {
                         self.published.send_replace(None);
                         self.slot = None;
@@ -200,6 +226,60 @@ impl Owner {
                 }
             }
         }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    fn configure(&self, command: Configure) {
+        let Configure {
+            expected,
+            settings,
+            reply,
+        } = command;
+        let _ = reply.send(self.replace_configuration(expected, settings));
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    fn replace_configuration(
+        &self,
+        expected: i64,
+        settings: OneShotSettings,
+    ) -> Result<Arc<Snapshot>, ConfigureError> {
+        let lifecycle = &self.lifecycle;
+        let current = self.state.offload_inputs().snapshot();
+        if expected != current.as_ref().map_or(0, |snapshot| snapshot.revision)
+            || lifecycle.draining
+        {
+            return Err(ConfigureError::Conflict);
+        }
+        if settings.schema_version != 2 || settings.scheduled {
+            return Err(ConfigureError::Invalid(
+                "this service requires manual one-shot V2 configuration",
+            ));
+        }
+        if settings.session_id.as_deref() != Some(self.session.as_str())
+            || lifecycle
+                .grid
+                .is_some_and(|grid| grid != (settings.anchor, settings.period))
+        {
+            return Err(ConfigureError::Conflict);
+        }
+        let owned: std::collections::BTreeSet<_> = lifecycle
+            .active
+            .iter()
+            .map(|active| &active.actuation)
+            .chain(lifecycle.pending.iter().map(|pending| &pending.actuation))
+            .chain(lifecycle.previous.iter())
+            .flat_map(|actuation| actuation.possibly_owned_functions())
+            .collect();
+        if !owned.is_empty() && owned.into_iter().ne(settings.functions.keys()) {
+            return Err(ConfigureError::Conflict);
+        }
+        self.state
+            .configure_one_shot_inputs(expected, settings, true)
+            .map_err(|error| match error {
+                InputError::Settings(SettingsError::RevisionConflict) => ConfigureError::Conflict,
+                _ => ConfigureError::Invalid("invalid or incompatible one-shot configuration"),
+            })
     }
 
     async fn stage(&mut self, stage: Stage) {

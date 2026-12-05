@@ -1375,7 +1375,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
-    use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochs};
+    use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
     use crate::offload_round_inbox::{InboundPeer, Receipt};
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
@@ -1519,9 +1519,63 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         state.configure_one_shot_inputs(0, over_budget, true),
         Err(InputError::Settings(SettingsError::Invalid))
     );
-    let selected = state
-        .configure_one_shot_inputs(0, settings(true, target.id), true)
+    let (_peer_sender, peer_inbox) = tokio::sync::mpsc::channel(1);
+    let mut administration = LogicalEpochService::start(
+        LogicalEpochs::new(
+            "session".into(),
+            Duration::from_secs(30),
+            Duration::from_millis(500),
+            Duration::from_millis(100),
+        ),
+        state.clone(),
+        peer_inbox,
+        |_, _| async { None },
+        || true,
+    );
+    let admin = administration.configuration_routes();
+    let replace = |revision, body| {
+        admin.clone().oneshot(
+            Request::put("/v1/admin/offload/one-shot/config")
+                .header("Content-Type", "application/json")
+                .header("If-Match", revision)
+                .body(body)
+                .unwrap(),
+        )
+    };
+    let mut scheduled = settings(true, target.id);
+    scheduled.scheduled = true;
+    let invalid = replace("0", Body::from(serde_json::to_vec(&scheduled).unwrap()))
+        .await
         .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let configuration = serde_json::to_vec(&settings(true, target.id)).unwrap();
+    let installed = replace("0", Body::from(configuration.clone()))
+        .await
+        .unwrap();
+    assert_eq!(installed.status(), StatusCode::OK);
+    let installed: Value = serde_json::from_slice(
+        &axum::body::to_bytes(installed.into_body(), 8192)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(installed["revision"], 1);
+    let selected = state.offload_inputs().snapshot().unwrap();
+    assert_eq!(
+        OneShotSettings::decode(&serde_json::to_vec(&installed["settings"]).unwrap()).unwrap(),
+        selected.settings
+    );
+    let conflict = replace("0", Body::from(configuration)).await.unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let oversized = replace(
+        "1",
+        Body::from(vec![b' '; crate::offload_settings::MAX_BYTES + 1]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    administration.shutdown().await.unwrap();
+    assert_eq!(state.offload_inputs().snapshot().unwrap().revision, 1);
     state
         .forecast_oracle()
         .unwrap()

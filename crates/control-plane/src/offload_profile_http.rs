@@ -4,9 +4,9 @@ use std::{error::Error, sync::Arc};
 
 use axum::{
     Json, Router,
-    body::to_bytes,
+    body::{Bytes, to_bytes},
     extract::{Path, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::put,
 };
@@ -31,19 +31,9 @@ async fn upload(
     request: Request,
 ) -> Response {
     let headers = request.headers();
-    let media = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next());
-    if !media.is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json")) {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    let Some(revision) = headers
-        .get(header::IF_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| spring_long(value).ok().flatten())
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let revision = match json_revision(headers) {
+        Ok(revision) => revision,
+        Err(status) => return status.into_response(),
     };
     let Some(hash) = headers
         .get("x-content-sha256")
@@ -52,16 +42,9 @@ async fn upload(
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let body = match to_bytes(request.into_body(), MAX_BYTES).await {
+    let body = match document(request, MAX_BYTES).await {
         Ok(body) => body,
-        Err(error)
-            if error
-                .source()
-                .is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>()) =>
-        {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-        }
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(status) => return status.into_response(),
     };
     if body.is_empty() {
         return invalid("body missing");
@@ -69,13 +52,7 @@ async fn upload(
 
     match tokio::task::spawn_blocking(move || store.replace(&id, revision, &hash, &body)).await {
         Ok(Ok(stored)) => Json(stored.as_ref()).into_response(),
-        Ok(Err(ProfileError::RevisionConflict)) => (
-            StatusCode::CONFLICT,
-            Json(Conflict {
-                error: "ONE_SHOT_CONFLICT",
-            }),
-        )
-            .into_response(),
+        Ok(Err(ProfileError::RevisionConflict)) => conflict(),
         Ok(Err(ProfileError::BadHashOrSize)) => {
             invalid("profile content hash mismatch or size limit")
         }
@@ -83,6 +60,45 @@ async fn upload(
         Ok(Err(_)) => invalid("invalid service profile"),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+pub(crate) fn json_revision(headers: &HeaderMap) -> Result<i64, StatusCode> {
+    let media = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next());
+    if !media.is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json")) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| spring_long(value).ok().flatten())
+        .ok_or(StatusCode::BAD_REQUEST)
+}
+
+pub(crate) async fn document(request: Request, limit: usize) -> Result<Bytes, StatusCode> {
+    match to_bytes(request.into_body(), limit).await {
+        Ok(body) => Ok(body),
+        Err(error)
+            if error
+                .source()
+                .is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>()) =>
+        {
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        }
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+pub(crate) fn conflict() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(Conflict {
+            error: "ONE_SHOT_CONFLICT",
+        }),
+    )
+        .into_response()
 }
 
 #[derive(Serialize)]
@@ -96,7 +112,7 @@ struct Invalid {
     message: &'static str,
 }
 
-fn invalid(message: &'static str) -> Response {
+pub(crate) fn invalid(message: &'static str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(Invalid {

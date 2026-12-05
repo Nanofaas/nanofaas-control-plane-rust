@@ -51,6 +51,7 @@ pub(crate) struct LogicalEpochs {
     active: Option<Active>,
     previous: Option<EpochActuation>,
     draining: bool,
+    grid: Option<(jiff::Timestamp, jiff::SignedDuration)>,
     routes: watch::Sender<RoutePublication>,
 }
 
@@ -72,6 +73,7 @@ impl LogicalEpochs {
             active: None,
             previous: None,
             draining: false,
+            grid: None,
             routes: watch::Sender::new(RoutePublication::Idle),
         }
     }
@@ -114,6 +116,10 @@ impl LogicalEpochs {
             .ok_or(ActuationError::Phase)?;
         if configuration.as_ref().is_some_and(|configuration| {
             configuration.revision != auction.envelope("", "").revision
+                || configuration.settings.session_id.as_deref() != Some(self.session.as_str())
+                || self.grid.is_some_and(|grid| {
+                    grid != (configuration.settings.anchor, configuration.settings.period)
+                })
         }) {
             return Err(ActuationError::Phase);
         }
@@ -130,6 +136,9 @@ impl LogicalEpochs {
         }
         if tokio::time::Instant::now() >= activation_deadline {
             return Err(ActuationError::Phase);
+        }
+        if let Some(configuration) = &configuration {
+            self.grid = Some((configuration.settings.anchor, configuration.settings.period));
         }
         self.pending = Some(Pending {
             epoch,

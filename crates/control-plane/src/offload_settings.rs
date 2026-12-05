@@ -15,7 +15,7 @@ use crate::java_json::{JsonObject, decimal_seconds_nanos, finite_number, object}
 use crate::java_text::java_is_blank;
 use crate::service_profiles::Purpose;
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_UNITS: usize = 256;
 const MAX_FUNCTIONS: usize = 128;
 const MAX_SOLVER_STATES: i64 = 10_000_000;
@@ -29,7 +29,7 @@ pub(crate) enum SettingsError {
     RevisionConflict,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OneShotSettings {
     pub(crate) schema_version: i32,
@@ -42,14 +42,14 @@ pub(crate) struct OneShotSettings {
     pub(crate) memory_capacity_mib: i64,
     #[serde(deserialize_with = "finite_number")]
     pub(crate) flow_quantum: f64,
-    #[serde(deserialize_with = "duration")]
+    #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
     pub(crate) period: SignedDuration,
-    #[serde(deserialize_with = "duration")]
+    #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
     pub(crate) lead_time: SignedDuration,
     pub(crate) scheduled: bool,
-    #[serde(deserialize_with = "instant")]
+    #[serde(deserialize_with = "instant", serialize_with = "serialize_text")]
     pub(crate) anchor: Timestamp,
-    #[serde(deserialize_with = "duration")]
+    #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
     pub(crate) preparation_budget: SignedDuration,
     #[serde(deserialize_with = "finite_number")]
     pub(crate) max_operational_fraction: f64,
@@ -63,7 +63,7 @@ pub(crate) struct OneShotSettings {
     pub(crate) session_id: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OneShotFunction {
     pub(crate) generation: i64,
@@ -88,14 +88,14 @@ impl OneShotFunction {
     }
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EpochSettings {
-    #[serde(deserialize_with = "duration")]
+    #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
     pub(crate) auction_budget: SignedDuration,
-    #[serde(deserialize_with = "duration")]
+    #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
     pub(crate) peer_timeout: SignedDuration,
-    #[serde(deserialize_with = "duration")]
+    #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
     pub(crate) solver_budget: SignedDuration,
     pub(crate) max_rounds: i32,
     pub(crate) parallelism: i32,
@@ -105,7 +105,7 @@ pub(crate) struct EpochSettings {
     pub(crate) max_auction_fraction: f64,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Snapshot {
     pub(crate) revision: i64,
     pub(crate) settings: OneShotSettings,
@@ -291,6 +291,13 @@ fn valid_digest(value: &str) -> bool {
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     })
+}
+
+fn serialize_text<S: serde::Serializer>(
+    value: &impl fmt::Display,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
 }
 
 fn duration<'de, D: Deserializer<'de>>(decoder: D) -> Result<SignedDuration, D::Error> {
