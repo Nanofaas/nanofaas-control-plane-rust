@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -25,6 +26,9 @@ use crate::containerd_recovery::{
 use crate::containerd_replica::{
     AttemptError, CleanupRequest, LaunchRequest, StartedAttempt, begin_attempt, cleanup_attempt,
     observe_running_attempt,
+};
+use crate::managed_replica_pool::{
+    ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
 
 pub(crate) struct ContainerdConfig {
@@ -266,6 +270,13 @@ impl PreparedAttempt {
         .map_err(LifecycleError::Record)
     }
 
+    pub(crate) fn ready_member(&self, endpoint: String) -> RecoveredReplica {
+        RecoveredReplica {
+            attempt_id: self.record.identity.container_id.clone(),
+            endpoint,
+        }
+    }
+
     /// Starts one task and returns its invocation endpoint after HTTP readiness.
     pub(crate) async fn launch_ready(
         &self,
@@ -324,13 +335,148 @@ impl PreparedAttempt {
     }
 }
 
-/// Observe a published or replacing attempt without mutating runtime state.
-/// A verified absent, created or stopped task returns `None`.
+/// One exact owned replica recovered for ordinary admission. The immutable
+/// attempt ID, never the address, is the pool key.
+pub(crate) struct RecoveredReplica {
+    attempt_id: String,
+    pub(crate) endpoint: String,
+}
+
+/// Observe every attempt of a desired multi-replica deployment. A failed or
+/// unknown observation fails the whole membership; it never authorizes a
+/// replacement or cleanup. Observations run before any admission lock.
+pub(crate) async fn recover_desired_membership(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    desired: u32,
+    max_bytes: usize,
+) -> Result<Vec<RecoveredReplica>, LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    if record.intent != AttemptIntent::Desired {
+        return Err(LifecycleError::PendingRecord);
+    }
+    if record.attempts.len() != desired as usize {
+        return Err(LifecycleError::Unready);
+    }
+    let mut members = Vec::with_capacity(record.attempts.len());
+    for (index, (stored_index, attempt)) in (1..=desired).zip(&record.attempts) {
+        if index != *stored_index || attempt.phase != AttemptPhase::Published {
+            return Err(LifecycleError::Unready);
+        }
+        let member = observe_ready_member(config, attempt)
+            .await?
+            .ok_or(LifecycleError::Unready)?;
+        members.push(member);
+    }
+    Ok(members)
+}
+
+/// Derived ordinary membership for the private containerd composition. The
+/// catalog owns durable attempts; this type only mirrors verified ready
+/// membership and resolves an immutable attempt ID to its observed endpoint.
+#[derive(Default)]
+pub(crate) struct ContainerdAdmission {
+    functions: Mutex<BTreeMap<String, FunctionMembership>>,
+}
+
+struct FunctionMembership {
+    pool: ManagedReplicaPool,
+    endpoints: BTreeMap<String, String>,
+}
+
+impl ContainerdAdmission {
+    pub(crate) fn remove(&self, function: &str) {
+        let removed = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(function);
+        drop(removed);
+    }
+
+    /// Replace one function's derived membership. Callers observe first and
+    /// hold no catalog, registry or admission lock across runtime I/O.
+    pub(crate) fn replace(
+        &self,
+        function: &str,
+        members: Vec<RecoveredReplica>,
+        configured_concurrency: Option<i32>,
+    ) {
+        let mut functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let membership =
+            functions
+                .entry(function.to_owned())
+                .or_insert_with(|| FunctionMembership {
+                    pool: ManagedReplicaPool::new(),
+                    endpoints: BTreeMap::new(),
+                });
+        let ids = members
+            .iter()
+            .map(|member| member.attempt_id.clone())
+            .collect::<Vec<_>>();
+        membership.endpoints = members
+            .into_iter()
+            .map(|member| (member.attempt_id, member.endpoint))
+            .collect();
+        let per_replica = per_replica_concurrency(configured_concurrency);
+        membership
+            .pool
+            .update_limits(
+                pool_global_limit(ids.len(), per_replica),
+                per_replica as usize,
+            )
+            .expect("ordinary pool limits are positive");
+        membership.pool.update_backends(ids);
+    }
+
+    pub(crate) fn acquire(&self, function: &str) -> Option<ContainerdLease> {
+        let functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let membership = functions.get(function)?;
+        let lease = membership.pool.acquire()?;
+        let endpoint = membership.endpoints.get(lease.backend()).cloned()?;
+        Some(ContainerdLease { lease, endpoint })
+    }
+}
+
+pub(crate) struct ContainerdLease {
+    lease: ManagedReplicaLease,
+    endpoint: String,
+}
+
+impl ContainerdLease {
+    pub(crate) fn endpoint_url(&self) -> String {
+        self.endpoint.clone()
+    }
+
+    pub(crate) fn mark_dispatched(&mut self) -> bool {
+        self.lease.mark_dispatched()
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn recover_ready_endpoint(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
 ) -> Result<Option<String>, LifecycleError> {
+    Ok(recover_single_member(config, objects, max_bytes)
+        .await?
+        .map(|member| member.endpoint))
+}
+
+/// Observe a published or replacing attempt without mutating runtime state.
+/// A verified absent, created or stopped task returns `None`.
+pub(crate) async fn recover_single_member(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<Option<RecoveredReplica>, LifecycleError> {
     let record = catalog_record(objects, max_bytes)?;
     if record.intent == AttemptIntent::Cleanup {
         return Err(LifecycleError::PendingRecord);
@@ -339,15 +485,25 @@ pub(crate) async fn recover_ready_endpoint(
     if attempt.phase == AttemptPhase::Pending {
         return Err(LifecycleError::PendingRecord);
     }
+    observe_ready_member(config, attempt).await
+}
+
+async fn observe_ready_member(
+    config: &ContainerdConfig,
+    attempt: &AttemptRecord,
+) -> Result<Option<RecoveredReplica>, LifecycleError> {
     let client = config.recovery_client(attempt).await?;
     let network = config.network(&attempt.identity);
     let observed = observe_running_attempt(&client, &network, config.attempt_request(attempt))
         .await
         .map_err(LifecycleError::Attempt)?;
-    match observed {
-        Some(started) => ready_endpoint(config, started).await.map(Some),
-        None => Ok(None),
-    }
+    let Some(started) = observed else {
+        return Ok(None);
+    };
+    Ok(Some(RecoveredReplica {
+        attempt_id: attempt.identity.container_id.clone(),
+        endpoint: ready_endpoint(config, started).await?,
+    }))
 }
 
 /// Encode publication of an already ready replacement using the same identity.
@@ -393,6 +549,9 @@ pub(crate) enum StartupAttempt {
     Cleanup,
     /// A desired deployment with no attempts keeps the function registered.
     DesiredEmpty,
+    /// A desired deployment with more than one indexed attempt. Startup must
+    /// observe every exact identity before deriving ordinary membership.
+    DesiredMulti,
     /// A structurally valid REPLACING attempt belongs to a function that is
     /// still desired. Its exact identity may be published when ready or
     /// cleaned and replaced when absent.
@@ -436,6 +595,9 @@ pub(crate) fn classify_startup<'a>(
                             AttemptPhase::Published => StartupAttempt::Published,
                             AttemptPhase::Pending => StartupAttempt::Unsupported,
                         },
+                        Err(_) if record.intent == AttemptIntent::Desired => {
+                            StartupAttempt::DesiredMulti
+                        }
                         Err(_) => StartupAttempt::Unsupported,
                     }
                 };

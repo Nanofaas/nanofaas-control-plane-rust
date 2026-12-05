@@ -10,6 +10,8 @@
 pub use crate::capacity::InvocationKind;
 use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
 use crate::config::Config;
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::containerd_lifecycle::ContainerdAdmission;
 use crate::generation::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
 use crate::idempotency::{AcquireResult, IdempotencyStore};
@@ -1136,11 +1138,9 @@ pub struct InvocationShared {
     pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
     pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
-    /// The private containerd composition installs a marker, not a provider
-    /// handle: registration already published the endpoint, so dispatch only
-    /// admits a positively identified containerd deployment.
+    /// Derived ready membership for containerd, installed by the composition.
     #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-    pub(crate) containerd_selected: bool,
+    pub(crate) containerd_admission: Option<Arc<ContainerdAdmission>>,
     /// State installs a weak edge because the catalog owns invocation retirement.
     #[cfg(any(
         feature = "k8s-deployment-provider",
@@ -1338,7 +1338,7 @@ impl InvocationShared {
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             managed_container: None,
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-            containerd_selected: false,
+            containerd_admission: None,
             #[cfg(any(
                 feature = "k8s-deployment-provider",
                 all(
@@ -4411,15 +4411,10 @@ async fn dispatch(
                 })
                 .await;
             }
-            // Registration already launched the owned task, waited for HTTP
-            // readiness and published this exact endpoint. Dispatch admits only
-            // a deployment whose catalog backend identifies the installed
-            // containerd provider; it never treats a generic DEPLOYMENT
-            // endpoint as trusted.
+            // Every containerd dispatch reserves the exact verified attempt.
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-            if shared.containerd_selected
+            if let Some(admission) = &shared.containerd_admission
                 && context.spec.containerd_deployment
-                && context.spec.endpoint_url.is_some()
             {
                 let generation = _generation;
                 let active = || {
@@ -4427,8 +4422,22 @@ async fn dispatch(
                         .capacity
                         .is_active_id(&generation.function, generation.id)
                 };
+                let mut replica = match reserve_managed(shared, generation, || {
+                    admission.acquire(&generation.function)
+                })
+                .await
+                {
+                    Ok(replica) => replica,
+                    Err(error) => return error.into_answer(),
+                };
+                let mut context = context;
+                context.spec.endpoint_url = Some(replica.endpoint_url());
                 return dispatch_http(shared, context, || {
-                    active().then_some(()).ok_or(PoolError::AdmissionRefused)
+                    if active() && replica.mark_dispatched() {
+                        Ok(())
+                    } else {
+                        Err(PoolError::AdmissionRefused)
+                    }
                 })
                 .await;
             }

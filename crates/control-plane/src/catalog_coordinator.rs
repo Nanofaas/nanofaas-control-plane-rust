@@ -1832,7 +1832,7 @@ impl CatalogCoordinator {
             let entry = managed_entry(
                 spec,
                 &ProvisionResult {
-                    endpoint_url: Some(endpoint),
+                    endpoint_url: Some(endpoint.clone()),
                     effective_execution_mode: ExecutionMode::Deployment,
                     backend_id: CONTAINERD_BACKEND_ID.to_owned(),
                     degradation_reason: None,
@@ -1845,6 +1845,13 @@ impl CatalogCoordinator {
                 .expect("pending registration has an identity");
             let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
             self.save_optional(candidate.catalog_entries()).await?;
+            if let Some(admission) = &self.invocation.containerd_admission {
+                admission.replace(
+                    name,
+                    vec![prepared.ready_member(endpoint)],
+                    Some(response.concurrency),
+                );
+            }
             self.publish_managed(candidate, &response, generation);
             Ok(MutationOutcome::Function(response))
         }
@@ -1914,6 +1921,9 @@ impl CatalogCoordinator {
             let mut registry = self.lock_registry();
             self.capacity.retire_generation(&generation);
             *registry = candidate;
+        }
+        if let Some(admission) = &self.invocation.containerd_admission {
+            admission.remove(name);
         }
         self.invocation.pool().remove_reference(name);
         self.invocation.retire_function(name);

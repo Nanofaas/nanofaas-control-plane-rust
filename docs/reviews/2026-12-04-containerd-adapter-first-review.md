@@ -385,10 +385,27 @@ confronta anche le identità decodificabili dei record che poi rifiuta.
 La fixture con un task in esecuzione verifica che un conflitto fra
 record o all’interno di un singolo record lasci task e catalogo intatti.
 
-Il percorso d’avvio e le mutazioni usano ancora la proiezione di una
-sola replica per questa anteprima. Le raccolte più ampie restano
-conservate nel catalogo fino all’integrazione dell’ammissione e dello
-scaling multi-replica.
+### Dispatch ordinario su più repliche
+
+L’avvio dell’anteprima verifica i task pubblicati, le ricevute CNI e
+la readiness negli indici attesi. Il catalogo mantiene la proprietà
+durevole. Il pool derivato usa l’identità immutabile del tentativo per
+risolvere l’endpoint e il dispatcher verifica la generazione e la lease
+prima dell’invio. Anche una registrazione a replica singola passa dallo
+stesso pool. Una funzione desiderata con zero repliche resta registrata
+e le sue invocazioni ricevono `RUNTIME_HANDLER_SATURATED` con
+`statusCode` 503.
+
+La fixture usa due task reali con l’SDK Rust originale. Prima e dopo
+aver ricreato `AppState`, due invocazioni raggiungono entrambe le
+repliche. Per ciascuna invocazione la ricevuta `RELEASED` compare su un
+solo endpoint. Gli ID e i PID dei task restano identici dopo il riavvio.
+La stessa fixture verifica il caso a zero e la rimozione dell’endpoint
+precedente dal catalogo. Il recupero di indici mancanti e le mutazioni
+di registrazione, scaling e rimozione su più repliche restano da
+collegare. Il controllo sorgente ammette l’import privato della
+facciata da `invocation` e la fixture vieta gli import diretti del
+codec e del runtime.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può

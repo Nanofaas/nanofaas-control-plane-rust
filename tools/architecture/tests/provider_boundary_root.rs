@@ -127,6 +127,9 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/docker_lifecycle.rs", "src/catalog.rs"),
             ("src/docker_provider.rs", "src/state.rs"),
             ("src/docker_runtime.rs", "src/state.rs"),
+            ("src/invocation.rs", "src/containerd_lifecycle.rs"),
+            ("src/invocation.rs", "src/containerd_recovery.rs"),
+            ("src/invocation.rs", "src/containerd_replica.rs"),
             ("src/invocation.rs", "src/docker_lifecycle.rs"),
             ("src/invocation.rs", "src/docker_provider.rs"),
             ("src/registry.rs", "src/containerd_recovery.rs"),
@@ -177,6 +180,23 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/containerd_lifecycle.rs", ImportKind::PubUse),
             ("src/containerd_recovery.rs", ImportKind::Use),
         ])
+    );
+    let containerd_invocation_edges: BTreeSet<_> = result.rules[0]
+        .violations
+        .iter()
+        .filter(|violation| {
+            violation.source == "src/invocation.rs" && violation.target.starts_with("src/containerd_")
+        })
+        .map(|violation| (violation.target.as_str(), violation.kind))
+        .collect();
+    assert_eq!(
+        containerd_invocation_edges,
+        BTreeSet::from([
+            ("src/containerd_lifecycle.rs", ImportKind::PubUse),
+            ("src/containerd_recovery.rs", ImportKind::Use),
+            ("src/containerd_replica.rs", ImportKind::Use),
+        ]),
+        "invocation may only privately use the lifecycle facade, not the codec or replica"
     );
     assert!(!result.passed());
 }

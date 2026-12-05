@@ -295,7 +295,7 @@ fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -
     matches!(
         (file_stem(source), file_stem(target), kind),
         (
-            "state" | "catalog_coordinator",
+            "state" | "catalog_coordinator" | "invocation",
             "containerd_lifecycle",
             ImportKind::Use
         ) | (

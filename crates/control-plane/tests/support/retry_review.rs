@@ -11,7 +11,7 @@ async fn containerd_dispatch_requires_selection_and_a_published_containerd_deplo
             ..Config::default()
         })
         .unwrap();
-        Arc::get_mut(&mut shared).unwrap().containerd_selected = selected;
+        Arc::get_mut(&mut shared).unwrap().containerd_admission = selected.then(Arc::default);
         let context = AttemptContext {
             execution_id: "probe".to_owned(),
             attempt: 1,

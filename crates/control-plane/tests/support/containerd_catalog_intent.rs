@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -18,11 +18,12 @@ use crate::{
     catalog_coordinator::{CatalogCoordinator, MutationError, TestPause},
     config::FunctionDefaults,
     containerd_lifecycle::{
-        ContainerdConfig, LifecycleError, cleanup_catalog_attempt, recover_ready_endpoint,
+        ContainerdConfig, LifecycleError, cleanup, cleanup_catalog_attempt, prepare,
+        recover_ready_endpoint,
     },
     containerd_recovery::{
-        AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, RecordError, RecoveryLocation,
-        read_single, store_single,
+        AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, AttemptsRecord, RecordError,
+        RecoveryLocation, read, read_single, store, store_single,
     },
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
@@ -1106,6 +1107,275 @@ pub(crate) async fn verify_replacement_startup(
     absent.begin_shutdown();
     absent.join_catalog_mutations().await.unwrap();
     absent.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
+}
+
+/// Restore a v2 desired deployment with two live indexed tasks. Startup must
+/// preserve both exact identities, install derived ordinary membership and
+/// route API invocations across both real replicas.
+pub(crate) async fn verify_multi_replica_startup(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let catalog_path = fixture.join("startup-multi.json");
+    let name = "startup-multi";
+    let catalog = Catalog::new(catalog_path.clone());
+    let settings = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let resolved = spec(json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": 30_000,
+        "concurrency": 1,
+    }));
+    let function_spec = resolved.to_function_spec();
+
+    let prepared1 = prepare(&config, image).await.unwrap();
+    let endpoint1 = prepared1
+        .launch_ready(&config, &function_spec)
+        .await
+        .unwrap();
+    let prepared2 = prepare(&config, image).await.unwrap();
+    let endpoint2 = prepared2
+        .launch_ready(&config, &function_spec)
+        .await
+        .unwrap();
+    let mut record1 = prepared1.record().clone();
+    record1.phase = AttemptPhase::Published;
+    let mut record2 = prepared2.record().clone();
+    record2.phase = AttemptPhase::Published;
+    assert_ne!(record1.identity.token, record2.identity.token);
+    let mut objects = BTreeMap::new();
+    store(
+        &mut objects,
+        &AttemptsRecord::new(
+            AttemptIntent::Desired,
+            BTreeMap::from([(1, record1.clone()), (2, record2.clone())]),
+        ),
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    let metadata = DeploymentMetadata::new(
+        Some(ExecutionMode::Deployment),
+        Some(ExecutionMode::Deployment),
+        Some(CONTAINERD_BACKEND_ID.to_owned()),
+        None,
+        Some(endpoint1.clone()),
+        Some(objects),
+        Some(2),
+    )
+    .unwrap();
+    let mut entry = CatalogEntry::new(function_spec, Some(metadata));
+    entry.spec.endpoint_url = Some(endpoint1.clone());
+    catalog.save(&[entry], LIMITS).unwrap();
+
+    let task1 = Task::new(&namespace, &record1.identity.container_id).unwrap();
+    let task2 = Task::new(&namespace, &record2.identity.container_id).unwrap();
+    let before1 = task1
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    let before2 = task2
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before1.status, TaskStatus::Running);
+    assert_eq!(before2.status, TaskStatus::Running);
+
+    let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        state.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let loaded = catalog.load(LIMITS).unwrap();
+    let [entry]: [CatalogEntry; 1] = loaded.try_into().unwrap();
+    let restored = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(restored.attempts.get(&1), Some(&record1));
+    assert_eq!(restored.attempts.get(&2), Some(&record2));
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(config.timeout)
+        .build()
+        .unwrap();
+    let assert_routes = async |state: &crate::AppState, seeds: [i32; 2]| {
+        let router = crate::api::router(state.clone());
+        let mut served = BTreeSet::new();
+        for seed in seeds {
+            let response = router
+            .clone()
+            .oneshot(
+                Request::post(format!("/v1/functions/{name}:invoke"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"input": {"iterations": 0, "working_set_bytes": 0, "seed": seed}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+            let invoked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(invoked["status"], "success");
+            assert_eq!(invoked["output"], seed);
+            let execution_id = invoked["executionId"].as_str().unwrap();
+            let mut found = None;
+            for (index, endpoint) in [(1, &endpoint1), (2, &endpoint2)] {
+                let base = endpoint.strip_suffix("/invoke").unwrap();
+                let receipt = http
+                    .get(format!("{base}/runtime/executions/{execution_id}"))
+                    .send()
+                    .await
+                    .unwrap();
+                if receipt.status().is_success() {
+                    let receipt: serde_json::Value =
+                        serde_json::from_slice(&receipt.bytes().await.unwrap()).unwrap();
+                    assert_eq!(receipt["executionId"], execution_id);
+                    assert_eq!(receipt["dispatchAttempt"], "1");
+                    assert_eq!(receipt["state"], "RELEASED");
+                    assert!(
+                        found.replace(index).is_none(),
+                        "one execution reached both replicas"
+                    );
+                } else {
+                    assert_eq!(receipt.status().as_u16(), 404);
+                }
+            }
+            served.insert(found.expect("one replica owns the execution receipt"));
+        }
+        assert_eq!(
+            served,
+            BTreeSet::from([1, 2]),
+            "both distinct task identities must receive an API invocation"
+        );
+    };
+    assert_routes(&state, [51, 52]).await;
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+
+    let restarted = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        restarted.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let loaded = catalog.load(LIMITS).unwrap();
+    let [entry]: [CatalogEntry; 1] = loaded.try_into().unwrap();
+    let recovered = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        recovered.attempts.get(&1).map(|record| &record.identity),
+        Some(&record1.identity)
+    );
+    assert_eq!(
+        recovered.attempts.get(&2).map(|record| &record.identity),
+        Some(&record2.identity)
+    );
+    assert_eq!(
+        task1
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap(),
+        before1,
+        "restart must preserve the first replica PID and token"
+    );
+    assert_eq!(
+        task2
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap(),
+        before2,
+        "restart must preserve the second replica PID and token"
+    );
+
+    assert_routes(&restarted, [53, 54]).await;
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
+    cleanup(&config, &record1).await.unwrap();
+    cleanup(&config, &record2).await.unwrap();
+
+    // A desired empty deployment still exists, but has no admission endpoint.
+    let mut empty = entry;
+    empty.deployment_metadata.desired_replicas = Some(0);
+    store(
+        &mut empty.deployment_metadata.deployment_objects,
+        &AttemptsRecord::new(AttemptIntent::Desired, BTreeMap::new()),
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    catalog.save(&[empty], LIMITS).unwrap();
+    let zero = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        zero.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    assert!(zero.get_function(name).unwrap().endpoint_url.is_none());
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    assert_eq!(entry.deployment_metadata.desired_replicas, Some(0));
+    assert!(entry.spec.endpoint_url.is_none());
+    assert!(entry.deployment_metadata.effective_endpoint_url.is_none());
+    let response = crate::api::router(zero.clone())
+        .oneshot(
+            Request::post(format!("/v1/functions/{name}:invoke"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"input":0}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let invocation: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(invocation["error"]["code"], "RUNTIME_HANDLER_SATURATED");
+    assert_eq!(invocation["statusCode"], 503);
+    zero.begin_shutdown();
+    zero.join_catalog_mutations().await.unwrap();
+    zero.join_shutdown().await.unwrap();
     std::fs::remove_file(catalog_path).unwrap();
 }
 

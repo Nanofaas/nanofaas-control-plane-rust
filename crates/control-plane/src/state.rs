@@ -8,10 +8,12 @@ use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig,
-    StartupAttempt::{Cleanup, DesiredEmpty, Invalid, Published, Replacing, Unowned, Unsupported},
+    ContainerdAdmission, ContainerdConfig, RecoveredReplica,
+    StartupAttempt::{
+        Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
+    },
     classify_startup, cleanup_catalog_attempt, prepare, publish_catalog_replacement,
-    recover_ready_endpoint,
+    recover_desired_membership, recover_single_member,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -516,11 +518,18 @@ impl AppState {
             }
         }
         #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-        if let (Some(provider), Some(storage)) = (&containerd, &catalog) {
+        let containerd_admission = containerd
+            .as_ref()
+            .map(|_| Arc::<ContainerdAdmission>::default());
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if let (Some(provider), Some(storage), Some(admission)) =
+            (&containerd, &catalog, &containerd_admission)
+        {
             reconcile_containerd_catalog(
                 &mut registry,
                 provider,
                 storage,
+                admission,
                 catalog_limits,
                 config.max_registry_bytes,
             )
@@ -573,7 +582,7 @@ impl AppState {
             let mut invocation = invocation;
             Arc::get_mut(&mut invocation)
                 .expect("unpublished invocation state")
-                .containerd_selected = containerd.is_some();
+                .containerd_admission = containerd_admission;
             invocation
         };
         for function in restored_available {
@@ -867,7 +876,7 @@ impl AppState {
         let docker = false;
 
         #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-        let containerd = self.inner.invocation.containerd_selected;
+        let containerd = self.inner.invocation.containerd_admission.is_some();
         #[cfg(not(all(test, feature = "containerd-backend", target_os = "linux")))]
         let containerd = false;
 
@@ -2770,6 +2779,7 @@ async fn reconcile_containerd_catalog(
     registry: &mut Registry,
     provider: &ContainerdConfig,
     storage: &Catalog,
+    admission: &ContainerdAdmission,
     limits: CatalogLimits,
     max_registry_bytes: usize,
 ) -> Result<(), AppStateError> {
@@ -2793,6 +2803,7 @@ async fn reconcile_containerd_catalog(
     .map_err(|error| AppStateError::Catalog(error.to_string()))?;
 
     let mut changed = false;
+    let mut pending_admissions = Vec::new();
     for ((name, mut entry), phase) in entries.into_iter().zip(classified) {
         let objects = &entry.deployment_metadata.deployment_objects;
         let unavailable = match phase {
@@ -2806,13 +2817,55 @@ async fn reconcile_containerd_catalog(
                 }
                 Err(error) => error.to_string(),
             },
+            DesiredEmpty if entry.deployment_metadata.desired_replicas == Some(0) => {
+                changed |= entry.spec.endpoint_url.take().is_some();
+                changed |= entry
+                    .deployment_metadata
+                    .effective_endpoint_url
+                    .take()
+                    .is_some();
+                registry
+                    .replace_entry(&name, entry, max_registry_bytes)
+                    .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                continue;
+            }
             DesiredEmpty => "containerd desired deployment has no attempts".to_owned(),
+            DesiredMulti => {
+                let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
+                if desired <= 1 {
+                    "containerd desired multi-replica count is invalid".to_owned()
+                } else {
+                    match recover_desired_membership(
+                        provider,
+                        objects,
+                        desired as u32,
+                        limits.max_bytes,
+                    )
+                    .await
+                    {
+                        Ok(members) => {
+                            let endpoint = members
+                                .first()
+                                .map(|replica| replica.endpoint.clone())
+                                .expect("index 1 is observed before membership");
+                            changed |= update_containerd_endpoint(&mut entry, endpoint);
+                            let configured_concurrency = entry.spec.concurrency;
+                            registry
+                                .replace_entry(&name, entry, max_registry_bytes)
+                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                            pending_admissions.push((name, members, configured_concurrency));
+                            continue;
+                        }
+                        Err(error) => error.to_string(),
+                    }
+                }
+            }
             Unsupported => {
                 "containerd multi-attempt deployment is not supported by startup".to_owned()
             }
             Published | Replacing => {
-                match recover_ready_endpoint(provider, objects, limits.max_bytes).await {
-                    Ok(Some(endpoint)) => {
+                match recover_single_member(provider, objects, limits.max_bytes).await {
+                    Ok(Some(member)) => {
                         if matches!(phase, Replacing) {
                             publish_catalog_replacement(
                                 &mut entry.deployment_metadata.deployment_objects,
@@ -2821,10 +2874,12 @@ async fn reconcile_containerd_catalog(
                             .map_err(|error| AppStateError::Catalog(error.to_string()))?;
                             changed = true;
                         }
-                        changed |= update_containerd_endpoint(&mut entry, endpoint);
+                        changed |= update_containerd_endpoint(&mut entry, member.endpoint.clone());
+                        let configured_concurrency = entry.spec.concurrency;
                         registry
                             .replace_entry(&name, entry, max_registry_bytes)
                             .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                        pending_admissions.push((name, vec![member], configured_concurrency));
                         continue;
                     }
                     Ok(None) => {
@@ -2834,7 +2889,7 @@ async fn reconcile_containerd_catalog(
                             registry.mark_restore_failed(&name, error.to_string());
                             continue;
                         }
-                        if let Some(ready) = reserve_and_launch_containerd_replacement(
+                        if let Some((ready, member)) = reserve_and_launch_containerd_replacement(
                             registry,
                             provider,
                             storage,
@@ -2845,9 +2900,11 @@ async fn reconcile_containerd_catalog(
                         )
                         .await?
                         {
+                            let configured_concurrency = ready.spec.concurrency;
                             registry
                                 .replace_entry(&name, ready, max_registry_bytes)
                                 .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                            pending_admissions.push((name, vec![member], configured_concurrency));
                             changed = true;
                         }
                         continue;
@@ -2861,6 +2918,9 @@ async fn reconcile_containerd_catalog(
 
     if changed {
         save_containerd_entries(storage, registry, limits).await?;
+    }
+    for (name, members, configured_concurrency) in pending_admissions {
+        admission.replace(&name, members, configured_concurrency);
     }
     Ok(())
 }
@@ -2885,7 +2945,7 @@ async fn reserve_and_launch_containerd_replacement(
     max_registry_bytes: usize,
     name: &str,
     mut entry: CatalogEntry,
-) -> Result<Option<CatalogEntry>, AppStateError> {
+) -> Result<Option<(CatalogEntry, RecoveredReplica)>, AppStateError> {
     let Some(image) = entry
         .spec
         .image
@@ -2924,8 +2984,8 @@ async fn reserve_and_launch_containerd_replacement(
                 limits.max_bytes,
             )
             .map_err(|error| AppStateError::Catalog(error.to_string()))?;
-            update_containerd_endpoint(&mut entry, endpoint);
-            Ok(Some(entry))
+            update_containerd_endpoint(&mut entry, endpoint.clone());
+            Ok(Some((entry, prepared.ready_member(endpoint))))
         }
         Err(error) => {
             // The durable replacement survives a failed launch or cleanup.
