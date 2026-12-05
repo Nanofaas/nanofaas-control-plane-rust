@@ -282,6 +282,10 @@ mod containerd_recovery;
 #[path = "../tests/support/containerd_recovery.rs"]
 mod containerd_recovery_tests;
 
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[path = "../tests/support/containerd_catalog_intent.rs"]
+mod containerd_catalog_intent_tests;
+
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod docker_provider;
 

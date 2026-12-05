@@ -24,4 +24,5 @@ mod containerd_cni;
 mod atomic_file;
 mod containerd_cni_attachment;
 mod containerd_recovery;
+mod containerd_lifecycle;
 mod deployment_result;

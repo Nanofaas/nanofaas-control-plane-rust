@@ -113,6 +113,8 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/cli_command.rs", "src/state.rs"),
             ("src/cli_container.rs", "src/state.rs"),
             ("src/kubernetes_client.rs", "src/container_names.rs"),
+            ("src/catalog_coordinator.rs", "src/containerd_recovery.rs"),
+            ("src/catalog_coordinator.rs", "src/containerd_lifecycle.rs"),
             ("src/containerd_cni.rs", "src/docker_engine.rs"),
             ("src/containerd_cni.rs", "src/state.rs"),
             ("src/containerd_cni_attachment.rs", "src/containerd_cni.rs"),
@@ -139,5 +141,23 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
         .map(|violation| violation.kind)
         .collect();
     assert_eq!(facade_violations, [ImportKind::PubUse]);
+    let coordinator_edges: Vec<_> = result.rules[0]
+        .violations
+        .iter()
+        .filter(|violation| violation.source == "src/catalog_coordinator.rs")
+        .map(|violation| (violation.target.as_str(), violation.kind))
+        .collect();
+    assert!(
+        !coordinator_edges.contains(&("src/containerd_lifecycle.rs", ImportKind::Use)),
+        "the coordinator's private containerd lifecycle import must be allowed"
+    );
+    assert!(
+        coordinator_edges.contains(&("src/containerd_lifecycle.rs", ImportKind::PubUse)),
+        "the coordinator must not re-export the containerd lifecycle facade"
+    );
+    assert!(
+        coordinator_edges.contains(&("src/containerd_recovery.rs", ImportKind::Use)),
+        "the coordinator must not import the containerd recovery codec directly"
+    );
     assert!(!result.passed());
 }

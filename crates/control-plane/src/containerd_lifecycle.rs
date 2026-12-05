@@ -1,6 +1,7 @@
 //! Compose one containerd attempt. The caller owns catalog commits and readiness.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     time::Duration,
@@ -174,6 +175,18 @@ pub(crate) async fn prepare(
 impl PreparedAttempt {
     pub(crate) fn record(&self) -> &AttemptRecord {
         &self.record
+    }
+
+    /// Encode the PENDING attempt into the catalog's deployment objects map.
+    /// This is the narrow facade the coordinator uses; it never imports the
+    /// private recovery codec directly.
+    pub(crate) fn store_attempt(
+        &self,
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<(), LifecycleError> {
+        crate::containerd_recovery::store(objects, &self.record, max_bytes)
+            .map_err(LifecycleError::Record)
     }
 
     pub(crate) async fn launch(

@@ -71,6 +71,10 @@ use tokio::task::JoinHandle;
 ))]
 use tokio::time::Instant;
 
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::containerd_lifecycle::{ContainerdConfig, PreparedAttempt, prepare};
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
 use crate::docker_lifecycle::{
     DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError, RUNTIME_ADAPTER_KEY,
@@ -1705,6 +1709,62 @@ impl CatalogCoordinator {
             return Err(MutationError::Provider);
         }
         Ok(())
+    }
+
+    /// Persist the attempt identity under the same lock as ordinary mutations.
+    /// The caller can launch only after this phase succeeds.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) async fn save_containerd_intent(
+        &self,
+        spec: &ResolvedFunctionSpec,
+        config: &ContainerdConfig,
+    ) -> Result<PreparedAttempt, MutationError> {
+        let _serial = self.serial.lock().await;
+        {
+            let inner = self.lock_inner();
+            if inner.failed {
+                return Err(MutationError::commit_uncertain());
+            }
+            if inner.closed {
+                return Err(MutationError::Closed);
+            }
+        }
+        if self.catalog.is_none() {
+            return Err(MutationError::Unsupported(
+                "containerd registration requires a durable function catalog".to_owned(),
+            ));
+        }
+        if spec.execution_mode != ExecutionMode::Deployment {
+            return Err(MutationError::Unsupported(
+                "containerd registration requires DEPLOYMENT execution mode".to_owned(),
+            ));
+        }
+        let name = &spec.name;
+        self.lock_registry()
+            .validate_register(name, self.limits.max_functions)?;
+        let prepared = prepare(config, &spec.image)
+            .await
+            .map_err(|_| MutationError::Provider)?;
+        let mut objects = std::collections::BTreeMap::new();
+        prepared
+            .store_attempt(&mut objects, self.limits.max_bytes)
+            .map_err(|error| MutationError::SaveFailed(error.to_string()))?;
+        let entry = managed_entry(
+            spec,
+            &ProvisionResult {
+                endpoint_url: None,
+                effective_execution_mode: ExecutionMode::Deployment,
+                backend_id: CONTAINERD_BACKEND_ID.to_owned(),
+                degradation_reason: None,
+                deployment_objects: objects,
+            },
+        );
+        let mut candidate = self.lock_registry().clone();
+        candidate.register_entry(entry, self.limits.max_functions, self.max_registry_bytes)?;
+        candidate.mark_restore_failed(name, "containerd attempt is pending readiness".to_owned());
+        self.save_optional(candidate.catalog_entries()).await?;
+        *self.lock_registry() = candidate;
+        Ok(prepared)
     }
 
     #[cfg(any(

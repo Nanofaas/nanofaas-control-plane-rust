@@ -1149,6 +1149,7 @@ async fn product_launch_on_native_daemon() {
         },
     };
     std::fs::write(&config_path, &conflist_bytes).unwrap();
+    crate::containerd_catalog_intent_tests::verify_pending_catalog(&dir, &config, image_id).await;
     let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
     let prepared = prepare(&config, image_id).await.unwrap();
     let mut objects = std::collections::BTreeMap::new();

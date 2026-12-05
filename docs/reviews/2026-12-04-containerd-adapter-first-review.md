@@ -224,6 +224,19 @@ Con la cache originale, lo stesso record permette di rimuovere task,
 metadati e allocazione IP anche dopo aver rimosso la configurazione di
 rete operativa. Una seconda pulizia termina con successo.
 
+La fixture esercita anche il primo salvataggio tramite il coordinatore.
+Prima del rename, un errore lascia vuoti il catalogo e il registro.
+Dopo il rename, un errore di conferma lascia il record pendente sul disco,
+blocca le mutazioni e mantiene il dispatch chiuso. Nei due casi la prova
+non osserva nuovi namespace o ricevute CNI. Con un salvataggio riuscito
+il registro riserva il nome e un successivo salvataggio per un’altra
+funzione conserva esattamente il record pendente.
+
+Questa integrazione è compilata per i test della feature containerd.
+La prossima prova deve usare la normale mutazione gestita dal coordinatore
+per salvataggio iniziale, avvio, readiness e pubblicazione finale, anche
+quando il chiamante si disconnette durante il salvataggio.
+
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
 salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione

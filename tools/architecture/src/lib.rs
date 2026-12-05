@@ -289,15 +289,22 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
 }
 
 /// Only the owners that compose, serialize lifecycle or dispatch attempts may
-/// reference a concrete provider facade.
+/// reference a concrete provider facade. Containerd is narrower: its private
+/// lifecycle is reachable only from the serialized coordinator and only through
+/// a private import. Direct codec access and re-exports stay forbidden.
 fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
     matches!(
-        file_stem(source),
-        "state" | "catalog_coordinator" | "invocation"
-    ) && matches!(
-        file_stem(target),
-        "kubernetes_provider" | "docker_lifecycle"
-    ) && matches!(kind, ImportKind::Use | ImportKind::PathReference)
+        (file_stem(source), file_stem(target), kind),
+        (
+            "catalog_coordinator",
+            "containerd_lifecycle",
+            ImportKind::Use
+        ) | (
+            "state" | "catalog_coordinator" | "invocation",
+            "kubernetes_provider" | "docker_lifecycle",
+            ImportKind::Use | ImportKind::PathReference
+        )
+    )
 }
 
 fn is_docker_impl(path: &str) -> bool {
