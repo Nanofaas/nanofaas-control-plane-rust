@@ -139,6 +139,11 @@ impl ForecastWindow<'_> {
         self.end.checked_sub(self.start).filter(|nanos| *nanos > 0)
     }
 
+    #[cfg(all(test, unix, feature = "offload-profile-api"))]
+    pub(crate) fn identity(&self) -> (&str, i128, i128) {
+        (self.node, self.start, self.end)
+    }
+
     #[cfg(test)]
     pub(crate) fn provider(&self) -> crate::config::ForecastProvider {
         self.selected.provider

@@ -1371,9 +1371,14 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
+    use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
+    use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
+    use crate::offload_epoch_lifecycle::LogicalEpochs;
+    use crate::offload_round_inbox::Receipt;
+    use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
-    use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
+    use crate::offload_solver::SolveStatus;
     use crate::{AppState, Config};
     use aws_lc_rs::digest::{SHA256, digest};
     use axum::{
@@ -1381,9 +1386,11 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         http::{Request, StatusCode},
     };
     use std::{
+        collections::BTreeMap,
         sync::Arc,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
+    use tokio::time::Instant;
     use tower::ServiceExt;
 
     let fake = FakeDocker::start(vec![
@@ -1394,6 +1401,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     ])
     .await;
     let runtime = Fixture::start().await;
+    installed_runtime(&runtime, "process-a");
     installed_runtime(&runtime, "process-a");
     let provider = Arc::new(manager(&fake, &runtime).await);
     let config = Config {
@@ -1448,6 +1456,14 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         upload("0", &profile).await.unwrap().status(),
         StatusCode::OK
     );
+    let start = i128::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    let end = start + 2_000_000_000;
     let settings = |logical: bool, generation: u64| {
         let mut body: Value = serde_json::from_str(include_str!(
             "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
@@ -1458,10 +1474,15 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             body["sessionId"] = "session".into();
         }
         body["period"] = "PT2S".into();
+        body["anchor"] = jiff::Timestamp::from_nanosecond(start)
+            .unwrap()
+            .to_string()
+            .into();
         body["leadTime"] = "PT0.75S".into();
         body["preparationBudget"] = "PT0.5S".into();
         body["negotiation"]["auctionBudget"] = "PT0.5S".into();
         body["negotiation"]["maxAuctionFraction"] = 0.25.into();
+        body["negotiation"]["maxRounds"] = 2.into();
         body["maxOperationalFraction"] = 0.5.into();
         body["memoryCapacityMiB"] = 8.into();
         body["flowQuantum"] = 0.1.into();
@@ -1495,14 +1516,6 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     let selected = state
         .configure_one_shot_inputs(0, settings(true, target.id), true)
         .unwrap();
-    let start = i128::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    )
-    .unwrap();
-    let end = start + 2_000_000_000;
     state
         .forecast_oracle()
         .unwrap()
@@ -1533,18 +1546,114 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         state.configure_one_shot_inputs(0, settings(true, target.id + 1), true),
         Err(InputError::Settings(SettingsError::RevisionConflict))
     );
-    let prepared = state
-        .freeze_one_shot_inputs(&selected, "edge", start, end)
-        .unwrap();
+    let capture = |snapshot| {
+        state
+            .freeze_one_shot_inputs(snapshot, "edge", start, end)
+            .unwrap()
+    };
+    let begin = |snapshot, epoch, started| {
+        ConfiguredEpoch::begin(
+            capture(snapshot),
+            snapshot,
+            epoch,
+            "edge-run".into(),
+            Arc::default(),
+            started,
+            Duration::from_secs(5),
+        )
+    };
+    assert!(matches!(
+        begin(&selected, 1, Instant::now()),
+        Err(StartError::Invalid)
+    ));
+    assert!(matches!(
+        begin(&selected, 0, Instant::now() - Duration::from_secs(1)),
+        Err(StartError::Expired)
+    ));
+    let mut tiny = settings(true, target.id);
+    tiny.max_solver_bytes = 1;
+    let limited = state.configure_one_shot_inputs(1, tiny, true).unwrap();
+    assert!(matches!(
+        begin(&limited, 0, Instant::now()),
+        Err(StartError::Solver(SolveStatus::SizeLimit))
+    ));
+    let started = Instant::now();
+    let prepared = capture(&selected);
     assert_eq!(prepared.profile_revision, 2);
     assert_eq!(prepared.configuration_revision, 1);
     assert_eq!(prepared.oracle_revision, Some(1));
     assert_eq!(prepared.identities[0].generation, target);
     assert_eq!(prepared.identities[0].forecast_rate, 0.4);
-    let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
-    let result = LocalReplicaSolver::new(|| 0).solve(&prepared.problem, &limits);
-    assert_eq!(result.status(), SolveStatus::Optimal);
-    assert_eq!(result.local(), &[4.0]);
+    let image = prepared.identities[0].image_digest.clone();
+    let mut neighbor_input = capture(&selected);
+    // The local application supplied the real forecast above. The other
+    // participant simulates a detached input from the peer's application.
+    neighbor_input.forecast_node = "neighbor".into();
+    let mut configured = ConfiguredEpoch::begin(
+        prepared,
+        &selected,
+        0,
+        "edge-run".into(),
+        Arc::new(BTreeMap::from([("neighbor".into(), "neighbor-run".into())])),
+        started,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let mut neighbor = ConfiguredEpoch::begin(
+        neighbor_input,
+        &selected,
+        0,
+        "neighbor-run".into(),
+        Arc::new(BTreeMap::from([("edge".into(), "edge-run".into())])),
+        started,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let exchange = |sender: &mut ConfiguredEpoch, receiver: &mut ConfiguredEpoch, from, to| {
+        let position = sender.position();
+        let request = sender.request(to).unwrap().unwrap();
+        let receipt = receiver.receive(from, &request, true);
+        assert_eq!(receipt, Receipt::Accepted);
+        assert!(sender.acknowledge(to, position, &receipt.wire()));
+    };
+    for phase in 0..9 {
+        exchange(&mut configured, &mut neighbor, "edge", "neighbor");
+        exchange(&mut neighbor, &mut configured, "neighbor", "edge");
+        let expected = if phase == 8 {
+            Progress::Completed
+        } else {
+            Progress::Advanced
+        };
+        assert_eq!(configured.advance(true), expected);
+        assert_eq!(neighbor.advance(true), expected);
+    }
+    let (coordinator, forecasts) = configured.into_activation();
+    assert_eq!(coordinator.auction().envelope("", "").revision, 1);
+    let allocation = coordinator.auction().final_allocations().next().unwrap();
+    assert_eq!(allocation.identity.version, image);
+    assert_eq!(
+        u64::try_from(allocation.identity.generation).unwrap(),
+        target.id
+    );
+    assert_eq!(allocation.local_units, 4.0);
+    let mut lifecycle = LogicalEpochs::new("session".into(), Duration::from_secs(30));
+    lifecycle.stage(coordinator, forecasts, false).unwrap();
+    lifecycle
+        .activate_local(&state, "session", 0)
+        .await
+        .unwrap();
+    lifecycle.finish(&state, "session", 0).unwrap();
+    assert_eq!(
+        lifecycle.router().unwrap().route(
+            "f",
+            i64::try_from(target.id).unwrap(),
+            -1,
+            Origin::Original,
+            0.0,
+            |_, _| false
+        ),
+        Ok(Route::Local),
+    );
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }

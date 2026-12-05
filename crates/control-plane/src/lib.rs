@@ -132,6 +132,9 @@ mod offload_round_ingress_tests;
 #[cfg(all(test, feature = "forecasting"))]
 mod offload_epoch_input;
 
+#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+mod offload_configured_epoch;
+
 #[cfg(any(test, feature = "offload-profile-api"))]
 mod service_profiles;
 

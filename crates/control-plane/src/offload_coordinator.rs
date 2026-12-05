@@ -61,7 +61,7 @@ pub(crate) struct LogicalEpochTiming {
 }
 
 impl LogicalEpochTiming {
-    fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
+    pub(crate) fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
         const DAY: Duration = Duration::from_secs(86_400);
         let session = epoch.session.as_deref()?;
         if java_is_blank(session)
@@ -123,13 +123,6 @@ impl EpochCoordinator {
         prices: SellerPrices,
         logical_start: Option<LogicalEpochStart>,
     ) -> Option<Self> {
-        let local = auction.envelope("", "");
-        if (local.epoch, local.start, local.end, local.round)
-            != (epoch.epoch, epoch.starts_at, epoch.ends_at, 0)
-            || auction.peers().contains_key(&local.sender)
-        {
-            return None;
-        }
         let logical_timing = match (epoch.session.is_some(), logical_start) {
             (true, Some(start)) => {
                 let (deadline, timing) = LogicalEpochTiming::capture(&epoch, start)?;
@@ -139,6 +132,32 @@ impl EpochCoordinator {
             (false, None) => None,
             _ => return None,
         };
+        Self::open_timed(
+            auction,
+            epoch,
+            capacity,
+            bid_options,
+            prices,
+            logical_timing,
+        )
+    }
+
+    pub(crate) fn open_timed(
+        auction: AuctionState,
+        epoch: RoundEpoch,
+        capacity: usize,
+        bid_options: BidOptions,
+        prices: SellerPrices,
+        logical_timing: Option<LogicalEpochTiming>,
+    ) -> Option<Self> {
+        let local = auction.envelope("", "");
+        if (local.epoch, local.start, local.end, local.round)
+            != (epoch.epoch, epoch.starts_at, epoch.ends_at, 0)
+            || auction.peers().contains_key(&local.sender)
+            || epoch.session.is_some() != logical_timing.is_some()
+        {
+            return None;
+        }
         let inbox = RoundInbox::new(epoch, auction.peers().clone(), capacity)?;
         Some(Self {
             auction,
@@ -201,6 +220,11 @@ impl EpochCoordinator {
         &self.auction
     }
 
+    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn before_auction_deadline(&self, now: i64) -> bool {
+        now < self.inbox.epoch().deadline
+    }
+
     #[cfg(unix)]
     pub(crate) fn into_auction(self) -> AuctionState {
         self.auction
@@ -245,6 +269,15 @@ impl EpochCoordinator {
         solver: &LocalReplicaSolver<C>,
         limits: &SolveLimits,
     ) -> Progress {
+        self.advance_with_limits(window_and_peers_current, solver, |_, _| *limits)
+    }
+
+    pub(crate) fn advance_with_limits<C: Fn() -> i64>(
+        &mut self,
+        window_and_peers_current: bool,
+        solver: &LocalReplicaSolver<C>,
+        limits: impl FnOnce(i64, i64) -> SolveLimits,
+    ) -> Progress {
         if let Some(done) = self.done {
             return done;
         }
@@ -262,12 +295,6 @@ impl EpochCoordinator {
         {
             return Progress::Waiting;
         }
-        let limits = SolveLimits::new(
-            limits.max_state_level_product(),
-            limits.max_bytes(),
-            limits.deadline_nanos().min(self.inbox.epoch().deadline),
-        )
-        .expect("existing solve limits are valid");
         self.received.sort_by(|left, right| {
             left.sender()
                 .0
@@ -277,13 +304,26 @@ impl EpochCoordinator {
         for batch in self.received.drain(..) {
             batch.apply_round(&mut self.auction);
         }
+        let auction_deadline = self.inbox.epoch().deadline;
+        let solve_limits = || {
+            let limits = limits(solver.now(), auction_deadline);
+            SolveLimits::new(
+                limits.max_state_level_product(),
+                limits.max_bytes(),
+                limits.deadline_nanos().min(auction_deadline),
+            )
+            .expect("existing solve limits are valid")
+        };
         self.outbound = match phase {
             Phase::Hello => Outbound::Offers(self.auction.local_offers()),
             Phase::Offers => match self.bids_by_peer() {
                 Some(bids) => Outbound::Bids(bids),
                 None => return self.finish(Progress::AuctionFailed),
             },
-            Phase::Bids => match self.auction.close_round(solver, &limits, self.prices) {
+            Phase::Bids => match self
+                .auction
+                .close_round(solver, &solve_limits(), self.prices)
+            {
                 Ok(grants) if self.auction.status() == RoundStatus::Closed => {
                     Outbound::Grants(grants)
                 }
@@ -292,7 +332,7 @@ impl EpochCoordinator {
             Phase::Grants => Outbound::Check(self.auction.round_changed()),
             Phase::Check => {
                 if !self.inbox.next_round() {
-                    let finalized = self.auction.finalize(solver, &limits);
+                    let finalized = self.auction.finalize(solver, &solve_limits());
                     let now = solver.now();
                     let outcome = if finalized && now < self.inbox.epoch().deadline {
                         Progress::Completed

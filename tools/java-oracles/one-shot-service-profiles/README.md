@@ -59,8 +59,11 @@ The local integration test uses the real application router and Oracle
 forecast store, with simulated Docker Engine and function runtime. It
 uploads calibration over HTTP, validates the detached registration and
 its backend, checks the V1 and V2 budget rules, and freezes the accepted
-configuration for the local solver. The configuration entry point and
-freeze are internal to this test composition.
+configuration for the local solver. The test starts the configured V2
+auction, exchanges encoded batches with a simulated peer and activates
+the Docker-backed local route. It also checks the canonical label grid,
+initial solver size limit and auction expiry. The configuration and
+activation entry points are internal to this test composition.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane \

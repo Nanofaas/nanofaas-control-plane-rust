@@ -774,6 +774,14 @@ configurazione operativa e il congelamento dell’epoca sono ancora
 collegati tramite comandi interni di prova.
 [Comando di riproduzione](../tools/java-oracles/one-shot-service-profiles/README.md)
 
+La stessa prova avvia l’asta V2 con le etichette della griglia, il
+digest dell’immagine e i limiti della revisione acquisita. Verifica
+il rifiuto di un’asta scaduta o fuori griglia e di un solutore privo
+del budget necessario. Due partecipanti scambiano batch e ricevute
+V2 prima che l’attuatore pubblichi il percorso locale. Restano aperti
+le API di preparazione, il trasporto di rete e il replay delle
+ricevute d’asta dopo il passaggio all’attuatore.
+
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

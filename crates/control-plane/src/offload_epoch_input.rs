@@ -25,6 +25,10 @@ pub(crate) struct ReplicaRegistration {
 #[derive(Debug)]
 pub(crate) struct PreparedEpoch {
     pub(crate) configuration_revision: i64,
+    #[cfg(all(unix, feature = "offload-profile-api"))]
+    pub(crate) forecast_node: String,
+    #[cfg(all(unix, feature = "offload-profile-api"))]
+    pub(crate) forecast_labels: (i128, i128),
     pub(crate) profile_revision: i64,
     pub(crate) profile_hash: String,
     pub(crate) forecast_provider: ForecastProvider,
@@ -145,8 +149,14 @@ pub(crate) fn prepare(
             forecast_rate,
         });
     }
+    #[cfg(all(unix, feature = "offload-profile-api"))]
+    let (forecast_node, start, end) = forecasts.identity();
     Ok(PreparedEpoch {
         configuration_revision: snapshot.revision,
+        #[cfg(all(unix, feature = "offload-profile-api"))]
+        forecast_node: forecast_node.into(),
+        #[cfg(all(unix, feature = "offload-profile-api"))]
+        forecast_labels: (start, end),
         profile_revision: profile.revision,
         profile_hash: profile.content_hash.clone(),
         forecast_provider: forecasts.provider(),
