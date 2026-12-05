@@ -353,10 +353,10 @@ containerd evidence is recorded separately in the
 
 `scripts/test-core-image-local.sh` takes the artifact directory and a
 disposable Docker socket in the caller's private network namespace. It
-checks the manifest, imports a temporary runtime image with the Linux
-loader, required libraries and CA bundle, and starts the server with a
-read-only root and a temporary catalog mount. It verifies the management
-probe, the empty function list, binary identity and graceful shutdown.
+calls `scripts/package-control-plane-image.sh`, loads the resulting archive
+back into the disposable daemon, and starts the server with a read-only
+root and a temporary catalog mount. It verifies the loaded image ID,
+health, the empty function list, binary identity and graceful shutdown.
 
 ```sh
 sh scripts/test-core-image-local.sh /absolute/path/test-docker.sock /tmp/nanofaas-core-artifact
@@ -395,13 +395,21 @@ a clean shutdown. The archive SHA-256 for this run was
 The disposable runner needs working `ldd` and `awk` when assembling the
 runtime libraries.
 
-The smoke now removes the imported image before loading the saved archive,
-then checks that Docker restores the same image ID. The load/run round trip
-passed on isolated Engine 20.10.24 against the exact release artifact above.
-Both endpoints returned 200, the in-container executable matched byte for
-byte, and shutdown exited with code 0. This verifies the ephemeral Docker
-archive format. The durable packaging command and its report have their
-own acceptance gate.
+The local packager accepts the same xtask artifact. It verifies a private
+copy of the executable against the artifact manifest before contacting
+Docker, then uses those bytes in the image. It publishes the archive and
+its report together in a new directory and removes its temporary image.
+
+```sh
+sh scripts/package-control-plane-image.sh /absolute/path/test-docker.sock \
+  /tmp/nanofaas-core-artifact /tmp/nanofaas-new-package
+sh scripts/test-package-control-plane-image-failure.sh
+```
+
+The report records artifact identity, the Docker image ID, and archive
+size and SHA-256. Packaging and reload passed on isolated Engine 20.10.24.
+The report and archive are local Docker outputs. NanoLab distribution
+integration has a separate milestone.
 
 NanoLab at `d9f768b3` validates the recipe hash, deployment tag, module set,
 image IDs and component identities. Its reader expects the Java recipe

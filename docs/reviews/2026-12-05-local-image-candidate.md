@@ -32,27 +32,16 @@ the daemon retained only the image that had been loaded before the test.
 The losing invocation left neither an image nor a staging directory.
 Repeat this check after changes to publication or cleanup.
 
-## Acceptance findings
+## Accepted local packaging
 
-- **Blocking, artifact identity.** The script hashes the input file, then
-  opens that path again when staging the image. An artifact replacement
-  between those operations could cause the report to describe different
-  bytes from the image. Copy the executable into invocation-owned staging,
-  hash that snapshot against the manifest before contacting Docker, and use
-  the same snapshot for its library discovery and image contents.
-- **Resolved on the revised smoke script, duplicate builder.** The smoke
-  script now calls the packaging command instead of assembling the root
-  filesystem itself. Its original two-argument entry point reloaded the
-  archive on Docker Engine 20.10.24, started the exact core binary and
-  returned 200 from health and function listing before a clean exit. The
-  tested smoke script SHA-256 was
-  `d954cbf968065ffdd9f3b1dfef4daa3a22541ec2e6538d6d803e8285c0993e30`.
-  The packaging script remained at the original hash above for this run.
-- The candidate labels its temporary image to establish cleanup ownership
-  and records a local Docker image ID. Retain the local scope and identity
-  on the next pass. The NanoLab distribution reader has its own acceptance
-  requirements.
-
-Repeat the local load/run check on the revised script and verify the
-failure paths at its final publication boundary. This review concerns the
-candidate and does not accept a packaging release.
+The integrated revision hashes the private executable copy before Docker
+access and uses that copy both for library discovery and for the image.
+The smoke command shares the production packager and keeps its two inputs.
+On Engine 20.10.24, reload restored the reported ID, health and function
+listing returned 200, the executable matched byte for byte, and shutdown
+returned 0. The failure fixture rejected a bad artifact and preserved an
+existing destination without invoking Docker. The concurrency check passed
+again with one publisher, the pre-existing Docker image preserved, and all
+temporary images and staging directories removed. This accepts the local
+control-plane image command. Recipe SDK packaging and compatibility with
+the NanoLab distribution reader remain separate deliverables.

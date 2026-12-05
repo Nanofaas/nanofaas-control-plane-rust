@@ -1,5 +1,10 @@
 #!/bin/sh
 # Local runtime check for the executable produced by the core recipe.
+#
+# The image is built by scripts/package-control-plane-image.sh, the single
+# builder used by both this smoke test and the packaging command. The smoke
+# test loads the saved archive into the same disposable daemon and starts the
+# exact packaged binary.
 set -eu
 
 if [ "$#" -ne 2 ]; then
@@ -12,14 +17,14 @@ test -S "$socket"
 binary="$artifact/nanofaas-control-plane"
 test -x "$binary"
 
-python3 - "$artifact" <<'PY'
+python3 -I - "$artifact" <<'PY'
 import hashlib
 import json
 import pathlib
 import sys
 
 artifact = pathlib.Path(sys.argv[1])
-manifest = json.loads((artifact / "artifact-manifest.json").read_text())
+manifest = json.loads((artifact / "artifact-manifest.json").read_text(encoding="utf-8"))
 with (artifact / "nanofaas-control-plane").open("rb") as binary:
     digest = hashlib.file_digest(binary, "sha256").hexdigest()
 if manifest["binarySha256"] != digest or manifest["effectiveModules"] != []:
@@ -29,6 +34,8 @@ PY
 runtime() {
     env -u DOCKER_CONTEXT docker --host "unix://$socket" "$@"
 }
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/nanofaas-core-image.XXXXXX")
 image=
@@ -49,32 +56,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$fixture/rootfs/bin" "$fixture/rootfs/data" \
-    "$fixture/rootfs/etc/ssl/certs" "$fixture/catalog"
-cp "$binary" "$fixture/rootfs/bin/nanofaas"
-cp /etc/ssl/certs/ca-certificates.crt "$fixture/rootfs/etc/ssl/certs/"
-ldd "$binary" > "$fixture/libraries"
-awk '$2 == "=>" && $3 ~ /^\// {print $3}; $1 ~ /^\// {print $1}' "$fixture/libraries" |
-    while IFS= read -r library; do
-        mkdir -p "$fixture/rootfs$(dirname "$library")"
-        cp -L "$library" "$fixture/rootfs$library"
-    done
+# Reuse the packaging builder. It verifies the artifact, builds the rootfs,
+# imports and saves the image, writes the package report and removes its own
+# temporary image before publishing the output directory.
+package_output="$fixture/package"
+sh "$script_dir/package-control-plane-image.sh" "$socket" "$artifact" "$package_output"
+archive="$package_output/nanofaas-control-plane-image.tar"
+report="$package_output/package-report.json"
+test -f "$archive"
+test -f "$report"
 
-tar -C "$fixture/rootfs" -cf "$fixture/rootfs.tar" .
-image=$(runtime import --change 'ENTRYPOINT ["/bin/nanofaas"]' "$fixture/rootfs.tar")
-runtime image inspect --format 'id={{.Id}} imageBytes={{.Size}}' "$image"
-runtime save -o "$fixture/image.tar" "$image"
-printf 'archiveBytes=%s\n' "$(stat -c %s "$fixture/image.tar")"
-sha256sum "$fixture/image.tar"
-
-runtime image rm "$image" >/dev/null
-if runtime image inspect "$image" >/dev/null 2>&1; then
-    printf '%s\n' 'Image still exists before archive load' >&2
+loaded=$(runtime load -i "$archive" 2>&1)
+image=$(printf '%s\n' "$loaded" | sed -n 's/^Loaded image ID: //p')
+if [ -z "$image" ]; then
+    printf 'error: docker load did not report an image ID\n%s\n' "$loaded" >&2
     exit 1
 fi
-runtime load -i "$fixture/image.tar"
-test "$(runtime image inspect --format '{{.Id}}' "$image")" = "$image"
-printf '%s\n' 'imageAbsentBeforeLoad=true imageIdPreserved=true'
+reported_image=$(python3 -I - "$report" <<'PY'
+import json
+import sys
+
+print(json.load(open(sys.argv[1], encoding="utf-8"))["image"]["id"])
+PY
+)
+test "$image" = "$reported_image"
+
+mkdir -p "$fixture/catalog"
+runtime image inspect --format 'id={{.Id}} imageBytes={{.Size}}' "$image"
+printf 'archiveBytes=%s\n' "$(stat -c %s "$archive")"
+sha256sum "$archive"
 
 # The disposable daemon shares this test's private network namespace.
 container=$(runtime run --network host --read-only --volume "$fixture/catalog:/data" -d "$image" \
