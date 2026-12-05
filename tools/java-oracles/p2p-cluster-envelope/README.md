@@ -12,7 +12,7 @@ samples contain synthetic node identities and loopback addresses.
 | `p2p.res` | Opaque `byte[]` with the request correlation ID in its headers | 95 |
 | `p2p.msg` | Empty `byte[]` with a Unicode topic and no correlation ID | 98 |
 
-Both envelopes start with the Java object stream header `aced0005`.
+All four envelopes start with the Java object stream header `aced0005`.
 An implementation of the NanoFaaS application payload codecs alone
 cannot join a Java cluster. Mixed-cluster acceptance requires the TCP
 framing, membership and failure-detection exchanges, plus an actual
@@ -25,8 +25,9 @@ the entire frame. The private Rust framing tests send the payloads
 through a fragmented stream and check the prefix and read limit.
 The opt-in TCP test starts the Java probe as a client. Java encodes a
 request with the production codec and sends it over loopback. Rust checks
-the incoming frame against the Java fixture and constructs the reply in Rust.
-Java decodes it and checks the correlation ID, sender and payload. Rust's
+the incoming bytes against the Java fixture, decodes the application request
+and uses the decoded correlation ID to construct the reply. Java decodes
+the reply and checks its correlation ID, sender and payload. Rust's
 private writer emits only the fixed application headers and a byte array.
 Header strings use Java's 16-bit-length modified UTF format, including
 supplementary characters encoded as UTF-16 code units. The writer bounds

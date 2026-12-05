@@ -146,7 +146,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Integrazione privata | [Lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md). Avvio dal binario e registrazione one-shot in lavorazione. |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md). Restano decodifica envelope in ingresso, lifecycle e membership. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md). Restano lifecycle nel binario e membership mista. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1180,8 +1180,9 @@ Il framing TCP privato legge e scrive i frame con il prefisso ScalaCube
 e il limite di 2 MiB. Le prove locali riproducono un messaggio applicativo
 e una sincronizzazione di membership generati dal codec Java originale.
 Il framing conserva il payload opaco. La prova su loopback verifica anche
-che il codec Java originale accetti una risposta generata da Rust. Restano
-la decodifica Rust dell’envelope e la prova di membership tra nodi Java e Rust.
+che Rust decodifichi la richiesta Java e che il codec originale accetti la
+risposta con il suo identificatore di correlazione. Restano il lifecycle
+nel binario e la prova di membership tra nodi Java e Rust.
 [Fixture dell’envelope ScalaCube](../tools/java-oracles/p2p-cluster-envelope/README.md)
 
 L’oracolo Java su loopback verifica aggiunta, richiesta applicativa,

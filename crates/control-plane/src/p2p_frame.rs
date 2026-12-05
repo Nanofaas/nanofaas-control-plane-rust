@@ -122,22 +122,15 @@ mod tests {
     async fn exchanges_java_application_messages_over_tcp() {
         use std::{process::Command, time::Duration};
 
-        use crate::p2p_application_envelope::{ApplicationMessage, encode};
+        use crate::p2p_application_envelope::{
+            ApplicationMessage, InboundApplication, decode, encode,
+        };
 
         const CLASS: &str =
             "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerClusterEnvelopeProbe";
         let classpath = std::env::var_os("NANOFAAS_JAVA_CLUSTER_PROBE_CLASSPATH")
             .expect("set the probe classpath as described in the Java oracle README");
         let frames: std::collections::BTreeMap<_, _> = java_frames().collect();
-        let reply = encode(
-            "127.0.0.1:4802",
-            ApplicationMessage::Response {
-                correlation: "request-1",
-            },
-            &[4, 5, 6],
-        )
-        .unwrap();
-        assert_eq!(reply, frames["application-response"]);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut java = Command::new("java")
             .arg("-cp")
@@ -152,7 +145,40 @@ mod tests {
 
         let exchange = tokio::time::timeout(Duration::from_secs(8), async {
             let (mut socket, _) = listener.accept().await?;
-            let request = read_frame(&mut socket).await?;
+            let request = read_frame(&mut socket).await?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "Java sent no request frame")
+            })?;
+            let InboundApplication::Request {
+                sender,
+                topic,
+                correlation,
+                payload,
+            } = decode(&request)?
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "expected p2p.req",
+                ));
+            };
+            if sender != "127.0.0.1:4801" || topic != "test-topic" || payload != [1, 2, 3] {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Java request header or payload changed",
+                ));
+            }
+            let reply = encode(
+                "127.0.0.1:4802",
+                ApplicationMessage::Response {
+                    correlation: &correlation,
+                },
+                &[4, 5, 6],
+            )?;
+            if reply != frames["application-response"] {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Rust reply differs from the Java fixture",
+                ));
+            }
             write_frame(&mut socket, &reply).await?;
             socket.shutdown().await?;
             Ok::<_, io::Error>(request)
@@ -163,10 +189,7 @@ mod tests {
         }
         let status = java.wait().unwrap();
 
-        assert_eq!(
-            exchange.unwrap().unwrap().as_ref(),
-            Some(&frames["application"])
-        );
+        assert_eq!(exchange.unwrap().unwrap(), frames["application"]);
         assert!(
             status.success(),
             "Java codec rejected the application reply"

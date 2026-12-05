@@ -19,3 +19,15 @@ The current Java product callers use fixed topic names for node information,
 endpoint announcements, latency pings and one-shot coordination. The Rust
 decoder handles the fixed application headers and byte arrays at this
 boundary. Membership messages require a separate typed contract.
+
+## Accepted private increment
+
+The versioned TCP test now decodes the real Java request in Rust before
+creating its reply. It checks the incoming bytes against the Java fixture,
+derives the response correlation ID from the typed request, and retains
+the Java-side reply assertions. All 12 envelope tests and all four framing
+tests passed with default features disabled, including the ignored-by-default
+JDK 25 exchange in a local network namespace. The decoder owns its header
+state per frame and borrows the payload. This increment changes only the
+test-gated P2P components. Production ingress, membership and lifecycle
+remain open.
