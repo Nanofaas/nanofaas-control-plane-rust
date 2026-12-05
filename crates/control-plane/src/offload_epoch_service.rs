@@ -22,7 +22,40 @@ use crate::offload_epoch_input::InputError;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
 
-type Outcome = Result<Arc<ActivationOutcome>, Arc<ActuationError>>;
+type Outcome = Result<Arc<ActivationOutcome>, ActivationFailure>;
+
+#[derive(Clone)]
+pub(crate) enum ActivationFailure {
+    NotStaged,
+    Failed {
+        error: Arc<ActuationError>,
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        at: jiff::Timestamp,
+    },
+}
+
+impl ActivationFailure {
+    fn new(error: ActuationError) -> Self {
+        Self::Failed {
+            error: Arc::new(error),
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            at: jiff::Timestamp::now(),
+        }
+    }
+
+    pub(crate) fn is_conflict(&self) -> bool {
+        matches!(self, Self::NotStaged)
+    }
+}
+
+impl std::fmt::Debug for ActivationFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotStaged => formatter.write_str("logical epoch is not staged"),
+            Self::Failed { error, .. } => error.fmt(formatter),
+        }
+    }
+}
 
 #[derive(Clone)]
 struct ActivationTicket {
@@ -135,24 +168,7 @@ impl LogicalEpochService {
 
     /// One start signal and one value serve all callers of the current epoch.
     pub(crate) async fn activate(&self, session: &str, epoch: i64) -> Outcome {
-        let mut ticket = self
-            .current
-            .borrow()
-            .as_ref()
-            .filter(|ticket| session == self.session && ticket.epoch == epoch)
-            .cloned()
-            .ok_or_else(|| Arc::new(ActuationError::Phase))?;
-        ticket.request.send_if_modified(|requested| {
-            let first = !*requested;
-            *requested = true;
-            first
-        });
-        let result = ticket
-            .outcome
-            .wait_for(Option::is_some)
-            .await
-            .map_err(|_| Arc::new(ActuationError::Phase))?;
-        result.as_ref().expect("published outcome").clone()
+        activate(&self.current, &self.session, session, epoch).await
     }
 
     /// Join the owner only after completing cleanup. Failed drains can be retried.
@@ -170,6 +186,31 @@ impl LogicalEpochService {
         self.owner = None;
         result.map_err(|_| ActuationError::Phase)?
     }
+}
+
+async fn activate(
+    current: &watch::Receiver<Option<ActivationTicket>>,
+    owner_session: &str,
+    session: &str,
+    epoch: i64,
+) -> Outcome {
+    let mut ticket = current
+        .borrow()
+        .as_ref()
+        .filter(|ticket| session == owner_session && ticket.epoch == epoch)
+        .cloned()
+        .ok_or(ActivationFailure::NotStaged)?;
+    ticket.request.send_if_modified(|requested| {
+        let first = !*requested;
+        *requested = true;
+        first
+    });
+    let result = ticket
+        .outcome
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| ActivationFailure::NotStaged)?;
+    result.as_ref().expect("published outcome").clone()
 }
 
 struct Owner {
@@ -195,7 +236,7 @@ impl Owner {
                 Some(epoch) = requested(&mut self.slot) => {
                     let result = self.activate(epoch, &send, &peers_current).await;
                     let slot = self.slot.as_ref().expect("requested staged epoch");
-                    slot.outcome.send_replace(Some(result.map(Arc::new).map_err(Arc::new)));
+                    slot.outcome.send_replace(Some(result.map(Arc::new).map_err(ActivationFailure::new)));
                 }
                 command = self.inbox.recv() => match command {
                     Some(Command::Stage(stage)) => self.stage(*stage).await,

@@ -873,9 +873,14 @@ una revisione V2 manuale e la passa alla preparazione. Il comando
 riusa i controlli di catalogo e calibrazione e passa dalla stessa
 coda limitata della sessione. Il binario deve ancora montare il
 servizio con il trasporto effettivo. Il comando operativo di
-preparazione dovrà acquisire sessione e griglia prima della
-negoziazione. Restano le API prepare/activate, lo stato operativo
-e le modalità V1 e pianificata.
+preparazione dovrà acquisire revisione, sessione, griglia e origine
+monotona prima di interrogare il forecast, perché quell’attesa
+consuma il budget d’asta. Nello stesso router, `POST .../epochs/{epoch}/activate`
+restituisce il piano e i conteggi dal risultato conservato dal
+servizio. Il client può ripetere la richiesta dopo una disconnessione
+senza riavviare l’attivazione. Restano il comando HTTP `prepare`, la
+diagnostica per assegnazione, lo stato operativo e le modalità V1
+e pianificata.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

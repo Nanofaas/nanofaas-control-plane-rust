@@ -1532,7 +1532,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         |_, _| async { None },
         || true,
     );
-    let admin = administration.configuration_routes();
+    let admin = administration.administrative_routes();
     let replace = |revision, body| {
         admin.clone().oneshot(
             Request::put("/v1/admin/offload/one-shot/config")
@@ -2199,6 +2199,8 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     use crate::{AppState, Config};
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
     use tokio::time::Instant;
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    use tower::ServiceExt;
 
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -2269,12 +2271,35 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         .stage(negotiate(1), forecasts.clone(), false, None)
         .await
         .unwrap();
-    assert!(service.activate("wrong-session", 1).await.is_err());
+    assert!(
+        matches!(service.activate("wrong-session", 1).await, Err(failure) if failure.is_conflict())
+    );
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    let activate_http = {
+        let admin = service.administrative_routes();
+        move |session, epoch| {
+            admin.clone().oneshot(
+                axum::http::Request::post(format!(
+                    "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/activate"
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            )
+        }
+    };
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    assert_eq!(
+        activate_http("wrong-session", 1).await.unwrap().status(),
+        axum::http::StatusCode::CONFLICT
+    );
 
     let pause = TestPause::new();
     state.arm_catalog_pause(Arc::clone(&pause));
     {
+        #[cfg(not(all(feature = "forecasting", feature = "offload-profile-api")))]
         let activate = service.activate("session", 1);
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let activate = activate_http("session", 1);
         tokio::pin!(activate);
         tokio::select! {
             result = &mut activate => panic!("activation ended before catalog save: {}", result.is_ok()),
@@ -2307,14 +2332,75 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     assert_eq!(a.status, ActivationStatus::Prepared);
     assert_eq!(a.ready_replicas["echo"], 2);
     assert!(Arc::ptr_eq(&a, &b));
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    {
+        let (first, replay) =
+            tokio::join!(activate_http("session", 1), activate_http("session", 1));
+        let decode = |response: axum::response::Response| async move {
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        let first = decode(first.unwrap()).await;
+        assert_eq!(first, decode(replay.unwrap()).await);
+        assert_eq!(first["status"], "PREPARED");
+        assert_eq!(first["readyReplicas"]["echo"], 2);
+        assert_eq!(first["plan"]["epoch"], 1);
+        assert_eq!(first["plan"]["functions"]["echo"]["memoryMiB"], 1);
+        assert!(
+            first["preparedAt"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .is_ok()
+        );
+    }
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
     assert_eq!(fake.requests().len(), 7);
 
+    let short_epoch = negotiate_echo(
+        target.id,
+        2,
+        2,
+        "session",
+        Instant::now(),
+        Duration::from_secs(1),
+    );
     service
-        .stage(negotiate(2), forecasts, false, None)
+        .stage(short_epoch, forecasts, false, None)
         .await
         .unwrap();
     assert!(service.activate("session", 1).await.is_err());
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    assert_eq!(
+        activate_http("session", 1).await.unwrap().status(),
+        axum::http::StatusCode::CONFLICT
+    );
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(7)).await;
+        tokio::time::resume();
+        let failed = activate_http("session", 2).await.unwrap();
+        assert_eq!(failed.status(), axum::http::StatusCode::OK);
+        let failed = axum::body::to_bytes(failed.into_body(), 8192)
+            .await
+            .unwrap();
+        let replay = activate_http("session", 2).await.unwrap();
+        assert_eq!(replay.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            failed,
+            axum::body::to_bytes(replay.into_body(), 8192)
+                .await
+                .unwrap()
+        );
+        let failed: serde_json::Value = serde_json::from_slice(&failed).unwrap();
+        assert_eq!(failed["status"], "FAILED");
+        assert!(failed["plan"].is_null());
+        assert_eq!(fake.requests().len(), 7);
+    }
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
     assert!(service.shutdown().await.is_err());
     assert_eq!(select(), Ok(None));

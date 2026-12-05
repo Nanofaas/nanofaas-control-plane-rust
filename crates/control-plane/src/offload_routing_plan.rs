@@ -13,7 +13,8 @@ pub(crate) struct ReplicaObservation {
     pub(crate) ready: i32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FunctionPlan {
     pub(crate) version: String,
     pub(crate) generation: i64,
@@ -21,6 +22,7 @@ pub(crate) struct FunctionPlan {
     pub(crate) local_rate: f64,
     pub(crate) cloud_rate: f64,
     pub(crate) forecast_rate: f64,
+    #[serde(rename = "memoryMiB")]
     pub(crate) memory_mib: i64,
     pub(crate) demand_seconds: f64,
     pub(crate) utilization: f64,

@@ -60,11 +60,14 @@ pub(crate) struct ReceivedBid {
     pub(crate) bid: Bid,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Assignment {
     pub(crate) id: String,
+    #[serde(rename = "buyerId")]
     pub(crate) buyer: String,
     pub(crate) buyer_incarnation: String,
+    #[serde(rename = "sellerId")]
     pub(crate) seller: String,
     pub(crate) seller_incarnation: String,
     pub(crate) function: String,
@@ -73,6 +76,7 @@ pub(crate) struct Assignment {
     pub(crate) buyer_generation: i64,
     pub(crate) epoch: i64,
     pub(crate) quantity: i64,
+    #[serde(rename = "readyConfirmed")]
     pub(crate) ready: bool,
 }
 

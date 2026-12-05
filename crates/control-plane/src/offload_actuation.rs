@@ -47,6 +47,16 @@ pub(crate) struct ActivationOutcome {
     pub(crate) plan: Arc<RoutingPlan>,
     pub(crate) desired_replicas: BTreeMap<String, i32>,
     pub(crate) ready_replicas: BTreeMap<String, i32>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) prepared_at: jiff::Timestamp,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) local_fallback: bool,
+}
+
+struct ActivationCompletion {
+    status: ActivationStatus,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    prepared_at: jiff::Timestamp,
 }
 
 pub(crate) struct EpochActuation {
@@ -58,7 +68,7 @@ pub(crate) struct EpochActuation {
     retiring: bool,
     window: OneShotWindow,
     timing: Option<LogicalEpochTiming>,
-    status: Option<ActivationStatus>,
+    completion: Option<ActivationCompletion>,
 }
 
 struct ReplicaChange {
@@ -105,7 +115,7 @@ impl EpochActuation {
             retiring: false,
             window,
             timing,
-            status: None,
+            completion: None,
         }
     }
 
@@ -305,7 +315,7 @@ impl EpochActuation {
     }
 
     pub(crate) fn activation_outcome(&self) -> Option<ActivationOutcome> {
-        let status = self.status?;
+        let completion = self.completion.as_ref()?;
         let plan = Arc::clone(self.router.as_ref()?.plan());
         let desired_replicas = self
             .changes
@@ -318,10 +328,14 @@ impl EpochActuation {
             .map(|(name, row)| (name.clone(), row.ready_replicas))
             .collect();
         Some(ActivationOutcome {
-            status,
+            status: completion.status,
             plan,
             desired_replicas,
             ready_replicas,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            prepared_at: completion.prepared_at,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            local_fallback: self.local_fallback,
         })
     }
 
@@ -357,10 +371,14 @@ impl EpochActuation {
         self.router = Some(Arc::new(router));
         self.readiness.close();
         self.draft = None;
-        self.status = Some(if incomplete {
-            ActivationStatus::Degraded
-        } else {
-            ActivationStatus::Prepared
+        self.completion = Some(ActivationCompletion {
+            status: if incomplete {
+                ActivationStatus::Degraded
+            } else {
+                ActivationStatus::Prepared
+            },
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            prepared_at: jiff::Timestamp::now(),
         });
         Ok(())
     }
@@ -368,7 +386,7 @@ impl EpochActuation {
     /// Withdraw routing before the next epoch changes replica ownership.
     pub(crate) fn withdraw(&mut self) {
         self.retiring = true;
-        self.status = None;
+        self.completion = None;
         self.router = None;
         self.draft = None;
         self.readiness.close();

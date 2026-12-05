@@ -109,6 +109,15 @@ anche che una nuova epoca sostituisca l’esito interrogabile e che
 uno shutdown con invocazione in corso possa essere ritentato.
 Il servizio è compilato nei test locali.
 
+Con `forecasting,offload-profile-api` la disconnessione interrompe la
+richiesta HTTP `POST .../sessions/{session}/epochs/{epoch}/activate`.
+Due replay ricevono lo stesso oggetto JSON, incluso `preparedAt`, e
+le richieste per altre sessioni o epoche sostituite ricevono 409.
+Un’epoca predisposta ma scaduta restituisce `FAILED` con lo stesso
+esito al replay, senza invii al Docker Engine. Il router restituisce
+il piano, i conteggi e l’esito. La diagnostica per singola
+assegnazione resta da esporre.
+
 La prova `docker_one_shot_driver_keeps_routes_until_successor_activation`
 legge il vecchio piano dopo la preparazione del successore. Durante
 il salvataggio del nuovo piano osserva la rotta di coda locale per
