@@ -862,6 +862,14 @@ NANOFAAS_NATIVE_CONTROL_PLANE=1 NANOFAAS_NATIVE_RESTART=0 \
 ```
 
 `binary` è il percorso assoluto dell’eseguibile appena compilato.
+Impostando `NANOFAAS_NATIVE_CONTAINERD_INSPECTOR` sul percorso assoluto
+del [probe diagnostico](../../tools/containerd-transport-probe/README.md),
+la fixture interroga anche il daemon. Verifica gli stessi ID e PID
+all'avvio dopo il riavvio del control plane, la sola replica attesa dopo
+la riduzione e l'assenza di container dopo il DELETE. Il probe è stato
+verificato separatamente su un task SDK reale, anche dopo aver riavviato
+il daemon, e resta esterno al binario del control plane.
+
 Il binario di `c53cfd0` fallisce prima di servire `/actuator/health`
 perché rifiuta `NANOFAAS_DEPLOYMENT_DEFAULTBACKEND=containerd`.
 La variante del router esistente passa in 74,09 secondi con lo stesso

@@ -70,6 +70,9 @@ def main():
     directory = Path(os.environ["NANOFAAS_NATIVE_CONTAINERD_DIR"])
     catalog = directory / "control-plane-catalog.json"
     state_directory = directory / "client-state"
+    socket_path = directory / "containerd.sock"
+    namespace = "nanofaas-test"
+    inspector = os.environ.get("NANOFAAS_NATIVE_CONTAINERD_INSPECTOR")
     cni_cache = directory / "cni-cache"
     state_directory.mkdir()
     cni_cache.mkdir()
@@ -81,8 +84,8 @@ def main():
     environment.update({
         "LANG": "C",
         "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND": "containerd",
-        "NANOFAAS_CONTAINERD_SOCKETPATH": str(directory / "containerd.sock"),
-        "NANOFAAS_CONTAINERD_NAMESPACE": "nanofaas-test",
+        "NANOFAAS_CONTAINERD_SOCKETPATH": str(socket_path),
+        "NANOFAAS_CONTAINERD_NAMESPACE": namespace,
         "NANOFAAS_CONTAINERD_RUNTIMEBINARY": os.environ["NANOFAAS_NATIVE_CRUN"],
         "NANOFAAS_CONTAINERD_NETWORKNAME": "nanofaas-test",
         "NANOFAAS_CONTAINERD_CNIPLUGINDIRECTORY": os.environ["NANOFAAS_NATIVE_CNI"],
@@ -114,6 +117,19 @@ def main():
         assert record["version"] == 2 and record["intent"] == "desired"
         return {index: attempt["identity"] for index, attempt in record["attempts"].items()}
 
+    def live_attempts(expected_ids):
+        if inspector is None:
+            return {}
+        output = subprocess.check_output(
+            [inspector, str(socket_path), namespace, "--json"], timeout=10,
+        )
+        containers = json.loads(output)["containers"]
+        pids = {item["id"]: item["pid"] for item in containers if item["running"]}
+        assert len(containers) == len(pids) and set(pids) == expected_ids, containers
+        assert all(isinstance(pid, int) and pid > 0 for pid in pids.values()), pids
+        assert len(set(pids.values())) == len(pids), pids
+        return pids
+
     with control_plane(binary, catalog, environment) as port:
         registered = request(port, "POST", "/v1/functions", 201, {
             "name": name,
@@ -125,23 +141,32 @@ def main():
         })
         assert registered["deploymentBackend"] == "containerd"
         counts(port, 0)
+        live_attempts(set())
         request(port, "PUT", base + "/replicas", 200, {"replicas": 2})
         counts(port, 2)
         invoke(port, 23)
         created = identities()
         assert set(created) == {"1", "2"} and created["1"] != created["2"]
+        initial_pids = live_attempts({attempt["containerId"] for attempt in created.values()})
 
     with control_plane(binary, catalog, environment) as port:
         counts(port, 2)
         assert identities() == created
+        assert live_attempts(set(initial_pids)) == initial_pids
         invoke(port, 24)
         request(port, "PUT", base + "/replicas", 200, {"replicas": 1})
         counts(port, 1)
         assert identities() == {"1": created["1"]}
+        if inspector is not None:
+            kept = created["1"]["containerId"]
+            assert live_attempts({kept}) == {kept: initial_pids[kept]}
         request(port, "DELETE", base, 204)
         assert request(port, "GET", "/v1/functions", 200) == []
         assert json.loads(catalog.read_text())["functions"] == []
+        live_attempts(set())
 
+    if inspector is not None:
+        print("daemonInventoryVerified=true restartRetainsTaskPids=true")
     print("backend=containerd scale=0→2→1 restartRetainsIdentity=true invoke=200 delete=204")
 
 

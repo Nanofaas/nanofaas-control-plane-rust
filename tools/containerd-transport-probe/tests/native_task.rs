@@ -294,6 +294,10 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
                 observed.map(|process| (process.status, process.pid)),
                 Some((Status::Running, created))
             );
+            assert_eq!(
+                observed_inventory(&socket, &daemon_version),
+                serde_json::json!([{"id": ID, "running": true, "pid": created}])
+            );
             if let Some(before) = sdk_status {
                 assert_sdk_invocation(address, &before["incarnation"]).await;
                 assert!(
@@ -313,9 +317,29 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     }
     task.delete_exited(&client, TIMEOUT).await.unwrap();
     task.delete_exited(&client, TIMEOUT).await.unwrap();
+    assert_eq!(
+        observed_inventory(&socket, &daemon_version),
+        serde_json::json!([{"id": ID, "running": false, "pid": null}])
+    );
     record.remove_checked(&client, TIMEOUT).await.unwrap();
     record.remove_checked(&client, TIMEOUT).await.unwrap();
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();
+    assert_eq!(
+        observed_inventory(&socket, &daemon_version),
+        serde_json::json!([])
+    );
+}
+
+fn observed_inventory(socket: &Path, daemon_version: &str) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_nanofaas-containerd-transport-probe"))
+        .arg(socket)
+        .args([NAMESPACE, "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let mut inventory: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(inventory["version"], daemon_version);
+    inventory["containers"].take()
 }
 
 async fn wait_task_ready(marker: &std::path::Path) {

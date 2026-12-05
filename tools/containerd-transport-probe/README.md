@@ -6,6 +6,15 @@ e `Tasks/Get` su un socket Unix. Il test verifica il namespace su ogni
 richiesta e correla l'ID del container con il task richiesto. `NotFound`
 indica un task assente. `Unavailable` interrompe la lettura dell'inventario.
 Il server in prova rappresenta tre namespace. Non serve un daemon.
+
+Il binario diagnostico accetta anche `probe SOCKET NAMESPACE --json`.
+La risposta riporta la versione del daemon e i container con ID, stato
+in esecuzione e PID del task. Il PID è `null` quando il daemon indica
+che il task è assente. La forma testuale dei due argomenti resta
+compatibile. Nel test nativo, la lettura gRPC indipendente conferma il PID
+del task SDK dopo il riavvio del daemon. Dopo `Tasks/Delete` riporta il
+container senza task e dopo la rimozione dei metadati restituisce un
+inventario vuoto.
 [Client upstream](https://docs.rs/containerd-client/latest/containerd_client/)
 
 La prova ha un workspace e un lockfile propri. Serve `protoc` durante la

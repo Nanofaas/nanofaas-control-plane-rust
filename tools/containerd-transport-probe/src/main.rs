@@ -8,6 +8,13 @@ use nanofaas_containerd_transport_probe::connect_version;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct ContainerObservation {
+    id: String,
+    running: bool,
+    pid: Option<u32>,
+}
+
 fn request<T>(namespace: &AsciiMetadataValue, message: T) -> Request<T> {
     let mut request = Request::new(message);
     request
@@ -20,7 +27,7 @@ fn request<T>(namespace: &AsciiMetadataValue, message: T) -> Request<T> {
 async fn inspect(
     socket: &Path,
     namespace: &str,
-) -> Result<(String, Vec<(String, bool)>), Box<dyn Error>> {
+) -> Result<(String, Vec<ContainerObservation>), Box<dyn Error>> {
     let namespace = namespace.parse::<AsciiMetadataValue>()?;
     let (client, version) = connect_version(socket, &namespace, RPC_TIMEOUT).await?;
     let containers = client
@@ -47,18 +54,25 @@ async fn inspect(
                 },
             ))
             .await;
-        let running = match task {
+        let (running, pid) = match task {
             Ok(reply) => {
                 let process = reply
                     .into_inner()
                     .process
                     .ok_or("task response has no process")?;
-                process.status == containerd_client::types::v1::Status::Running as i32
+                (
+                    process.status == containerd_client::types::v1::Status::Running as i32,
+                    Some(process.pid),
+                )
             }
-            Err(error) if error.code() == Code::NotFound => false,
+            Err(error) if error.code() == Code::NotFound => (false, None),
             Err(error) => return Err(error.into()),
         };
-        membership.push((container.id, running));
+        membership.push(ContainerObservation {
+            id: container.id,
+            running,
+            pid,
+        });
     }
     Ok((version, membership))
 }
@@ -66,15 +80,28 @@ async fn inspect(
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [socket, namespace] = args.as_slice() else {
-        return Err("usage: probe <socket> <namespace>".into());
+    let (socket, namespace, json) = match args.as_slice() {
+        [socket, namespace] => (socket, namespace, false),
+        [socket, namespace, format] if format == "--json" => (socket, namespace, true),
+        _ => return Err("usage: probe <socket> <namespace> [--json]".into()),
     };
     let (version, membership) = inspect(
         Path::new(socket),
         namespace.to_str().ok_or("invalid namespace")?,
     )
     .await?;
-    println!("{version} {membership:?}");
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"version": version, "containers": membership})
+        );
+    } else {
+        let existing: Vec<_> = membership
+            .iter()
+            .map(|member| (&member.id, member.running))
+            .collect();
+        println!("{version} {existing:?}");
+    }
     Ok(())
 }
 
@@ -162,6 +189,7 @@ mod tests {
                             Some(GetResponse {
                                 process: Some(Process {
                                     status: Status::Running as i32,
+                                    pid: 123,
                                     ..Default::default()
                                 }),
                             }),
@@ -182,7 +210,14 @@ mod tests {
 
         let (version, found) = inspect(&socket, "probe-a").await.unwrap();
         assert_eq!(version, "fixture");
-        assert_eq!(found, [("probe-a".to_owned(), true)]);
+        assert_eq!(
+            found,
+            [ContainerObservation {
+                id: "probe-a".into(),
+                running: true,
+                pid: Some(123)
+            }]
+        );
         let error = inspect(&socket, "probe-b").await.unwrap_err();
         assert_eq!(
             error
@@ -192,7 +227,14 @@ mod tests {
             Code::Unavailable
         );
         let (_, found) = inspect(&socket, "probe-c").await.unwrap();
-        assert_eq!(found, [("probe-c".to_owned(), false)]);
+        assert_eq!(
+            found,
+            [ContainerObservation {
+                id: "probe-c".into(),
+                running: false,
+                pid: None
+            }]
+        );
         let stalled = tokio::time::timeout(
             Duration::from_secs(2),
             connect_version(
