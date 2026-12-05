@@ -206,6 +206,12 @@ macchina ha mappe subordinate per l'utente. Le modalità ingress e stop
 hanno prove separate. Il profilo richiede `protoc` per il
 client gRPC e lascia invariati i grafi di core, Docker e Kubernetes.
 
+Usa `NANOFAAS_NATIVE_CONTROL_PLANE=1` anche con
+`tests/native-delegated.sh` per provare l’arresto di un task in
+esecuzione con cgroup v2 delegati. In questa modalità il test controlla
+il PID prima dell’arresto e verifica l’assenza del task prima di rimuovere
+metadati, snapshot e lease.
+
 ## Prova locale della catena CNI in Rust
 
 Con i plugin `bridge`, `host-local`, `firewall` e `loopback` disponibili
