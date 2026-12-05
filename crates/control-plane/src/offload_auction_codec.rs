@@ -14,7 +14,7 @@ use crate::offload_auction_state::{Assignment, AuctionState, ReceivedBid, RoundE
 use crate::offload_bids::{Bid, MAX_EXACT_UNITS, Offer};
 
 const MAX_BYTES: usize = 1024 * 1024;
-const MAX_BATCH_MESSAGES: usize = 1000;
+pub(crate) const MAX_BATCH_MESSAGES: usize = 1000;
 
 #[derive(Debug)]
 pub(crate) enum CodecError {
@@ -23,7 +23,7 @@ pub(crate) enum CodecError {
     InvalidBatch,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum Phase {
     Hello,
@@ -372,7 +372,111 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, CodecError> {
     }
 }
 
+pub(crate) enum RoundPayload<'a> {
+    Hello,
+    Offers(&'a [Offer]),
+    Bids(&'a [Bid]),
+    Grants(&'a [Assignment]),
+    Check(bool),
+}
+
+impl RoundPayload<'_> {
+    pub(crate) fn phase(&self) -> Phase {
+        match self {
+            Self::Hello => Phase::Hello,
+            Self::Offers(_) => Phase::Offers,
+            Self::Bids(_) => Phase::Bids,
+            Self::Grants(_) => Phase::Grants,
+            Self::Check(_) => Phase::Check,
+        }
+    }
+}
+
 impl Batch {
+    pub(crate) fn outgoing(
+        envelope: &RoundEnvelope,
+        quantum: f64,
+        payload: RoundPayload<'_>,
+    ) -> Result<Self, CodecError> {
+        let phase = payload.phase();
+        let starts_at =
+            Timestamp::from_nanosecond(envelope.start).map_err(|_| CodecError::InvalidBatch)?;
+        let ends_at =
+            Timestamp::from_nanosecond(envelope.end).map_err(|_| CodecError::InvalidBatch)?;
+        let message = |index, kind, offer, bid, assignment| Message {
+            envelope: Envelope {
+                schema_version: 1,
+                sender_id: envelope.sender.clone(),
+                incarnation: envelope.incarnation.clone(),
+                epoch: envelope.epoch,
+                round: envelope.round,
+                message_id: format!("{phase:?}:{index}"),
+                plan_revision: envelope.revision,
+                valid_from: starts_at,
+                valid_until: ends_at,
+            },
+            kind,
+            target: envelope.target.clone(),
+            offer,
+            bid,
+            assignment,
+        };
+        let messages = match payload {
+            RoundPayload::Offers(offers) => offers
+                .iter()
+                .take(MAX_BATCH_MESSAGES + 1)
+                .enumerate()
+                .map(|(index, offer)| {
+                    message(
+                        index,
+                        Kind::Offer,
+                        Some(WireOffer(offer.clone())),
+                        None,
+                        None,
+                    )
+                })
+                .collect(),
+            RoundPayload::Bids(bids) => bids
+                .iter()
+                .take(MAX_BATCH_MESSAGES + 1)
+                .enumerate()
+                .map(|(index, bid)| {
+                    message(index, Kind::Bid, None, Some(WireBid(bid.clone())), None)
+                })
+                .collect(),
+            RoundPayload::Grants(grants) => grants
+                .iter()
+                .filter(|grant| grant.buyer == envelope.target)
+                .take(MAX_BATCH_MESSAGES + 1)
+                .enumerate()
+                .map(|(index, grant)| {
+                    message(
+                        index,
+                        Kind::Grant,
+                        None,
+                        None,
+                        Some(WireAssignment(grant.clone())),
+                    )
+                })
+                .collect(),
+            RoundPayload::Hello | RoundPayload::Check(_) => Vec::new(),
+        };
+
+        Ok(Self {
+            schema_version: 1,
+            sender_id: envelope.sender.clone(),
+            incarnation: envelope.incarnation.clone(),
+            epoch: envelope.epoch,
+            round: envelope.round,
+            phase,
+            starts_at,
+            ends_at,
+            changed: matches!(payload, RoundPayload::Check(true)),
+            messages,
+            flow_quantum: quantum,
+        })
+    }
+
     pub(crate) fn sender(&self) -> (&str, &str) {
         (&self.sender_id, &self.incarnation)
     }
@@ -432,6 +536,15 @@ impl Batch {
 }
 
 impl LogicalBatch {
+    pub(crate) fn outgoing(session_id: String, max_rounds: i32, batch: Batch) -> Self {
+        Self {
+            schema_version: 2,
+            session_id,
+            max_rounds,
+            batch,
+        }
+    }
+
     pub(crate) fn for_session(self, session: &str, max_rounds: i32) -> Option<Batch> {
         (self.session_id == session && self.max_rounds == max_rounds).then_some(self.batch)
     }

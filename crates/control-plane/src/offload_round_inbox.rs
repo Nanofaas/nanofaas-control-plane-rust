@@ -80,6 +80,10 @@ impl RoundInbox {
         })
     }
 
+    pub(crate) fn epoch(&self) -> &RoundEpoch {
+        &self.epoch
+    }
+
     /// The caller checks the live peer snapshot and activation window.
     /// The transport supplies the authenticated sender independently of JSON.
     pub(crate) fn receive(

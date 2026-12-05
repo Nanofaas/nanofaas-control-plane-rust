@@ -1,0 +1,473 @@
+//! Drives one auction epoch with detached peer requests and phase barriers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::offload_auction_codec::{
+    Batch, CodecError, LogicalBatch, MAX_BATCH_MESSAGES, Phase, RoundPayload,
+};
+use crate::offload_auction_state::Assignment;
+use crate::offload_auction_state::{AuctionState, RoundStatus, SellerPrices};
+use crate::offload_bids::{Bid, BidOptions, Offer};
+use crate::offload_round_inbox::{Receipt, RoundEpoch, RoundInbox};
+use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
+
+enum Outbound {
+    Hello,
+    Offers(Vec<Offer>),
+    Bids(BTreeMap<String, Vec<Bid>>),
+    Grants(Vec<Assignment>),
+    Check(bool),
+}
+
+impl Outbound {
+    fn payload(&self, peer: &str) -> RoundPayload<'_> {
+        match self {
+            Self::Hello => RoundPayload::Hello,
+            Self::Offers(items) => RoundPayload::Offers(items),
+            Self::Bids(by_peer) => RoundPayload::Bids(by_peer.get(peer).map_or(&[], Vec::as_slice)),
+            Self::Grants(items) => RoundPayload::Grants(items),
+            Self::Check(changed) => RoundPayload::Check(*changed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Waiting,
+    Advanced,
+    Completed,
+    Expired,
+    PeerChanged,
+    AuctionFailed,
+}
+
+pub(crate) struct EpochCoordinator {
+    auction: AuctionState,
+    inbox: RoundInbox,
+    outbound: Outbound,
+    acknowledged: BTreeSet<String>,
+    received: Vec<Batch>,
+    bid_options: BidOptions,
+    prices: SellerPrices,
+    done: Option<Progress>,
+}
+
+impl EpochCoordinator {
+    pub(crate) fn open(
+        auction: AuctionState,
+        epoch: RoundEpoch,
+        capacity: usize,
+        bid_options: BidOptions,
+        prices: SellerPrices,
+    ) -> Option<Self> {
+        let local = auction.envelope("", "");
+        if (local.epoch, local.start, local.end, local.round)
+            != (epoch.epoch, epoch.starts_at, epoch.ends_at, 0)
+            || auction.peers().contains_key(&local.sender)
+        {
+            return None;
+        }
+        let inbox = RoundInbox::new(epoch, auction.peers().clone(), capacity)?;
+        Some(Self {
+            auction,
+            inbox,
+            outbound: Outbound::Hello,
+            acknowledged: BTreeSet::new(),
+            received: Vec::new(),
+            bid_options,
+            prices,
+            done: None,
+        })
+    }
+
+    pub(crate) fn position(&self) -> (i32, Phase) {
+        (self.auction.round(), self.outbound.payload("").phase())
+    }
+
+    /// The caller retains returned bytes across retries and correlates the acknowledgement.
+    pub(crate) fn request(&self, peer: &str) -> Result<Option<Vec<u8>>, CodecError> {
+        if self.done.is_some()
+            || !self.auction.peers().contains_key(peer)
+            || self.acknowledged.contains(peer)
+        {
+            return Ok(None);
+        }
+        let epoch = self.inbox.epoch();
+        let batch = Batch::outgoing(
+            &self.auction.envelope(peer, ""),
+            epoch.quantum,
+            self.outbound.payload(peer),
+        )?;
+        let bytes = match &epoch.session {
+            Some(session) => {
+                LogicalBatch::outgoing(session.clone(), epoch.max_rounds, batch).encode()?
+            }
+            None => batch.encode()?,
+        };
+        Ok(Some(bytes))
+    }
+
+    pub(crate) fn acknowledge(&mut self, peer: &str, position: (i32, Phase), bytes: &[u8]) -> bool {
+        if self.done.is_some()
+            || bytes != [1]
+            || self.position() != position
+            || !self.auction.peers().contains_key(peer)
+        {
+            return false;
+        }
+        self.acknowledged.insert(peer.into());
+        true
+    }
+
+    pub(crate) fn receive(&mut self, peer: &str, bytes: &[u8], now: i64, current: bool) -> Receipt {
+        self.inbox.receive(peer, bytes, now, current)
+    }
+
+    pub(crate) fn auction(&self) -> &AuctionState {
+        &self.auction
+    }
+
+    pub(crate) fn advance<C: Fn() -> i64>(
+        &mut self,
+        window_and_peers_current: bool,
+        solver: &LocalReplicaSolver<C>,
+        limits: &SolveLimits,
+    ) -> Progress {
+        if let Some(done) = self.done {
+            return done;
+        }
+        if solver.now() >= self.inbox.epoch().deadline {
+            return self.finish(Progress::Expired);
+        }
+        if !window_and_peers_current {
+            return self.finish(Progress::PeerChanged);
+        }
+
+        let (_, phase) = self.position();
+        self.received.extend(self.inbox.take_phase(phase));
+        if self.acknowledged.len() != self.auction.peers().len()
+            || (phase != Phase::Hello && self.received.len() != self.auction.peers().len())
+        {
+            return Progress::Waiting;
+        }
+        let limits = SolveLimits::new(
+            limits.max_state_level_product(),
+            limits.max_bytes(),
+            limits.deadline_nanos().min(self.inbox.epoch().deadline),
+        )
+        .expect("existing solve limits are valid");
+        self.received.sort_by(|left, right| {
+            left.sender()
+                .0
+                .encode_utf16()
+                .cmp(right.sender().0.encode_utf16())
+        });
+        for batch in self.received.drain(..) {
+            batch.apply_round(&mut self.auction);
+        }
+        self.outbound = match phase {
+            Phase::Hello => Outbound::Offers(self.auction.local_offers()),
+            Phase::Offers => match self.bids_by_peer() {
+                Some(bids) => Outbound::Bids(bids),
+                None => return self.finish(Progress::AuctionFailed),
+            },
+            Phase::Bids => match self.auction.close_round(solver, &limits, self.prices) {
+                Ok(grants) if self.auction.status() == RoundStatus::Closed => {
+                    Outbound::Grants(grants)
+                }
+                _ => return self.finish(self.auction_failure(solver.now())),
+            },
+            Phase::Grants => Outbound::Check(self.auction.round_changed()),
+            Phase::Check => {
+                if !self.inbox.next_round() {
+                    let finalized = self.auction.finalize(solver, &limits);
+                    let now = solver.now();
+                    let outcome = if finalized && now < self.inbox.epoch().deadline {
+                        Progress::Completed
+                    } else {
+                        self.auction_failure(now)
+                    };
+                    return self.finish(outcome);
+                }
+                if !self.auction.next_round() {
+                    return self.finish(Progress::AuctionFailed);
+                }
+                Outbound::Offers(self.auction.local_offers())
+            }
+            Phase::Ready | Phase::ReadyAck => unreachable!("readiness is an actuation phase"),
+        };
+        if solver.now() >= self.inbox.epoch().deadline {
+            return self.finish(Progress::Expired);
+        }
+        self.acknowledged.clear();
+        Progress::Advanced
+    }
+
+    fn bids_by_peer(&self) -> Option<BTreeMap<String, Vec<Bid>>> {
+        let mut by_peer: BTreeMap<String, Vec<Bid>> = BTreeMap::new();
+        for (function, _) in self.auction.desired_replicas() {
+            for proposal in self.auction.bids_for(function, self.bid_options).ok()? {
+                let pending = by_peer.entry(proposal.target).or_default();
+                if pending.len() == MAX_BATCH_MESSAGES {
+                    return None;
+                }
+                pending.push(proposal.bid);
+            }
+        }
+        Some(by_peer)
+    }
+
+    fn auction_failure(&self, now: i64) -> Progress {
+        if now >= self.inbox.epoch().deadline {
+            Progress::Expired
+        } else {
+            Progress::AuctionFailed
+        }
+    }
+
+    fn finish(&mut self, progress: Progress) -> Progress {
+        self.done = Some(progress);
+        self.inbox.close();
+        self.received.clear();
+        self.acknowledged.clear();
+        match &mut self.outbound {
+            Outbound::Offers(offers) => offers.clear(),
+            Outbound::Bids(bids) => bids.clear(),
+            Outbound::Grants(grants) => grants.clear(),
+            Outbound::Hello | Outbound::Check(_) => {}
+        }
+        progress
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::offload_auction_state::{AuctionEpoch, FunctionVersion};
+    use crate::offload_solver::{Function, LocalProblem, Model};
+
+    const NODES: [&str; 3] = ["a", "b", "c"];
+
+    fn node(
+        name: &str,
+        session: Option<&str>,
+        load: f64,
+        generation: i64,
+        solver: &LocalReplicaSolver<impl Fn() -> i64>,
+        limits: &SolveLimits,
+    ) -> EpochCoordinator {
+        let problem = LocalProblem {
+            model: Model::Lsp,
+            memory_capacity_mib: 2,
+            functions: vec![Function {
+                id: "f".into(),
+                load,
+                demand_seconds: 1.0,
+                utilization: 1.0,
+                memory_mib: 1,
+                alpha: 1.0,
+                delta: 0.9,
+                gamma: 0.1,
+                price: 0.0,
+                fixed_local: 0.0,
+                fixed_offload: 0.0,
+                inbound: 0.0,
+            }],
+        };
+        let initial = solver.solve(&problem, limits);
+        let epoch = AuctionEpoch {
+            node: name.into(),
+            incarnation: format!("{name}-run"),
+            epoch: 1,
+            start: 0,
+            end: 100,
+            revision: generation,
+        };
+        let peers = NODES
+            .into_iter()
+            .filter(|peer| *peer != name)
+            .map(|peer| (peer.into(), format!("{peer}-run")))
+            .collect::<BTreeMap<_, _>>();
+        let auction = AuctionState::open(
+            epoch,
+            peers.into(),
+            problem,
+            vec![FunctionVersion {
+                version: "v1".into(),
+                generation,
+            }],
+            &initial,
+        )
+        .unwrap();
+        EpochCoordinator::open(
+            auction,
+            RoundEpoch {
+                epoch: 1,
+                starts_at: 0,
+                ends_at: 100,
+                quantum: 1.0,
+                session: session.map(str::to_owned),
+                max_rounds: 2,
+                deadline: 100,
+            },
+            8,
+            BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
+            SellerPrices::new(0.0, 0.0).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn three_nodes_negotiate_two_rounds_using_wire_batches() {
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        for session in [None, Some("session-a")] {
+            let mut nodes: BTreeMap<_, _> = [("a", 7.0, 3), ("b", 0.0, 7), ("c", 0.0, 9)]
+                .into_iter()
+                .map(|(name, load, generation)| {
+                    (
+                        name,
+                        node(name, session, load, generation, &solver, &limits),
+                    )
+                })
+                .collect();
+            for position in [
+                (0, Phase::Hello),
+                (0, Phase::Offers),
+                (0, Phase::Bids),
+                (0, Phase::Grants),
+                (0, Phase::Check),
+                (1, Phase::Offers),
+                (1, Phase::Bids),
+                (1, Phase::Grants),
+                (1, Phase::Check),
+            ] {
+                for sender in NODES {
+                    assert_eq!(nodes[sender].position(), position);
+                    assert_eq!(
+                        nodes
+                            .get_mut(sender)
+                            .unwrap()
+                            .advance(true, &solver, &limits),
+                        Progress::Waiting
+                    );
+                    for peer in NODES.into_iter().filter(|peer| *peer != sender) {
+                        let bytes = nodes[sender].request(peer).unwrap().unwrap();
+                        let reply = nodes
+                            .get_mut(peer)
+                            .unwrap()
+                            .receive(sender, &bytes, 0, true);
+                        assert_eq!(
+                            reply,
+                            Receipt::Accepted,
+                            "{sender} -> {peer} at {position:?}"
+                        );
+                        assert_eq!(
+                            nodes
+                                .get_mut(peer)
+                                .unwrap()
+                                .receive(sender, &bytes, 0, true),
+                            reply
+                        );
+                        assert!(!nodes.get_mut(sender).unwrap().acknowledge(
+                            peer,
+                            (99, position.1),
+                            &reply.wire()
+                        ));
+                        assert!(nodes.get_mut(sender).unwrap().acknowledge(
+                            peer,
+                            position,
+                            &reply.wire()
+                        ));
+                        assert!(nodes[sender].request(peer).unwrap().is_none());
+                    }
+                }
+                let outcome = if position == (1, Phase::Check) {
+                    Progress::Completed
+                } else {
+                    Progress::Advanced
+                };
+                for coordinator in nodes.values_mut() {
+                    assert_eq!(coordinator.advance(true, &solver, &limits), outcome);
+                }
+            }
+            assert_eq!(
+                nodes["a"]
+                    .auction()
+                    .assignments()
+                    .iter()
+                    .map(|grant| grant.quantity)
+                    .sum::<i64>(),
+                4
+            );
+            assert_eq!(nodes["a"].auction().confirmed_assignments().count(), 0);
+            for seller in ["b", "c"] {
+                let auction = nodes[seller].auction();
+                assert_eq!(auction.assignments()[0].quantity, 2);
+                assert_eq!(auction.desired_replicas().next(), Some(("f", 2)));
+            }
+        }
+    }
+
+    #[test]
+    fn phase_needs_both_incoming_closures_and_outgoing_receipts() {
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        let mut a = node("a", None, 0.0, 3, &solver, &limits);
+        let mut peers = [
+            node("b", None, 0.0, 7, &solver, &limits),
+            node("c", None, 0.0, 9, &solver, &limits),
+        ];
+        for (coordinator, neighbors) in [(&mut a, ["b", "c"]), (&mut peers[0], ["a", "c"])] {
+            for peer in neighbors {
+                assert!(coordinator.acknowledge(peer, (0, Phase::Hello), &[1]));
+            }
+            assert_eq!(
+                coordinator.advance(true, &solver, &limits),
+                Progress::Advanced
+            );
+        }
+        for peer in ["a", "b"] {
+            assert!(peers[1].acknowledge(peer, (0, Phase::Hello), &[1]));
+        }
+        assert_eq!(peers[1].advance(true, &solver, &limits), Progress::Advanced);
+        let b_offer = peers[0].request("a").unwrap().unwrap();
+        let c_offer = peers[1].request("a").unwrap().unwrap();
+        assert_eq!(a.receive("b", &b_offer, 0, true), Receipt::Accepted);
+        assert!(a.acknowledge("b", (0, Phase::Offers), &[1]));
+        assert_eq!(a.advance(true, &solver, &limits), Progress::Waiting);
+        assert_eq!(a.receive("c", &c_offer, 0, true), Receipt::Accepted);
+        assert_eq!(a.advance(true, &solver, &limits), Progress::Waiting);
+        assert!(!a.acknowledge("c", (0, Phase::Offers), &[0]));
+        assert!(a.acknowledge("c", (0, Phase::Offers), &[1]));
+        assert_eq!(a.advance(true, &solver, &limits), Progress::Advanced);
+        assert_eq!(a.position(), (0, Phase::Bids));
+        for peer in ["b", "c"] {
+            assert!(a.acknowledge(peer, (0, Phase::Bids), &[1]));
+        }
+        assert_eq!(a.advance(true, &solver, &limits), Progress::Waiting);
+    }
+
+    #[test]
+    fn never_publishes_an_epoch_after_deadline_or_peer_change() {
+        let clock = std::cell::Cell::new(0);
+        let solver = LocalReplicaSolver::new(|| clock.get());
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        for (now, viable, expected) in [
+            (100, true, Progress::Expired),
+            (0, false, Progress::PeerChanged),
+        ] {
+            clock.set(0);
+            let mut local = node("a", None, 0.0, 3, &solver, &limits);
+            let peer = node("b", None, 0.0, 7, &solver, &limits);
+            let bytes = peer.request("a").unwrap().unwrap();
+            clock.set(now);
+            assert_eq!(local.advance(viable, &solver, &limits), expected);
+            clock.set(0);
+            assert_eq!(local.advance(true, &solver, &limits), expected);
+            assert!(local.request("b").unwrap().is_none());
+            assert_eq!(local.receive("b", &bytes, 0, true), Receipt::Rejected);
+            assert_eq!(local.auction().status(), RoundStatus::Negotiating);
+        }
+    }
+}

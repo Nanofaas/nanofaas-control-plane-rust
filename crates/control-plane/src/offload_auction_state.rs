@@ -120,6 +120,7 @@ pub(crate) struct AuctionState {
     seen: HashSet<(String, String)>,
     assignments: Vec<Assignment>,
     status: RoundStatus,
+    round_changed: bool,
 }
 
 impl AuctionState {
@@ -181,7 +182,20 @@ impl AuctionState {
             seen: HashSet::new(),
             assignments: Vec::new(),
             status: RoundStatus::Negotiating,
+            round_changed: false,
         })
+    }
+
+    pub(crate) fn peers(&self) -> &Arc<BTreeMap<String, String>> {
+        &self.peers
+    }
+
+    pub(crate) fn round(&self) -> i32 {
+        self.round
+    }
+
+    pub(crate) fn round_changed(&self) -> bool {
+        self.round_changed
     }
 
     pub(crate) fn status(&self) -> RoundStatus {
@@ -373,6 +387,7 @@ impl AuctionState {
             return false;
         }
         self.assignments.push(grant);
+        self.round_changed = true;
         true
     }
 
@@ -413,6 +428,7 @@ impl AuctionState {
         self.offers.clear();
         self.bids.clear();
         self.seen.clear();
+        self.round_changed = false;
         self.status = RoundStatus::Negotiating;
         true
     }
@@ -502,6 +518,8 @@ impl AuctionState {
             .zip(&mut self.functions)
             .enumerate()
         {
+            let old_price = state.price.to_bits();
+            let old_replicas = state.replicas;
             if let Some(price) = price_floor[index] {
                 let capacity = f64::from(state.replicas) * (row.utilization / row.demand_seconds);
                 if capacity > 0.0 {
@@ -515,7 +533,10 @@ impl AuctionState {
                 state.price *= 1.0 - prices.zeta;
             }
             state.replicas = replicas[index];
+            self.round_changed |=
+                old_replicas != state.replicas || old_price != state.price.to_bits();
         }
+        self.round_changed |= !grants.is_empty();
         self.assignments.extend(grants.iter().cloned());
         self.status = RoundStatus::Closed;
         Ok(grants)

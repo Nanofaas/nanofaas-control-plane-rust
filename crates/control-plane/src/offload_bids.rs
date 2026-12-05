@@ -5,7 +5,7 @@ use std::collections::HashSet;
 pub(crate) const MAX_MESSAGES: usize = 10_000;
 pub(crate) const MAX_EXACT_UNITS: i64 = (1 << 53) - 1;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Offer {
     pub(crate) seller_id: String,
     pub(crate) incarnation: String,
@@ -56,7 +56,7 @@ pub(crate) struct BidProposal {
     pub(crate) bid: Bid,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Bid {
     pub(crate) function: String,
     pub(crate) version: String,

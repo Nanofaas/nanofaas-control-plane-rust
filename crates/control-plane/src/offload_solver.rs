@@ -211,6 +211,10 @@ impl<C: Fn() -> i64> LocalReplicaSolver<C> {
         Self { clock }
     }
 
+    pub(crate) fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
     pub(crate) fn solve(&self, problem: &LocalProblem, limits: &SolveLimits) -> LocalSolution {
         let started = (self.clock)();
         let mut work = Work {

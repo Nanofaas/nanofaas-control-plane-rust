@@ -678,3 +678,11 @@ Le prove locali verificano saturazione, conflitti, sessioni V2 e il
 percorso dai byte fino al solutore. La ricezione è ancora chiamata dai
 test e richiede il collegamento al coordinatore e al trasporto P2P.
 [Prove di ricezione](../tools/java-oracles/one-shot-auction-codec/README.md#ricezione-dei-round)
+
+
+Il coordinatore Rust collega codec, buffer e motore dell’asta. Dopo
+HELLO, ciascuna fase attende sia i batch sia le ricevute di tutti i
+peer. Nella simulazione con tre nodi e due round, i venditori
+assegnano quattro unità provvisorie al compratore sia con V1 sia con
+V2. Il coordinatore arresta l’epoca alla scadenza o a un cambio di
+peer. [Prova del coordinatore](testing/one-shot-round-coordinator.md)

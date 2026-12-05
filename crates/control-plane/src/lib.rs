@@ -105,6 +105,9 @@ mod offload_auction_codec;
 mod offload_round_inbox;
 
 #[cfg(test)]
+mod offload_coordinator;
+
+#[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 
