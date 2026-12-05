@@ -586,3 +586,54 @@ python3 scripts/measure_local.py \
   --binary "$artifact_dir/nanofaas-control-plane" \
   --manifest "$artifact_dir/artifact-manifest.json" --output "$measurement_dir"
 ```
+
+### Exact local-demo profile with the original function images
+
+The release assembled from the pinned Java `local-demo` recipe at Rust
+`9528850` contains exactly `async-queue` and
+`container-deployment-provider`. Its GNU/Linux x86-64 executable is
+10,196,328 bytes with SHA-256
+`b58adbe98c22cd82c408e08ecff067370a36b05485c78f2406872d0e756bb287`.
+The local archive occupied 12,581,888 bytes. On isolated Docker Engine
+20.10.24, the packaged control plane started and created replicas from
+both original SDK images by immutable Docker image ID. For each function,
+registration returned 201, synchronous invocation returned 200, enqueue
+returned 202, the terminal result returned 200 with the expected word
+counts, and deletion returned 204. No managed replica remained. The
+control plane stopped with exit code 0.
+
+Use the converter and assembly commands above to produce the profile and
+run the two original producer examples to obtain the Java Lite and Python
+image archives. Load all three archives into one disposable, isolated
+Docker daemon. The control-plane image ID comes from `package-report.json`.
+`JAVA_IMAGE_ID` and `PYTHON_IMAGE_ID` are the IDs of the two loaded function
+images, each prefixed with `sha256:`. Run the probe within the daemon's
+network namespace. The two function names in the probe distinguish the
+recipe's two SDK implementations of `word-stats`.
+
+```sh
+export DOCKER_HOST="unix://$TEST_DOCKER_SOCKET"
+unset DOCKER_CONTEXT
+docker network create local-demo-net
+trap 'docker rm -f local-demo-plane >/dev/null 2>&1 || true
+  docker network rm local-demo-net >/dev/null 2>&1 || true' EXIT
+docker run -d --name local-demo-plane --network local-demo-net --read-only \
+  --mount "type=bind,source=$TEST_DOCKER_SOCKET,target=/daemon.sock" \
+  --env DOCKER_HOST=unix:///daemon.sock "$CONTROL_IMAGE_ID" \
+  --experimental-in-memory --listen 0.0.0.0:28080 --management-listen 0.0.0.0:28081 \
+  --nanofaas.container-local.runtime-adapter=docker-java \
+  --nanofaas.container-local.network-name=local-demo-net \
+  --nanofaas.container-local.callback-url=http://local-demo-plane:28080/v1/internal/executions
+ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' local-demo-plane)
+python3 -B tools/java-oracles/recipe-producer/check_managed_word_stats.py \
+  "$ip" "$JAVA_IMAGE_ID" "$PYTHON_IMAGE_ID"
+test -z "$(docker ps -aq --filter label=io.nanofaas.managed=true)"
+docker stop --time 3 local-demo-plane
+test "$(docker inspect --format '{{.State.ExitCode}}' local-demo-plane)" = 0
+```
+
+A separate run with the three archives in a loopback-only daemon used
+EXTERNAL registration and observed each SDK callback. Both callbacks
+preserved the trace and received HTTP 204. These runs cover consumption
+of the three images. The command that assembles them into one bundle and
+its report are tracked separately.
