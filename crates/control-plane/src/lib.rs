@@ -132,10 +132,13 @@ mod offload_round_ingress_tests;
 #[cfg(all(test, feature = "forecasting"))]
 mod offload_epoch_input;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "offload-profile-api"))]
 mod service_profiles;
 
-#[cfg(test)]
+#[cfg(feature = "offload-profile-api")]
+mod offload_profile_http;
+
+#[cfg(any(test, feature = "offload-profile-api"))]
 mod java_json;
 
 #[cfg(test)]

@@ -106,6 +106,10 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
+    #[cfg(feature = "offload-profile-api")]
+    let router = router.merge(crate::offload_profile_http::routes(Arc::clone(
+        state.offload_profiles(),
+    )));
     let router = router.with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on

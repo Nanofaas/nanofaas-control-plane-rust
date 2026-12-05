@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::java_json::{JsonObject, finite_number, object};
 use crate::java_text::java_is_blank;
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RETAINED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROFILES: usize = 128;
 const MAX_FUNCTIONS: usize = 128;
@@ -120,7 +120,9 @@ pub(crate) enum ProfileError {
     BadHashOrSize,
     Invalid,
     RetentionExhausted,
+    #[cfg(test)]
     Missing,
+    #[cfg(test)]
     Incompatible,
 }
 
@@ -189,6 +191,7 @@ impl ServiceProfileStore {
         Ok(replacement)
     }
 
+    #[cfg(test)]
     pub(crate) fn compatible<'a>(
         &self,
         id: &str,

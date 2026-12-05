@@ -233,6 +233,8 @@ struct AppStateInner {
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(any(test, feature = "forecasting"))]
     forecast: Option<Arc<Forecasting>>,
+    #[cfg(feature = "offload-profile-api")]
+    offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
 }
 
 impl AppState {
@@ -598,8 +600,15 @@ impl AppState {
                 runtime_config,
                 #[cfg(any(test, feature = "forecasting"))]
                 forecast,
+                #[cfg(feature = "offload-profile-api")]
+                offload_profiles: Arc::default(),
             }),
         })
+    }
+
+    #[cfg(feature = "offload-profile-api")]
+    pub(crate) fn offload_profiles(&self) -> &Arc<crate::service_profiles::ServiceProfileStore> {
+        &self.inner.offload_profiles
     }
 
     #[cfg(any(test, feature = "forecasting"))]

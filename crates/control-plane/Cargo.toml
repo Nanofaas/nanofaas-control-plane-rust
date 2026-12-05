@@ -26,6 +26,9 @@ concurrency-control = []
 runtime-config = []
 forecasting = ["dep:jiff"]
 forecasting-wasm = ["dep:wasmi"]
+# Explicit preview of the calibration upload endpoint. This does not select
+# the composed offload module.
+offload-profile-api = ["dep:aws-lc-rs"]
 # Optional managed Kubernetes provider. The Kubernetes client/runtime crates are
 # normal dependencies only when this feature is selected; the default core graph
 # remains free of kube/k8s-openapi.

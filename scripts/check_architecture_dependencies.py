@@ -66,7 +66,8 @@ def declarations(data, policy):
     else:
         if core["features"].get("default", []):
             errors.append("core must have no default optional modules")
-        if set(core["features"]) - {"default"} != set(policy["known_features"]):
+        reviewed_features = set(policy["known_features"]) | set(policy["standalone_features"])
+        if set(core["features"]) - {"default"} != reviewed_features:
             errors.append("core feature inventory differs from the reviewed matrix")
     return errors
 
@@ -92,6 +93,8 @@ def feature_matrix(policy, descriptors):
                     and all(key not in enabled or enabled & set(required)
                             for key, required in policy["requires_any"].items())):
                 yield selected
+    for name in policy["standalone_features"]:
+        yield (name,)
 
 
 def host_target():
@@ -117,6 +120,16 @@ def check(root, policy, target):
 
 class ViolationFixtures(unittest.TestCase):
     """Real Cargo resolution, not fabricated tree output."""
+    def test_profile_upload_preview_keeps_the_core_package_set(self):
+        policy = json.loads(POLICY.read_text())
+        profile = ("offload-profile-api",)
+        self.assertIn(profile, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        target = host_target()
+        self.assertEqual(
+            normal_packages(ROOT, policy["core_package"], target, profile),
+            normal_packages(ROOT, policy["core_package"], target),
+        )
+
     def test_dependency_kinds_aliases_and_transitivity(self):
         policy = json.loads(POLICY.read_text())
         target = host_target()

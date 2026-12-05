@@ -18,6 +18,7 @@
     "runtime-config",
     "sync-queue"
   ],
+  "standalone_features": ["offload-profile-api"],
   "requires_any": {
     "autoscaler": ["async-queue", "sync-queue"],
     "concurrency-control": ["async-queue", "sync-queue"]
