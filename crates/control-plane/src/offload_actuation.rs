@@ -95,13 +95,34 @@ impl EpochActuation {
     }
 
     pub(crate) fn readiness(&mut self) -> Option<&mut Readiness> {
-        if self.window.prepare_until <= Instant::now() {
-            return None;
+        // The published plan can still acknowledge retries of valid batches
+        // until epoch expiry, even after its allocation has been finalized.
+        let published =
+            self.router.is_some() && self.draft.as_ref().is_none_or(PreparedRouting::advertised);
+        (published && Instant::now() < self.window.prepare_until).then_some(&mut self.readiness)
+    }
+
+    pub(crate) fn readiness_open(&self) -> bool {
+        self.window.prepare_until > Instant::now()
+            && self.draft.as_ref().is_some_and(PreparedRouting::advertised)
+    }
+
+    pub(crate) fn accepts_activation(&self) -> bool {
+        !self.retiring && Instant::now() < self.window.prepare_until
+    }
+
+    pub(crate) async fn activate_local(
+        &mut self,
+        state: &AppState,
+        auction: &AuctionState,
+        forecasts: &BTreeMap<&str, f64>,
+        local_fallback: bool,
+    ) -> Result<(), ActuationError> {
+        if self.draft.is_none() {
+            self.stage_local(state, auction, forecasts, local_fallback)
+                .await?;
         }
-        self.draft
-            .as_ref()
-            .filter(|draft| draft.advertised())
-            .map(|_| &mut self.readiness)
+        self.open_local(state).await
     }
 
     /// Stage a local-only plan from the catalog's fenced readiness receipts.

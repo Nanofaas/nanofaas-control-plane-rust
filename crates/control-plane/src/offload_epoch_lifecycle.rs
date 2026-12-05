@@ -1,0 +1,186 @@
+//! Owns the bounded handoff between negotiated, active and retiring V2 epochs.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use crate::AppState;
+use crate::offload_actuation::{ActuationError, EpochActuation};
+use crate::offload_auction_state::AuctionState;
+use crate::offload_coordinator::EpochCoordinator;
+use crate::offload_readiness::Readiness;
+use crate::offload_router::PlanRouter;
+
+struct Pending {
+    epoch: i64,
+    auction: AuctionState,
+    actuation: EpochActuation,
+    forecasts: BTreeMap<String, f64>,
+    local_fallback: bool,
+    activating: bool,
+}
+
+pub(crate) struct LogicalEpochs {
+    session: String,
+    drain_grace: Duration,
+    latest: Option<i64>,
+    pending: Option<Pending>,
+    active: Option<(i64, EpochActuation)>,
+    previous: Option<EpochActuation>,
+    draining: bool,
+}
+
+impl LogicalEpochs {
+    pub(crate) fn new(session: String, drain_grace: Duration) -> Self {
+        Self {
+            session,
+            drain_grace,
+            latest: None,
+            pending: None,
+            active: None,
+            previous: None,
+            draining: false,
+        }
+    }
+
+    /// Accept a finished negotiation. No capacity or published route changes here.
+    pub(crate) fn stage(
+        &mut self,
+        mut coordinator: EpochCoordinator,
+        forecasts: BTreeMap<String, f64>,
+        local_fallback: bool,
+    ) -> Result<(), ActuationError> {
+        let (session, epoch) = coordinator
+            .logical_identity()
+            .ok_or(ActuationError::Phase)?;
+        if self.draining
+            || session != self.session
+            || self.latest.is_some_and(|latest| epoch <= latest)
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|(_, actuation)| actuation.readiness_open())
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.activating)
+        {
+            return Err(ActuationError::Phase);
+        }
+        let actuation = EpochActuation::from_logical_auction(&mut coordinator, self.drain_grace)
+            .ok_or(ActuationError::Phase)?;
+        self.pending = Some(Pending {
+            epoch,
+            actuation,
+            auction: coordinator.into_auction(),
+            forecasts,
+            local_fallback,
+            activating: false,
+        });
+        self.latest = Some(epoch);
+        Ok(())
+    }
+
+    pub(crate) fn router(&self) -> Option<&PlanRouter> {
+        self.active.as_ref()?.1.router()
+    }
+
+    /// Transfer the old route out of service before changing any allocation.
+    /// Keep ownership in this driver across awaits so cancellation can be retried.
+    pub(crate) async fn activate_local(
+        &mut self,
+        state: &AppState,
+        session: &str,
+        epoch: i64,
+    ) -> Result<(), ActuationError> {
+        if self.draining || session != self.session || self.latest != Some(epoch) {
+            return Err(ActuationError::Phase);
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| *active == epoch)
+        {
+            return Ok(());
+        }
+        let pending = self
+            .pending
+            .as_mut()
+            .filter(|pending| pending.epoch == epoch && pending.actuation.accepts_activation())
+            .ok_or(ActuationError::Phase)?;
+        if self.active.is_some() && self.previous.is_some() {
+            return Err(ActuationError::Phase);
+        }
+        pending.activating = true;
+        if let Some((_, mut old)) = self.active.take() {
+            old.withdraw();
+            self.previous = Some(old);
+        }
+        let forecasts = pending
+            .forecasts
+            .iter()
+            .map(|(name, rate)| (name.as_str(), *rate))
+            .collect();
+        pending
+            .actuation
+            .activate_local(state, &pending.auction, &forecasts, pending.local_fallback)
+            .await?;
+        let pending = self.pending.take().expect("activated pending epoch");
+        self.active = Some((epoch, pending.actuation));
+        Ok(())
+    }
+
+    pub(crate) fn readiness(&mut self, session: &str, epoch: i64) -> Option<&mut Readiness> {
+        self.active_for(session, epoch)?.readiness()
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        state: &AppState,
+        session: &str,
+        epoch: i64,
+    ) -> Result<(), ActuationError> {
+        self.active_for(session, epoch)
+            .ok_or(ActuationError::Phase)?
+            .finish(state)
+    }
+
+    fn active_for(&mut self, session: &str, epoch: i64) -> Option<&mut EpochActuation> {
+        self.active
+            .as_mut()
+            .filter(|(active, _)| !self.draining && session == self.session && *active == epoch)
+            .map(|(_, actuation)| actuation)
+    }
+
+    /// Clean up replicas that the successor did not take, after the handoff.
+    pub(crate) async fn retire_previous(&mut self, state: &AppState) -> Result<(), ActuationError> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.activating)
+        {
+            return Err(ActuationError::Phase);
+        }
+        if let Some(previous) = &mut self.previous {
+            previous.retire(state).await?;
+            self.previous = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
+        self.draining = true;
+        if let Some((_, active)) = &mut self.active {
+            active.withdraw();
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.actuation.retire(state).await?;
+            self.pending = None;
+        }
+        if let Some((_, active)) = &mut self.active {
+            active.retire(state).await?;
+            self.active = None;
+        }
+        self.retire_previous(state).await?;
+        self.draining = false;
+        Ok(())
+    }
+}

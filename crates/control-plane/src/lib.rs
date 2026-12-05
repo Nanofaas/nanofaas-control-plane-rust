@@ -119,6 +119,9 @@ mod offload_router;
 #[cfg(all(test, unix))]
 mod offload_actuation;
 
+#[cfg(all(test, unix))]
+mod offload_epoch_lifecycle;
+
 #[cfg(test)]
 mod p2p_neighbors;
 

@@ -201,6 +201,17 @@ impl EpochCoordinator {
         &self.auction
     }
 
+    #[cfg(unix)]
+    pub(crate) fn into_auction(self) -> AuctionState {
+        self.auction
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn logical_identity(&self) -> Option<(&str, i64)> {
+        let epoch = self.inbox.epoch();
+        Some((epoch.session.as_deref()?, epoch.epoch))
+    }
+
     pub(crate) fn logical_timing(&self) -> Option<&LogicalEpochTiming> {
         self.logical_timing.as_ref()
     }

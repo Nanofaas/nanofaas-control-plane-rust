@@ -52,3 +52,11 @@ usa tempo virtuale e verifica il rifiuto con una chiamata ancora
 in corso, la scadenza durante il salvataggio, il retry dopo errore
 Docker, il rifiuto del token precedente e una sola notifica di
 capacità, emessa dalla pubblicazione del successore.
+
+`docker_one_shot_driver_keeps_routes_until_successor_activation`
+negozia due epoche V2 senza peer. Verifica che il solo comando di
+attivazione ritiri il router corrente, che i retry READY restino
+associati all’epoca attiva e che una richiesta annullata durante il salvataggio
+possa riprendere la stessa attivazione. Controlla il ritiro del
+predecessore senza fermare le repliche trasferite e il drenaggio
+finale in presenza di una prenotazione ancora attiva.

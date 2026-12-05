@@ -1078,6 +1078,7 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
 fn echo_auction(
     generation: u64,
     replicas: i32,
+    epoch: i64,
     ends_at: i128,
 ) -> crate::offload_auction_state::AuctionState {
     use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion};
@@ -1110,7 +1111,7 @@ fn echo_auction(
         AuctionEpoch {
             node: "edge".into(),
             incarnation: "edge-run".into(),
-            epoch: 1,
+            epoch,
             start: 0,
             end: ends_at,
             revision: 1,
@@ -1137,7 +1138,7 @@ fn finalized_echo_auction(
     use crate::offload_round_inbox::RoundEpoch;
     use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
 
-    let mut auction = echo_auction(generation, replicas, 100);
+    let mut auction = echo_auction(generation, replicas, 1, 100);
     let solver = LocalReplicaSolver::new(|| 0);
     let limits = SolveLimits::new(1_000, 10_000, 100).unwrap();
     assert!(auction.finalize(&solver, &limits));
@@ -1176,17 +1177,63 @@ fn routes_from_observation(generation: u64, replicas: i32) -> (f64, f64) {
     (route.local_rate, route.cloud_rate)
 }
 
-#[tokio::test]
-async fn docker_one_shot_installs_the_plan_before_opening_admission() {
-    use crate::offload_actuation::EpochActuation;
+fn negotiate_echo(
+    generation: u64,
+    replicas: i32,
+    epoch: i64,
+    session: &str,
+    start: tokio::time::Instant,
+    period: std::time::Duration,
+) -> crate::offload_coordinator::EpochCoordinator {
     use crate::offload_auction_state::SellerPrices;
     use crate::offload_bids::BidOptions;
     use crate::offload_coordinator::{EpochCoordinator, LogicalEpochStart, Progress};
     use crate::offload_round_inbox::RoundEpoch;
-    use crate::offload_router::{Origin, Route};
     use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
+    let ends_at = i128::try_from(period.as_nanos()).unwrap();
+    let mut coordinator = EpochCoordinator::open(
+        echo_auction(generation, replicas, epoch, ends_at),
+        RoundEpoch {
+            epoch,
+            starts_at: 0,
+            ends_at,
+            quantum: 1.0,
+            session: Some(session.into()),
+            max_rounds: 1,
+            deadline: i64::MAX,
+        },
+        1,
+        BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
+        SellerPrices::new(0.0, 0.0).unwrap(),
+        Some(LogicalEpochStart {
+            origin: start,
+            started: start,
+            activation_delay: std::time::Duration::from_secs(5),
+            auction_budget: std::time::Duration::from_secs(1),
+        }),
+    )
+    .unwrap();
+    let solver = LocalReplicaSolver::new(|| i64::try_from(start.elapsed().as_nanos()).unwrap());
+    let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+    for _ in 0..4 {
+        assert_eq!(
+            coordinator.advance(true, &solver, &limits),
+            Progress::Advanced
+        );
+    }
+    assert_eq!(
+        coordinator.advance(true, &solver, &limits),
+        Progress::Completed
+    );
+    coordinator
+}
+
+#[tokio::test]
+async fn docker_one_shot_installs_the_plan_before_opening_admission() {
+    use crate::offload_actuation::EpochActuation;
+    use crate::offload_router::{Origin, Route};
     use crate::{AppState, Config};
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -1220,46 +1267,10 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     let generation = i64::try_from(target.id).unwrap();
     let capacity = state.invocation().capacity();
     let start = tokio::time::Instant::now();
-    let activation_delay = std::time::Duration::from_secs(5);
-    let period = std::time::Duration::from_secs(60);
-    let drain_grace = std::time::Duration::from_secs(45);
-    let deadline = start + activation_delay + period;
-    let ends_at = i128::try_from(period.as_nanos()).unwrap();
-    let mut coordinator = EpochCoordinator::open(
-        echo_auction(target.id, 2, ends_at),
-        RoundEpoch {
-            epoch: 1,
-            starts_at: 0,
-            ends_at,
-            quantum: 1.0,
-            session: Some("session".into()),
-            max_rounds: 1,
-            deadline: i64::MAX,
-        },
-        1,
-        BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
-        SellerPrices::new(0.0, 0.0).unwrap(),
-        Some(LogicalEpochStart {
-            origin: start,
-            started: start,
-            activation_delay,
-            auction_budget: std::time::Duration::from_secs(1),
-        }),
-    )
-    .unwrap();
-    assert!(EpochActuation::from_logical_auction(&mut coordinator, drain_grace).is_none());
-    let solver = LocalReplicaSolver::new(|| i64::try_from(start.elapsed().as_nanos()).unwrap());
-    let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
-    for _ in 0..4 {
-        assert_eq!(
-            coordinator.advance(true, &solver, &limits),
-            Progress::Advanced
-        );
-    }
-    assert_eq!(
-        coordinator.advance(true, &solver, &limits),
-        Progress::Completed
-    );
+    let period = Duration::from_secs(60);
+    let drain_grace = Duration::from_secs(45);
+    let deadline = start + Duration::from_secs(5) + period;
+    let mut coordinator = negotiate_echo(target.id, 2, 1, "session", start, period);
     let mut epoch = EpochActuation::from_logical_auction(&mut coordinator, drain_grace).unwrap();
     assert!(EpochActuation::from_logical_auction(&mut coordinator, drain_grace).is_none());
     let auction = coordinator.auction();
@@ -1351,6 +1362,164 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     drop(occupied);
     drop(active);
     assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 0);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
+    use crate::catalog_coordinator::TestPause;
+    use crate::offload_epoch_lifecycle::LogicalEpochs;
+    use crate::offload_router::{Origin, Route};
+    use crate::{AppState, Config};
+    use std::{collections::BTreeMap, sync::Arc, time::Duration};
+    use tokio::time::Instant;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for replica in [
+        "process-a",
+        "process-a",
+        "process-b",
+        "process-a",
+        "process-b",
+        "process-a",
+        "process-b",
+    ] {
+        installed_runtime(&runtime, replica);
+    }
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let mut function = spec("echo", true);
+    function.concurrency = Some(2);
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let generation = i64::try_from(target.id).unwrap();
+    let capacity = state.invocation().capacity();
+    let mut epochs = LogicalEpochs::new("session".into(), Duration::from_secs(30));
+    let period = Duration::from_secs(60);
+    let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
+    let assert_route = |epochs: &LogicalEpochs, expected: Route<'static>| {
+        assert_eq!(
+            epochs.router().unwrap().route(
+                "echo",
+                generation,
+                -1,
+                Origin::Original,
+                0.4,
+                |_, _| false
+            ),
+            Ok(expected)
+        );
+    };
+    assert!(
+        epochs
+            .stage(
+                negotiate_echo(target.id, 1, 1, "other", Instant::now(), period),
+                forecasts.clone(),
+                false
+            )
+            .is_err()
+    );
+    epochs
+        .stage(
+            negotiate_echo(target.id, 1, 1, "session", Instant::now(), period),
+            forecasts.clone(),
+            false,
+        )
+        .unwrap();
+    assert!(epochs.router().is_none());
+    epochs.activate_local(&state, "session", 1).await.unwrap();
+    assert!(epochs.readiness("other", 1).is_none());
+    assert!(epochs.readiness("session", 1).is_some());
+    assert!(
+        epochs
+            .stage(
+                negotiate_echo(target.id, 2, 2, "session", Instant::now(), period),
+                forecasts.clone(),
+                false,
+            )
+            .is_err()
+    );
+    epochs.finish(&state, "session", 1).unwrap();
+    assert!(epochs.readiness("session", 1).is_some());
+    assert_route(&epochs, Route::Cloud);
+    let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
+
+    epochs
+        .stage(
+            negotiate_echo(target.id, 2, 2, "session", Instant::now(), period),
+            forecasts,
+            false,
+        )
+        .unwrap();
+    assert_route(&epochs, Route::Cloud);
+    assert_eq!(fake.requests().len(), 4);
+    assert!(epochs.activate_local(&state, "other", 2).await.is_err());
+    assert!(epochs.activate_local(&state, "session", 1).await.is_err());
+    assert_route(&epochs, Route::Cloud);
+
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    {
+        let activate = epochs.activate_local(&state, "session", 2);
+        tokio::pin!(activate);
+        tokio::select! {
+            outcome = &mut activate => panic!("activation ended before catalog save: {outcome:?}"),
+            () = async {
+                while !pause.has_entered() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+    let route_withdrawn = epochs.router().is_none();
+    let dispatch_paused = !capacity.can_dispatch(&target);
+    pause.release();
+    assert!(route_withdrawn);
+    assert!(dispatch_paused);
+    assert!(
+        epochs
+            .stage(
+                negotiate_echo(target.id, 2, 3, "session", Instant::now(), period),
+                BTreeMap::from([("echo".to_owned(), 4.0)]),
+                false,
+            )
+            .is_err()
+    );
+    assert!(epochs.retire_previous(&state).await.is_err());
+
+    epochs.activate_local(&state, "session", 2).await.unwrap();
+    epochs.finish(&state, "session", 2).unwrap();
+    assert!(epochs.readiness("session", 1).is_none());
+    assert_route(&epochs, Route::Local);
+    epochs.retire_previous(&state).await.unwrap();
+    assert_eq!(fake.requests().len(), 7);
+    assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 1);
+    assert!(epochs.drain(&state).await.is_err());
+    assert!(epochs.router().is_none());
+    drop(occupied);
+    epochs.drain(&state).await.unwrap();
+    assert_eq!(fake.requests().len(), 9);
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }

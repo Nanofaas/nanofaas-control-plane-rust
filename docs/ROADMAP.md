@@ -857,6 +857,14 @@ drena e passa per zero repliche prima di pubblicare la nuova capacità.
 Resta aperta l’integrazione eseguibile.
 [Recupero verificato in locale](testing/one-shot-docker-epoch-resize.md)
 
+Il coordinatore di sessione V2 tiene il piano corrente durante la
+negoziazione del successore. Al comando di attivazione ritira il
+vecchio router prima di mutare le repliche e conserva il successore
+anche se il chiamante viene annullato. La prova locale copre due
+epoche e il drenaggio della sessione. Restano da collegare i comandi
+HTTP e i trigger automatici.
+[Prova di passaggio tra epoche](testing/one-shot-docker-epoch-resize.md)
+
 
 Le assegnazioni dell’asta passano in consegna alla fase READY/READY_ACK.
 Nella simulazione a tre nodi, tre delle quattro unità provvisorie
