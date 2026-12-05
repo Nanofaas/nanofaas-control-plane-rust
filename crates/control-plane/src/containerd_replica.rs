@@ -1293,6 +1293,7 @@ async fn product_launch_on_native_daemon() {
                 crate::containerd_multi_registration_tests::verify_multi_registration,
                 sdk
             );
+            run_case!(crate::containerd_scaling_tests::verify_scaling, sdk);
             run_case!(
                 crate::containerd_catalog_intent_tests::verify_published_startup,
                 sdk
@@ -1311,70 +1312,75 @@ async fn product_launch_on_native_daemon() {
             );
         }
     }
-    let mut config = std::sync::Arc::into_inner(config).unwrap();
-    let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
-    let prepared = prepare(&config, image_id).await.unwrap();
-    let mut objects = std::collections::BTreeMap::new();
-    store_single(
-        &mut objects,
-        AttemptIntent::Cleanup,
-        prepared.record(),
-        4096,
-    )
-    .unwrap();
-    let persisted = read_single(&objects, 4096).unwrap().unwrap();
-    let identity = &persisted.identity;
-    let metadata = ContainerRecord::new(
-        &metadata_namespace,
-        &identity.container_id,
-        &identity.snapshot_key,
-        identity.token,
-    )
-    .unwrap();
-    let task = Task::new(&metadata_namespace, &identity.container_id).unwrap();
-    assert!(
-        metadata
-            .observe_owned(&client, timeout)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(task.observe(&client, timeout).await.unwrap().is_none());
-    assert_eq!(
-        std::fs::read_dir(&receipt_directory).unwrap().count(),
-        receipt_count
-    );
-
-    let started = prepared
-        .launch(&config, OciProcessOverrides::default(), None)
-        .await
+    // Run the adapter cleanup fixture outside the larger integration future.
+    tokio::spawn(async move {
+        let mut config = std::sync::Arc::into_inner(config).unwrap();
+        let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
+        let prepared = prepare(&config, image_id).await.unwrap();
+        let mut objects = std::collections::BTreeMap::new();
+        store_single(
+            &mut objects,
+            AttemptIntent::Cleanup,
+            prepared.record(),
+            4096,
+        )
         .unwrap();
-    assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
-    let allocation = ipam_directory.join(started.address.to_string());
-    assert!(allocation.exists());
+        let persisted = read_single(&objects, 4096).unwrap().unwrap();
+        let identity = &persisted.identity;
+        let metadata = ContainerRecord::new(
+            &metadata_namespace,
+            &identity.container_id,
+            &identity.snapshot_key,
+            identity.token,
+        )
+        .unwrap();
+        let task = Task::new(&metadata_namespace, &identity.container_id).unwrap();
+        assert!(
+            metadata
+                .observe_owned(&client, timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(task.observe(&client, timeout).await.unwrap().is_none());
+        assert_eq!(
+            std::fs::read_dir(&receipt_directory).unwrap().count(),
+            receipt_count
+        );
 
-    assert_eq!(persisted.phase, AttemptPhase::Pending);
-    let actual_receipt_directory = std::mem::replace(
-        &mut config.location.receipt_directory,
-        path_text(&dir.join("unrelated-receipts")),
-    );
-    assert!(matches!(
-        cleanup(&config, &persisted).await,
-        Err(LifecycleError::Record(RecordError::LocationMismatch))
-    ));
-    assert!(allocation.exists());
-    config.location.receipt_directory = actual_receipt_directory;
-    config.platform = Platform::default();
-    std::fs::remove_file(config_path).unwrap();
-    cleanup(&config, &persisted).await.unwrap();
-    cleanup(&config, &persisted).await.unwrap();
-    assert!(!allocation.exists());
-    assert!(task.observe(&client, timeout).await.unwrap().is_none());
-    assert!(
-        metadata
-            .observe_owned(&client, timeout)
+        let started = prepared
+            .launch(&config, OciProcessOverrides::default(), None)
             .await
-            .unwrap()
-            .is_none()
-    );
+            .unwrap();
+        assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
+        let allocation = ipam_directory.join(started.address.to_string());
+        assert!(allocation.exists());
+
+        assert_eq!(persisted.phase, AttemptPhase::Pending);
+        let actual_receipt_directory = std::mem::replace(
+            &mut config.location.receipt_directory,
+            path_text(&dir.join("unrelated-receipts")),
+        );
+        assert!(matches!(
+            cleanup(&config, &persisted).await,
+            Err(LifecycleError::Record(RecordError::LocationMismatch))
+        ));
+        assert!(allocation.exists());
+        config.location.receipt_directory = actual_receipt_directory;
+        config.platform = Platform::default();
+        std::fs::remove_file(config_path).unwrap();
+        cleanup(&config, &persisted).await.unwrap();
+        cleanup(&config, &persisted).await.unwrap();
+        assert!(!allocation.exists());
+        assert!(task.observe(&client, timeout).await.unwrap().is_none());
+        assert!(
+            metadata
+                .observe_owned(&client, timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    })
+    .await
+    .unwrap();
 }

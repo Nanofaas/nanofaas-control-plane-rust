@@ -289,6 +289,9 @@ mod containerd_catalog_intent_tests;
 #[path = "../tests/support/containerd_multi_registration.rs"]
 mod containerd_multi_registration_tests;
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[path = "../tests/support/containerd_scaling.rs"]
+mod containerd_scaling_tests;
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 #[path = "../tests/support/containerd_startup_save_faults.rs"]
 mod containerd_startup_save_fault_tests;
 

@@ -73,8 +73,9 @@ use tokio::time::Instant;
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig, LifecycleError, PreparedAttempt, PreparedDeployment, classify_startup,
-    cleanup_catalog_removal, empty_desired_objects, prepare, prepare_catalog_cleanup, prepare_many,
+    ContainerdConfig, LifecycleError, PreparedAttempt, PreparedDeployment, ScaleAttempts,
+    classify_startup, cleanup_catalog_removal, empty_desired_objects, load_scale_attempts, prepare,
+    prepare_catalog_cleanup, prepare_growth, prepare_many,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -1081,6 +1082,19 @@ impl CatalogCoordinator {
             } else {
                 None
             };
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            if let Some(config) = self.containerd.as_ref()
+                && self.lock_registry().deployment_backend(name) == Some(CONTAINERD_BACKEND_ID)
+            {
+                // Keep the larger provider-only future out of other mutations.
+                return Box::pin(self.run_containerd_scale(
+                    name,
+                    *replicas,
+                    *source,
+                    config.as_ref(),
+                ))
+                .await;
+            }
             return self.run_scale(name, *replicas, *source, None).await;
         }
         #[cfg(all(
@@ -2075,6 +2089,322 @@ impl CatalogCoordinator {
         self.save_optional(candidate.catalog_entries()).await?;
         *self.lock_registry() = candidate;
         Ok(MutationOutcome::Removed(response))
+    }
+
+    /// Manual ordinary containerd scaling. The catalog's `desired_replicas` is
+    /// the sole desired count and the version-2 attempt record is the sole
+    /// identity authority. Desired state is saved before any runtime side
+    /// effect; growth reserves and saves every new identity before the first
+    /// per-attempt RPC, and admission is published only after readiness and a
+    /// durable Published record. Shrink fences only departing exact slots,
+    /// highest index first, and retains each attempt until its drain and exact
+    /// cleanup succeed. The function generation and surviving admission stay
+    /// in place throughout.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    async fn run_containerd_scale(
+        &self,
+        name: &str,
+        replicas: i32,
+        source: ScaleSource,
+        config: &ContainerdConfig,
+    ) -> Result<MutationOutcome, MutationError> {
+        if self.catalog.is_none() {
+            return Err(MutationError::Unsupported(
+                "containerd scaling requires a durable function catalog".to_owned(),
+            ));
+        }
+        if source != ScaleSource::Explicit {
+            return Err(MutationError::Unsupported(
+                "containerd scaling supports explicit operator requests only".to_owned(),
+            ));
+        }
+        if replicas < 0 {
+            return Err(MutationError::Provider);
+        }
+        let desired = replicas as u32;
+
+        let (spec, concurrency, durable_objects, current_endpoint, saved_desired) = {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            if record.response.deployment_backend.as_deref() != Some(CONTAINERD_BACKEND_ID) {
+                return Err(MutationError::Provider);
+            }
+            if record.pending_update {
+                return Err(MutationError::Provider);
+            }
+            (
+                record.entry.spec.clone(),
+                record.response.concurrency,
+                record.entry.deployment_metadata.deployment_objects.clone(),
+                record.response.endpoint_url.clone(),
+                record.entry.deployment_metadata.desired_replicas,
+            )
+        };
+        let image_reference = spec.image.clone().ok_or(MutationError::Provider)?;
+
+        // Ambiguous ownership anywhere in the containerd catalog fences the
+        // operation before any runtime call. Collect under the registry lock,
+        // then decode and validate without it.
+        let ownership_objects = {
+            let registry = self.lock_registry();
+            registry
+                .recovery_names_for(CONTAINERD_BACKEND_ID)
+                .into_iter()
+                .filter_map(|recovery_name| {
+                    registry
+                        .recovery_entry(&recovery_name)
+                        .map(|entry| entry.deployment_metadata.deployment_objects)
+                })
+                .collect::<Vec<_>>()
+        };
+        classify_startup(config, ownership_objects.iter(), self.limits.max_bytes)
+            .map_err(|_| MutationError::Provider)?;
+
+        let mut attempts = load_scale_attempts(config, &durable_objects, self.limits.max_bytes)
+            .map_err(map_containerd_prepare_error)?;
+
+        // A converged record needs no runtime call; replaying the same desired
+        // count must not reserve or launch anything new.
+        if attempts.is_converged(desired) {
+            let endpoint = if desired == 0 {
+                None
+            } else {
+                current_endpoint.clone()
+            };
+            if saved_desired != Some(replicas) {
+                self.persist_containerd_entry(name, replicas, durable_objects, endpoint)
+                    .await?;
+            }
+            self.lock_registry().complete_scale(name);
+            let response = self
+                .lock_registry()
+                .get(name)
+                .ok_or(MutationError::NotFound)?;
+            return Ok(MutationOutcome::Function(response));
+        }
+
+        // Persist the desired count before any runtime side effect. Departing
+        // attempts remain in the record until their exact cleanup is durable.
+        let initial_endpoint = if desired == 0 {
+            None
+        } else {
+            current_endpoint.clone()
+        };
+        self.persist_containerd_entry(name, replicas, durable_objects.clone(), initial_endpoint)
+            .await?;
+
+        let mut durable_objects = durable_objects;
+        let mut ready_endpoints = std::collections::BTreeMap::new();
+
+        attempts = prepare_growth(
+            config,
+            &image_reference,
+            &durable_objects,
+            desired,
+            self.limits.max_bytes,
+        )
+        .await
+        .map_err(map_containerd_prepare_error)?;
+
+        let launch_indices = attempts.launch_indices(desired);
+        if !launch_indices.is_empty() {
+            // Reserve every exact new identity durably before the first
+            // per-attempt RPC.
+            let mut staged = durable_objects.clone();
+            attempts
+                .store(&mut staged, self.limits.max_bytes)
+                .map_err(map_containerd_prepare_error)?;
+            let staged_endpoint = if desired == 0 {
+                None
+            } else {
+                current_endpoint.clone()
+            };
+            self.persist_containerd_entry(name, replicas, staged.clone(), staged_endpoint)
+                .await?;
+            durable_objects = staged;
+
+            let mut ready = Vec::new();
+            let mut failure = None;
+            for index in launch_indices {
+                match attempts.launch(config, &spec, index).await {
+                    Ok(member) => {
+                        attempts
+                            .mark_published(index)
+                            .map_err(map_containerd_prepare_error)?;
+                        ready.push((index, member));
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            ready_endpoints = ready
+                .iter()
+                .map(|(_, member)| (member.attempt_id().to_owned(), member.endpoint.clone()))
+                .collect();
+
+            // Publish only the attempts that became ready, with their durable
+            // Published phase saved first.
+            let endpoint = self.containerd_scale_endpoint(
+                name,
+                &attempts,
+                &ready_endpoints,
+                desired,
+                current_endpoint.as_deref(),
+            );
+            let mut published = durable_objects.clone();
+            attempts
+                .store(&mut published, self.limits.max_bytes)
+                .map_err(map_containerd_prepare_error)?;
+            self.persist_containerd_entry(name, replicas, published.clone(), endpoint)
+                .await?;
+            durable_objects = published;
+            if let Some(admission) = &self.invocation.containerd_admission {
+                admission.add_members(
+                    name,
+                    ready.into_iter().map(|(_, member)| member).collect(),
+                    Some(concurrency),
+                );
+            }
+            if let Some(error) = failure {
+                return Err(map_containerd_prepare_error(error));
+            }
+        }
+
+        // Shrink exact departing indexes highest first. Each slot is fenced
+        // individually so surviving replicas keep serving; the readiness
+        // budget matches the original local provider's per-replica drain.
+        for index in attempts.departing_indices(desired) {
+            let attempt_id = attempts
+                .attempt_id(index)
+                .ok_or(MutationError::Provider)?
+                .to_owned();
+            // Save a repairable phase before cleanup can make this Published
+            // attempt unavailable. A later request may raise the target again.
+            if attempts
+                .mark_retiring(index)
+                .map_err(map_containerd_prepare_error)?
+            {
+                let mut retiring = durable_objects.clone();
+                attempts
+                    .store(&mut retiring, self.limits.max_bytes)
+                    .map_err(map_containerd_prepare_error)?;
+                let endpoint = self.containerd_scale_endpoint(
+                    name,
+                    &attempts,
+                    &ready_endpoints,
+                    desired,
+                    current_endpoint.as_deref(),
+                );
+                self.persist_containerd_entry(name, replicas, retiring.clone(), endpoint)
+                    .await?;
+                durable_objects = retiring;
+            }
+            if let Some(admission) = &self.invocation.containerd_admission
+                && !admission.drain(name, &attempt_id, config.timeout).await
+            {
+                return Err(MutationError::Provider);
+            }
+            attempts
+                .cleanup_index(config, index)
+                .await
+                .map_err(map_containerd_prepare_error)?;
+            attempts.remove(index);
+            let endpoint = self.containerd_scale_endpoint(
+                name,
+                &attempts,
+                &ready_endpoints,
+                desired,
+                current_endpoint.as_deref(),
+            );
+            let mut objects = durable_objects.clone();
+            attempts
+                .store(&mut objects, self.limits.max_bytes)
+                .map_err(map_containerd_prepare_error)?;
+            self.persist_containerd_entry(name, replicas, objects.clone(), endpoint)
+                .await?;
+            durable_objects = objects;
+            if let Some(admission) = &self.invocation.containerd_admission {
+                admission.remove_members(
+                    name,
+                    std::slice::from_ref(&attempt_id),
+                    Some(concurrency),
+                );
+            }
+        }
+
+        self.lock_registry().complete_scale(name);
+        let response = self
+            .lock_registry()
+            .get(name)
+            .ok_or(MutationError::NotFound)?;
+        Ok(MutationOutcome::Function(response))
+    }
+
+    /// Lowest-index published attempt's observed endpoint, or the previous
+    /// endpoint when no observation is available. A zero desired count always
+    /// publishes no endpoint. Ownership is resolved by exact attempt ID.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    fn containerd_scale_endpoint(
+        &self,
+        name: &str,
+        attempts: &ScaleAttempts,
+        ready: &std::collections::BTreeMap<String, String>,
+        desired: u32,
+        fallback: Option<&str>,
+    ) -> Option<String> {
+        if desired == 0 {
+            return None;
+        }
+        let admission = self.invocation.containerd_admission.as_ref();
+        for index in attempts.published_indices() {
+            let Some(attempt_id) = attempts.attempt_id(index) else {
+                continue;
+            };
+            if let Some(endpoint) = ready.get(attempt_id).cloned() {
+                return Some(endpoint);
+            }
+            if let Some(endpoint) =
+                admission.and_then(|admission| admission.endpoint_for(name, attempt_id))
+            {
+                return Some(endpoint);
+            }
+        }
+        fallback.map(str::to_owned)
+    }
+
+    /// Save one containerd entry's desired count, attempt record and endpoint,
+    /// then re-stage the explicit scale marker. The caller holds the serial
+    /// mutation lock; no registry lock is held across the catalog save.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    async fn persist_containerd_entry(
+        &self,
+        name: &str,
+        replicas: i32,
+        objects: std::collections::BTreeMap<String, String>,
+        endpoint: Option<String>,
+    ) -> Result<(), MutationError> {
+        let mut candidate = self.lock_registry().clone();
+        let Some(mut entry) = candidate.recovery_entry(name) else {
+            return Err(MutationError::NotFound);
+        };
+        entry.deployment_metadata.desired_replicas = Some(replicas);
+        entry.deployment_metadata.deployment_objects = objects;
+        let reference = endpoint.clone();
+        entry.spec.endpoint_url = endpoint.clone();
+        entry.deployment_metadata.effective_endpoint_url = endpoint;
+        candidate.replace_entry(name, entry, self.max_registry_bytes)?;
+        self.save_optional(candidate.catalog_entries()).await?;
+        {
+            let mut registry = self.lock_registry();
+            *registry = candidate;
+            registry.stage_scale(name, replicas, ScaleSource::Explicit);
+        }
+        self.invocation
+            .pool()
+            .set_reference(name, reference.as_deref());
+        Ok(())
     }
 
     #[cfg(any(

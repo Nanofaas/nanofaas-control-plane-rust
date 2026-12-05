@@ -148,6 +148,13 @@ impl ManagedReplicaPool {
         }
     }
 
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) fn cancel_drain(&self, backend: &str) {
+        if let Some(slot) = self.lock().slots.get_mut(backend) {
+            slot.draining = false;
+        }
+    }
+
     /// Waits after admission is fenced. Keeping the caller's absolute
     /// deadline lets a provider drain multiple replicas within one budget.
     #[cfg(any(test, feature = "container-deployment-provider"))]

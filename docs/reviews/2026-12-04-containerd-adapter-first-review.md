@@ -591,3 +591,28 @@ included the interrupted shrink, CNI retry and startup save-fault cases.
 The source gate passed its nine rules. It reported 7,303 unresolved
 references outside the verified scope. The containerd provider remains
 private while live scaling and one-shot dispatch are reviewed.
+
+### Live ordinary scaling
+
+DeepSeek implemented the private replica PUT and its native fixture.
+Review aligned its durable phases with startup repair and kept physical
+drain in the existing pool. The coordinator persists the desired count
+before runtime effects. An exact identity becomes durable in Replacing
+before launch or removal, so either direction can resume after failure.
+A departure uses the existing per-replica deadline. The retained
+generation and its ordinary admission continue serving.
+
+The native suite passed in 72.46 seconds with containerd, crun and the
+original Rust SDK. The fixture checks registration at zero, a rejected
+save before rename, growth to two verified task identities and
+dispatch across both, replay of the same count, and shrink to one.
+It holds a physical lease on the departing task and observes a
+successful invocation on the retained replica before releasing it.
+It then withholds the final CNI receipt, verifies that the exact
+retiring identity stays durable, and repeats PUT to finish shrinking
+to zero while the function remains registered.
+
+The source gate passed the nine configured rules and reported 7,332
+unresolved references outside its verified scope. This proof covers
+the private ordinary PUT. Public composition, replica status GET
+and one-shot dispatch remain separate increments.

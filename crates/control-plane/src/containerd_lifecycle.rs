@@ -394,6 +394,217 @@ pub(crate) fn empty_desired_objects(
     Ok(objects)
 }
 
+/// A validated attempt collection interpreted for one live scale. The catalog
+/// owns the durable record; this value never becomes a second desired-count or
+/// ownership authority.
+pub(crate) struct ScaleAttempts {
+    record: AttemptsRecord,
+    image: Option<PreparedAttempt>,
+}
+
+/// Read and validate the target function's durable record. A Cleanup
+/// intent, a Pending attempt or a mismatched recovery location fences the
+/// operation before any runtime call.
+pub(crate) fn load_scale_attempts(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<ScaleAttempts, LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    if record.intent != AttemptIntent::Desired {
+        return Err(LifecycleError::PendingRecord);
+    }
+    record.validate().map_err(LifecycleError::Record)?;
+    for attempt in record.attempts.values() {
+        attempt
+            .verify_location(&config.location)
+            .map_err(LifecycleError::Record)?;
+        if attempt.phase == AttemptPhase::Pending {
+            return Err(LifecycleError::PendingRecord);
+        }
+    }
+    Ok(ScaleAttempts {
+        record,
+        image: None,
+    })
+}
+
+impl ScaleAttempts {
+    /// True only when the record contains exactly indexes 1..=desired, each
+    /// Published. A missing, Replacing or excess index is never converged.
+    pub(crate) fn is_converged(&self, desired: u32) -> bool {
+        self.record.attempts.len() == desired as usize
+            && (1..=desired).all(|index| {
+                self.record
+                    .attempts
+                    .get(&index)
+                    .is_some_and(|attempt| attempt.phase == AttemptPhase::Published)
+            })
+    }
+
+    /// Exact departing indexes, highest first, as the original local provider
+    /// removes them.
+    pub(crate) fn departing_indices(&self, desired: u32) -> Vec<u32> {
+        self.record
+            .attempts
+            .keys()
+            .copied()
+            .filter(|index| *index > desired)
+            .rev()
+            .collect()
+    }
+
+    /// Replacing indexes within the desired range that still need a launch. A
+    /// missing index was reserved by `prepare_growth`; an existing Replacing
+    /// index is the retry of an interrupted launch.
+    pub(crate) fn launch_indices(&self, desired: u32) -> Vec<u32> {
+        self.record
+            .attempts
+            .iter()
+            .filter(|(index, attempt)| {
+                **index <= desired && attempt.phase == AttemptPhase::Replacing
+            })
+            .map(|(index, _)| *index)
+            .collect()
+    }
+
+    pub(crate) fn published_indices(&self) -> Vec<u32> {
+        self.record
+            .attempts
+            .iter()
+            .filter(|(_, attempt)| attempt.phase == AttemptPhase::Published)
+            .map(|(index, _)| *index)
+            .collect()
+    }
+
+    pub(crate) fn attempt_id(&self, index: u32) -> Option<&str> {
+        self.record
+            .attempts
+            .get(&index)
+            .map(|attempt| attempt.identity.container_id.as_str())
+    }
+
+    pub(crate) fn mark_published(&mut self, index: u32) -> Result<(), LifecycleError> {
+        let attempt = self
+            .record
+            .attempts
+            .get_mut(&index)
+            .ok_or(LifecycleError::MissingRecord)?;
+        attempt.phase = AttemptPhase::Published;
+        Ok(())
+    }
+
+    pub(crate) fn mark_retiring(&mut self, index: u32) -> Result<bool, LifecycleError> {
+        let attempt = self
+            .record
+            .attempts
+            .get_mut(&index)
+            .ok_or(LifecycleError::MissingRecord)?;
+        let changed = attempt.phase != AttemptPhase::Replacing;
+        attempt.phase = AttemptPhase::Replacing;
+        Ok(changed)
+    }
+
+    pub(crate) fn remove(&mut self, index: u32) {
+        self.record.attempts.remove(&index);
+    }
+
+    /// Persist this exact collection under the function-level Desired intent.
+    pub(crate) fn store(
+        &self,
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<(), LifecycleError> {
+        crate::containerd_recovery::store(objects, &self.record, max_bytes)
+            .map_err(LifecycleError::Record)
+    }
+
+    /// Launch one saved attempt using the image metadata resolved by
+    /// `prepare_growth`. The exact identity comes from the durable record.
+    pub(crate) async fn launch(
+        &self,
+        config: &ContainerdConfig,
+        spec: &FunctionSpec,
+        index: u32,
+    ) -> Result<RecoveredReplica, LifecycleError> {
+        let image = self.image.as_ref().ok_or(LifecycleError::Unready)?;
+        let attempt = self
+            .record
+            .attempts
+            .get(&index)
+            .ok_or(LifecycleError::MissingRecord)?;
+        if let Some(ready) = observe_ready_member(config, attempt).await? {
+            return Ok(ready);
+        }
+        cleanup(config, attempt).await?;
+        let prepared = PreparedAttempt {
+            record: attempt.clone(),
+            image_reference: image.image_reference.clone(),
+            image_process: Arc::clone(&image.image_process),
+        };
+        let endpoint = prepared.launch_ready(config, spec).await?;
+        Ok(prepared.ready_member(endpoint))
+    }
+
+    /// Retry cleanup against the exact saved identity. This is safe on an
+    /// attempt that never reached the daemon because cleanup confirms each
+    /// stage before removing an ownership record.
+    pub(crate) async fn cleanup_index(
+        &self,
+        config: &ContainerdConfig,
+        index: u32,
+    ) -> Result<(), LifecycleError> {
+        let attempt = self
+            .record
+            .attempts
+            .get(&index)
+            .ok_or(LifecycleError::MissingRecord)?;
+        cleanup(config, attempt).await
+    }
+}
+
+/// Resolve the image once and reserve exact Replacing identities for every
+/// missing index within `desired`. Existing Published and Replacing attempts are
+/// preserved unchanged. The caller persists the returned collection before
+/// calling `launch`; the identity map is bounded by the entry byte budget
+/// before it is built, so an untrusted desired count cannot allocate an
+/// unbounded map.
+pub(crate) async fn prepare_growth(
+    config: &ContainerdConfig,
+    image_reference: &str,
+    objects: &BTreeMap<String, String>,
+    desired: u32,
+    max_bytes: usize,
+) -> Result<ScaleAttempts, LifecycleError> {
+    let mut attempts = load_scale_attempts(config, objects, max_bytes)?;
+    let needs_launch = (1..=desired).any(|index| {
+        attempts
+            .record
+            .attempts
+            .get(&index)
+            .is_none_or(|attempt| attempt.phase == AttemptPhase::Replacing)
+    });
+    if !needs_launch {
+        return Ok(attempts);
+    }
+
+    let prepared = prepare(config, image_reference).await?;
+    let parent_chain_id = prepared.record.identity.parent_chain_id.clone();
+    if desired as usize > prepared.entry_budget(max_bytes)? {
+        return Err(LifecycleError::Record(RecordError::TooLarge));
+    }
+
+    for index in 1..=desired {
+        attempts.record.attempts.entry(index).or_insert_with(|| {
+            let mut attempt = new_attempt(&config.location, parent_chain_id.clone());
+            attempt.phase = AttemptPhase::Replacing;
+            attempt
+        });
+    }
+    attempts.image = Some(prepared);
+    Ok(attempts)
+}
+
 /// Mark exact fixed indices Published in the saved Desired record. Returns
 /// whether the encoded record changed; the caller owns the durable save.
 fn promote_catalog_attempts(
@@ -552,6 +763,12 @@ pub(crate) struct RecoveredReplica {
     pub(crate) endpoint: String,
 }
 
+impl RecoveredReplica {
+    pub(crate) fn attempt_id(&self) -> &str {
+        &self.attempt_id
+    }
+}
+
 /// Observe every attempt of a desired multi-replica deployment. A failed or
 /// unknown observation fails the whole membership; it never authorizes a
 /// replacement or cleanup. Observations run before any admission lock.
@@ -590,7 +807,7 @@ pub(crate) struct ContainerdAdmission {
 }
 
 struct FunctionMembership {
-    pool: ManagedReplicaPool,
+    pool: Arc<ManagedReplicaPool>,
     endpoints: BTreeMap<String, String>,
 }
 
@@ -623,7 +840,7 @@ impl ContainerdAdmission {
             functions
                 .entry(function.to_owned())
                 .or_insert_with(|| FunctionMembership {
-                    pool: ManagedReplicaPool::new(),
+                    pool: Arc::new(ManagedReplicaPool::new()),
                     endpoints: BTreeMap::new(),
                 });
         let ids = members
@@ -643,6 +860,106 @@ impl ContainerdAdmission {
             )
             .expect("ordinary pool limits are positive");
         membership.pool.update_backends(ids);
+    }
+
+    /// Publish newly ready members while preserving every surviving slot. The
+    /// caller persists Published identities first; this only mirrors derived
+    /// membership and performs no I/O.
+    pub(crate) fn add_members(
+        &self,
+        function: &str,
+        members: Vec<RecoveredReplica>,
+        configured_concurrency: Option<i32>,
+    ) {
+        let mut functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let membership =
+            functions
+                .entry(function.to_owned())
+                .or_insert_with(|| FunctionMembership {
+                    pool: Arc::new(ManagedReplicaPool::new()),
+                    endpoints: BTreeMap::new(),
+                });
+        for member in members {
+            membership
+                .endpoints
+                .insert(member.attempt_id, member.endpoint);
+        }
+        let per_replica = per_replica_concurrency(configured_concurrency);
+        let ids = membership.endpoints.keys().cloned().collect::<Vec<_>>();
+        membership
+            .pool
+            .update_limits(
+                pool_global_limit(ids.len(), per_replica),
+                per_replica as usize,
+            )
+            .expect("ordinary pool limits are positive");
+        membership.pool.update_backends(ids);
+    }
+
+    /// Withdraw exactly the departing attempt identities after their durable
+    /// cleanup was saved. Surviving slots keep their admission state.
+    pub(crate) fn remove_members(
+        &self,
+        function: &str,
+        attempt_ids: &[String],
+        configured_concurrency: Option<i32>,
+    ) {
+        let mut functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(membership) = functions.get_mut(function) else {
+            return;
+        };
+        for attempt_id in attempt_ids {
+            membership.endpoints.remove(attempt_id);
+        }
+        let per_replica = per_replica_concurrency(configured_concurrency);
+        let ids = membership.endpoints.keys().cloned().collect::<Vec<_>>();
+        membership
+            .pool
+            .update_limits(
+                pool_global_limit(ids.len(), per_replica),
+                per_replica as usize,
+            )
+            .expect("ordinary pool limits are positive");
+        membership.pool.update_backends(ids);
+    }
+
+    /// Fence the exact slot and wait for its physical leases through the
+    /// existing pool drain, with no membership mutex held across the wait.
+    pub(crate) async fn drain(&self, function: &str, attempt_id: &str, budget: Duration) -> bool {
+        let pool = {
+            let functions = self
+                .functions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(membership) = functions.get(function) else {
+                return true;
+            };
+            membership.pool.begin_drain(attempt_id);
+            Arc::clone(&membership.pool)
+        };
+        let drained = pool
+            .wait_drained(attempt_id, tokio::time::Instant::now() + budget)
+            .await;
+        if !drained {
+            pool.cancel_drain(attempt_id);
+        }
+        drained
+    }
+
+    /// Observed endpoint for one exact attempt ID, never inferred from a
+    /// runtime prefix.
+    pub(crate) fn endpoint_for(&self, function: &str, attempt_id: &str) -> Option<String> {
+        let functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        functions.get(function)?.endpoints.get(attempt_id).cloned()
     }
 
     pub(crate) fn acquire(&self, function: &str) -> Option<ContainerdLease> {
