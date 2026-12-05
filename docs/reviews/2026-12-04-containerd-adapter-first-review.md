@@ -225,3 +225,10 @@ originale per DEL. Ripete la pulizia dopo un ADD con risultato perso e
 verifica, in entrambi i casi, il rilascio dell’indirizzo IP. Questo prova
 il recupero dell’attachment con i plugin reali nella stessa namespace
 di mount. Il riavvio del processo con il catalogo resta da provare.
+
+Con le dipendenze Java fissate, cambiare la directory IPAM nel conflist
+prima di DEL lascia l’indirizzo originale allocato anche quando detach
+restituisce successo. La prova usa il plugin host-local reale e conferma
+che ripristinando il conflist originale si libera l’indirizzo. La cache
+Java preserva il risultato, il nome della rete, l’ID e l’interfaccia.
+[Riproduzione Java](../../tools/java-oracles/containerd-cni-config-drift/README.md) · [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
