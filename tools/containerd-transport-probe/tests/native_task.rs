@@ -14,6 +14,10 @@ use nanofaas_containerd_transport_probe::{
 };
 use prost::Message;
 use prost_types::Any;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const NAMESPACE: &str = "nanofaas-test";
@@ -183,14 +187,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     assert_ne!(created, 0);
     assert_eq!(task.start(&client, TIMEOUT).await.unwrap(), created);
     if let Ok(mode) = env::var("NANOFAAS_NATIVE_STOP") {
-        let task_ready = task_ready.expect("overlayfs must have a writable upper directory");
-        tokio::time::timeout(TIMEOUT, async {
-            while !task_ready.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("task installs its signal handler before the test stops it");
+        wait_task_ready(task_ready.as_ref().unwrap()).await;
         let grace = if mode == "kill" {
             Duration::from_millis(500)
         } else {
@@ -199,6 +196,11 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         let exit = task.stop_owned(&client, grace).await.unwrap();
         assert_eq!(exit, Some(if mode == "kill" { 137 } else { 43 }));
     } else {
+        if env::var("NANOFAAS_NATIVE_CNI_INGRESS").as_deref() == Ok("1") {
+            let marker = task_ready.as_ref().unwrap();
+            wait_task_ready(marker).await;
+            assert_task_http().await;
+        }
         assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
     }
     task.delete_exited(&client, TIMEOUT).await.unwrap();
@@ -206,6 +208,46 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     record.remove_checked(&client, TIMEOUT).await.unwrap();
     record.remove_checked(&client, TIMEOUT).await.unwrap();
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();
+}
+
+async fn wait_task_ready(marker: &std::path::Path) {
+    tokio::time::timeout(TIMEOUT, async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("task prepared its test endpoint or signal handler");
+}
+
+async fn assert_task_http() {
+    let response = tokio::time::timeout(TIMEOUT, async {
+        let mut connection = TcpStream::connect(("10.90.10.2", 8080)).await.unwrap();
+        connection
+            .write_all(b"GET /cgi-bin/echo HTTP/1.0\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        connection
+            .take(4096)
+            .read_to_end(&mut response)
+            .await
+            .unwrap();
+        response
+    })
+    .await
+    .unwrap();
+    let response = std::str::from_utf8(&response).unwrap();
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .expect("valid HTTP response");
+    let status = headers.lines().next().unwrap();
+    assert_eq!(
+        status.split_ascii_whitespace().nth(1),
+        Some("200"),
+        "status line: {status}"
+    );
+    assert_eq!(body, "nanofaas-task-http\n");
 }
 
 fn scoped<T>(namespace: &AsciiMetadataValue, message: T) -> Request<T> {

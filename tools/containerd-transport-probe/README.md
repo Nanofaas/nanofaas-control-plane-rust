@@ -136,6 +136,12 @@ con i plugin Debian 1.1.1 e `iptables` 1.8.9. Per ora il fixture esegue
 direttamente i plugin. La gestione CNI e il recupero del provider restano
 da integrare in Rust.
 
+Aggiungi `NANOFAAS_NATIVE_CNI_INGRESS=1` per verificare anche la direzione
+dal namespace chiamante al task. Il test raggiunge l’IP CNI su porta 8080,
+verifica HTTP 200 e il corpo dell’endpoint sintetico. Il task conclude
+solo dopo aver servito quella richiesta. Il traffico inverso continua a
+essere verificato con la richiesta al gateway.
+
 Imposta anche `NANOFAAS_NATIVE_SUBUIDS=1` per verificare l’avvio come
 utente nominato non root. Questa modalità usa le mappe subordinate già
 assegnate all’utente Linux. Il fixture legge `/etc/passwd` e `/etc/group`

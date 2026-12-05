@@ -36,7 +36,7 @@ with tarfile.open(fileobj=uncompressed, mode="w") as archive:
     archive.addfile(marker, io.BytesIO(b"fixture"))
     if busybox:
         archive.add(busybox, arcname="bin/busybox")
-        for path in ("app", "bin", "dev", "etc", "proc", "sys"):
+        for path in ("app", "app/cgi-bin", "bin", "dev", "etc", "proc", "sys"):
             item = tarfile.TarInfo(path)
             item.type = tarfile.DIRTYPE
             item.mode = 0o755
@@ -44,11 +44,16 @@ with tarfile.open(fileobj=uncompressed, mode="w") as archive:
         files = {
             "etc/passwd": b"task:x:0:0::/app:/bin/sh\napp:x:1000:1001::/app:/bin/sh\n",
             "etc/group": b"root:x:0:\nprimary:x:1001:app\nstaff:x:1002:app\n",
+            "app/cgi-bin/echo": (
+                b"#!/bin/busybox sh\n"
+                b"printf 'Content-Type: text/plain\\r\\n\\r\\nnanofaas-task-http\\n'\n"
+                b"/bin/busybox touch /app/dispatch-complete\n"
+            ),
         }
         for path, data in files.items():
             item = tarfile.TarInfo(path)
             item.size = len(data)
-            item.mode = 0o644
+            item.mode = 0o755 if path.startswith("app/cgi-bin/") else 0o644
             archive.addfile(item, io.BytesIO(data))
 layer = gzip.compress(uncompressed.getvalue(), mtime=0)
 diff_id = digest(uncompressed.getvalue())
@@ -107,6 +112,12 @@ if busybox:
         command = (
             f"{command} || exit 1; trap '{on_term}' TERM; "
             "/bin/busybox touch /app/task-ready; while :; do /bin/busybox sleep 1; done"
+        )
+    elif os.environ.get("NANOFAAS_NATIVE_CNI_INGRESS") == "1":
+        command = (
+            f"{command} || exit 1; /bin/busybox httpd -p 8080 -h /app || exit 2; "
+            "/bin/busybox touch /app/task-ready; "
+            "while ! test -f /app/dispatch-complete; do /bin/busybox sleep 0.1; done; exit 42"
         )
     else:
         command += " && exit 42"

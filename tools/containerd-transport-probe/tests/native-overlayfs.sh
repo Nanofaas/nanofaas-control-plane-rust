@@ -28,6 +28,10 @@ case ${NANOFAAS_NATIVE_STOP-} in
     term|kill) test "$test_target" = native_task ;;
     *) printf '%s\n' 'NANOFAAS_NATIVE_STOP must be term or kill' >&2; exit 2 ;;
 esac
+if [ "${NANOFAAS_NATIVE_CNI_INGRESS-}" = 1 ]; then
+    test -n "${NANOFAAS_NATIVE_CNI-}"
+    test -z "${NANOFAAS_NATIVE_STOP-}"
+fi
 if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
     test "$test_target" = native_task
 fi

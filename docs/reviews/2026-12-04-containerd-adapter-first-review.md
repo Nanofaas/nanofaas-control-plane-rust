@@ -172,3 +172,10 @@ impedisce che un percorso di rete CNI vuoto o relativo faccia ricadere il
 task nella rete del processo chiamante. La fixture usa la stessa specifica
 Rust sia con CNI sia con UID e GID subordinati. Le prove non attestano
 ancora risorse cgroup, mount DNS o completamento del provider.
+
+La prova del task raggiunge ora anche l’indirizzo CNI dall’esterno del
+namespace del container. Verifica risposte reali dal gateway verso il
+task e dal task verso il gateway, con pulizia successiva dell’IPAM.
+Lo scenario usa l’indirizzo di test e un endpoint HTTP sintetico. Il
+dispatch del control plane dovrà ottenere lo stesso indirizzo dal
+risultato CNI e associarlo alla replica di cui ha verificato l’identità.
