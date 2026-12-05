@@ -695,8 +695,16 @@ impl CatalogCoordinator {
             any(test, feature = "container-deployment-provider")
         )
     ))]
-    pub(crate) fn confirm_wake_up(&self, target: &FunctionGeneration, wake: WakeUpTransition) {
-        self.lock_registry().confirm_wake_up(target, wake);
+    pub(crate) fn confirm_wake_up(
+        &self,
+        target: &FunctionGeneration,
+        wake: WakeUpTransition,
+        observation_current: impl FnOnce() -> bool,
+    ) {
+        let mut registry = self.lock_registry();
+        if observation_current() {
+            registry.confirm_wake_up(target, wake);
+        }
     }
 
     #[cfg(all(

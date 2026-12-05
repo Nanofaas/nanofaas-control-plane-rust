@@ -685,6 +685,11 @@ runtime senza ulteriori scritture a `/scale`. La prova gira con
 
 Le invocazioni concorrenti in attesa della stessa transizione Kubernetes
 condividono la GET al Deployment e verificano l'EndpointSlice corrente.
+Una lettura positiva può essere riutilizzata fino a
+`nanofaas.deployment.wakeup.ready-observation-max-age`, entro il tetto di
+freschezza Java di 5 s. Anche il valore predefinito è 5 s.
+Le letture negative, gli errori e le letture precedenti a una mutazione
+del Deployment non valgono per il poll successivo.
 Ogni invocazione conserva la propria scadenza. Se scade il chiamante che
 esegue la GET, quello in attesa può riprendere la lettura. Le prove
 `binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness`
@@ -694,8 +699,9 @@ la GET per esercitare entrambi i percorsi.
 `xtask` può comporre `autoscaler` con almeno una coda secondo il descriptor
 Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
 con la coda sincrona produce binario e manifest. Rimane un'anteprima.
-Restano aperti il limite di età delle osservazioni riutilizzabili tra poll
-e i due gauge del coordinatore Java per protezione e operazioni tracciate.
+Restano aperti i due gauge del coordinatore Java per protezione e operazioni
+tracciate e il comportamento Java di ripiego su un'osservazione positiva
+scaduta quando la nuova lettura fallisce.
 [Manifest, prova locale e misura dell'anteprima](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
 Dalla prima decisione valida, Prometheus espone raccomandazione, target
@@ -713,6 +719,12 @@ binario Kubernetes verificano un valore di uno con due chiamanti sullo
 stesso risveglio, ancora uno dopo la scadenza del primo e zero quando
 termina l'ultimo. La prova del core verifica che la famiglia sia assente
 quando nessun provider gestito è attivo.
+
+La prova `binary_kubeconfig_runs_managed_function_in_both_catalog_modes`
+osserva zero GET aggiuntive per un campione ancora valido e una GET dopo
+la sua scadenza. La prova `resize_invalidates_cached_and_in_flight_positive_readiness`
+trattiene una GET positiva mentre cambia il target e verifica che la risposta
+non possa essere riutilizzata o confermare readiness nel catalogo.
 
 ### Offload one-shot
 

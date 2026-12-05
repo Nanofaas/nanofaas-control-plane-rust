@@ -72,6 +72,8 @@ pub(crate) const DEFAULT_AUTOSCALER_POLL_INTERVAL_MS: u64 = 5_000;
 pub(crate) const DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
 pub(crate) const DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL: Duration = Duration::from_millis(250);
+#[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+pub(crate) const DEFAULT_READY_OBSERVATION_MAX_AGE: Duration = Duration::from_secs(5);
 #[cfg(feature = "concurrency-control")]
 pub const DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS: u64 = 5_000;
 #[cfg(feature = "concurrency-control")]
@@ -415,6 +417,8 @@ pub struct Config {
     pub deployment_wake_up_timeout: Duration,
     #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
     pub deployment_wake_up_poll_interval: Duration,
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+    pub deployment_ready_observation_max_age: Duration,
     /// `nanofaas.concurrency-control.default-target-in-flight-per-pod`,
     /// normalized to a positive value (default 2). This is the coordinator's
     /// adaptive fallback, not an initialization override.
@@ -567,6 +571,8 @@ impl Default for Config {
             deployment_wake_up_timeout: DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT,
             #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
             deployment_wake_up_poll_interval: DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL,
+            #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+            deployment_ready_observation_max_age: DEFAULT_READY_OBSERVATION_MAX_AGE,
             #[cfg(feature = "concurrency-control")]
             concurrency_control_default_target_in_flight_per_pod:
                 DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET,
@@ -903,6 +909,12 @@ impl Config {
         // `RetryBackoff` works on seconds plus nanos and treats an
         // unrepresentable `Instant` as "never".
         let nanosecond_limit = i64::MAX as u128;
+        #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+        if self.deployment_ready_observation_max_age.is_zero() {
+            return Err(ConfigError::InvalidLimit(
+                "nanofaas.deployment.wakeup.ready-observation-max-age",
+            ));
+        }
         // Wake-up also uses Java's signed nanosecond range (#329).
         #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
         for (name, value) in [

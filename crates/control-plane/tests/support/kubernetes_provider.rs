@@ -638,6 +638,84 @@ async fn readiness_update_changes_pool_and_replica_status() {
 }
 
 #[tokio::test]
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+async fn resize_invalidates_cached_and_in_flight_positive_readiness() {
+    let fixture = Fixture::start().await;
+    set_initial_view(
+        &fixture,
+        vec![slice_json(
+            "echo-slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.1"], Some(true))],
+            "1",
+        )],
+        Vec::new(),
+        Some(Arc::new(AtomicUsize::new(0))),
+    );
+    let spec = spec(Some(4), Some(30_000));
+    provision_replies(&fixture, &spec);
+    let provider = provider(&fixture);
+    provider.provision(&spec).await.unwrap();
+    let ready = deployment_json(&spec, 1, 1, 1, 1);
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Json(200, ready.clone()));
+    assert_eq!(
+        provider
+            .replica_status(FUNCTION)
+            .await
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+    let fresh = Duration::from_secs(5);
+    let before_write = provider.wake_up_ready(FUNCTION, 1, fresh).await.unwrap();
+
+    let reads = || {
+        fixture
+            .requests()
+            .iter()
+            .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT_PATH)
+            .count()
+    };
+    let reads_before = reads();
+    let held = Arc::new(Gate::new(2));
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Gate {
+            gate: Arc::clone(&held),
+            response: Box::new(Reply::Json(200, ready)),
+        },
+    );
+    fixture.push("GET", SCALE_PATH, Reply::Json(200, scale_json(1)));
+    fixture.push("PUT", SCALE_PATH, Reply::Json(200, scale_json(2)));
+    let mutation = async {
+        wait_until(Duration::from_secs(2), || reads() > reads_before).await;
+        provider.set_replicas(FUNCTION, 2).await.unwrap();
+        assert!(!before_write(), "readiness cannot commit after resize");
+        held.arrive_and_wait().await;
+    };
+    let (observed, ()) = tokio::join!(
+        provider.wake_up_ready(FUNCTION, 2, Duration::ZERO),
+        mutation
+    );
+    assert!(
+        observed.is_none(),
+        "a positive GET that crossed resize is stale"
+    );
+
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 2, 1, 2, 1)),
+    );
+    let reads_before = reads();
+    assert!(provider.wake_up_ready(FUNCTION, 2, fresh).await.is_none());
+    assert_eq!(reads(), reads_before + 1);
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn label_move_invalidates_both_service_pools() {
     let fixture = Fixture::start().await;
     let hold = Arc::new(AtomicUsize::new(0));

@@ -4381,10 +4381,8 @@ async fn reserve_managed<T>(
                 if desired > 0
                     && let Some(wake) = pending
                     && wake.awaiting_ready()
-                    && wake_up_provider_ready(shared, generation, wake).await
-                    && active()
                 {
-                    catalog.confirm_wake_up(generation, wake);
+                    confirm_managed_wake_up(shared, &catalog, generation, wake).await;
                 }
                 if active()
                     && catalog
@@ -4422,20 +4420,29 @@ async fn reserve_managed<T>(
         any(test, feature = "container-deployment-provider")
     )
 ))]
-async fn wake_up_provider_ready(
+pub(crate) async fn confirm_managed_wake_up(
     shared: &InvocationShared,
+    catalog: &crate::catalog_coordinator::CatalogCoordinator,
     generation: &FunctionGeneration,
     wake: crate::registry::WakeUpTransition,
-) -> bool {
+) {
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     if let Some(provider) = &shared.managed_provider {
-        return provider
-            .wake_up_ready(&generation.function, wake.id())
-            .await;
+        let max_age = shared
+            .config
+            .deployment_ready_observation_max_age
+            .min(crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE);
+        if let Some(ready) = provider
+            .wake_up_ready(&generation.function, wake.id(), max_age)
+            .await
+        {
+            catalog.confirm_wake_up(generation, wake, ready);
+        }
+        return;
     }
     // Docker publishes ordinary acquisition only after its readiness probe.
-    let _ = (shared, generation, wake);
-    true
+    let _ = shared;
+    catalog.confirm_wake_up(generation, wake, || true);
 }
 
 async fn dispatch_http(

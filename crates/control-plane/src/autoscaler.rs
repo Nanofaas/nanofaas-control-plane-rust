@@ -184,7 +184,16 @@ async fn evaluate(
                 && ready > 0
                 && let Some(catalog) = &state.inner.catalog
             {
-                catalog.confirm_wake_up(generation, wake);
+                let _ = timeout(
+                    OBSERVATION_TIMEOUT,
+                    crate::invocation::confirm_managed_wake_up(
+                        state.invocation(),
+                        catalog,
+                        generation,
+                        wake,
+                    ),
+                )
+                .await;
             }
             continue;
         }

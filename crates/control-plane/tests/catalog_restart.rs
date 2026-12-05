@@ -1989,7 +1989,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         );
 
         let (api, management) = free_addr_pair();
-        let args = if volatile {
+        let mut args = if volatile {
             vec![
                 "--listen".into(),
                 api.to_string(),
@@ -2000,6 +2000,12 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         } else {
             persistent_args(api, management, &catalog.path)
         };
+        if measurement_binary.is_none() {
+            let max_age = if volatile { "150ms" } else { "5s" };
+            args.push(format!(
+                "--nanofaas.deployment.wakeup.ready-observation-max-age={max_age}"
+            ));
+        }
         let envs = [
             ("KUBECONFIG", kubeconfig.to_str().unwrap()),
             ("NANOFAAS_K8S_NAMESPACE", "probe"),
@@ -2033,6 +2039,16 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
         );
 
+        let deployment_reads = || {
+            kube.requests()
+                .iter()
+                .filter(|request| request.method == "GET" && request.path() == deployment)
+                .count()
+        };
+        let reads_before = deployment_reads();
+        if measurement_binary.is_none() && volatile {
+            tokio::time::sleep(Duration::from_millis(220)).await;
+        }
         let before = runtime.paths().len();
         let invocation = request(
             api,
@@ -2044,6 +2060,9 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         .await;
         assert_eq!(invocation.status, 200, "{invocation:?}");
         assert_eq!(&runtime.paths()[before..], ["/invoke"]);
+        if measurement_binary.is_none() {
+            assert_eq!(deployment_reads() - reads_before, usize::from(volatile));
+        }
         #[cfg(target_os = "linux")]
         if measurement_binary.is_some() {
             measure_managed_dispatch(&process, api, volatile).await;
@@ -2119,6 +2138,9 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             stop(process).await;
             let mut scaled_deployment = deployment_object;
             scaled_deployment["spec"]["replicas"] = json!(2);
+            if measurement_binary.is_none() {
+                scaled_deployment["metadata"]["generation"] = json!(2);
+            }
             kube.set_method_reply(
                 "GET",
                 &deployment,
@@ -2133,12 +2155,6 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             if measurement_binary.is_none() {
                 // The EndpointSlice still advertises a reachable endpoint, while
                 // the controller has yet to observe the replacement Deployment.
-                scaled_deployment["metadata"]["generation"] = json!(2);
-                kube.set_method_reply(
-                    "GET",
-                    &deployment,
-                    Reply::Json(200, scaled_deployment.clone()),
-                );
                 let before = runtime.paths().len();
                 let scale_writes = || {
                     kube.requests()

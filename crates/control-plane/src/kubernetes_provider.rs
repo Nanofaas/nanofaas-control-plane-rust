@@ -142,6 +142,8 @@ impl From<PartialDeprovision> for ProviderError {
 
 struct PoolSettings {
     per_pod: i32,
+    replica_revision: u64,
+    replica_writes: usize,
 }
 
 struct FunctionPods {
@@ -150,27 +152,50 @@ struct FunctionPods {
     /// Java's volatile reachable count. Lowered before membership removal and
     /// raised after installation so status never counts an unreachable pod.
     backends: AtomicUsize,
-    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     readiness_probe: tokio::sync::Mutex<Option<ReadinessProbe>>,
 }
 
-#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[derive(Clone, Copy)]
 struct ReadinessProbe {
-    transition: u64,
+    revision: u64,
+    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+    transition: Option<u64>,
     completed: tokio::time::Instant,
-    deployment_ready: bool,
+    status: Option<ReplicaStatus>,
 }
 
 impl FunctionPods {
     fn new(per_pod: i32) -> Self {
         Self {
             pool: ManagedReplicaPool::new(),
-            settings: Mutex::new(PoolSettings { per_pod }),
+            settings: Mutex::new(PoolSettings {
+                per_pod,
+                replica_revision: 0,
+                replica_writes: 0,
+            }),
             backends: AtomicUsize::new(0),
-            #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
             readiness_probe: tokio::sync::Mutex::new(None),
         }
+    }
+
+    fn settings(&self) -> MutexGuard<'_, PoolSettings> {
+        self.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn replica_revision(&self) -> Option<u64> {
+        let settings = self.settings();
+        (settings.replica_writes == 0).then_some(settings.replica_revision)
+    }
+}
+
+/// Keeps observations invalid until this provider mutation ends or is cancelled.
+struct ReplicaWrite(Arc<FunctionPods>);
+
+impl Drop for ReplicaWrite {
+    fn drop(&mut self) {
+        self.0.settings().replica_writes -= 1;
     }
 }
 
@@ -330,6 +355,7 @@ impl KubernetesProvider {
         &self,
         spec: &FunctionSpec,
     ) -> Result<ProvisionResult, ProviderError> {
+        let _write = self.track_replica_write(&service_for_spec(spec));
         self.ensure_watching().await?;
         self.resource_manager.provision(&self.builder, spec).await?;
         self.follow(spec);
@@ -342,6 +368,7 @@ impl KubernetesProvider {
         desired_replicas: i32,
         deployment_objects: &BTreeMap<String, String>,
     ) -> Result<ProvisionResult, ProviderError> {
+        let _write = self.track_replica_write(&service_for_spec(spec));
         self.ensure_watching().await?;
         self.resource_manager
             .reconcile(&self.builder, spec, desired_replicas, deployment_objects)
@@ -352,13 +379,10 @@ impl KubernetesProvider {
 
     pub(crate) async fn update_spec(&self, spec: &FunctionSpec) -> Result<(), ProviderError> {
         let service = service_for_spec(spec);
-        let Some(pods) = self.state.functions().get(&service).cloned() else {
+        let Some(write) = self.track_replica_write(&service) else {
             return Ok(());
         };
-        pods.settings
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .per_pod = per_replica_concurrency(spec.concurrency);
+        write.0.settings().per_pod = per_replica_concurrency(spec.concurrency);
         // Apply the local limits before the environment HTTP call; a failed
         // update leaves the new limits in place for a retry.
         self.state.refresh(&service);
@@ -379,10 +403,12 @@ impl KubernetesProvider {
     }
 
     pub(crate) async fn deprovision(&self, function_name: &str) -> Result<(), ProviderError> {
+        let service = service_name(function_name);
+        let _write = self.track_replica_write(&service);
         // Resources first. A partial delete leaves the pool and its cleanup
         // handle intact for a retry.
         self.resource_manager.deprovision(function_name).await?;
-        let pods = self.state.functions().remove(&service_name(function_name));
+        let pods = self.state.functions().remove(&service);
         if let Some(pods) = pods {
             pods.pool.close();
         }
@@ -394,6 +420,7 @@ impl KubernetesProvider {
         function_name: &str,
         replicas: i32,
     ) -> Result<(), ProviderError> {
+        let _write = self.track_replica_write(&service_name(function_name));
         self.resource_manager
             .set_replicas(function_name, replicas)
             .await?;
@@ -404,11 +431,37 @@ impl KubernetesProvider {
         &self,
         function_name: &str,
     ) -> Result<ReplicaStatus, ProviderError> {
-        let deployment = self.resource_manager.replica_status(function_name).await?;
+        let service = service_name(function_name);
+        let pods = self.state.functions().get(&service).cloned();
+        let deployment = if let Some(pods) = &pods
+            && pods.replica_revision().is_some()
+        {
+            let started = tokio::time::Instant::now();
+            let mut probe = pods.readiness_probe.lock().await;
+            if let Some(revision) = pods.replica_revision() {
+                if let Some(prior) = *probe
+                    && prior.revision == revision
+                    && prior.completed >= started
+                    && let Some(status) = prior.status
+                {
+                    status
+                } else {
+                    self.refresh_replica_observation(function_name, &mut probe, revision, None)
+                        .await?
+                }
+            } else {
+                drop(probe);
+                // Management reads remain available during writes. A read
+                // without a stable revision cannot seed the readiness gate.
+                self.resource_manager.replica_status(function_name).await?
+            }
+        } else {
+            self.resource_manager.replica_status(function_name).await?
+        };
         let reachable = self
             .state
             .functions()
-            .get(&service_name(function_name))
+            .get(&service)
             .map_or(0, |pods| pods.backends.load(Ordering::Acquire)) as i32;
         let ready_replicas = deployment
             .desired_replicas
@@ -420,40 +473,78 @@ impl KubernetesProvider {
         })
     }
 
+    fn track_replica_write(&self, service: &str) -> Option<ReplicaWrite> {
+        let pods = self.state.functions().get(service).cloned()?;
+        {
+            let mut settings = pods.settings();
+            settings.replica_revision += 1;
+            settings.replica_writes += 1;
+        }
+        Some(ReplicaWrite(pods))
+    }
+
+    async fn refresh_replica_observation(
+        &self,
+        function: &str,
+        probe: &mut Option<ReadinessProbe>,
+        revision: u64,
+        _transition: Option<u64>,
+    ) -> Result<ReplicaStatus, ProviderError> {
+        let result = self.resource_manager.replica_status(function).await;
+        *probe = Some(ReadinessProbe {
+            revision,
+            #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+            transition: _transition,
+            completed: tokio::time::Instant::now(),
+            status: result.as_ref().ok().copied(),
+        });
+        Ok(result?)
+    }
+
     /// Share a Deployment GET with concurrent callers for the same transition.
     /// The caller doing I/O owns the lock, so cancellation releases it and a
-    /// waiter can take over. A later poll starts a new GET.
+    /// waiter can take over. Only positive observations are reused across polls.
     #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
-    pub(crate) async fn wake_up_ready(&self, function: &str, transition: u64) -> bool {
+    pub(crate) async fn wake_up_ready(
+        &self,
+        function: &str,
+        transition: u64,
+        max_age: std::time::Duration,
+    ) -> Option<impl FnOnce() -> bool> {
         let service = service_name(function);
-        let Some(pods) = self.state.functions().get(&service).cloned() else {
-            return false;
-        };
+        let pods = self.state.functions().get(&service).cloned()?;
         let started = tokio::time::Instant::now();
-        let deployment_ready = {
+        let ready =
+            |status: ReplicaStatus| status.desired_replicas > 0 && status.ready_replicas > 0;
+        let (revision, deployment_ready, reused_at) = {
             let mut probe = pods.readiness_probe.lock().await;
+            let revision = pods.replica_revision()?;
             if let Some(result) = *probe
-                && result.transition == transition
-                && result.completed >= started
+                && result.revision == revision
+                && ((result.transition == Some(transition) && result.completed >= started)
+                    || (result.status.is_some_and(ready) && result.completed.elapsed() <= max_age))
             {
-                result.deployment_ready
+                (
+                    revision,
+                    result.status.is_some_and(ready),
+                    (result.completed < started).then_some(result.completed),
+                )
             } else {
                 let deployment_ready = self
-                    .resource_manager
-                    .replica_status(function)
+                    .refresh_replica_observation(function, &mut probe, revision, Some(transition))
                     .await
-                    .is_ok_and(|status| status.desired_replicas > 0 && status.ready_replicas > 0);
-                *probe = Some(ReadinessProbe {
-                    transition,
-                    completed: tokio::time::Instant::now(),
-                    deployment_ready,
-                });
-                deployment_ready
+                    .is_ok_and(ready);
+                (revision, deployment_ready, None)
             }
         };
-        deployment_ready
-            && self.state.is_current(&service, &pods)
-            && pods.backends.load(Ordering::Acquire) > 0
+        // Recheck the same observation when the catalog commits readiness.
+        let current = move || {
+            pods.replica_revision() == Some(revision)
+                && reused_at.is_none_or(|completed| completed.elapsed() <= max_age)
+                && self.state.is_current(&service, &pods)
+                && pods.backends.load(Ordering::Acquire) > 0
+        };
+        (deployment_ready && current()).then_some(current)
     }
 
     /// Test-only read-only access to the same shared observer view. It does not

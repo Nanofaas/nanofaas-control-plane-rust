@@ -284,6 +284,11 @@ const SCALING_INPUTS: &[(&str, &str)] = &[
         "nanofaas.deployment.wakeup.poll-interval",
         "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
     ),
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+    (
+        "nanofaas.deployment.wakeup.ready-observation-max-age",
+        "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
+    ),
 ];
 
 /// Provider inputs accepted only when the managed Kubernetes provider is
@@ -458,6 +463,7 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
         area: "deployment provider modules (M4)",
     },
+    #[cfg(not(any(feature = "autoscaler", feature = "k8s-deployment-provider")))]
     UnsupportedInput {
         property: "nanofaas.deployment.wakeup.ready-observation-max-age",
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
@@ -1142,6 +1148,14 @@ fn apply_canonical_value(
                 source,
                 value,
                 crate::config::DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL,
+            )?;
+        }
+        #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+        "nanofaas.deployment.wakeup.ready-observation-max-age" => {
+            state.config.deployment_ready_observation_max_age = parse_positive_duration(
+                source,
+                value,
+                crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE,
             )?;
         }
         #[cfg(feature = "concurrency-control")]
@@ -3414,6 +3428,10 @@ mod tests {
     #[test]
     fn wake_up_durations_accept_the_java_property_names() {
         let defaults = parse_ok(&[], &[]);
+        assert_eq!(
+            defaults.deployment_ready_observation_max_age,
+            Duration::from_secs(5)
+        );
         assert_eq!(defaults.deployment_wake_up_timeout, Duration::from_secs(30));
         assert_eq!(
             defaults.deployment_wake_up_poll_interval,
@@ -3424,9 +3442,18 @@ mod tests {
             &[
                 ("NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT", "3s"),
                 ("NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL", "25ms"),
+                ("NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE", "500ms"),
             ],
         );
         assert_eq!(config.deployment_wake_up_timeout, Duration::from_secs(2));
+        assert_eq!(
+            config.deployment_ready_observation_max_age,
+            Duration::from_millis(500)
+        );
+        for value in ["0s", "-1ns"] {
+            let property = "nanofaas.deployment.wakeup.ready-observation-max-age";
+            assert!(parse_err(&[&format!("--{property}={value}")], &[]).contains(property));
+        }
         assert_eq!(
             config.deployment_wake_up_poll_interval,
             Duration::from_millis(25)

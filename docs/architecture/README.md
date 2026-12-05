@@ -124,11 +124,15 @@ The Cargo manifests and build guards determine which artifacts can be built.
   compiles the invocation-driven scale mutation.
   The marker uses the registration ID and is rebuilt on restart. The provider
   requires both a current Deployment observation and a reachable endpoint.
-  The provider's existing service record owns one in-flight readiness GET
-  and its last completion. Only a caller that began waiting before completion
-  can reuse it, and only for the same catalog transition. Cancellation drops
-  the per-service async lock. Each caller retains its deadline and checks the
-  current endpoint count after the shared Deployment observation.
+  The provider's existing service record owns one in-flight Deployment GET
+  and its last completion. A wake-up may reuse a positive observation within
+  the configured age and the Java freshness window. Other completions are
+  shared only with callers already waiting for the same transition. A mutation
+  on the service advances its observation revision and holds it invalid for
+  the write's duration, without waiting for the GET. The catalog checks the
+  observation again under its registry mutex when lifting the readiness gate.
+  Cancellation drops the per-service read lock. Each caller retains its
+  deadline and checks the current endpoint count before confirming readiness.
   An invocation awaiting readiness holds one metric guard on its existing
   capacity generation. The global wake-up gauge counts the active generations
   with any guards. A guard releases on readiness, timeout or cancellation and
