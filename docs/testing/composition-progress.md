@@ -279,3 +279,13 @@ distribution consumer. Preserve the Java plugin for existing Java
 recipes and SDK builds. This inventory comes from source inspection.
 Exercise a local Rust launch and a local image assembly before claiming
 NanoLab coverage for those workflows.
+
+The local release build of `recipes/core.yaml` at
+`9f0fd2109e3b480521d019aadd3164cdb027346b` produced a 7,576,376-byte
+executable. The SHA-256 matched the manifest and the effective module list
+was empty. Both CLI process integrations passed with that executable on
+loopback. This exercises the artifact and server launch outside NanoLab.
+
+```text
+64b4dfefc2922b92dffeb4639072a8a7bd982bda7c0bdc7f1beb1737145fa6db
+```
