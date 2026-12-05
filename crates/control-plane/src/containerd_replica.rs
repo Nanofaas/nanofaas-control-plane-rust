@@ -304,8 +304,8 @@ pub(crate) async fn launch(
     Ok(started)
 }
 
-/// Caller-owned identities for releasing one attempt's task.
-pub(crate) struct QuiesceRequest<'a> {
+/// Caller-owned identities for cleaning up one replica attempt.
+pub(crate) struct CleanupRequest<'a> {
     /// The immutable containerd namespace shared by every owned resource.
     pub namespace: &'a str,
     pub container_id: &'a str,
@@ -318,10 +318,12 @@ pub(crate) struct QuiesceRequest<'a> {
 }
 
 #[derive(Debug)]
-pub(crate) enum QuiesceFailure {
+pub(crate) enum CleanupFailure {
     InvalidNamespace,
     /// The metadata check failed, including a foreign or malformed record.
     Metadata(MetadataError),
+    Snapshot(SnapshotError),
+    Lease(LeaseError),
     /// No owned metadata exists, but a task still uses this container id.
     /// Its ownership cannot be established, so it is never mutated.
     MetadataAbsentTaskPresent,
@@ -332,11 +334,13 @@ pub(crate) enum QuiesceFailure {
     UnsupportedStatus(TaskStatus),
 }
 
-impl fmt::Display for QuiesceFailure {
+impl fmt::Display for CleanupFailure {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidNamespace => out.write_str("invalid containerd namespace"),
-            Self::Metadata(error) => write!(out, "container metadata check failed ({error})"),
+            Self::Metadata(error) => write!(out, "container metadata operation failed ({error})"),
+            Self::Snapshot(error) => write!(out, "snapshot cleanup failed ({error})"),
+            Self::Lease(error) => write!(out, "lease cleanup failed ({error})"),
             Self::MetadataAbsentTaskPresent => {
                 out.write_str("container metadata is absent while the task still exists")
             }
@@ -354,10 +358,12 @@ impl fmt::Display for QuiesceFailure {
     }
 }
 
-impl std::error::Error for QuiesceFailure {
+impl std::error::Error for CleanupFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Metadata(error) => Some(error),
+            Self::Snapshot(error) => Some(error),
+            Self::Lease(error) => Some(error),
             Self::Task(error) => Some(error),
             _ => None,
         }
@@ -379,35 +385,35 @@ impl std::error::Error for QuiesceFailure {
 /// caller removes them after network cleanup.
 pub(crate) async fn quiesce_owned_task(
     client: &Client,
-    request: QuiesceRequest<'_>,
-) -> Result<(), QuiesceFailure> {
+    request: CleanupRequest<'_>,
+) -> Result<(), CleanupFailure> {
     let namespace = request
         .namespace
         .parse()
-        .map_err(|_| QuiesceFailure::InvalidNamespace)?;
+        .map_err(|_| CleanupFailure::InvalidNamespace)?;
     let record = ContainerRecord::new(
         &namespace,
         request.container_id,
         request.snapshot_id,
         request.owner,
     )
-    .map_err(QuiesceFailure::Metadata)?;
-    let task = Task::new(&namespace, request.container_id).map_err(QuiesceFailure::Task)?;
+    .map_err(CleanupFailure::Metadata)?;
+    let task = Task::new(&namespace, request.container_id).map_err(CleanupFailure::Task)?;
 
     let owned = record
         .observe_owned(client, request.timeout)
         .await
-        .map_err(QuiesceFailure::Metadata)?
+        .map_err(CleanupFailure::Metadata)?
         .is_some();
     let Some(observation) = task
         .observe(client, request.timeout)
         .await
-        .map_err(QuiesceFailure::Task)?
+        .map_err(CleanupFailure::Task)?
     else {
         return Ok(());
     };
     if !owned {
-        return Err(QuiesceFailure::MetadataAbsentTaskPresent);
+        return Err(CleanupFailure::MetadataAbsentTaskPresent);
     }
 
     let delete = match observation.status {
@@ -415,23 +421,67 @@ pub(crate) async fn quiesce_owned_task(
         TaskStatus::Running => task
             .stop_owned(client, request.timeout)
             .await
-            .map_err(QuiesceFailure::Task)?
+            .map_err(CleanupFailure::Task)?
             .is_some(),
-        status => return Err(QuiesceFailure::UnsupportedStatus(status)),
+        status => return Err(CleanupFailure::UnsupportedStatus(status)),
     };
     if delete {
         task.delete_exited(client, request.timeout)
             .await
-            .map_err(QuiesceFailure::Task)?;
+            .map_err(CleanupFailure::Task)?;
     }
 
     // Success means the task is confirmed absent, not merely that a delete was
     // acknowledged. A contradictory observation is retryable by the caller.
     match task.observe(client, request.timeout).await {
         Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(QuiesceFailure::TaskStillPresent),
-        Err(error) => Err(QuiesceFailure::Task(error)),
+        Ok(Some(_)) => Err(CleanupFailure::TaskStillPresent),
+        Err(error) => Err(CleanupFailure::Task(error)),
     }
+}
+
+/// Releases the runtime artifacts after the caller has confirmed task absence
+/// and released the network. The attempt remains in the caller's catalog
+/// until every removal succeeds. Each deletion verifies ownership again.
+pub(crate) async fn release_runtime_artifacts(
+    client: &Client,
+    request: CleanupRequest<'_>,
+    snapshot_parent: &str,
+    lease_id: &str,
+) -> Result<(), CleanupFailure> {
+    let namespace = request
+        .namespace
+        .parse()
+        .map_err(|_| CleanupFailure::InvalidNamespace)?;
+    let record = ContainerRecord::new(
+        &namespace,
+        request.container_id,
+        request.snapshot_id,
+        request.owner,
+    )
+    .map_err(CleanupFailure::Metadata)?;
+    let snapshot = Snapshot::new(
+        request.namespace,
+        request.snapshot_id,
+        snapshot_parent,
+        request.owner,
+    )
+    .map_err(CleanupFailure::Snapshot)?;
+    let lease =
+        LeaseRecord::new(&namespace, lease_id, request.owner).map_err(CleanupFailure::Lease)?;
+
+    record
+        .remove_checked(client, request.timeout)
+        .await
+        .map_err(CleanupFailure::Metadata)?;
+    snapshot
+        .remove_checked(client, request.timeout)
+        .await
+        .map_err(CleanupFailure::Snapshot)?;
+    lease
+        .release_checked(client, request.timeout)
+        .await
+        .map_err(CleanupFailure::Lease)
 }
 
 /// Local validation and timeout errors cannot have reached containerd. Every
@@ -512,7 +562,7 @@ async fn product_launch_on_native_daemon() {
     let lease_id = "product-launch-lease";
     let network = env::var("NANOFAAS_NATIVE_NETNS").unwrap();
     let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
-    let quiesce_request = |owner| QuiesceRequest {
+    let quiesce_request = |owner| CleanupRequest {
         namespace,
         container_id: id,
         snapshot_id: id,
@@ -596,7 +646,7 @@ async fn product_launch_on_native_daemon() {
         .unwrap_err();
     assert!(matches!(
         foreign_quiesce,
-        QuiesceFailure::Metadata(MetadataError::OwnershipMismatch)
+        CleanupFailure::Metadata(MetadataError::OwnershipMismatch)
     ));
     assert_eq!(
         task.observe(&client, timeout)
@@ -617,11 +667,26 @@ async fn product_launch_on_native_daemon() {
             .unwrap()
             .is_some()
     );
-    record.remove_checked(&client, timeout).await.unwrap();
-    let snapshot = Snapshot::new(namespace, id, &image.snapshot_parent, [1; 16]).unwrap();
-    snapshot.remove_checked(&client, timeout).await.unwrap();
-    let lease = LeaseRecord::new(&metadata_namespace, lease_id, [1; 16]).unwrap();
-    lease.release_checked(&client, timeout).await.unwrap();
+    let release = |owner| {
+        release_runtime_artifacts(
+            &client,
+            quiesce_request(owner),
+            &image.snapshot_parent,
+            lease_id,
+        )
+    };
+    assert!(matches!(
+        release([2; 16]).await,
+        Err(CleanupFailure::Metadata(MetadataError::OwnershipMismatch))
+    ));
+    release([1; 16]).await.unwrap();
+    assert!(
+        record
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
     if cgroup.is_some() {
         let sleep = ["/bin/busybox".into(), "sleep".into(), "60".into()];
         let mut running = launch_request([1; 16], &owned_scratch, &image.process);
@@ -633,13 +698,12 @@ async fn product_launch_on_native_daemon() {
             .await
             .unwrap();
         assert!(task.observe(&client, timeout).await.unwrap().is_none());
-        record.remove_checked(&client, timeout).await.unwrap();
-        snapshot.remove_checked(&client, timeout).await.unwrap();
-        lease.release_checked(&client, timeout).await.unwrap();
+        release([1; 16]).await.unwrap();
     }
     quiesce_owned_task(&client, quiesce_request([1; 16]))
         .await
         .expect("repeated cleanup also succeeds after metadata removal");
+    release([1; 16]).await.unwrap();
     let invalid = launch(
         &client,
         launch_request([3; 16], &invalid_scratch, &invalid_image),
@@ -671,10 +735,7 @@ async fn product_launch_on_native_daemon() {
     );
     assert!(task.observe(&client, timeout).await.unwrap().is_none());
     std::fs::remove_dir(&invalid_scratch).unwrap();
-    let snapshot = Snapshot::new(namespace, id, &image.snapshot_parent, [3; 16]).unwrap();
-    snapshot.remove_checked(&client, timeout).await.unwrap();
-    let lease = LeaseRecord::new(&metadata_namespace, lease_id, [3; 16]).unwrap();
-    lease.release_checked(&client, timeout).await.unwrap();
+    release([3; 16]).await.unwrap();
     std::fs::remove_dir(&owned_scratch).unwrap();
     std::fs::remove_dir(&foreign_scratch).unwrap();
 }
