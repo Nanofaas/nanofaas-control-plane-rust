@@ -640,3 +640,52 @@ EXTERNAL registration and observed each SDK callback. Both callbacks
 preserved the trace and received HTTP 204. These runs cover consumption
 of the three images. The command that assembles them into one bundle and
 its report are tracked separately.
+
+### Original Rust SDK image for the one-shot recipes
+
+All three original one-shot recipes use the Rust workload image. The five
+handler Dockerfiles in the multifunction recipe are symlinks to the
+`one-shot-workload` Dockerfile. At Java baseline
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8` the original Dockerfile and
+unchanged SDK built in an isolated Docker Engine 20.10.24. The Rust Alpine
+builder resolved to digest
+`sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915`.
+The resulting image used 6,375,719 bytes in Docker metadata. Its saved
+archive occupied 6,394,880 bytes with SHA-256
+`7b8111c646712cd28a59804dbd81928ab1cba91e22a7ada05e7d31c4319a06aa`.
+The locked upstream Cargo tests also passed all three tests for the five
+alias handlers, zero-work behavior and input validation.
+
+The archive was loaded into a second isolated daemon. The packaged Rust
+Docker profile from `bb2b82e` managed the image by immutable ID and invoked
+all six handler configurations. The fifteen original vectors matched their
+exact checksums, including five results greater than `i64::MAX`. A separate
+zero-work call checked the original default workload handler. All sixteen
+calls returned a `RELEASED` receipt with `handlerStarted` for the execution
+ID returned by NanoFaaS. All six registrations were deleted and no managed
+container remained. The control-plane process stopped with exit code 0.
+This covers the image producer and local managed dispatch. Offload and P2P
+activation require separate runtime evidence.
+
+To reproduce, archive the pinned `sdks/rust` and
+`functions/rust/one-shot-workload` sources. Build using that directory as
+context on an isolated Docker daemon with public package egress, then save
+and load the result into a second disposable daemon for the runtime check.
+Use the earlier managed `local-demo` launch command with a packaged Rust
+Docker profile. In the runtime daemon's namespace, run the one-shot probe
+against the control-plane container IP and loaded workload image ID.
+
+```sh
+export DOCKER_HOST="unix://$BUILD_DOCKER_SOCKET"
+unset DOCKER_CONTEXT
+DOCKER_BUILDKIT=0 docker build --network host \
+  -f "$JAVA_SNAPSHOT/functions/rust/one-shot-workload/Dockerfile" \
+  -t nanofaas-port/one-shot-workload:local "$JAVA_SNAPSHOT"
+docker save -o "$ARCHIVE" nanofaas-port/one-shot-workload:local
+export DOCKER_HOST="unix://$TEST_DOCKER_SOCKET"
+docker load -i "$ARCHIVE"
+image=$(docker image inspect --format '{{.Id}}' nanofaas-port/one-shot-workload:local)
+python3 -B tools/java-oracles/recipe-producer/check_managed_one_shot.py \
+  "$ip" "$image" "$JAVA_SNAPSHOT/functions/rust/one-shot-workload/tests/vectors.json"
+test -z "$(docker ps -aq --filter label=io.nanofaas.managed=true)"
+```
