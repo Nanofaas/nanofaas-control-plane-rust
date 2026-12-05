@@ -442,6 +442,7 @@ dependencies = [
  "axum",
  "containerd-client",
  "prost",
+ "prost-types",
  "tokio",
 ]
 

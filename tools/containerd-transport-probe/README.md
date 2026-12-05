@@ -60,3 +60,10 @@ fino alla creazione dei metadati del container. Le prove in questo progetto
 coprono il trasporto. L’integrazione col lifecycle, la rete CNI e l’avvio
 con `crun` restano aperti.
 [Piano del provider](../../docs/superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance)
+
+La libreria espone anche `pull_overlayfs`. Delega al daemon il pull dal
+registro e lo scompattamento per la piattaforma Linux richiesta. Una fixture
+decodifica la richiesta sul socket Unix e verifica i nomi protobuf, il
+namespace, la scadenza, la piattaforma e l’opzione `registry_hosts`. Il
+percorso opzionale è interpretato dal daemon. L’errore restituisce il codice
+gRPC ed esclude il messaggio del registro.

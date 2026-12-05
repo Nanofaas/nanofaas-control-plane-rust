@@ -4,9 +4,13 @@ use std::{future::Future, time::Duration};
 
 use containerd_client::tonic::{Request, Response, Status, metadata::AsciiMetadataValue};
 
+mod image_transfer;
 mod snapshot;
 
+pub use image_transfer::{TransferError, pull_overlayfs};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
+
+const SNAPSHOTTER: &str = "overlayfs";
 
 fn request<T>(namespace: &AsciiMetadataValue, message: T, timeout: Duration) -> Option<Request<T>> {
     // gRPC encodes timeouts as at most eight digits, with hours as the largest unit.

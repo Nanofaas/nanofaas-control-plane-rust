@@ -12,7 +12,7 @@ use containerd_client::{
     types::Mount,
 };
 
-const SNAPSHOTTER: &str = "overlayfs";
+use crate::SNAPSHOTTER;
 const OWNER_LABEL: &str = "io.nanofaas.snapshot-owner";
 const OVERLAYFS_PARENT_LABEL: &str = "containerd.io/gc.ref.snapshot.overlayfs";
 

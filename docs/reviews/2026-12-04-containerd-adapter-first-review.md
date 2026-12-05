@@ -47,3 +47,11 @@ scompattata. L’operazione prende la lease dal chiamante e usa un token
 distinto per verificare la rimozione. Il futuro lifecycle resta responsabile
 della durata della lease e della sua persistenza in caso di errore.
 [Prove riproducibili su socket locale](../../tools/containerd-transport-probe/README.md)
+
+Per il pull, la prova usa `Transfer` con la stessa richiesta documentata dal
+bytecode di `ImagesServiceImpl` e `TypeUrls` in `containerd-java` 0.25.0.
+`OCIRegistry` e `ImageStore` usano lo stesso riferimento. Il daemon conserva
+i metadati e scompatta `overlayfs` per la piattaforma richiesta. La fixture
+verifica i messaggi `Any` sul socket, compresi i nomi privi di prefisso usati
+dalla libreria Java. Restano da verificare la selezione della configurazione
+OCI dell’immagine e il percorso su un daemon con registry, CNI e `crun`.
