@@ -1140,6 +1140,30 @@ fn write_loopback_kubeconfig(catalog: &TempCatalog, addr: SocketAddr) -> PathBuf
 }
 
 #[cfg(feature = "k8s-deployment-provider")]
+async fn run_management_cli(cli: &Path, api: SocketAddr, home: &Path, args: &[&str]) -> Vec<u8> {
+    let output = tokio::time::timeout(
+        WAIT,
+        tokio::process::Command::new(cli)
+            .kill_on_drop(true)
+            .env_clear()
+            .env("HOME", home)
+            .arg("--endpoint")
+            .arg(format!("http://{api}"))
+            .args(args)
+            .output(),
+    )
+    .await
+    .expect("CLI command timed out")
+    .expect("launch CLI");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[cfg(feature = "k8s-deployment-provider")]
 #[tokio::test]
 async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     use http_pool_fixture::{Fixture as Runtime, Mode};
@@ -1153,6 +1177,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     const REPLICAS: &str = "/v1/functions/echo/replicas";
 
     let measurement_binary = std::env::var_os("NANOFAAS_MEASURE_K8S_BINARY").map(PathBuf::from);
+    let cli = std::env::var_os("NANOFAAS_CLI_BINARY").map(PathBuf::from);
     let server_binary = measurement_binary
         .as_deref()
         .unwrap_or_else(|| Path::new(common::process::BINARY));
@@ -1266,10 +1291,22 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         )
         .await;
         assert_eq!(added.status, 201, "{added:?}");
-        let status = request(api, "GET", REPLICAS, &[], b"").await;
-        assert_eq!(status.status, 200, "{status:?}");
+        let status = if let Some(cli) = &cli {
+            let body = run_management_cli(
+                cli,
+                api,
+                catalog.directory(),
+                &["fn", "replicas", "get", "echo"],
+            )
+            .await;
+            serde_json::from_slice::<Value>(&body).unwrap()
+        } else {
+            let status = request(api, "GET", REPLICAS, &[], b"").await;
+            assert_eq!(status.status, 200, "{status:?}");
+            status.json()
+        };
         assert_eq!(
-            status.json(),
+            status,
             json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
         );
 
@@ -1288,7 +1325,21 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         if measurement_binary.is_some() {
             measure_managed_dispatch(&process, api, volatile).await;
         }
-        let patched = patch_function(api, "echo", &json!({"timeoutMs": 45000})).await;
+        let patched = if let Some(cli) = &cli {
+            let file = catalog.directory().join("patch.yaml");
+            fs::write(&file, "timeoutMs: 45000\n").unwrap();
+            let stdout = run_management_cli(
+                cli,
+                api,
+                catalog.directory(),
+                &["fn", "update", "echo", "-f", file.to_str().unwrap()],
+            )
+            .await;
+            assert!(stdout.is_empty());
+            request(api, "GET", "/v1/functions/echo", &[], b"").await
+        } else {
+            patch_function(api, "echo", &json!({"timeoutMs": 45000})).await
+        };
         assert_eq!(patched.status, 200, "{patched:?}");
         assert_eq!(patched.json()["timeoutMs"], 45000);
         let requests = kube.requests();
@@ -1318,9 +1369,21 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             assert_eq!(response.json()["error"], "VALIDATION_ERROR");
         }
         assert!(!kube.requests().iter().any(|r| r.path() == scale));
-        let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":2}"#).await;
-        assert_eq!(scaled.status, 200, "{scaled:?}");
-        assert_eq!(scaled.json(), json!({"function":"echo","replicas":2}));
+        let scaled = if let Some(cli) = &cli {
+            let body = run_management_cli(
+                cli,
+                api,
+                catalog.directory(),
+                &["fn", "replicas", "set", "echo", "2"],
+            )
+            .await;
+            serde_json::from_slice::<Value>(&body).unwrap()
+        } else {
+            let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":2}"#).await;
+            assert_eq!(scaled.status, 200, "{scaled:?}");
+            scaled.json()
+        };
+        assert_eq!(scaled, json!({"function":"echo","replicas":2}));
         assert_eq!(catalog.path.exists(), !volatile);
         if !volatile {
             let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();

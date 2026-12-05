@@ -1,9 +1,10 @@
 use crate::CliError;
 use crate::input::{MAX_SPEC_BYTES, read_file_capped};
 use nanofaas_protocol::{
-    ExecutionMode, FunctionEnv, OffloadPolicy, ResourceSpec, RuntimeMode, ScalingConfig,
+    ConcurrencyControlConfig, ExecutionMode, FunctionEnv, OffloadPolicy, ResourceSpec, RuntimeMode,
+    ScalingConfig,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -130,6 +131,82 @@ impl InvocationResponse {
             encoding: None,
         }
     }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct FunctionPatch {
+    #[serde(
+        deserialize_with = "patch_integer",
+        skip_serializing_if = "Option::is_none"
+    )]
+    concurrency: Option<i32>,
+    #[serde(
+        deserialize_with = "patch_integer",
+        skip_serializing_if = "Option::is_none"
+    )]
+    timeout_ms: Option<i32>,
+    #[serde(
+        deserialize_with = "patch_integer",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_retries: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concurrency_control: Option<ConcurrencyControlConfig>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReplicaStatus {
+    name: String,
+    desired_replicas: i32,
+    ready_replicas: i32,
+}
+
+pub(crate) fn read_patch(file: &Path) -> Result<FunctionPatch, CliError> {
+    let message = format!("Failed to read YAML: {}", file.display());
+    let bytes = read_file_capped(
+        file,
+        MAX_SPEC_BYTES,
+        message.clone(),
+        format!("Patch file exceeds {MAX_SPEC_BYTES}-byte limit"),
+    )?;
+    let patch: FunctionPatch = serde_yaml::from_slice(&bytes)
+        .map_err(|error| CliError::Runtime(format!("{message}: {error}")))?;
+    if patch.concurrency.is_none()
+        && patch.timeout_ms.is_none()
+        && patch.max_retries.is_none()
+        && patch.concurrency_control.is_none()
+    {
+        return Err(CliError::Runtime("Function update is empty".to_owned()));
+    }
+    Ok(patch)
+}
+
+// The Java CLI reads these nullable integers with Jackson's default scalar
+// coercion. In particular, quoted integer values remain valid YAML patches.
+fn patch_integer<'de, D: Deserializer<'de>>(decoder: D) -> Result<Option<i32>, D::Error> {
+    use serde_yaml::Value;
+    let Some(value) = Option::<Value>::deserialize(decoder)? else {
+        return Ok(None);
+    };
+    let number = match value {
+        Value::String(value) => {
+            let text = value.trim_matches(|c| c <= '\u{20}');
+            if text.is_empty() || text == "null" {
+                return Ok(None);
+            }
+            text.parse().ok()
+        }
+        Value::Number(value) => value
+            .as_f64()
+            .filter(|number| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(number))
+            .map(|number| number as i32),
+        _ => None,
+    };
+    number
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("expected a 32-bit integer or null"))
 }
 
 pub fn parse_spec(path: &Path) -> Result<Spec, CliError> {

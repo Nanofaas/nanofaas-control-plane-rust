@@ -1,6 +1,7 @@
 mod client;
 mod config;
 mod execution;
+mod function_management;
 mod input;
 mod runtime_config;
 mod spec;
@@ -34,6 +35,8 @@ Subcommands:
   list     List registered functions.
   get      Get function details by name.
   delete   Delete a function by name.
+  update   Update mutable fields from a YAML or JSON patch.
+  replicas Get or set the replica count of a managed function.
 ";
 
 const HELP_APPLY: &str = "\
@@ -62,6 +65,22 @@ const HELP_DELETE: &str = "\
 Usage: nanofaas fn delete <name> [--endpoint <url>] [--config <path>]
 
 Deleting a missing function is a success.
+";
+
+const HELP_UPDATE: &str = "\
+Usage: nanofaas fn update <name> -f <path>
+
+Updates concurrency, timeoutMs, maxRetries or concurrencyControl.
+";
+
+const HELP_REPLICAS: &str = "\
+Usage: nanofaas fn replicas <get|set> [<args>]
+";
+const HELP_REPLICAS_GET: &str = "\
+Usage: nanofaas fn replicas get <name>
+";
+const HELP_REPLICAS_SET: &str = "\
+Usage: nanofaas fn replicas set <name> <replicas>
 ";
 
 const HELP_INVOKE: &str = "\
@@ -130,6 +149,10 @@ enum State {
     FnList,
     FnGet,
     FnDelete,
+    FnUpdate,
+    FnReplicas,
+    FnReplicasGet,
+    FnReplicasSet,
     Invoke,
     Enqueue,
     Exec,
@@ -160,6 +183,7 @@ enum Command {
     FnDelete {
         name: String,
     },
+    FunctionManagement(function_management::Command),
     Invoke {
         name: String,
         data: String,
@@ -248,6 +272,9 @@ fn run() -> Result<i32, CliError> {
                 .map_err(ClientError::into_cli)?;
             Ok(0)
         }),
+        Command::FunctionManagement(command) => {
+            run_http(&globals, |client| function_management::run(client, command))
+        }
         Command::Invoke {
             name,
             data,
@@ -342,6 +369,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut trace_id: Option<String> = None;
     let mut idempotency_key: Option<String> = None;
     let mut name: Option<String> = None;
+    let mut replicas: Option<i32> = None;
     let mut execution_id: Option<String> = None;
     let mut watch = false;
     let mut watch_interval = "PT1S".to_string();
@@ -386,12 +414,17 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "list" => state = State::FnList,
                     "get" => state = State::FnGet,
                     "delete" => state = State::FnDelete,
+                    "update" => state = State::FnUpdate,
+                    "replicas" => state = State::FnReplicas,
                     _ => {
                         return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'")));
                     }
                 }
             }
-            State::FnApply => {
+            State::FnApply
+            | State::FnUpdate
+            | State::RuntimeConfigValidate
+            | State::RuntimeConfigPatch => {
                 if argument == "-f" || argument == "--file" {
                     file = Some(PathBuf::from(take_value(args, &mut index, argument)?));
                     continue;
@@ -400,10 +433,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     file = Some(PathBuf::from(value));
                 } else if let Some(value) = argument.strip_prefix("-f=") {
                     file = Some(PathBuf::from(value));
-                } else if argument == "--replace" {
+                } else if argument == "--replace" && matches!(state, State::FnApply) {
                     return Err(unsupported("--replace", "destructive replacement is"));
                 } else if argument.starts_with('-') {
                     return Err(unknown_option(argument));
+                } else if !matches!(state, State::FnApply) && name.is_none() {
+                    name = Some(argument.clone());
                 } else {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
@@ -414,12 +449,34 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
                 return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
             }
-            State::FnGet | State::FnDelete | State::RuntimeConfigGet => {
+            State::FnGet | State::FnDelete | State::FnReplicasGet | State::RuntimeConfigGet => {
                 if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 }
                 if name.is_none() {
                     name = Some(argument.clone());
+                } else {
+                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                }
+            }
+            State::FnReplicas => {
+                state = match argument.as_str() {
+                    "get" => State::FnReplicasGet,
+                    "set" => State::FnReplicasSet,
+                    _ if argument.starts_with('-') => return Err(unknown_option(argument)),
+                    _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
+                };
+            }
+            State::FnReplicasSet => {
+                if name.is_none() {
+                    if argument.starts_with('-') {
+                        return Err(unknown_option(argument));
+                    }
+                    name = Some(argument.clone());
+                } else if replicas.is_none() {
+                    replicas = Some(argument.parse().map_err(|_| {
+                        CliError::Usage(format!("Invalid replica count: '{argument}'"))
+                    })?);
                 } else {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
@@ -511,24 +568,6 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
                 };
             }
-            State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
-                if argument == "-f" || argument == "--file" {
-                    file = Some(PathBuf::from(take_value(args, &mut index, argument)?));
-                    continue;
-                }
-                if let Some(value) = argument
-                    .strip_prefix("--file=")
-                    .or_else(|| argument.strip_prefix("-f="))
-                {
-                    file = Some(PathBuf::from(value));
-                } else if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                } else if name.is_none() {
-                    name = Some(argument.clone());
-                } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
-                }
-            }
         }
 
         index += 1;
@@ -536,10 +575,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
 
     match state {
         State::Root => Err(CliError::Usage("Missing required command".to_string())),
-        State::Fn | State::Exec | State::ControlPlane | State::RuntimeConfig => {
-            Err(CliError::Usage("Missing required subcommand".to_string()))
-        }
-        State::FnApply => {
+        State::Fn
+        | State::FnReplicas
+        | State::Exec
+        | State::ControlPlane
+        | State::RuntimeConfig => Err(CliError::Usage("Missing required subcommand".to_string())),
+        State::FnApply | State::FnUpdate => {
             let Some(file) = file else {
                 return Err(CliError::Usage(
                     "Missing required option: '--file'".to_string(),
@@ -547,7 +588,14 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             };
             Ok(Parsed {
                 globals,
-                command: Command::FnApply { file },
+                command: if matches!(state, State::FnApply) {
+                    Command::FnApply { file }
+                } else {
+                    let name = name.ok_or_else(|| {
+                        CliError::Usage("Missing required parameter: '<name>'".to_owned())
+                    })?;
+                    Command::FunctionManagement(function_management::Command::Update { name, file })
+                },
             })
         }
         State::FnList => Ok(Parsed {
@@ -574,6 +622,23 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             Ok(Parsed {
                 globals,
                 command: Command::FnDelete { name },
+            })
+        }
+        State::FnReplicasGet | State::FnReplicasSet => {
+            let name = name.ok_or_else(|| {
+                CliError::Usage("Missing required parameter: '<name>'".to_owned())
+            })?;
+            if matches!(state, State::FnReplicasSet) && replicas.is_none() {
+                return Err(CliError::Usage(
+                    "Missing required parameter: '<replicas>'".to_owned(),
+                ));
+            }
+            Ok(Parsed {
+                globals,
+                command: Command::FunctionManagement(function_management::Command::Replicas {
+                    name,
+                    desired: replicas,
+                }),
             })
         }
         State::Invoke | State::Enqueue => {
@@ -707,6 +772,10 @@ fn help_for(state: State) -> &'static str {
         State::FnList => HELP_LIST,
         State::FnGet => HELP_GET,
         State::FnDelete => HELP_DELETE,
+        State::FnUpdate => HELP_UPDATE,
+        State::FnReplicas => HELP_REPLICAS,
+        State::FnReplicasGet => HELP_REPLICAS_GET,
+        State::FnReplicasSet => HELP_REPLICAS_SET,
         State::Invoke => HELP_INVOKE,
         State::Enqueue => HELP_ENQUEUE,
         State::Exec => HELP_EXEC,

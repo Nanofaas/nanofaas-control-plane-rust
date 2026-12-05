@@ -1,9 +1,11 @@
 use crate::CliError;
 use crate::input::{MAX_BODY_BYTES, encode_path_segment};
 use crate::spec::{
-    FunctionDetails, FunctionSummary, InvocationRequest, InvocationResponse, Spec, specs_match,
+    FunctionDetails, FunctionPatch, FunctionSummary, InvocationRequest, InvocationResponse,
+    ReplicaStatus, Spec, specs_match,
 };
 use reqwest::{Client, Method, Url};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -191,22 +193,107 @@ impl ControlPlaneClient {
     }
 
     pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
+        self.require_operations(
+            &[
+                ("/v1/admin/runtime-config", "get"),
+                ("/v1/admin/runtime-config/{namespace}", "patch"),
+                ("/v1/admin/runtime-config/{namespace}/validate", "post"),
+            ],
+            "Runtime configuration is not supported by this control-plane build",
+        )
+        .await
+    }
+
+    pub(crate) async fn require_function_update(&self) -> Result<(), ClientError> {
+        self.require_operations(
+            &[("/v1/functions/{name}", "patch")],
+            "Function updates are not supported by this control-plane build",
+        )
+        .await
+    }
+
+    pub(crate) async fn require_replica_management(&self) -> Result<(), ClientError> {
+        self.require_operations(
+            &[
+                ("/v1/functions/{name}/replicas", "get"),
+                ("/v1/functions/{name}/replicas", "put"),
+            ],
+            "Replica management is not supported by this control-plane build",
+        )
+        .await
+    }
+
+    async fn require_operations(
+        &self,
+        operations: &[(&str, &str)],
+        unavailable: &str,
+    ) -> Result<(), ClientError> {
         let spec = self.openapi_document().await?;
         let paths = &spec["paths"];
-        if [
-            ("/v1/admin/runtime-config", "get"),
-            ("/v1/admin/runtime-config/{namespace}", "patch"),
-            ("/v1/admin/runtime-config/{namespace}/validate", "post"),
-        ]
-        .into_iter()
-        .all(|(path, method)| paths[path].get(method).is_some())
+        if operations
+            .iter()
+            .all(|&(path, method)| paths[path].get(method).is_some())
         {
             Ok(())
         } else {
-            Err(ClientError::Runtime(
-                "Runtime configuration is not supported by this control-plane build".to_string(),
-            ))
+            Err(ClientError::Runtime(unavailable.to_owned()))
         }
+    }
+
+    pub(crate) async fn update_function(
+        &self,
+        name: &str,
+        patch: &FunctionPatch,
+    ) -> Result<(), ClientError> {
+        let body = serde_json::to_vec(patch)
+            .map_err(|_| ClientError::Parse("Failed to serialize function patch JSON"))?;
+        self.function_management::<FunctionDetails>(
+            Method::PATCH,
+            name,
+            "",
+            Some(body),
+            "update function",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(crate) async fn get_replicas(&self, name: &str) -> Result<ReplicaStatus, ClientError> {
+        self.function_management(Method::GET, name, "/replicas", None, "get replicas")
+            .await
+    }
+
+    pub(crate) async fn set_replicas(
+        &self,
+        name: &str,
+        replicas: i32,
+    ) -> Result<serde_json::Map<String, Value>, ClientError> {
+        let body = serde_json::to_vec(&serde_json::json!({"replicas":replicas}))
+            .map_err(|_| ClientError::Parse("Failed to serialize replica count"))?;
+        self.function_management(Method::PUT, name, "/replicas", Some(body), "set replicas")
+            .await
+    }
+
+    async fn function_management<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        name: &str,
+        suffix: &str,
+        body: Option<Vec<u8>>,
+        operation: &str,
+    ) -> Result<T, ClientError> {
+        let url = self.endpoint(&format!(
+            "v1/functions/{}{suffix}",
+            encode_path_segment(name)
+        ))?;
+        let response = self
+            .send(method, url.clone(), body, &[], MANAGEMENT_TIMEOUT)
+            .await?;
+        if response.status != 200 {
+            return Err(http_error(response.status, operation, &url, &response.body));
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| ClientError::Parse("Failed to parse JSON"))
     }
 
     pub(crate) async fn runtime_config(

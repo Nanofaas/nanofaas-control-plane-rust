@@ -40,6 +40,144 @@ paths:
     post: {}
 ";
 
+const FUNCTION_MANAGEMENT_SPEC: &str = "\
+paths:
+  /v1/functions/{name}:
+    patch: {}
+  /v1/functions/{name}/replicas:
+    get: {}
+    put: {}
+";
+
+#[test]
+fn function_update_checks_the_contract_and_sends_only_mutable_fields() {
+    let temp = TempDir::new();
+    let patch = temp.write(
+        "update.yaml",
+        "timeoutMs: 45000\nmaxRetries: null\nconcurrency: '3'\nconcurrencyControl:\n  mode: FIXED\n",
+    );
+    let immutable = temp.write("image.yaml", "image: changed\n");
+    let empty = temp.write("empty.yaml", "maxRetries: null\n");
+    let contract = || FakeResponse::body(200, FUNCTION_MANAGEMENT_SPEC.as_bytes().to_vec());
+    let server = FakeServer::start(vec![
+        FakeResponse::body(200, b"paths: {}".to_vec()),
+        contract(),
+        contract(),
+        contract(),
+        FakeResponse::json(200, function_details("echo name", "example/echo:1")),
+    ]);
+    let update = |file: &Path| {
+        run_cli(
+            &[
+                "fn",
+                "update",
+                "echo name",
+                "-f",
+                file.to_str().unwrap(),
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            temp.path(),
+        )
+    };
+    let missing = update(&temp.path().join("missing.yaml"));
+    assert_exit(&missing, 70);
+    assert!(
+        missing
+            .stderr
+            .contains("Function updates are not supported")
+    );
+    assert_exit(&update(&immutable), 70);
+    let no_change = update(&empty);
+    assert_exit(&no_change, 70);
+    assert!(no_change.stderr.contains("Function update is empty"));
+    let changed = update(&patch);
+    assert_exit(&changed, 0);
+    assert!(changed.stdout.is_empty());
+    let requests = server.requests();
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests[..4]
+            .iter()
+            .all(|r| r.method == "GET" && r.target == "/openapi.yaml")
+    );
+    assert_eq!(requests[4].method, "PATCH");
+    assert_eq!(requests[4].target, "/v1/functions/echo%20name");
+    let body = requests[4].json();
+    assert_eq!(body.as_object().unwrap().len(), 3);
+    assert_eq!(body["timeoutMs"], 45000);
+    assert_eq!(body["concurrency"], 3);
+    assert_eq!(body["concurrencyControl"]["mode"], "FIXED");
+}
+
+#[test]
+fn function_replicas_checks_both_operations_and_accepts_zero() {
+    let temp = TempDir::new();
+    let contract = || FakeResponse::body(200, FUNCTION_MANAGEMENT_SPEC.as_bytes().to_vec());
+    let server = FakeServer::start(vec![
+        FakeResponse::body(
+            200,
+            b"paths:\n  /v1/functions/{name}/replicas:\n    get: {}\n".to_vec(),
+        ),
+        contract(),
+        FakeResponse::json(
+            200,
+            json!({"name":"echo","desiredReplicas":2,"readyReplicas":1}),
+        ),
+        contract(),
+        FakeResponse::json(200, json!({"function":"echo","replicas":0})),
+    ]);
+    let run = |operation, replicas: Option<&str>| {
+        let endpoint = server.url();
+        let mut args = vec!["fn", "replicas", operation, "echo", "--endpoint", &endpoint];
+        args.extend(replicas);
+        run_cli(&args, &[], None, temp.path())
+    };
+    let negative = run("set", Some("-1"));
+    assert_exit(&negative, 70);
+    assert!(
+        negative
+            .stderr
+            .contains("Replica count must not be negative")
+    );
+    let unsupported = run("get", None);
+    assert_exit(&unsupported, 70);
+    assert!(
+        unsupported
+            .stderr
+            .contains("Replica management is not supported")
+    );
+    let current = run("get", None);
+    assert_exit(&current, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&current.stdout).unwrap(),
+        json!({"name":"echo","desiredReplicas":2,"readyReplicas":1})
+    );
+    let scaled = run("set", Some("0"));
+    assert_exit(&scaled, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&scaled.stdout).unwrap(),
+        json!({"function":"echo","replicas":0})
+    );
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| (r.method.as_str(), r.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/openapi.yaml"),
+            ("GET", "/openapi.yaml"),
+            ("GET", "/v1/functions/echo/replicas"),
+            ("GET", "/openapi.yaml"),
+            ("PUT", "/v1/functions/echo/replicas")
+        ]
+    );
+    assert_eq!(requests[4].json(), json!({"replicas":0}));
+}
+
 #[test]
 fn enqueue_uses_the_advertised_contract_and_requires_accepted_status() {
     let temp = TempDir::new();
@@ -772,7 +910,6 @@ fn unknown_command_is_a_usage_error() {
     for args in [
         vec!["deploy"],
         vec!["controlplane", "info"],
-        vec!["fn", "update", "echo"],
         vec!["exec", "watch"],
     ] {
         let run = run_cli(&args, &[], None, home.path());

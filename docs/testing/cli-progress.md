@@ -45,6 +45,30 @@ The [Java oracle](../../tools/java-oracles/cli-watch-timeout/run.sh) uses the
 unchanged watch loop with a controlled status source. The local CLI tests
 exercise a long interval and a stalled HTTP response separately.
 
+## Function updates and replica management
+
+- `nanofaas fn update <name> -f <patch.yaml>` sends a PATCH with the
+  supplied `concurrency`, `timeoutMs`, `maxRetries` or
+  `concurrencyControl`. It omits top-level nulls, rejects unknown fields
+  and empty patches, and prints nothing on success.
+- `nanofaas fn replicas get <name>` prints desired and ready replica
+  counts. `nanofaas fn replicas set <name> <count>` sends the new count
+  and prints the server response. Zero is valid. Negative counts are
+  rejected before contacting the server.
+
+Both command groups check the appropriate OpenAPI operations before calling
+the API. The process test runs the real CLI and a Kubernetes-enabled Rust
+control plane against a fake Kubernetes API on loopback. It verifies the
+timeout update and scaling in persistent and in-memory catalog modes.
+
+```sh
+cargo build --locked --offline -p nanofaas-cli
+NANOFAAS_CLI_BINARY="$PWD/target/debug/nanofaas" \
+  cargo test --locked --offline -p nanofaas-control-plane \
+  --features k8s-deployment-provider --test catalog_restart \
+  binary_kubeconfig_runs_managed_function_in_both_catalog_modes
+```
+
 ## Workspace
 
 - `crates/cli` — package `nanofaas-cli`, binary `nanofaas`.
