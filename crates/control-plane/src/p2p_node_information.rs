@@ -514,6 +514,70 @@ mod tests {
 
     const WIRE: &str = include_str!("../../../tools/java-oracles/p2p-node-information/wire.jsonl");
 
+    #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled NodeInformationTcpProbe classpath"]
+    async fn node_information_crosses_the_java_application_transport() {
+        use std::{process::Command, time::Duration};
+
+        use tokio::io::AsyncWriteExt;
+
+        use crate::{p2p_application_envelope as envelope, p2p_frame};
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.NodeInformationTcpProbe";
+        let classpath = std::env::var_os("NANOFAAS_JAVA_NODE_INFO_PROBE_CLASSPATH")
+            .expect("set the probe classpath as described in the Java oracle README");
+        let fixture_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/java-oracles/p2p-node-information/wire.jsonl");
+        let request = envelope::encode(
+            "127.0.0.1:4801",
+            envelope::ApplicationMessage::Request {
+                topic: "nanofaas.node-info.v1",
+                correlation: "node-info-1",
+            },
+            &[],
+        )
+        .unwrap();
+        let payload = encode(&decode_fixture(0)).unwrap();
+        let reply = envelope::encode(
+            "127.0.0.1:4802",
+            envelope::ApplicationMessage::Response {
+                correlation: "node-info-1",
+            },
+            &payload,
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut java = Command::new("java")
+            .arg("-cp")
+            .arg(classpath)
+            .arg(CLASS)
+            .arg(listener.local_addr().unwrap().port().to_string())
+            .arg(fixture_file)
+            .spawn()
+            .unwrap();
+
+        let exchange = tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut socket, _) = listener.accept().await?;
+            let received = p2p_frame::read_frame(&mut socket).await?;
+            if received.as_deref() != Some(request.as_slice()) {
+                return Err(std::io::Error::other("unexpected node information request"));
+            }
+            p2p_frame::write_frame(&mut socket, &reply).await?;
+            socket.shutdown().await
+        })
+        .await;
+        if !matches!(&exchange, Ok(Ok(()))) {
+            let _ = java.kill();
+        }
+        let status = java.wait().unwrap();
+        exchange
+            .expect("node information exchange timed out")
+            .unwrap();
+        assert!(
+            status.success(),
+            "Java rejected the Rust node information reply"
+        );
+    }
+
     fn fixture(index: usize) -> &'static str {
         WIRE.lines()
             .filter(|line| !line.is_empty())

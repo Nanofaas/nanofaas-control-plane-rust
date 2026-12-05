@@ -61,3 +61,29 @@ Rust checks the retained JSON tree after duplicate keys have collapsed.
 That check does not cover discarded values or promise identical Jackson
 coercion and decimal formatting at the limits. The fixtures exercise
 application payloads independently of peer membership and transport.
+
+### Application exchange over loopback TCP
+
+Compile both Java oracles first and keep their class directories and
+pinned library files. `JAVA_NODE_INFO_CLASSPATH` is the classes and
+Jackson classpath from the command above. `JAVA_CLUSTER_CLASSPATH`
+is the classes and ScalaCube classpath from the
+[envelope oracle](../p2p-cluster-envelope/README.md).
+
+```sh
+probe_dir=$(mktemp -d)
+trap 'rm -rf -- "$probe_dir"' EXIT
+javac -encoding UTF-8 -cp "$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH" \
+  -d "$probe_dir" tools/java-oracles/p2p-node-information/NodeInformationTcpProbe.java
+NANOFAAS_JAVA_NODE_INFO_PROBE_CLASSPATH="$probe_dir:$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH" \
+  cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+    --lib node_information_crosses_the_java_application_transport -- --ignored
+```
+
+Java sends an empty request on `nanofaas.node-info.v1` using the pinned
+production envelope codec. Rust verifies the frame against the request
+encoded by its private writer. It serializes a typed snapshot from the
+populated fixture and returns it in a correlated response. Java checks
+the reply headers and compares the decoded snapshot with the fixture.
+The test uses loopback TCP with an in-process Rust listener. Membership,
+peer discovery and the service lifecycle are outside this test.
