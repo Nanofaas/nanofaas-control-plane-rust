@@ -1,0 +1,38 @@
+package it.unimib.datai.nanofaas.modules.p2pdiscovery;
+
+import java.nio.ByteBuffer;
+import it.unimib.datai.nanofaas.modules.p2pdiscovery.Vivaldi.Coord;
+
+final class Probe {
+    private static final int PAYLOAD = 4 * Double.BYTES;
+    private static final double MAX_COORD = 1e6;
+    private final PeerTable table = new PeerTable(() -> new NeighborSelector.Settings(1, 25.0));
+    private final Vivaldi vivaldi = new Vivaldi(123);
+    private static final Log log = new Log();
+    static final class Log { void debug(String template, Object... args) {} }
+
+    private void emit(String stage) {
+        var peer = table.snapshot().getFirst();
+        System.out.printf("%s\t%s\t%s\t%b\t%s%n",
+                stage, peer.address(), peer.rttMs(), peer.active(), peer.reason());
+    }
+
+    private void run() {
+        table.upsert("node", "old:7946");
+        table.remove("node");
+        table.upsert("node", "new:7946");
+        emit("before-first-new-ping");
+        // Execute the callback captured by ping("node", "old:7946").
+        var response = ByteBuffer.allocate(PAYLOAD).putDouble(0).putDouble(0).putDouble(0).putDouble(1).array();
+        onPong("node", 5.0, response);
+        emit("after-old-pong");
+        table.remove("node");
+        table.upsert("node", "newer:7946");
+        // Execute the error callback captured for the previous address.
+        table.recordTimeout("node", 100.0);
+        emit("after-old-timeout");
+    }
+
+    public static void main(String[] args) { new Probe().run(); }
+
+    // run.sh appends Java's original LatencyMonitor.onPong and isUsable methods.

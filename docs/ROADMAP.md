@@ -717,3 +717,12 @@ e verifica l’incarnazione del peer scelto. Un peer non più attivo
 porta una richiesta originale al cloud. Il traffico già inoltrato
 può essere ammesso in locale o rifiutato, senza un secondo hop.
 [Confronto con il selettore Java](../tools/java-oracles/one-shot-route-picker/README.md)
+
+
+### Vicini P2P
+
+La tabella Rust applica soglia RTT, mediana su nove campioni,
+isteresi e precedenza delle modalità. Un ping tardivo non può
+attribuire la latenza del vecchio indirizzo al peer sostitutivo.
+La scelta del trasporto e la compatibilità dei cluster misti restano
+aperte. [Prova locale e issue Java #326](../tools/java-oracles/p2p-late-ping/README.md)

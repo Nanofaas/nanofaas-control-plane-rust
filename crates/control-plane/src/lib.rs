@@ -117,6 +117,9 @@ mod offload_routing_plan;
 mod offload_router;
 
 #[cfg(test)]
+mod p2p_neighbors;
+
+#[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 
