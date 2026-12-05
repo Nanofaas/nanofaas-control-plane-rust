@@ -246,7 +246,9 @@ recovery. A newly configured directory says nothing about whether the
 original attachment was released.
 
 Store the provider's recovery identity in the existing deployment objects
-map. The registry's in-memory availability marker does not survive catalog
+map. Project only the provider metadata needed by the public function
+response. Charge the private recovery record to the registry byte budget.
+The registry's in-memory availability marker does not survive catalog
 serialization, so startup must determine the attempt's phase from the saved
 deployment record. Readiness can open admission only once the final catalog
 commit succeeds. If the preparatory commit is uncertain, make no runtime
