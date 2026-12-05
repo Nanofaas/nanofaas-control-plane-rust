@@ -622,6 +622,11 @@ la previsione è MISSING. Il calcolo dell’intervallo e lo storico restano
 condivisi con i modelli nativi.
 [Provenienza e verifiche WASM](../crates/control-plane/assets/forecasting-wasm/README.md)
 [Contratto della traccia](../crates/control-plane/src/openapi/forecasting.json)
+La [ricetta release WASM](../recipes/forecasting-wasm.yaml) compone anche
+`runtime-config`. La [prova locale del binario](testing/forecasting-wasm-release.md)
+verifica l’avvio e due cambi di provider a caldo. Il binario misura
+9,57 MB e il picco RSS mediano della prova breve è 7,59 MB.
+
 
 ### Raccomandazione dell’autoscaler interno
 
