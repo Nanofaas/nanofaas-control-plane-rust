@@ -14,8 +14,9 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -49,6 +50,8 @@ pub(crate) struct CniTarget {
 pub(crate) enum CniError {
     InvalidNetwork(&'static str),
     ReadConfiguration(io::Error),
+    NamespaceIo(io::Error),
+    NamespaceBind(PluginFailure),
     InvalidTarget(&'static str),
     MissingNamespace,
     AddFailed {
@@ -287,6 +290,33 @@ impl CniTarget {
             timeout,
         })
     }
+
+    /// Reserves a fresh path in the attempt's private directory, then binds a
+    /// new Linux network namespace there. If binding fails or times out, the
+    /// caller still owns the reserved path and must reconcile it before reuse.
+    pub(crate) async fn create_namespace(&self) -> Result<(), CniError> {
+        let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
+        let mut option = OsString::from("--net=");
+        option.push(&path);
+        tokio::task::spawn_blocking(move || {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .map(drop)
+        })
+        .await
+        .map_err(|error| CniError::NamespaceIo(io::Error::other(error)))?
+        .map_err(CniError::NamespaceIo)?;
+
+        let mut spec = CommandSpec::new("unshare", vec![option, "--".into(), "true".into()]);
+        spec.timeout = self.timeout;
+        run_command(&spec, "unshare")
+            .await
+            .map(drop)
+            .map_err(CniError::NamespaceBind)
+    }
 }
 
 impl CniError {
@@ -320,6 +350,10 @@ impl fmt::Display for CniError {
             Self::ReadConfiguration(error) => {
                 write!(formatter, "cannot read CNI configuration: {error}")
             }
+            Self::NamespaceIo(error) => write!(formatter, "cannot reserve namespace path: {error}"),
+            Self::NamespaceBind(failure) => {
+                write!(formatter, "cannot bind network namespace: {failure}")
+            }
             Self::InvalidTarget(reason) => write!(formatter, "invalid CNI target: {reason}"),
             Self::MissingNamespace => formatter.write_str("ADD requires an attachment namespace"),
             Self::AddFailed { failure, .. } => {
@@ -345,8 +379,8 @@ impl fmt::Display for CniError {
 impl std::error::Error for CniError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ReadConfiguration(error) => Some(error),
-            Self::AddFailed { failure, .. } => failure
+            Self::ReadConfiguration(error) | Self::NamespaceIo(error) => Some(error),
+            Self::AddFailed { failure, .. } | Self::NamespaceBind(failure) => failure
                 .command
                 .as_ref()
                 .map(|error| error as &(dyn std::error::Error + 'static)),
@@ -407,15 +441,19 @@ async fn run_plugin(
     spec.env = environment(target, command);
     spec.stdin = Some(input);
     spec.timeout = target.timeout;
-    match run(&spec).await {
+    run_command(&spec, &plugin.kind).await
+}
+
+async fn run_command(spec: &CommandSpec, name: &str) -> Result<Vec<u8>, PluginFailure> {
+    match run(spec).await {
         Ok(output) if output.status.success() => Ok(output.stdout),
         Ok(output) => Err(PluginFailure {
-            plugin: plugin.kind.clone(),
+            plugin: name.to_owned(),
             command: None,
             exit_code: output.status.code(),
         }),
         Err(error) => Err(PluginFailure {
-            plugin: plugin.kind.clone(),
+            plugin: name.to_owned(),
             command: Some(error),
             exit_code: None,
         }),
@@ -797,6 +835,20 @@ exit {exit}\n",
     }
 
     #[tokio::test]
+    async fn refuses_to_replace_an_existing_namespace_path() {
+        let fixture = TempDir::new("existing-netns");
+        let netns = fixture.path().join("namespace");
+        fs::write(&netns, b"existing owner").unwrap();
+        let target = target(fixture.path().to_owned(), Some(netns.clone()));
+
+        assert!(matches!(
+            target.create_namespace().await,
+            Err(CniError::NamespaceIo(error)) if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(fs::read(netns).unwrap(), b"existing owner");
+    }
+
+    #[tokio::test]
     async fn add_requires_a_namespace_but_del_accepts_a_removed_one() {
         let fixture = TempDir::new("target");
         let plugins = fixture.path().join("plugins");
@@ -913,6 +965,10 @@ exit {exit}\n",
         )
         .expect("fixture target is valid");
 
+        target
+            .create_namespace()
+            .await
+            .expect("bind network namespace at the private fixture path");
         let result = network
             .add(&target)
             .await

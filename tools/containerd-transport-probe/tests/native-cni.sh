@@ -28,8 +28,6 @@ cleanup() {
 }
 trap cleanup EXIT
 ip link set lo up
-touch "$netns"
-unshare --net="$netns" -- true
 export NANOFAAS_NATIVE_NETNS="$netns"
 cd "$repo"
 cargo test --locked --offline -p nanofaas-control-plane --lib native_cni_chain -- --ignored --nocapture
