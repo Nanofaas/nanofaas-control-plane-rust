@@ -972,6 +972,23 @@ impl CatalogCoordinator {
             {
                 return Err(MutationError::Provider);
             }
+            #[cfg(feature = "autoscaler")]
+            let _idle_pause = if *replicas == 0
+                && let Some(observed) = observed
+            {
+                let pause = self
+                    .capacity
+                    .try_pause_idle(&observed.generation)
+                    .ok_or(MutationError::Provider)?;
+                // Dispatch leases cannot start after the pause. Recheck logical
+                // reservations for work already accepted into the execution store.
+                if self.invocation.has_pending_work(name) {
+                    return Err(MutationError::Provider);
+                }
+                Some(pause)
+            } else {
+                None
+            };
             return self.run_scale(name, *replicas, *source, None).await;
         }
         #[cfg(all(

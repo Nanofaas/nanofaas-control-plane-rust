@@ -635,11 +635,19 @@ esercita due invocazioni concorrenti, un solo avvio del container e il
 target persistente. Usa la stessa composizione Docker e lo stesso namespace
 della prova sui target positivi.
 
-La discesa automatica a zero resta disabilitata fino al collegamento
-della protezione contro lavoro appena ammesso e risvegli in corso. Restano
-da verificare il risveglio sul processo Kubernetes simulato, la condivisione
-completa delle attese concorrenti, la configurazione Java del risveglio,
-le metriche e la composizione `xtask`.
+La discesa automatica a zero richiede una raccomandazione a zero e assenza
+di lavoro per 60 secondi di osservazioni. Il catalogo sospende l'acquisizione
+di nuove lease della generazione inattiva e ricontrolla le prenotazioni
+logiche. Le chiamate che entrano in coda durante il salvataggio aspettano la
+riapertura del dispatch. Un risveglio in corso possiede già una lease e
+impedisce la riduzione. Un tentativo a zero rifiutato o fallito riavvia
+la finestra. La prova `binary_docker_scale_zero_round_trip` usa il tempo
+reale del binario e la stessa composizione Docker della prova a target
+positivi. Verifica la rimozione dell'ID precedente e il successivo risveglio.
+
+Restano da verificare il percorso sul processo Kubernetes simulato,
+la condivisione completa delle attese concorrenti, la configurazione Java
+del risveglio, le metriche e la composizione `xtask`.
 
 ### Offload one-shot
 

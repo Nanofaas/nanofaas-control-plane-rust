@@ -41,16 +41,46 @@ const WAIT: Duration = Duration::from_secs(10);
 #[tokio::test]
 #[ignore = "requires isolated named-network hosts entries"]
 async fn binary_docker_autoscaler_wakes_zero_replica_function() {
+    run_binary_docker_zero(false).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "autoscaler",
+    feature = "async-queue",
+    feature = "container-deployment-provider"
+))]
+#[tokio::test]
+#[ignore = "requires isolated named-network hosts entries and the production idle interval"]
+async fn binary_docker_scale_zero_round_trip() {
+    run_binary_docker_zero(true).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "autoscaler",
+    feature = "async-queue",
+    feature = "container-deployment-provider"
+))]
+async fn run_binary_docker_zero(round_trip: bool) {
     use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
     use http_pool_fixture::{Fixture as Runtime, Mode};
 
-    let fake = FakeDocker::start(vec![
+    let mut replies = vec![
         version_response(),
         ResponseSpec::stalled(200, r#"{"status":"Pulled"}"#, Duration::from_millis(150)),
         ResponseSpec::json(201, r#"{"Id":"engine-woken"}"#),
         ResponseSpec::empty(204),
-    ])
-    .await;
+    ];
+    if round_trip {
+        replies.extend([
+            ResponseSpec::empty(204),
+            ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+            ResponseSpec::json(201, r#"{"Id":"engine-rewoken"}"#),
+            ResponseSpec::empty(204),
+        ]);
+    }
+    let fake = FakeDocker::start(replies).await;
     let runtime = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 37], 8080))).await;
     let catalog = TempCatalog::new("zero-docker");
     let docker_host = format!("unix://{}", fake.socket().display());
@@ -59,6 +89,7 @@ async fn binary_docker_autoscaler_wakes_zero_replica_function() {
     args.extend([
         "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
         "--nanofaas.container-local.network-name=probe-network".to_owned(),
+        "--nanofaas.scaling.poll-interval-ms=250".to_owned(),
     ]);
     let process = ServerProcess::spawn_binary(
         Path::new(common::process::BINARY),
@@ -136,6 +167,40 @@ async fn binary_docker_autoscaler_wakes_zero_replica_function() {
         stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
         1
     );
+    if round_trip {
+        tokio::time::timeout(Duration::from_secs(75), async {
+            loop {
+                let status = request(api, "GET", "/v1/functions/echo/replicas", &[], &[]).await;
+                if status.json() == json!({"name":"echo","desiredReplicas":0,"readyReplicas":0})
+                    && fake.requests().len() == 5
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .expect("idle function should scale to zero");
+        let removed = &fake.requests()[4];
+        assert_eq!(removed.method, "DELETE");
+        assert!(removed.path.contains("/containers/engine-woken?"));
+        let invoked = request(
+            api,
+            "POST",
+            "/v1/functions/echo:invoke",
+            &headers,
+            br#"{"input":3}"#,
+        )
+        .await;
+        assert_eq!(invoked.status, 200);
+        assert_eq!(invoked.json()["status"], "success");
+        assert_eq!(fake.requests().len(), 8);
+        let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+        assert_eq!(
+            stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+            1
+        );
+    }
     stop(process).await;
 }
 

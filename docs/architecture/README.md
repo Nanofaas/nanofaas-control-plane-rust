@@ -110,6 +110,12 @@ The Cargo manifests and build guards determine which artifacts can be built.
   deadline. The invocation rechecks the live generation and a positive target
   before reserving a replica. The weak edge keeps invocation retirement owned
   by the catalog without a strong ownership cycle.
+- Automatic scale-to-zero pauses dispatch under the capacity mutex only when
+  no lease belongs to the sampled generation. The catalog then checks logical
+  execution reservations. An owned pause spans the save and provider operation
+  with both mutexes released. Dropping it reopens the same generation and
+  notifies the scheduler. A wake-up already owns a dispatch lease. Work queued
+  after the final check waits for the pause to end and can then trigger wake-up.
 - Runtime configuration serializes PATCH and coherent HTTP snapshots. An
   admitted change belongs to the admin worker even if the request disconnects.
   The invocation lock owns limits with their counters. Scheduler changes commit

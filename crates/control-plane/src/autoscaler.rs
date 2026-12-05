@@ -15,6 +15,7 @@ const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
 const SCALE_UP_COOLDOWN: Duration = Duration::from_secs(30);
 const SCALE_DOWN_COOLDOWN: Duration = Duration::from_secs(60);
 const ROLLOUT_PROGRESS_WINDOW: Duration = Duration::from_secs(60);
+const SCALE_TO_ZERO_IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct FunctionScaling {
@@ -22,6 +23,7 @@ struct FunctionScaling {
     last_up: Option<Instant>,
     last_down: Option<Instant>,
     rollout: Option<Rollout>,
+    idle_since: Option<Instant>,
 }
 
 struct Rollout {
@@ -37,22 +39,34 @@ impl FunctionScaling {
         desired: i32,
         ready: i32,
         decision: ScalingDecision,
+        has_work: bool,
     ) -> bool {
         let next = decision.desired_replicas;
+        let reducing_to_zero = next == 0 && desired > 0;
+        let idle = self.zero_window_elapsed(now, reducing_to_zero && !has_work);
+        if reducing_to_zero && !idle {
+            return false;
+        }
         if next > desired {
             return self
                 .last_up
                 .is_none_or(|last| now - last >= SCALE_UP_COOLDOWN);
         }
-        // Wake-up and the admission fence must be integrated before the
-        // controller can initiate scale-to-zero.
-        if next == 0 || next == desired {
+        if next == desired {
             return false;
         }
         (decision.downscale_signal || self.rollout_stuck(now, desired, ready))
             && self
                 .last_down
                 .is_none_or(|last| now - last >= SCALE_DOWN_COOLDOWN)
+    }
+
+    fn zero_window_elapsed(&mut self, now: Instant, idle: bool) -> bool {
+        if !idle {
+            self.idle_since = None;
+            return false;
+        }
+        now - *self.idle_since.get_or_insert(now) >= SCALE_TO_ZERO_IDLE
     }
 
     fn rollout_stuck(&mut self, now: Instant, desired: i32, ready: i32) -> bool {
@@ -145,12 +159,23 @@ async fn evaluate(
             .or_insert_with(|| functions.remove(&generation.id).unwrap_or_default());
         if let Some((replicas, scale_up)) = target.retry() {
             let now = Instant::now();
+            if replicas == 0 {
+                let idle = !state
+                    .inner
+                    .invocation
+                    .has_pending_work(&generation.function);
+                if !history.zero_window_elapsed(now, idle) {
+                    continue;
+                }
+                history.idle_since = None;
+            }
             if state.autoscale(target, replicas, scale_up).await.is_ok() {
                 history.applied(now, scale_up);
             }
             continue;
         }
         let Some((desired, ready)) = status else {
+            history.idle_since = None;
             continue;
         };
         let counts = state
@@ -175,17 +200,27 @@ async fn evaluate(
                 .observation
                 .read(counts.as_ref(), queue_depth, wants_rps, elapsed_ms)
         else {
+            history.idle_since = None;
             continue;
         };
         let decision = calculate(&target.scaling, ready, observations);
         let scale_up = decision.desired_replicas > desired;
-        if history.should_apply(now, desired, ready, decision)
-            && state
+        let has_work = decision.desired_replicas == 0
+            && (observations.queue_depth > 0.0
+                || observations.in_flight > 0.0
+                || state
+                    .inner
+                    .invocation
+                    .has_pending_work(&generation.function));
+        if history.should_apply(now, desired, ready, decision, has_work) {
+            history.idle_since = None;
+            if state
                 .autoscale(target, decision.desired_replicas, scale_up)
                 .await
                 .is_ok()
-        {
-            history.applied(now, scale_up);
+            {
+                history.applied(now, scale_up);
+            }
         }
     }
     *functions = active;
@@ -211,27 +246,40 @@ mod tests {
         let start = Instant::now();
         let mut history = FunctionScaling::default();
         let reconcile = recommendation(2, false);
-        assert!(!history.should_apply(start, 4, 1, reconcile));
+        assert!(!history.should_apply(start, 4, 1, reconcile, false));
         let progressed = start + Duration::from_secs(30);
-        assert!(!history.should_apply(progressed, 4, 2, reconcile));
-        assert!(!history.should_apply(progressed + Duration::from_secs(59), 4, 2, reconcile));
+        assert!(!history.should_apply(progressed, 4, 2, reconcile, false));
+        assert!(!history.should_apply(
+            progressed + Duration::from_secs(59),
+            4,
+            2,
+            reconcile,
+            false
+        ));
         let stalled = progressed + Duration::from_secs(60);
-        assert!(history.should_apply(stalled, 4, 2, reconcile));
+        assert!(history.should_apply(stalled, 4, 2, reconcile, false));
 
         history.applied(stalled, false);
         let drain = recommendation(1, true);
-        assert!(!history.should_apply(stalled + Duration::from_secs(59), 2, 2, drain));
-        assert!(history.should_apply(stalled + Duration::from_secs(60), 2, 2, drain));
+        assert!(!history.should_apply(stalled + Duration::from_secs(59), 2, 2, drain, false));
+        assert!(history.should_apply(stalled + Duration::from_secs(60), 2, 2, drain, false));
 
         history.applied(stalled, true);
         let grow = recommendation(3, false);
-        assert!(!history.should_apply(stalled + Duration::from_secs(29), 2, 2, grow));
-        assert!(history.should_apply(stalled + Duration::from_secs(30), 2, 2, grow));
-        assert!(!history.should_apply(
-            stalled + Duration::from_secs(90),
-            2,
-            2,
-            recommendation(0, true)
-        ));
+        assert!(!history.should_apply(stalled + Duration::from_secs(29), 2, 2, grow, false));
+        assert!(history.should_apply(stalled + Duration::from_secs(30), 2, 2, grow, false));
+    }
+
+    #[test]
+    fn autoscaler_restarts_the_zero_window_when_work_arrives() {
+        let start = Instant::now();
+        let mut history = FunctionScaling::default();
+        let zero = recommendation(0, true);
+        assert!(!history.should_apply(start, 2, 2, zero, false));
+        assert!(!history.should_apply(start + Duration::from_secs(59), 2, 2, zero, false));
+        assert!(!history.should_apply(start + Duration::from_secs(60), 2, 2, zero, true));
+        assert!(!history.should_apply(start + Duration::from_secs(61), 2, 2, zero, false,));
+        assert!(!history.should_apply(start + Duration::from_secs(120), 2, 2, zero, false,));
+        assert!(history.should_apply(start + Duration::from_secs(121), 2, 2, zero, false,));
     }
 }

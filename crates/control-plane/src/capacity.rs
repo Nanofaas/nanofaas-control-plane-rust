@@ -1725,36 +1725,49 @@ impl CapacityRegistry {
         true
     }
 
-    /// Excludes new acquisitions while an idle generation changes its deployment.
-    /// The operation runs outside all capacity locks; the captured generation is
-    /// resumed even on failure, panic or replacement, and only the same generation
-    /// still being current can signal an opening.
-    #[cfg(test)]
-    pub(crate) fn run_if_idle<F>(&self, generation: &FunctionGeneration, operation: F) -> bool
-    where
-        F: FnOnce() -> bool,
-    {
+    /// Pause dispatch only when the live generation owns no dispatch leases.
+    /// The returned owner carries no mutex guard and can span provider I/O.
+    #[cfg(any(
+        test,
+        all(
+            feature = "autoscaler",
+            any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        )
+    ))]
+    pub(crate) fn try_pause_idle(
+        &self,
+        generation: &FunctionGeneration,
+    ) -> Option<IdleResumeGuard> {
         {
             let mut entries = self.inner.entries();
-            let Some(entry) = entries.get_mut(&generation.function) else {
-                return false;
-            };
-            let Some(current) = entry.current.as_mut() else {
-                return false;
-            };
+            let current = entries.get_mut(&generation.function)?.current.as_mut()?;
             if current.generation != *generation
                 || !current.phase.admits_new_work()
                 || current.retained != 0
                 || current.dispatch_paused
             {
-                return false;
+                return None;
             }
             current.dispatch_paused = true;
         }
 
-        let _resume = IdleResumeGuard {
+        Some(IdleResumeGuard {
             inner: Arc::clone(&self.inner),
             generation: generation.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_if_idle(
+        &self,
+        generation: &FunctionGeneration,
+        operation: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(_resume) = self.try_pause_idle(generation) else {
+            return false;
         };
         operation()
     }
@@ -1809,15 +1822,32 @@ impl Drop for DispatchLease {
     }
 }
 
-/// RAII cleanup for `run_if_idle`: resumes the captured generation even when the
-/// operation returns `false` or unwinds. It never resurrects a retired generation.
-#[cfg(test)]
-struct IdleResumeGuard {
+/// Resume only the captured generation on success, error or cancellation.
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
+pub(crate) struct IdleResumeGuard {
     inner: Arc<Inner>,
     generation: FunctionGeneration,
 }
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
 impl Drop for IdleResumeGuard {
     fn drop(&mut self) {
         let mut entries = self.inner.entries();

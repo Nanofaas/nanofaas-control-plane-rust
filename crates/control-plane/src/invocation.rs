@@ -1363,6 +1363,22 @@ impl InvocationShared {
         &self.config
     }
 
+    /// Logical execution reservations include queued and waiting retries.
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn has_pending_work(&self, function: &str) -> bool {
+        self.lock_inner()
+            .executions_by_name
+            .get(function)
+            .is_some_and(|count| *count > 0)
+    }
+
     fn lock_inner(&self) -> MutexGuard<'_, InvocationInner> {
         self.inner
             .lock()

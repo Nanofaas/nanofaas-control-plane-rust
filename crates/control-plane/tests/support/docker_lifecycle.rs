@@ -718,7 +718,8 @@ fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::Func
 
 #[cfg(feature = "autoscaler")]
 #[tokio::test]
-async fn autoscaler_wake_up_checks_generation_and_preserves_a_positive_manual_target() {
+async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
+    use crate::catalog_coordinator::TestPause;
     use crate::{AppState, Config};
     use std::{sync::Arc, time::Duration};
     use tokio::time::Instant;
@@ -731,6 +732,8 @@ async fn autoscaler_wake_up_checks_generation_and_preserves_a_positive_manual_ta
         ResponseSpec::empty(204),
         create_response("manual-two"),
         ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
     ])
     .await;
     let runtime = Fixture::start().await;
@@ -738,7 +741,7 @@ async fn autoscaler_wake_up_checks_generation_and_preserves_a_positive_manual_ta
         runtime.push("GET", "/health", Reply::Status(200));
     }
     let config = Config {
-        experimental_in_memory: true,
+        catalog_path: fake.socket().with_extension("json"),
         ..Config::default()
     };
     let resolve = || {
@@ -780,6 +783,56 @@ async fn autoscaler_wake_up_checks_generation_and_preserves_a_positive_manual_ta
     catalog.wake_up(&current, deadline()).await.unwrap();
     assert_eq!(state.replica_counts("echo").await.unwrap(), (2, 2));
     assert_eq!(fake.requests().len(), 7);
+
+    let invocation = state.invocation();
+    let capacity = invocation.capacity();
+    let execution = invocation.admit_execution("echo", current.id, 0).unwrap();
+    let sample = state.autoscale_target("echo").unwrap();
+    assert!(
+        state.autoscale(sample, 0, false).await.is_err(),
+        "queued work must prevent zero"
+    );
+    drop(execution);
+    let dispatch = capacity.try_acquire_direct("echo", 2).unwrap();
+    let sample = state.autoscale_target("echo").unwrap();
+    assert!(
+        state.autoscale(sample, 0, false).await.is_err(),
+        "physical dispatch must prevent zero"
+    );
+    drop(dispatch);
+    assert_eq!(fake.requests().len(), 7);
+
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    let task = {
+        let state = state.clone();
+        let sample = state.autoscale_target("echo").unwrap();
+        tokio::spawn(async move { state.autoscale(sample, 0, false).await })
+    };
+    let stopped_at_save = tokio::time::timeout(Duration::from_secs(2), async {
+        while !pause.has_entered() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let blocked_dispatch = capacity.try_acquire_direct("echo", 2).is_none();
+    let arrived_during_save = invocation.admit_execution("echo", current.id, 0);
+    pause.release();
+    stopped_at_save.unwrap();
+    assert!(
+        blocked_dispatch,
+        "dispatch must wait while zero is being committed"
+    );
+    let admitted = arrived_during_save.unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(state.replica_counts("echo").await.unwrap(), (0, 0));
+    assert!(
+        capacity.try_acquire_direct("echo", 2).is_some(),
+        "accepted work can now dispatch through wake-up"
+    );
+    assert_eq!(fake.requests().len(), 9);
+    drop(admitted);
+
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
