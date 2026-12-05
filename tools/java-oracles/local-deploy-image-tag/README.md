@@ -46,3 +46,28 @@ its full `sha256:` image ID through `fn apply`, the control plane reported
 one ready replica, `invoke` returned output `31`, and `fn delete` removed
 the replica. The report concerns a local shared runtime store. The Rust
 CLI fix for direct deploy is tracked separately.
+
+## Accettazione end-to-end Rust
+
+La modalità di deploy riusa la fixture Podman esistente. Servono un
+adattatore Podman per uno store di prova isolato, `curl`, `ldd`, `awk`,
+Python 3 e l’eseguibile della funzione SDK originale della
+[prova one-shot](../../../docs/testing/m4-docker-release-preview.md).
+`PODMAN_ADAPTER` deve preservare lo stesso store per build e avvio.
+
+```sh
+cargo build --locked --offline --no-default-features \
+  --features nanofaas-control-plane/container-deployment-provider \
+  -p nanofaas-control-plane -p nanofaas-cli
+NANOFAAS_NATIVE_ONE_SHOT_BINARY="$workload" \
+NANOFAAS_NATIVE_DEPLOY_CLI="$PWD/target/debug/nanofaas" \
+  sh scripts/test-docker-native.sh - "$PWD/target/debug/nanofaas-control-plane" "$PODMAN_ADAPTER"
+```
+
+La fixture verifica la corrispondenza tra l’ID completo dell’immagine e
+quello salvato nel catalogo, poi controlla che una replica sia pronta,
+che l’SDK risponda con `31` e che la CLI rimuova la replica. Sul binario di
+`0b4e6ed` il comando rifiuta `--local-image`; la variante preesistente
+passa registrazione, invocazioni, recupero e rimozione con Podman 4.3.1.
+Una prova separata sullo stesso runtime ha confermato che `podman build
+--iidfile` e `podman image inspect` restituiscono lo stesso digest completo.

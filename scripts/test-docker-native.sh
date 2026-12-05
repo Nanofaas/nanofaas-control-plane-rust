@@ -23,6 +23,14 @@ else
     docker_host="unix://$socket"
 fi
 test -x "$binary"
+deploy_cli=${NANOFAAS_NATIVE_DEPLOY_CLI-}
+if [ -n "$deploy_cli" ]; then
+    deploy_cli=$(realpath "$deploy_cli")
+    test -x "$deploy_cli"
+    test -n "$adapter"
+    test -z "$docker_host"
+    test -n "${NANOFAAS_NATIVE_ONE_SHOT_BINARY-}"
+fi
 command -v awk >/dev/null
 workload=${NANOFAAS_NATIVE_ONE_SHOT_BINARY-}
 if [ -n "$workload" ]; then
@@ -45,6 +53,7 @@ network="nanofaas-smoke-$suffix"
 plane_name="nanofaas-plane-$suffix"
 control_plane=
 runtime_image=
+build_image=
 product_image=
 network_created=
 replicas() {
@@ -77,12 +86,17 @@ cleanup() {
             runtime_at rm -f "$control_plane" >/dev/null || code=1
         fi
     fi
-    if [ -n "$runtime_image" ]; then
+    if [ -n "$runtime_image$build_image" ]; then
         # The generated label identifies even a stopped or detached replica.
         for replica in $(replicas -aq); do
             runtime_at rm -f "$replica" >/dev/null || code=1
         done
+    fi
+    if [ -n "$runtime_image" ]; then
         runtime_at image rm "$runtime_image" >/dev/null || code=1
+    fi
+    if [ -n "$build_image" ] && runtime_at image inspect "$build_image" >/dev/null 2>&1; then
+        runtime_at image rm "$build_image" >/dev/null || code=1
     fi
     if [ -n "$network_created" ]; then
         runtime_at network rm "$network" >/dev/null || code=1
@@ -122,8 +136,10 @@ else
     runtime_at version
 fi
 install_binary "$workload_binary" fixture
-runtime_image=$(tar -C "$fixture/rootfs" -cf - . |
-    runtime_at import --change 'CMD ["/bin/fixture"]' -)
+if [ -z "$deploy_cli" ]; then
+    runtime_image=$(tar -C "$fixture/rootfs" -cf - . |
+        runtime_at import --change 'CMD ["/bin/fixture"]' -)
+fi
 if [ -z "$adapter" ]; then
     runtime_at network create "$network" >/dev/null
     network_created=1
@@ -249,7 +265,71 @@ sys.exit(not (result["state"] == "RELEASED" and result["handlerStarted"]))
     return 1
 }
 
+run_cli() {
+    env -i PATH="$fixture/cli-bin:$PATH" HOME="$fixture" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR-}" \
+        "$deploy_cli" --endpoint "http://$ip:28080" "$@"
+}
+
+verify_local_deploy() {
+    image="localhost/nanofaas/cli:$suffix"
+    if runtime_at image inspect "$image" >/dev/null 2>&1; then
+        printf 'The temporary image tag already exists: %s\n' "$image" >&2
+        return 1
+    fi
+    build_image=$image
+    mkdir "$fixture/cli-bin" "$fixture/build"
+    ln -s "$adapter" "$fixture/cli-bin/podman"
+    mv "$fixture/rootfs" "$fixture/build/rootfs"
+    cat > "$fixture/build/Containerfile" <<'CONTAINERFILE'
+FROM scratch
+COPY rootfs/ /
+CMD ["/bin/fixture"]
+CONTAINERFILE
+    cat > "$fixture/deploy.yaml" <<YAML
+name: $function_name
+image: $build_image
+executionMode: DEPLOYMENT
+timeoutMs: 30000
+concurrency: 1
+scalingConfig:
+  minReplicas: 1
+  maxReplicas: 1
+x-cli:
+  build:
+    context: build
+    dockerfile: Containerfile
+    push: false
+YAML
+    run_cli deploy -f "$fixture/deploy.yaml" --runtime podman --local-image
+    runtime_at image inspect --format '{{.Id}}' "$build_image" > "$fixture/built-id"
+    run_cli fn get "$function_name" > "$fixture/function.json"
+    run_cli fn replicas get "$function_name" > "$fixture/replicas.json"
+    run_cli invoke "$function_name" --data '{"iterations":0,"working_set_bytes":0,"seed":31}' > "$fixture/invoke.json"
+    python3 - "$fixture" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+fixture = Path(sys.argv[1])
+image_id = (fixture / "built-id").read_text().strip().removeprefix("sha256:")
+function = json.loads((fixture / "function.json").read_text())
+replicas = json.loads((fixture / "replicas.json").read_text())
+invocation = json.loads((fixture / "invoke.json").read_text())
+[record] = json.loads((fixture / "catalog/catalog.json").read_text())["functions"]
+assert function["image"] == record["spec"]["image"] == f"sha256:{image_id}", function
+assert replicas["desiredReplicas"] == replicas["readyReplicas"] == 1, replicas
+assert invocation["status"] == "success" and invocation["output"] == 31, invocation
+PYTHON
+    run_cli fn delete "$function_name"
+    test -z "$(replicas -aq)"
+    printf '%s\n' 'Local Podman deploy pinned the built image and ran the unchanged SDK'
+}
+
 start_control_plane
+if [ -n "$deploy_cli" ]; then
+    verify_local_deploy
+    exit
+fi
 env_spec=
 if [ -n "$workload" ]; then
     env_spec=',"runtimeMode":"HTTP","env":{"PORT":"8080","NANOFAAS_ONE_SHOT_PROFILE":"true","NANOFAAS_MAX_CONCURRENT_HANDLERS":"1"}'
