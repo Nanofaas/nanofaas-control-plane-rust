@@ -42,6 +42,10 @@ listing returned 200, the executable matched byte for byte, and shutdown
 returned 0. The failure fixture rejected a bad artifact and preserved an
 existing destination without invoking Docker. The concurrency check passed
 again with one publisher, the pre-existing Docker image preserved, and all
-temporary images and staging directories removed. This accepts the local
-control-plane image command. Recipe SDK packaging and compatibility with
+temporary images and staging directories removed. Independent round trips
+with the final packager passed for core, the combined Docker profile with
+its Engine API socket, and the combined Kubernetes profile without a cluster.
+In all three, the report hashes matched, the binary survived reload unchanged,
+shutdown returned 0, and the disposable daemon was empty after cleanup.
+This accepts the local control-plane image command. Recipe SDK packaging and compatibility with
 the NanoLab distribution reader remain separate deliverables.
