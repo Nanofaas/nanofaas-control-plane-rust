@@ -1,6 +1,6 @@
-# Source-boundary rules (version 9)
+# Source-boundary rules (version 10)
 
-Version 9 includes `offload_bids` and `offload_auction_memory` in the internal boundary for numeric leaves.
+Version 10 enforces the local auction state’s dependency boundary.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -30,6 +30,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `local-provider-boundary` | Flat `src/*.rs` | `docker_lifecycle`, `docker_provider`, `docker_engine`, `cli_command`, `cli_container`, `container_cleanup`, `container_names`, `container_one_shot`, `container_ports` and `container_readiness` are private to the local provider. Those modules may use each other and transport or value helpers. References to catalog storage and the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
 | `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
 | `numeric-leaf-boundary` | `src/{flow_units,forecast_model,holt,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `forecast_model → holt`, `offload_solver → java_text` and `scaling_decision → java_text`. External Cargo edges are outside this source rule. |
+| `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
 
 Review the rule table when adding a module. The numeric leaf rule allows only the
 named resolved internal edges. The other rules use the
@@ -64,7 +65,7 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-
 of any product dependency graph. Set `CARGO_NET_OFFLINE=true` for archunit's
 internal Cargo metadata process too; the shared entry script does this. The CLI
 accepts an optional root path and
-`--json` (JSON is always emitted); it always runs all seven rules. Tests select
+`--json` (JSON is always emitted); it always runs all eight rules. Tests select
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
 
@@ -116,7 +117,7 @@ repository check.
 | Fixture | Expected result |
 | --- | --- |
 | `concurrency_policy_violation` (numeric leaves) | Detects scaling decision reaching capacity and a test-only forecast model reaching the governor. |
-| `clean` | All seven rules pass and `lib.rs` can declare the modules. |
+| `clean` | All eight rules pass and `lib.rs` can declare the modules. |
 | `reexport_bypass` | Provider re-export in `lib.rs` is forbidden, preventing a downstream `crate::Client` reference from hiding its implementation origin. |
 | `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
 | `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |

@@ -348,3 +348,17 @@ fn numeric_leaves_reject_orchestration_edges_even_under_cfg_test() {
         ]
     );
 }
+
+#[test]
+fn seller_auction_has_no_dependency_on_invocation_or_runtime() {
+    let rule = RuleId::ALL
+        .into_iter()
+        .find(|rule| rule.as_str() == "auction-state-boundary")
+        .expect("auction state must be checked by the default source rules");
+    let evaluation = evaluate_fixture("application_violations", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let violations = &report(&evaluation, rule).violations;
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].source, "src/offload_auction_state.rs");
+    assert_eq!(violations[0].target, "src/invocation.rs");
+}

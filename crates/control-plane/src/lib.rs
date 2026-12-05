@@ -95,6 +95,9 @@ mod offload_bids;
 #[cfg(test)]
 mod offload_auction_memory;
 
+#[cfg(test)]
+mod offload_auction_state;
+
 #[cfg(all(test, feature = "forecasting"))]
 mod offload_epoch_input;
 

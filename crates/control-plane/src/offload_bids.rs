@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-const MAX_MESSAGES: usize = 10_000;
-const MAX_EXACT_UNITS: i64 = (1 << 53) - 1;
+pub(crate) const MAX_MESSAGES: usize = 10_000;
+pub(crate) const MAX_EXACT_UNITS: i64 = (1 << 53) - 1;
 
 #[derive(Debug)]
 pub(crate) struct Offer {

@@ -8,7 +8,8 @@ git -C ../nanofaas archive "$base" "$source/auction" "$source/solver" | tar -xf 
 case "${1:-bids}" in
   bids) probe=AuctionBidsProbe ;;
   memory) probe=AuctionMemoryProbe ;;
-  *) printf 'Expected bids or memory\n' >&2; exit 2 ;;
+  seller) probe=SellerRoundProbe ;;
+  *) printf 'Expected bids, memory or seller\n' >&2; exit 2 ;;
 esac
 javac -d "$probe_dir/classes" "$probe_dir/$source/auction/"*.java "$probe_dir/$source/solver/"*.java "tools/java-oracles/one-shot-auction/$probe.java"
 java -cp "$probe_dir/classes" "$probe"

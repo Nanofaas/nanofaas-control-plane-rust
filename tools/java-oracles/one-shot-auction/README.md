@@ -14,6 +14,7 @@ The probes compile the original auction and solver classes at
 ```sh
 sh tools/java-oracles/one-shot-auction/run.sh bids | diff -u tools/java-oracles/one-shot-auction/bids.tsv -
 sh tools/java-oracles/one-shot-auction/run.sh memory | diff -u tools/java-oracles/one-shot-auction/memory.tsv -
+sh tools/java-oracles/one-shot-auction/run.sh seller | diff -u tools/java-oracles/one-shot-auction/seller.tsv -
 cargo test --locked --offline --no-default-features --features forecasting,runtime-config -p nanofaas-control-plane --lib offload_
 sh scripts/check_architecture.sh
 ```
@@ -23,3 +24,12 @@ requests, resource bounds and the reference outcomes. Rust uses bounded
 integer arithmetic for proportional memory and checks replica-count limits
 before accepting an allocation. Both calculations are compiled only in
 tests while the stateful auction and peer exchange are pending.
+
+The seller-round probe checks memory reservation without a traffic grant,
+price ordering, duplicate and old rounds, the SHA-256 assignment identity,
+reduced readiness and a deadline during replica recomputation. Rust keeps
+accepted bids and commitments in one owner. It stages both replica and
+price changes until the restricted solve succeeds. Buyer-side receipt of
+grants, confirmation exchange and transport are pending. The separate
+source rule exercises an intentionally forbidden invocation edge through a
+`cfg(test)` fixture.

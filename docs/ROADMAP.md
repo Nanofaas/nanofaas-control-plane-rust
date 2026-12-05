@@ -639,3 +639,12 @@ di sola memoria producono conteggi di repliche e restano fuori dalle
 assegnazioni di traffico. I due calcoli sono verificati nei test. Restano
 lo stato dei round, le conferme e il trasporto tra nodi.
 [Confronto con il motore Java](../tools/java-oracles/one-shot-auction/README.md)
+
+Lo stato locale del venditore apre e chiude i round, ignora i duplicati e
+le offerte di altri round e conserva gli impegni dei round precedenti.
+La pubblicazione delle assegnazioni avviene dopo il ricalcolo LSPr_x.
+Una scadenza conserva il piano e i prezzi precedenti. Le conferme possono
+solo ridurre la quantità provvisoria. Il passo è verificato nei test sullo
+stesso scenario eseguito da Java. Restano ricezione lato compratore,
+scambio delle conferme e attuazione nei provider.
+[Prova del round](../tools/java-oracles/one-shot-auction/README.md)

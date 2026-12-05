@@ -10,3 +10,5 @@ mod resolve;
 mod forecast_model;
 mod holt;
 mod scaling_decision;
+#[cfg(test)]
+mod offload_auction_state;

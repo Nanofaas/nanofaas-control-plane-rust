@@ -14,25 +14,35 @@ pub(crate) enum MemoryError {
     ReplicaLimit,
 }
 
+pub(crate) fn remaining_memory(
+    mut available: i64,
+    rows: impl IntoIterator<Item = (i64, i32)>,
+) -> Result<i64, MemoryError> {
+    if available < 0 {
+        return Err(MemoryError::InvalidMemory);
+    }
+    for (memory_mib, replicas) in rows {
+        if memory_mib <= 0 || replicas < 0 {
+            return Err(MemoryError::InvalidMemory);
+        }
+        if i64::from(replicas) > available / memory_mib {
+            return Err(MemoryError::Overcommitted);
+        }
+        available -= i64::from(replicas) * memory_mib;
+    }
+    Ok(available)
+}
+
 /// Returns counts in the input order. The seller keeps its previous plan if
 /// allocating any part of the new plan fails.
 pub(crate) fn reserve_replicas(
     capacity_mib: i64,
     rows: &[MemoryDemand<'_>],
 ) -> Result<Vec<i32>, MemoryError> {
-    let mut available = capacity_mib;
-    if available < 0 {
-        return Err(MemoryError::InvalidMemory);
-    }
-    for row in rows {
-        if row.memory_mib <= 0 || row.current < 0 {
-            return Err(MemoryError::InvalidMemory);
-        }
-        if i64::from(row.current) > available / row.memory_mib {
-            return Err(MemoryError::Overcommitted);
-        }
-        available -= i64::from(row.current) * row.memory_mib;
-    }
+    let available = remaining_memory(
+        capacity_mib,
+        rows.iter().map(|row| (row.memory_mib, row.current)),
+    )?;
     let mut replicas: Vec<_> = rows.iter().map(|row| row.current).collect();
     let total = rows
         .iter()

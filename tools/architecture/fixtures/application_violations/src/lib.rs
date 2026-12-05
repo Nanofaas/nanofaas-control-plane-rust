@@ -9,3 +9,5 @@ mod queue;
 mod registry;
 mod resolve;
 mod state;
+#[cfg(test)]
+mod offload_auction_state;

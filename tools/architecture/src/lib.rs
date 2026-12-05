@@ -41,11 +41,13 @@ pub enum RuleId {
     ConcurrencyPolicyBoundary,
     /// Numeric leaves may only use their named internal helpers.
     NumericLeafBoundary,
+    /// The local seller owns the round without reaching runtime services.
+    AuctionStateBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
@@ -53,6 +55,7 @@ impl RuleId {
         Self::LocalProviderBoundary,
         Self::ConcurrencyPolicyBoundary,
         Self::NumericLeafBoundary,
+        Self::AuctionStateBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -66,6 +69,7 @@ impl RuleId {
             Self::LocalProviderBoundary => "local-provider-boundary",
             Self::ConcurrencyPolicyBoundary => "concurrency-policy-boundary",
             Self::NumericLeafBoundary => "numeric-leaf-boundary",
+            Self::AuctionStateBoundary => "auction-state-boundary",
         }
     }
 }
@@ -106,6 +110,10 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: RuleId::NumericLeafBoundary,
         summary: "forecasting, scaling and offload calculations may only reference their named internal helpers",
+    },
+    Rule {
+        id: RuleId::AuctionStateBoundary,
+        summary: "seller state may only reference auction calculations, the solver and Java text helpers",
     },
 ];
 
@@ -200,6 +208,9 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, &["capacity", "concurrency_control"])
         }
+        RuleId::AuctionStateBoundary => {
+            is_named_application_module(path, &["offload_auction_state"])
+        }
         RuleId::NumericLeafBoundary => is_named_application_module(
             path,
             &[
@@ -225,6 +236,19 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
             is_named_application_module(path, ORCHESTRATION_AND_API) || is_kubernetes_impl(path)
         }
         RuleId::LocalProviderBoundary | RuleId::NumericLeafBoundary => is_flat_src_module(path),
+        RuleId::AuctionStateBoundary => {
+            is_flat_src_module(path)
+                && !is_named_application_module(
+                    path,
+                    &[
+                        "java_text",
+                        "offload_auction_memory",
+                        "offload_auction_state",
+                        "offload_bids",
+                        "offload_solver",
+                    ],
+                )
+        }
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, ORCHESTRATION_AND_API)
         }
@@ -242,7 +266,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         | RuleId::HttpPoolToApplication
         | RuleId::LocalProviderBoundary
         | RuleId::ConcurrencyPolicyBoundary
-        | RuleId::NumericLeafBoundary => false,
+        | RuleId::NumericLeafBoundary
+        | RuleId::AuctionStateBoundary => false,
     }
 }
 
