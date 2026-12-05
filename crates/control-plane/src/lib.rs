@@ -144,6 +144,12 @@ mod offload_profile_http;
 #[cfg(any(test, feature = "offload-profile-api"))]
 mod java_json;
 
+#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+mod offload_invocation;
+
+#[cfg(test)]
+mod offload_workload_hash;
+
 #[cfg(test)]
 mod offload_settings;
 

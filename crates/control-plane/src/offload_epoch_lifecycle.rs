@@ -194,6 +194,7 @@ impl LogicalEpochs {
         }
         self.routes.send_replace(RoutePublication::Transition {
             epoch,
+            revision: pending.auction.envelope("", "").revision,
             deadline: pending.actuation.preparation_deadline(),
             generations: pending
                 .auction

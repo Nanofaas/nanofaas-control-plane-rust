@@ -1421,6 +1421,9 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         "../../../../tools/java-oracles/one-shot-service-profiles/profile.json"
     ))
     .unwrap();
+    let expected_input_hash =
+        "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777";
+    profile["functions"][0]["inputHash"] = expected_input_hash.into();
     let image = profile["functions"][0]["imageDigest"].as_str().unwrap();
     let function: FunctionSpec = serde_json::from_value(json!({
         "name": "f", "image": format!("runner@{image}"), "executionMode": "DEPLOYMENT",
@@ -1489,6 +1492,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         body["memoryCapacityMiB"] = 8.into();
         body["flowQuantum"] = 0.1.into();
         body["functions"]["f"]["generation"] = generation.into();
+        body["functions"]["f"]["inputHash"] = expected_input_hash.into();
         body["functions"]["f"]["utilization"] = 1.0.into();
         OneShotSettings::decode(&serde_json::to_vec(&body).unwrap()).unwrap()
     };
@@ -1547,6 +1551,15 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(
         state.configure_one_shot_inputs(0, settings(true, target.id + 1), true),
         Err(InputError::Settings(SettingsError::RevisionConflict))
+    );
+    let calibrated = &selected.settings.functions["f"];
+    assert_eq!(
+        calibrated.matches_calibrated_input(serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap()),
+        Ok(true)
+    );
+    assert_eq!(
+        calibrated.matches_calibrated_input(serde_json::from_str(r#"{"a":1,"b":3}"#).unwrap()),
+        Ok(false)
     );
     let capture = |snapshot| {
         state
@@ -1717,6 +1730,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             Origin::Original,
             0.0,
             &BTreeMap::new(),
+            None,
         )
     };
     let (to_readiness, mut readiness_inbox) = tokio::sync::mpsc::channel(1);
@@ -1778,6 +1792,47 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(report.status, ActivationStatus::Degraded);
     assert_eq!(report.desired_replicas, report.ready_replicas);
     assert_eq!(report.ready_replicas["f"], 1);
+    state.attach_offload_ingress(crate::offload_invocation::LocalIngress::new(
+        Arc::clone(&selected),
+        lifecycle.route_view(),
+    ));
+    let fence = state
+        .offload_ingress()
+        .unwrap()
+        .select(
+            "f",
+            target.id,
+            serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap(),
+            &axum::http::HeaderMap::new(),
+        )
+        .unwrap()
+        .unwrap();
+    runtime.push(
+        "POST",
+        "/invoke",
+        Reply::Json(200, json!({"output": {"served": true}})),
+    );
+    let invoke = |payload: &'static str| {
+        app.clone().oneshot(
+            Request::post("/v1/functions/f:invoke")
+                .header("Content-Type", "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+    };
+    let response = invoke(r#"{"input":{"b":2,"a":1}}"#).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = invoke(r#"{"input":{"a":1,"b":3}}"#).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        runtime
+            .requests()
+            .iter()
+            .filter(|request| request.path() == "/invoke")
+            .count(),
+        1
+    );
+
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
@@ -1850,6 +1905,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(fake.requests().len(), 4);
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(select(), Ok(None));
+    assert!(!fence.admit(&target, || panic!("expired route sent an invocation")));
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
@@ -1913,7 +1969,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     );
     let routes = epochs.route_view();
     let peers = BTreeMap::from([("neighbor".into(), "live".into())]);
-    let select = |generation, origin| routes.select("echo", generation, origin, 0.4, &peers);
+    let select = |generation, origin| routes.select("echo", generation, origin, 0.4, &peers, None);
     let from_peer = |epoch| Origin::Neighbor {
         node: "neighbor",
         incarnation: "live",
@@ -2124,7 +2180,16 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     );
     let routes = service.route_view();
     let generation = i64::try_from(target.id).unwrap();
-    let select = || routes.select("echo", generation, Origin::Original, 0.0, &BTreeMap::new());
+    let select = || {
+        routes.select(
+            "echo",
+            generation,
+            Origin::Original,
+            0.0,
+            &BTreeMap::new(),
+            None,
+        )
+    };
     assert_eq!(select(), Ok(None));
     let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
     let negotiate = |epoch| {

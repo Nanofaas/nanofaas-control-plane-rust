@@ -165,6 +165,11 @@ impl DockerLifecycle {
         }
     }
 
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn test_invocation_endpoint(&self, url: &str) -> Option<String> {
+        self.readiness.test_invocation_endpoint(url)
+    }
+
     pub(crate) fn begin_shutdown(&self) {
         let providers: Vec<Arc<DockerProvider>> = self
             .providers

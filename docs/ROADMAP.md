@@ -831,8 +831,25 @@ peer ancora attivi possono scegliere la coda locale. Un hop della
 nuova epoca viene rifiutato finché il piano non è pronto. Appena le ammissioni riaprono
 viene pubblicato il piano locale, prima delle conferme dei peer.
 I test locali verificano questa sequenza e il ritiro allo shutdown.
-Restano il collegamento al dispatch e la verifica all’ammissione
-di generazione, epoca e peer, oltre alla convalida della calibrazione.
+L’ammissione locale usa la vista del piano per proteggere il dispatch.
+Le rotte remote richiedono anche la verifica del peer al momento
+dell’invio.
+
+La verifica dell’input calibrato usa il serializzatore JSON già
+presente nel port. I sei payload delle ricette one-shot producono
+gli stessi digest dell’oracolo Java. Il chiamante sincrono locale
+usa il normale dispatch Docker dopo i controlli di calibrazione
+e il tentativo fisico ricontrolla generazione, revisione ed epoca.
+Il collegamento è esercitato tramite HTTP e Docker simulato nei
+test. Le rotte remote e la composizione di produzione restano
+aperte. I confronti generali tra Jackson e serde sono fuori dalla
+verifica dei payload delle ricette, inclusi decimali, Unicode e
+casi limite dei parser.
+[Payload e riproduzione](../tools/java-oracles/one-shot-workload-hash/README.md)
+
+I payload numerici che eccedono il range finito di binary64 sono
+rifiutati per evitare la collisione Java con le stringhe `"Infinity"`
+e `"-Infinity"`. [Issue Java #331](https://github.com/Nanofaas/nanofaas/issues/331)
 
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java

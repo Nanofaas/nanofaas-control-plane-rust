@@ -663,6 +663,23 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         Ok(input) => input,
                         Err(_) => return bad_request(),
                     };
+                    #[cfg(all(
+                        test,
+                        unix,
+                        feature = "forecasting",
+                        feature = "offload-profile-api"
+                    ))]
+                    let dispatch_input = match local_offload_input(
+                        &state,
+                        &name,
+                        generation,
+                        input,
+                        &headers,
+                        dispatch_input,
+                    ) {
+                        Ok(input) => input,
+                        Err(response) => return *response,
+                    };
                     drop(ingress);
                     drop(body);
 
@@ -815,6 +832,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Ok(input) => input,
         Err(_) => return bad_request(),
     };
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    let dispatch_input =
+        match local_offload_input(&state, &name, generation, input, &headers, dispatch_input) {
+            Ok(input) => input,
+            Err(response) => return *response,
+        };
     // The canonical input owns its copy of the raw lexeme (LOCAL) or the
     // forwarded body (EXTERNAL). Release the parsed ingress view and the
     // original request buffer before the caller wait so both are not retained
@@ -994,6 +1017,34 @@ fn dispatch_input(
                 .map(|body| DispatchInput::External(body.into()))
                 .map_err(|_| ())
         }
+    }
+}
+
+#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+fn local_offload_input(
+    state: &AppState,
+    name: &str,
+    generation: u64,
+    input: &RawValue,
+    headers: &HeaderMap,
+    dispatch_input: DispatchInput,
+) -> Result<DispatchInput, Box<Response>> {
+    use crate::offload_invocation::RouteRefusal;
+    let Some(ingress) = state.offload_ingress() else {
+        return Ok(dispatch_input);
+    };
+    match ingress.select(name, generation, input, headers) {
+        Ok(None) => Ok(dispatch_input),
+        Ok(Some(fence)) => match dispatch_input {
+            DispatchInput::External(body) => Ok(DispatchInput::PlannedLocal(body, fence)),
+            _ => Err(Box::new(service_unavailable())),
+        },
+        Err(RouteRefusal::Calibration) => Err(Box::new(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ONE_SHOT_INPUT",
+            "Workload differs from calibration",
+        ))),
+        Err(RouteRefusal::Unavailable) => Err(Box::new(service_unavailable())),
     }
 }
 

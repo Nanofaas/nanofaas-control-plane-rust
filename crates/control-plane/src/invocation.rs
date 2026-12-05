@@ -3420,6 +3420,8 @@ impl Drop for KeyedClaimGuard {
 #[derive(Debug, Clone)]
 pub enum DispatchInput {
     External(Bytes),
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    PlannedLocal(Bytes, crate::offload_invocation::LocalFence),
     Local(Arc<RawValue>),
 }
 
@@ -4220,7 +4222,7 @@ async fn dispatch(
     match context.spec.execution_mode {
         ExecutionMode::Local => match context.input {
             DispatchInput::Local(input) => local_answer(input),
-            DispatchInput::External(_) => TerminalAnswer::error(
+            _ => TerminalAnswer::error(
                 "LOCAL_INPUT_MISSING",
                 "LOCAL dispatch requires the canonical input value".to_string(),
                 Some(500),
@@ -4272,13 +4274,36 @@ async fn dispatch(
                     Err(error) => return error.into_answer(),
                 };
                 let mut context = context;
-                context.spec.endpoint_url = Some(replica.endpoint_url());
+                let endpoint = replica.endpoint_url();
+                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                let local_fence = match &context.input {
+                    DispatchInput::PlannedLocal(_, fence) => Some(fence.clone()),
+                    _ => None,
+                };
+                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                let endpoint = if local_fence.is_some() {
+                    provider
+                        .test_invocation_endpoint(&endpoint)
+                        .unwrap_or(endpoint)
+                } else {
+                    endpoint
+                };
+                context.spec.endpoint_url = Some(endpoint);
                 return dispatch_http(shared, context, || {
-                    if active() && replica.mark_dispatched() {
-                        Ok(())
-                    } else {
-                        Err(PoolError::AdmissionRefused)
+                    let mut mark = || active() && replica.mark_dispatched();
+                    #[cfg(all(
+                        test,
+                        unix,
+                        feature = "forecasting",
+                        feature = "offload-profile-api"
+                    ))]
+                    if let Some(fence) = local_fence {
+                        return fence
+                            .admit(generation, mark)
+                            .then_some(())
+                            .ok_or(PoolError::AdmissionRefused);
                     }
+                    mark().then_some(()).ok_or(PoolError::AdmissionRefused)
                 })
                 .await;
             }
@@ -4511,12 +4536,17 @@ async fn dispatch_attempt(
         idempotency_header,
         trace_id,
     } = context;
-    let DispatchInput::External(body) = input else {
-        return Ok(TerminalAnswer::error(
-            "EXTERNAL_INPUT_MISSING",
-            "EXTERNAL dispatch requires a serialized upstream body".to_string(),
-            Some(500),
-        ));
+    let body = match input {
+        DispatchInput::External(body) => body,
+        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        DispatchInput::PlannedLocal(body, _) => body,
+        DispatchInput::Local(_) => {
+            return Ok(TerminalAnswer::error(
+                "EXTERNAL_INPUT_MISSING",
+                "EXTERNAL dispatch requires a serialized upstream body".to_string(),
+                Some(500),
+            ));
+        }
     };
     let Some(endpoint) = spec
         .endpoint_url

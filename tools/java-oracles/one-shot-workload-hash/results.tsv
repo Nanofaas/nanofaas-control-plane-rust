@@ -1,0 +1,6 @@
+sha256:cc40953d6cd709774a8634ccd22f0e5cbbeae6a321c3d73f56aba08e08f86c97	{"iterations":1000000,"seed":42,"working_set_bytes":1048576}
+sha256:bbe9eb43722c6a8f374f7f7d9b51537d860cb5e845ebbc392f0035f22c5a6919	{"iterations":100000000,"seed":7}
+sha256:77d41e333c80da052746df7d02dcfa8d5509c7ddef7992a52b0a68a8dc9e5331	{"dimension":96,"repetitions":160,"seed":17}
+sha256:87a779c1b00bcecfd75cdd2060579ad8b75ce16a10923a64295b0b35fbf4e64a	{"passes":16,"seed":13,"working_set_bytes":25165824}
+sha256:c0a844baf21cb8b7cee040ca2364e0ac47e8855f27e5358a71e1d18fc512ee52	{"arithmetic_iterations":50000000,"matrix_dimension":96,"matrix_repetitions":32,"memory_passes":8,"seed":19,"sort_items":65536,"sort_passes":16,"working_set_bytes":12582912}
+sha256:3f68724fe30171910f1c34e93a86b97b63e280323b77f092a08deb557568c569	{"items":131072,"passes":64,"seed":11}

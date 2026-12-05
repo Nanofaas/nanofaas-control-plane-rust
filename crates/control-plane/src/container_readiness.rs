@@ -79,6 +79,11 @@ impl ReadinessProbe {
         Ok(probe)
     }
 
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn test_invocation_endpoint(&self, url: &str) -> Option<String> {
+        self.endpoint(url, "").map(Into::into)
+    }
+
     fn endpoint(&self, base_url: &str, path: &str) -> Option<Url> {
         let url = Url::parse(base_url).ok()?.join(path).ok()?;
         #[cfg(all(test, unix))]

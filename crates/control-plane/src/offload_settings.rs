@@ -79,6 +79,15 @@ pub(crate) struct OneShotFunction {
     pub(crate) gamma: f64,
 }
 
+impl OneShotFunction {
+    pub(crate) fn matches_calibrated_input(
+        &self,
+        input: &RawValue,
+    ) -> Result<bool, crate::offload_workload_hash::WorkloadHashError> {
+        Ok(crate::offload_workload_hash::workload_hash(input)? == self.input_hash)
+    }
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EpochSettings {
