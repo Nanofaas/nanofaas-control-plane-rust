@@ -71,4 +71,4 @@ fn is_sha256(value: &str) -> bool {
     })
 }
 
-pub use containerd_client::types::Platform;
+pub use containerd_client::types::{Platform, v1::Status as TaskStatus};

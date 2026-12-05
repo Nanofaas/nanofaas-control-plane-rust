@@ -232,3 +232,18 @@ restituisce successo. La prova usa il plugin host-local reale e conferma
 che ripristinando il conflist originale si libera l’indirizzo. La cache
 Java preserva il risultato, il nome della rete, l’ID e l’interfaccia.
 [Riproduzione Java](../../tools/java-oracles/containerd-cni-config-drift/README.md) · [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
+
+## Arresto con controllo di proprietà
+
+Il passaggio proposto da DeepSeek è stato rivisto per usare l’enum di stato
+del client containerd. Verifica namespace, ID, snapshot e token nei
+metadati prima di mutare il task. Conferma l’assenza del task prima di
+consentire al chiamante di liberare la rete. Conserva metadati, snapshot
+e lease per la fase successiva. Una risposta ambigua o uno stato
+`Paused` o `Pausing` lascia la rimozione pendente.
+
+Con il daemon locale, il test del control plane rifiuta il token estraneo,
+rimuove un task già fermo e arresta un task in esecuzione con cgroup v2
+delegati. Verifica anche la seconda richiesta di pulizia a metadati rimossi.
+Una prova separata sullo stesso daemon conferma che il client può eliminare
+un task nello stato `Created` e poi ricrearlo dallo stesso snapshot.

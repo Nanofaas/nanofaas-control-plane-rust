@@ -1,12 +1,13 @@
 //! Private launch of one already-attached containerd replica.
 //!
 //! The caller owns the immutable namespace, the attempt identity, the random
-//! owner token, the timeout and lifecycle serialization. This module performs
-//! exactly one launch attempt through the probe library's existing lease,
-//! snapshot, metadata and task operations. It never removes or mutates a
-//! resource whose identity it has not verified, and it reports the owned
-//! resources that may exist after a failure so the caller can observe them
-//! with the probe's ownership-checked calls.
+//! owner token, the timeout and lifecycle serialization. The launch path
+//! performs exactly one attempt through the probe library's existing lease,
+//! snapshot, metadata and task operations. The quiesce path releases the
+//! attempt's task only after verifying the same ownership. This module never
+//! removes or mutates a resource whose identity it has not verified, and it
+//! reports the owned resources that may exist after a failure so the caller
+//! can observe them with the probe's ownership-checked calls.
 //!
 //! The caller supplies the image process, its unpacked snapshot parent, an
 //! owned scratch mountpoint in its private directory and an existing CNI
@@ -14,13 +15,18 @@
 //! that scratch mountpoint, resolves the image accounts from the same rootfs,
 //! explicitly unmounts, and composes the OCI spec from those credentials.
 //! Configuring CNI or DNS stays outside this increment.
+//!
+//! The separate quiesce step releases only the task of an attempt whose
+//! container metadata still carries the caller's owner token. It leaves the
+//! metadata, snapshot and lease for the caller to remove after network
+//! cleanup.
 
 use std::{fmt, io, path::Path, time::Duration};
 
 use nanofaas_containerd_transport_probe::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
     MountedUserError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
-    TaskError, compose_oci_spec_any, resolve_user_in_overlayfs_mount,
+    TaskError, TaskStatus, compose_oci_spec_any, resolve_user_in_overlayfs_mount,
 };
 use nanofaas_protocol::ResourceSpec;
 
@@ -298,6 +304,136 @@ pub(crate) async fn launch(
     Ok(started)
 }
 
+/// Caller-owned identities for releasing one attempt's task.
+pub(crate) struct QuiesceRequest<'a> {
+    /// The immutable containerd namespace shared by every owned resource.
+    pub namespace: &'a str,
+    pub container_id: &'a str,
+    /// The snapshot key recorded in the owned container metadata.
+    pub snapshot_id: &'a str,
+    /// The same random token used by the launch attempt.
+    pub owner: [u8; 16],
+    /// Bound applied to every observation and mutation RPC.
+    pub timeout: Duration,
+}
+
+#[derive(Debug)]
+pub(crate) enum QuiesceFailure {
+    InvalidNamespace,
+    /// The metadata check failed, including a foreign or malformed record.
+    Metadata(MetadataError),
+    /// No owned metadata exists, but a task still uses this container id.
+    /// Its ownership cannot be established, so it is never mutated.
+    MetadataAbsentTaskPresent,
+    Task(TaskError),
+    /// Deletion succeeded but the task remained observable afterwards.
+    TaskStillPresent,
+    /// The task reported a state this bounded step cannot quiesce.
+    UnsupportedStatus(TaskStatus),
+}
+
+impl fmt::Display for QuiesceFailure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidNamespace => out.write_str("invalid containerd namespace"),
+            Self::Metadata(error) => write!(out, "container metadata check failed ({error})"),
+            Self::MetadataAbsentTaskPresent => {
+                out.write_str("container metadata is absent while the task still exists")
+            }
+            Self::Task(error) => write!(out, "task operation failed ({error})"),
+            Self::TaskStillPresent => {
+                out.write_str("task deletion was acknowledged but the task is still observable")
+            }
+            Self::UnsupportedStatus(status) => {
+                write!(
+                    out,
+                    "task state {status:?} is not handled by this cleanup step"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for QuiesceFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Metadata(error) => Some(error),
+            Self::Task(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Stop and delete the attempt's task after verifying container ownership.
+///
+/// The caller serializes lifecycle operations for this attempt. No task
+/// mutation is attempted unless `observe_owned` confirms the metadata still
+/// carries the exact id, snapshot and owner token; a missing, foreign or
+/// ambiguous metadata response fails closed. An absent task is already
+/// released and needs no mutation. A created or stopped task is deleted
+/// directly; a running task is stopped first. The final observation confirms
+/// the task is absent before success. Paused and pausing tasks are rejected
+/// as unsupported because the probe has no verified thaw path.
+///
+/// The metadata, snapshot and lease are deliberately left in place; the
+/// caller removes them after network cleanup.
+pub(crate) async fn quiesce_owned_task(
+    client: &Client,
+    request: QuiesceRequest<'_>,
+) -> Result<(), QuiesceFailure> {
+    let namespace = request
+        .namespace
+        .parse()
+        .map_err(|_| QuiesceFailure::InvalidNamespace)?;
+    let record = ContainerRecord::new(
+        &namespace,
+        request.container_id,
+        request.snapshot_id,
+        request.owner,
+    )
+    .map_err(QuiesceFailure::Metadata)?;
+    let task = Task::new(&namespace, request.container_id).map_err(QuiesceFailure::Task)?;
+
+    let owned = record
+        .observe_owned(client, request.timeout)
+        .await
+        .map_err(QuiesceFailure::Metadata)?
+        .is_some();
+    let Some(observation) = task
+        .observe(client, request.timeout)
+        .await
+        .map_err(QuiesceFailure::Task)?
+    else {
+        return Ok(());
+    };
+    if !owned {
+        return Err(QuiesceFailure::MetadataAbsentTaskPresent);
+    }
+
+    let delete = match observation.status {
+        TaskStatus::Created | TaskStatus::Stopped => true,
+        TaskStatus::Running => task
+            .stop_owned(client, request.timeout)
+            .await
+            .map_err(QuiesceFailure::Task)?
+            .is_some(),
+        status => return Err(QuiesceFailure::UnsupportedStatus(status)),
+    };
+    if delete {
+        task.delete_exited(client, request.timeout)
+            .await
+            .map_err(QuiesceFailure::Task)?;
+    }
+
+    // Success means the task is confirmed absent, not merely that a delete was
+    // acknowledged. A contradictory observation is retryable by the caller.
+    match task.observe(client, request.timeout).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(QuiesceFailure::TaskStillPresent),
+        Err(error) => Err(QuiesceFailure::Task(error)),
+    }
+}
+
 /// Local validation and timeout errors cannot have reached containerd. Every
 /// other lease outcome leaves an owned or foreign lease possibly present.
 fn lease_may_exist(error: &LeaseError) -> bool {
@@ -375,6 +511,14 @@ async fn product_launch_on_native_daemon() {
     let id = "product-launch-r1";
     let lease_id = "product-launch-lease";
     let network = env::var("NANOFAAS_NATIVE_NETNS").unwrap();
+    let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
+    let quiesce_request = |owner| QuiesceRequest {
+        namespace,
+        container_id: id,
+        snapshot_id: id,
+        owner,
+        timeout,
+    };
     let runtime = env::var("NANOFAAS_NATIVE_CRUN").unwrap();
     // Each attempt owns a private scratch mountpoint. The launch reads the
     // fixture accounts from the same prepared snapshot it hands to the task.
@@ -402,6 +546,7 @@ async fn product_launch_on_native_daemon() {
         max_account_bytes: 65_536,
         overrides: OciProcessOverrides {
             network_namespace: Some(&network),
+            cgroups_path: cgroup.as_deref(),
             ..OciProcessOverrides::default()
         },
         resources: None,
@@ -444,12 +589,57 @@ async fn product_launch_on_native_daemon() {
     );
     let task = Task::new(&metadata_namespace, id).unwrap();
     assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
-    task.delete_exited(&client, timeout).await.unwrap();
+    // A foreign token must be refused before any task mutation. The owned task
+    // is still present and stopped after the refusal.
+    let foreign_quiesce = quiesce_owned_task(&client, quiesce_request([2; 16]))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        foreign_quiesce,
+        QuiesceFailure::Metadata(MetadataError::OwnershipMismatch)
+    ));
+    assert_eq!(
+        task.observe(&client, timeout)
+            .await
+            .unwrap()
+            .map(|observed| observed.status),
+        Some(TaskStatus::Stopped)
+    );
+    quiesce_owned_task(&client, quiesce_request([1; 16]))
+        .await
+        .unwrap();
+    assert!(task.observe(&client, timeout).await.unwrap().is_none());
+    // Quiescing releases only the task; metadata removal stays with the caller.
+    assert!(
+        record
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_some()
+    );
     record.remove_checked(&client, timeout).await.unwrap();
     let snapshot = Snapshot::new(namespace, id, &image.snapshot_parent, [1; 16]).unwrap();
     snapshot.remove_checked(&client, timeout).await.unwrap();
     let lease = LeaseRecord::new(&metadata_namespace, lease_id, [1; 16]).unwrap();
     lease.release_checked(&client, timeout).await.unwrap();
+    if cgroup.is_some() {
+        let sleep = ["/bin/busybox".into(), "sleep".into(), "60".into()];
+        let mut running = launch_request([1; 16], &owned_scratch, &image.process);
+        running.overrides.command = Some(&sleep);
+        let pid = launch(&client, running).await.unwrap();
+        let observed = task.observe(&client, timeout).await.unwrap().unwrap();
+        assert_eq!((observed.pid, observed.status), (pid, TaskStatus::Running));
+        quiesce_owned_task(&client, quiesce_request([1; 16]))
+            .await
+            .unwrap();
+        assert!(task.observe(&client, timeout).await.unwrap().is_none());
+        record.remove_checked(&client, timeout).await.unwrap();
+        snapshot.remove_checked(&client, timeout).await.unwrap();
+        lease.release_checked(&client, timeout).await.unwrap();
+    }
+    quiesce_owned_task(&client, quiesce_request([1; 16]))
+        .await
+        .expect("repeated cleanup also succeeds after metadata removal");
     let invalid = launch(
         &client,
         launch_request([3; 16], &invalid_scratch, &invalid_image),

@@ -35,7 +35,9 @@ mkdir /sys/fs/cgroup/runner
 printf '%s\n' "$$" > /sys/fs/cgroup/runner/cgroup.procs
 printf '%s\n' '+cpu +memory +pids' > /sys/fs/cgroup/cgroup.subtree_control
 export NANOFAAS_NATIVE_CGROUP=/nanofaas-task
-export NANOFAAS_NATIVE_CNI_INGRESS=1
-export NANOFAAS_NATIVE_RESTART=1
+if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" != 1 ]; then
+    export NANOFAAS_NATIVE_CNI_INGRESS=1
+    export NANOFAAS_NATIVE_RESTART=1
+fi
 sh "$test_dir/native-overlayfs.sh" "$daemon"
 ISOLATED

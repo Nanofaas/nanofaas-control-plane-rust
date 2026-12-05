@@ -16,8 +16,8 @@ use containerd_client::{
 };
 use nanofaas_containerd_transport_probe::{
     ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides,
-    OciResourceSettings, RuntimeOptions, Snapshot, Task, compose_oci_spec_any, first_task_address,
-    load_image, pull_overlayfs, resolve_rootfs_user,
+    OciResourceSettings, RuntimeOptions, Snapshot, Task, TaskStatus, compose_oci_spec_any,
+    first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -191,6 +191,15 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     lease.release_checked(&client, TIMEOUT).await.unwrap();
 
     let task = Task::new(&namespace, ID).unwrap();
+    let unstarted = task.create(&client, mounts.clone(), TIMEOUT).await.unwrap();
+    let observed = task.observe(&client, TIMEOUT).await.unwrap().unwrap();
+    assert_eq!(
+        (observed.status, observed.pid),
+        (TaskStatus::Created, unstarted)
+    );
+    task.delete_exited(&client, TIMEOUT).await.unwrap();
+    assert!(task.observe(&client, TIMEOUT).await.unwrap().is_none());
+
     let created = task.create(&client, mounts, TIMEOUT).await.unwrap();
     assert_ne!(created, 0);
     assert_eq!(task.start(&client, TIMEOUT).await.unwrap(), created);
