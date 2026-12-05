@@ -14,7 +14,9 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -46,6 +48,7 @@ pub(crate) struct CniTarget {
 #[derive(Debug)]
 pub(crate) enum CniError {
     InvalidNetwork(&'static str),
+    ReadConfiguration(io::Error),
     InvalidTarget(&'static str),
     MissingNamespace,
     AddFailed {
@@ -71,8 +74,52 @@ pub(crate) struct PluginFailure {
 impl CniNetwork {
     /// Parses a conflist. The caller bounds the input size and plugin count.
     pub(crate) fn from_json(input: &[u8]) -> Result<Self, CniError> {
-        let document: Value =
-            serde_json::from_slice(input).map_err(|_| CniError::InvalidNetwork("invalid JSON"))?;
+        Self::from_document(&parse_config(input)?, false)
+    }
+
+    /// Selects the configured network by its declared name. Sorted conflists
+    /// take precedence over sorted single-plugin configurations.
+    pub(crate) fn from_directory(
+        directory: &Path,
+        name: &str,
+        max_file_bytes: usize,
+    ) -> Result<Self, CniError> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory).map_err(CniError::ReadConfiguration)? {
+            let path = entry.map_err(CniError::ReadConfiguration)?.path();
+            let single = match path.extension().and_then(|suffix| suffix.to_str()) {
+                Some("conflist") => false,
+                Some("conf" | "json") => true,
+                _ => continue,
+            };
+            if fs::metadata(&path)
+                .map_err(CniError::ReadConfiguration)?
+                .is_file()
+            {
+                files.push((single, path));
+            }
+        }
+        files.sort_unstable();
+        for (single, path) in files {
+            let file = File::open(path).map_err(CniError::ReadConfiguration)?;
+            let mut input = Vec::new();
+            file.take(max_file_bytes.saturating_add(1) as u64)
+                .read_to_end(&mut input)
+                .map_err(CniError::ReadConfiguration)?;
+            if input.len() > max_file_bytes {
+                return Err(CniError::InvalidNetwork(
+                    "configuration exceeded the byte limit",
+                ));
+            }
+            let network = Self::from_document(&parse_config(&input)?, single)?;
+            if network.name == name {
+                return Ok(network);
+            }
+        }
+        Err(CniError::InvalidNetwork("configured network was not found"))
+    }
+
+    fn from_document(document: &Value, single: bool) -> Result<Self, CniError> {
         let object = document
             .as_object()
             .ok_or(CniError::InvalidNetwork("network must be an object"))?;
@@ -88,10 +135,15 @@ impl CniNetwork {
             .filter(|value| !value.trim().is_empty())
             .ok_or(CniError::InvalidNetwork("network version is required"))?
             .to_owned();
-        let plugins = object
-            .get("plugins")
-            .and_then(Value::as_array)
-            .ok_or(CniError::InvalidNetwork("plugins must be an array"))?;
+        let plugins = if single {
+            std::slice::from_ref(document)
+        } else {
+            object
+                .get("plugins")
+                .and_then(Value::as_array)
+                .ok_or(CniError::InvalidNetwork("plugins must be an array"))?
+                .as_slice()
+        };
         if plugins.is_empty() {
             return Err(CniError::InvalidNetwork("at least one plugin is required"));
         }
@@ -265,6 +317,9 @@ impl fmt::Display for CniError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidNetwork(reason) => write!(formatter, "invalid CNI network: {reason}"),
+            Self::ReadConfiguration(error) => {
+                write!(formatter, "cannot read CNI configuration: {error}")
+            }
             Self::InvalidTarget(reason) => write!(formatter, "invalid CNI target: {reason}"),
             Self::MissingNamespace => formatter.write_str("ADD requires an attachment namespace"),
             Self::AddFailed { failure, .. } => {
@@ -290,6 +345,7 @@ impl fmt::Display for CniError {
 impl std::error::Error for CniError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::ReadConfiguration(error) => Some(error),
             Self::AddFailed { failure, .. } => failure
                 .command
                 .as_ref()
@@ -301,6 +357,10 @@ impl std::error::Error for CniError {
             _ => None,
         }
     }
+}
+
+fn parse_config(input: &[u8]) -> Result<Value, CniError> {
+    serde_json::from_slice(input).map_err(|_| CniError::InvalidNetwork("invalid JSON"))
 }
 
 fn is_safe_executable_name(name: &str) -> bool {
@@ -663,6 +723,43 @@ exit {exit}\n",
     }
 
     #[test]
+    fn selects_cni_files_by_name_with_sorted_list_precedence_and_single_fallback() {
+        let config = TempDir::new("network-config");
+        let files = [
+            (
+                "01-other.conflist",
+                r#"{"cniVersion":"1.0.0","name":"wrong","plugins":[{"type":"wrong"}]}"#,
+            ),
+            (
+                "02-edge.conf",
+                r#"{"cniVersion":"1.0.0","name":"edge","type":"fallback","bridge":"br0"}"#,
+            ),
+            (
+                "03-edge.conflist",
+                r#"{"cniVersion":"1.0.0","name":"edge","plugins":[{"type":"first"}]}"#,
+            ),
+            (
+                "04-edge.conflist",
+                r#"{"cniVersion":"1.0.0","name":"edge","plugins":[{"type":"later"}]}"#,
+            ),
+        ];
+        for (file, content) in files {
+            fs::write(config.path().join(file), content).unwrap();
+        }
+
+        let list = CniNetwork::from_directory(config.path(), "edge", 1024).unwrap();
+        assert_eq!(list.plugins[0].kind, "first");
+        for file in ["03-edge.conflist", "04-edge.conflist"] {
+            fs::remove_file(config.path().join(file)).unwrap();
+        }
+        let single = CniNetwork::from_directory(config.path(), "edge", 1024).unwrap();
+        assert_eq!(single.plugins[0].kind, "fallback");
+        assert_eq!(single.plugins[0].config["bridge"], "br0");
+        assert!(CniNetwork::from_directory(config.path(), "absent", 1024).is_err());
+        assert!(CniNetwork::from_directory(config.path(), "edge", 12).is_err());
+    }
+
+    #[test]
     fn network_documents_are_validated_before_any_spawn() {
         for kind in ["", ".", "..", "a/b", "/bin/sh", "\u{0}evil"] {
             let conflist = json!({
@@ -800,9 +897,13 @@ exit {exit}\n",
                 {"type": "loopback"}
             ]
         });
-        let network =
-            CniNetwork::from_json(&serde_json::to_vec(&conflist).expect("encode fixture conflist"))
-                .expect("fixture conflist is valid");
+        fs::write(
+            fixture.path().join("10-fixture.conflist"),
+            serde_json::to_vec(&conflist).expect("encode fixture conflist"),
+        )
+        .expect("write fixture conflist");
+        let network = CniNetwork::from_directory(fixture.path(), "nanofaas-test", 4096)
+            .expect("select fixture configuration by its CNI network name");
         let target = CniTarget::new(
             plugin_dir,
             Some(netns),
