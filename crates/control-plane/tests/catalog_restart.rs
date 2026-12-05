@@ -1147,6 +1147,8 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
 
     const DEPLOYMENTS: &str = "/apis/apps/v1/namespaces/probe/deployments";
     const SERVICES: &str = "/api/v1/namespaces/probe/services";
+    const PODS: &str = "/api/v1/namespaces/probe/pods";
+    const IMAGE_CHECK: &str = "/api/v1/namespaces/probe/pods/validate-echo";
     const HPA: &str = "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-echo";
     const REPLICAS: &str = "/v1/functions/echo/replicas";
 
@@ -1175,6 +1177,14 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         let service_object = json!({
             "apiVersion":"v1","kind":"Service","metadata":metadata,"spec":{"clusterIP":"None"}
         });
+        let validation_pod = json!({
+            "apiVersion":"v1","kind":"Pod",
+            "metadata":{"name":"validate-echo","namespace":"probe","uid":"image-check"},
+            "status":{"phase":"Running"}
+        });
+        kube.push("POST", PODS, Reply::Json(201, validation_pod.clone()));
+        kube.push("GET", IMAGE_CHECK, Reply::Json(200, validation_pod));
+        kube.push("DELETE", IMAGE_CHECK, Reply::Status(200));
         kube.push("GET", &deployment, Reply::Status(404));
         kube.push("GET", &service, Reply::Status(404));
         kube.set_method_reply(
