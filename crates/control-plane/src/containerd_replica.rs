@@ -1,35 +1,41 @@
-//! Private launch of one already-attached containerd replica.
+//! Private lifecycle for one catalog-owned containerd replica attempt.
 //!
-//! The caller owns the immutable namespace, the attempt identity, the random
-//! owner token, the timeout and lifecycle serialization. The launch path
-//! performs exactly one attempt through the probe library's existing lease,
-//! snapshot, metadata and task operations. The quiesce path releases the
-//! attempt's task only after verifying the same ownership. This module never
-//! removes or mutates a resource whose identity it has not verified, and it
-//! reports the owned resources that may exist after a failure so the caller
-//! can observe them with the probe's ownership-checked calls.
+//! `begin_attempt` is the entry point the catalog coordinator calls after it
+//! has durably saved the pending intent. It verifies that the network and
+//! launch inputs carry the same daemon namespace, container ID and owner
+//! token, attaches the attempt's network through the private CNI lifecycle,
+//! pins the exact returned namespace path in the OCI options and launches the
+//! task. It returns the CNI-selected address and the task PID. A failure is
+//! reported with its stage and typed cause; this path performs no rollback, so
+//! the caller can run `cleanup_attempt` against the same persisted attempt.
 //!
-//! The caller supplies the image process, its unpacked snapshot parent, an
-//! owned scratch mountpoint in its private directory and an existing CNI
-//! network namespace. The launch mounts the prepared overlayfs snapshot at
-//! that scratch mountpoint, resolves the image accounts from the same rootfs,
-//! explicitly unmounts, and composes the OCI spec from those credentials.
-//! Configuring CNI or DNS stays outside this increment.
+//! `cleanup_attempt` quiesces the owned task, releases the saved CNI receipt
+//! and then removes the owned metadata, snapshot and lease. It stops at the
+//! first rejected or uncertain stage and leaves the remaining durable identity
+//! in place so the same persisted attempt can retry. The parent chain ID and
+//! lease are supplied by the caller's persisted attempt and are not
+//! re-resolved from a mutable image reference.
 //!
-//! The separate quiesce step releases only the task of an attempt whose
-//! container metadata still carries the caller's owner token. It leaves the
-//! metadata, snapshot and lease for the caller to remove after network
-//! cleanup.
+//! The lower-level launch, quiesce and artifact-release steps remain private
+//! and ownership-checked. This module never removes or mutates a resource
+//! whose identity it has not verified.
 
-use std::{fmt, io, path::Path, time::Duration};
+use std::{
+    fmt, io,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use nanofaas_containerd_transport_probe::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
     MountedUserError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
-    TaskError, TaskStatus, compose_oci_spec_any, resolve_user_in_overlayfs_mount,
+    TaskError, TaskStatus, compose_oci_spec_any, release_scratch_mountpoint,
+    resolve_user_in_overlayfs_mount,
 };
 use nanofaas_protocol::ResourceSpec;
 
+use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
 use crate::containerd_resources::{ContainerdResourceError, oci_resource_settings};
 
 const SNAPSHOTTER: &str = "overlayfs";
@@ -50,9 +56,6 @@ pub(crate) struct LaunchRequest<'a> {
     pub image_process: &'a ImageProcess,
     /// The unpacked overlayfs parent recorded by containerd.
     pub snapshot_parent: &'a str,
-    /// An owned, unique scratch mountpoint in the caller's private directory.
-    /// The launch mounts the prepared snapshot here only to read its accounts.
-    pub user_mountpoint: &'a Path,
     /// Bound applied to each image account file read from the scratch mount.
     pub max_account_bytes: usize,
     /// Function process, namespace and placement settings. Resources are normalized below.
@@ -158,9 +161,10 @@ impl std::error::Error for LaunchError {
 /// rootfs through the caller's scratch mount, create the owned container
 /// metadata, create the task from the prepared mounts, then start it. No
 /// cleanup happens here.
-pub(crate) async fn launch(
+async fn launch(
     client: &Client,
     request: LaunchRequest<'_>,
+    user_mountpoint: &Path,
 ) -> Result<u32, LaunchError> {
     let namespace = request
         .namespace
@@ -221,7 +225,7 @@ pub(crate) async fn launch(
     // Resolve the declared user against the exact prepared mounts handed to
     // the task below. The synchronous mount, lookup and explicit unmount share
     // one blocking task, so dropping this future cannot strand the mount.
-    let mountpoint = request.user_mountpoint.to_path_buf();
+    let mountpoint = user_mountpoint.to_path_buf();
     let declared_user = request.image_process.user.clone();
     let account_limit = request.max_account_bytes;
     let (image_user, mounts) = tokio::task::spawn_blocking(move || {
@@ -305,6 +309,7 @@ pub(crate) async fn launch(
 }
 
 /// Caller-owned identities for cleaning up one replica attempt.
+#[derive(Clone, Copy)]
 pub(crate) struct CleanupRequest<'a> {
     /// The immutable containerd namespace shared by every owned resource.
     pub namespace: &'a str,
@@ -383,7 +388,7 @@ impl std::error::Error for CleanupFailure {
 ///
 /// The metadata, snapshot and lease are deliberately left in place; the
 /// caller removes them after network cleanup.
-pub(crate) async fn quiesce_owned_task(
+async fn quiesce_owned_task(
     client: &Client,
     request: CleanupRequest<'_>,
 ) -> Result<(), CleanupFailure> {
@@ -443,7 +448,7 @@ pub(crate) async fn quiesce_owned_task(
 /// Releases the runtime artifacts after the caller has confirmed task absence
 /// and released the network. The attempt remains in the caller's catalog
 /// until every removal succeeds. Each deletion verifies ownership again.
-pub(crate) async fn release_runtime_artifacts(
+async fn release_runtime_artifacts(
     client: &Client,
     request: CleanupRequest<'_>,
     snapshot_parent: &str,
@@ -482,6 +487,161 @@ pub(crate) async fn release_runtime_artifacts(
         .release_checked(client, request.timeout)
         .await
         .map_err(CleanupFailure::Lease)
+}
+
+/// The observable result of one begun attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StartedAttempt {
+    /// Address selected by CNI for the task interface.
+    pub(crate) address: IpAddr,
+    /// PID reported by containerd when the task started.
+    pub(crate) pid: u32,
+}
+
+#[derive(Debug)]
+pub(crate) enum AttemptError {
+    IdentityMismatch,
+    InvalidNamespacePath,
+    Attach(NetworkError),
+    Scratch(io::Error),
+    Launch(LaunchError),
+    Quiesce(CleanupFailure),
+    ReleaseNetwork(NetworkError),
+    ReleaseArtifacts(CleanupFailure),
+}
+
+impl fmt::Display for AttemptError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IdentityMismatch => out.write_str("the persisted attempt identities disagree"),
+            Self::InvalidNamespacePath => {
+                out.write_str("the attempt namespace path is not valid UTF-8")
+            }
+            Self::Attach(error) => write!(out, "containerd network attachment failed ({error})"),
+            Self::Scratch(error) => write!(out, "containerd scratch operation failed ({error})"),
+            Self::Launch(error) => write!(out, "{error}"),
+            Self::Quiesce(error) => write!(out, "containerd task quiescence failed ({error})"),
+            Self::ReleaseNetwork(error) => {
+                write!(out, "containerd network release failed ({error})")
+            }
+            Self::ReleaseArtifacts(error) => {
+                write!(out, "containerd artifact release failed ({error})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AttemptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Attach(error) | Self::ReleaseNetwork(error) => Some(error),
+            Self::Scratch(error) => Some(error),
+            Self::Launch(error) => Some(error),
+            Self::Quiesce(error) | Self::ReleaseArtifacts(error) => Some(error),
+            Self::IdentityMismatch | Self::InvalidNamespacePath => None,
+        }
+    }
+}
+
+/// Starts one attempt after its intent is durable. A failure leaves the
+/// original attempt identity available to the caller for cleanup.
+pub(crate) async fn begin_attempt(
+    client: &Client,
+    network: &NetworkRequest<'_>,
+    request: LaunchRequest<'_>,
+) -> Result<StartedAttempt, AttemptError> {
+    validate_attempt(
+        network,
+        request.namespace,
+        request.container_id,
+        request.owner,
+    )?;
+    if network.namespace_path().to_str().is_none() {
+        return Err(AttemptError::InvalidNamespacePath);
+    }
+    let attached = attach(network).await.map_err(AttemptError::Attach)?;
+    let namespace_path = attached
+        .namespace_path
+        .to_str()
+        .ok_or(AttemptError::InvalidNamespacePath)?;
+    let scratch = scratch_path(network);
+    let reserved = scratch.clone();
+    tokio::task::spawn_blocking(move || std::fs::create_dir(reserved))
+        .await
+        .map_err(io::Error::other)
+        .flatten()
+        .map_err(AttemptError::Scratch)?;
+    let request = LaunchRequest {
+        overrides: OciProcessOverrides {
+            network_namespace: Some(namespace_path),
+            ..request.overrides
+        },
+        ..request
+    };
+    let pid = launch(client, request, &scratch)
+        .await
+        .map_err(AttemptError::Launch)?;
+    release_scratch(scratch).await?;
+    Ok(StartedAttempt {
+        address: attached.address,
+        pid,
+    })
+}
+
+/// Retries cleanup against the same durable attempt. Each stage must
+/// confirm success before the next stage can remove an ownership record.
+pub(crate) async fn cleanup_attempt(
+    client: &Client,
+    network: &NetworkRequest<'_>,
+    cleanup: CleanupRequest<'_>,
+    snapshot_parent: &str,
+    lease_id: &str,
+) -> Result<(), AttemptError> {
+    validate_attempt(
+        network,
+        cleanup.namespace,
+        cleanup.container_id,
+        cleanup.owner,
+    )?;
+    quiesce_owned_task(client, cleanup)
+        .await
+        .map_err(AttemptError::Quiesce)?;
+    release(network)
+        .await
+        .map_err(AttemptError::ReleaseNetwork)?;
+    release_scratch(scratch_path(network)).await?;
+    release_runtime_artifacts(client, cleanup, snapshot_parent, lease_id)
+        .await
+        .map_err(AttemptError::ReleaseArtifacts)
+}
+
+fn validate_attempt(
+    network: &NetworkRequest<'_>,
+    namespace: &str,
+    container_id: &str,
+    owner: [u8; 16],
+) -> Result<(), AttemptError> {
+    if network.namespace != namespace
+        || network.container_id != container_id
+        || network.token != owner
+    {
+        return Err(AttemptError::IdentityMismatch);
+    }
+    Ok(())
+}
+
+fn scratch_path(network: &NetworkRequest<'_>) -> PathBuf {
+    network
+        .state_directory
+        .join(format!("{}.rootfs", network.attempt_key()))
+}
+
+async fn release_scratch(path: PathBuf) -> Result<(), AttemptError> {
+    tokio::task::spawn_blocking(move || release_scratch_mountpoint(&path))
+        .await
+        .map_err(io::Error::other)
+        .flatten()
+        .map_err(AttemptError::Scratch)
 }
 
 /// Local validation and timeout errors cannot have reached containerd. Every
@@ -526,14 +686,16 @@ fn task_create_may_exist(error: &TaskError) -> bool {
 async fn product_launch_on_native_daemon() {
     use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
     use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
-    use nanofaas_containerd_transport_probe::{Platform, load_image, pull_overlayfs};
-    use std::{env, path::PathBuf};
+    use nanofaas_containerd_transport_probe::{
+        Platform, connect_version, first_task_address, load_image, pull_overlayfs,
+    };
+    use std::env;
 
     let dir = PathBuf::from(env::var_os("NANOFAAS_NATIVE_CONTAINERD_DIR").unwrap());
     let timeout = Duration::from_secs(8);
     let namespace = "nanofaas-test";
     let metadata_namespace = namespace.parse().unwrap();
-    let client = Client::from_path(dir.join("containerd.sock"))
+    let (client, _) = connect_version(&dir.join("containerd.sock"), &metadata_namespace, timeout)
         .await
         .unwrap();
     let image_id = "registry.invalid/nanofaas/probe:task";
@@ -577,8 +739,7 @@ async fn product_launch_on_native_daemon() {
     );
     let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
 
-    // The control plane owns the attachment: create the namespace and run ADD
-    // through the product lifecycle, then launch the task from that exact path.
+    // The fixture supplies the identity that the coordinator will persist.
     let request = NetworkRequest {
         namespace,
         container_id: id,
@@ -592,13 +753,49 @@ async fn product_launch_on_native_daemon() {
         max_conflist_bytes: 4096,
         max_receipt_bytes: 4096,
     };
-    let attached = attach(&request)
+    let store = CniAttachmentStore::new(&state_directory, 4096);
+    let runtime = env::var("NANOFAAS_NATIVE_CRUN").unwrap();
+    let invalid_image = ImageProcess {
+        user: Some("missing-image-account".into()),
+        ..ImageProcess::default()
+    };
+    let launch_request = |owner, image_process| LaunchRequest {
+        namespace,
+        container_id: id,
+        owner,
+        snapshot_id: id,
+        lease_id,
+        image_reference: image_id,
+        image_process,
+        snapshot_parent: &image.snapshot_parent,
+        max_account_bytes: 65_536,
+        overrides: OciProcessOverrides {
+            cgroups_path: cgroup.as_deref(),
+            ..OciProcessOverrides::default()
+        },
+        resources: None,
+        runtime: RuntimeOptions {
+            no_new_keyring: true,
+            binary_name: runtime.clone(),
+            root: dir.join("crun").to_str().unwrap().into(),
+            ..RuntimeOptions::default()
+        },
+        timeout,
+    };
+    let cleanup_request = |owner| CleanupRequest {
+        namespace,
+        container_id: id,
+        snapshot_id: id,
+        owner,
+        timeout,
+    };
+
+    let started = begin_attempt(&client, &request, launch_request([1; 16], &image.process))
         .await
-        .expect("the control plane attaches the task network through Rust");
-    assert_eq!(attached.address.to_string(), "10.90.10.2");
-    assert_eq!(attached.namespace_path, request.namespace_path());
-    assert!(attached.namespace_path.is_file());
-    let network = attached.namespace_path.to_str().unwrap().to_owned();
+        .expect("the control plane begins one replica attempt");
+    assert_eq!(started.address.to_string(), "10.90.10.2");
+    assert_ne!(started.pid, 0);
+    assert!(request.namespace_path().is_file());
 
     // A release with an unrelated daemon namespace or container prefix must be
     // rejected before any mutation, leaving this attempt's namespace intact.
@@ -614,7 +811,7 @@ async fn product_launch_on_native_daemon() {
             release(&foreign).await,
             Err(NetworkError::Receipt(CniAttachmentError::IdentityMismatch))
         ));
-        assert!(attached.namespace_path.is_file());
+        assert!(request.namespace_path().is_file());
     }
 
     let peer = NetworkRequest {
@@ -625,68 +822,15 @@ async fn product_launch_on_native_daemon() {
     };
     let peer_attachment = attach(&peer).await.unwrap();
     let ipam_directory = dir.join("ipam/nanofaas-test");
-    let own_allocation = ipam_directory.join(attached.address.to_string());
+    let own_allocation = ipam_directory.join(started.address.to_string());
     let peer_allocation = ipam_directory.join(peer_attachment.address.to_string());
     assert!(own_allocation.exists() && peer_allocation.exists());
-    let store = CniAttachmentStore::new(&state_directory, 4096);
 
-    let quiesce_request = |owner| CleanupRequest {
-        namespace,
-        container_id: id,
-        snapshot_id: id,
-        owner,
-        timeout,
-    };
-    let runtime = env::var("NANOFAAS_NATIVE_CRUN").unwrap();
-    // Each attempt owns a private scratch mountpoint. The launch reads the
-    // fixture accounts from the same prepared snapshot it hands to the task.
-    let scratch = |owner: [u8; 16]| dir.join(format!("product-launch-rootfs-{}", owner[0]));
-    let owned_scratch = scratch([1; 16]);
-    let foreign_scratch = scratch([2; 16]);
-    std::fs::create_dir(&owned_scratch).unwrap();
-    std::fs::create_dir(&foreign_scratch).unwrap();
-    let invalid_scratch = scratch([3; 16]);
-    let live_scratch = scratch([4; 16]);
-    std::fs::create_dir(&invalid_scratch).unwrap();
-    let invalid_image = ImageProcess {
-        user: Some("missing-image-account".into()),
-        ..ImageProcess::default()
-    };
-    let launch_request = |owner, user_mountpoint, image_process| LaunchRequest {
-        namespace,
-        container_id: id,
-        owner,
-        snapshot_id: id,
-        lease_id,
-        image_reference: image_id,
-        image_process,
-        snapshot_parent: &image.snapshot_parent,
-        user_mountpoint,
-        max_account_bytes: 65_536,
-        overrides: OciProcessOverrides {
-            network_namespace: Some(network.as_str()),
-            cgroups_path: cgroup.as_deref(),
-            ..OciProcessOverrides::default()
-        },
-        resources: None,
-        runtime: RuntimeOptions {
-            no_new_keyring: true,
-            binary_name: runtime.clone(),
-            root: dir.join("crun").to_str().unwrap().into(),
-            ..RuntimeOptions::default()
-        },
-        timeout,
-    };
-    let launched = launch(
-        &client,
-        launch_request([1; 16], &owned_scratch, &image.process),
-    )
-    .await
-    .unwrap();
-    assert_ne!(launched, 0);
+    // A launch with a foreign owner cannot create its own lease.
     let foreign = launch(
         &client,
-        launch_request([2; 16], &foreign_scratch, &image.process),
+        launch_request([2; 16], &image.process),
+        &scratch_path(&request),
     )
     .await
     .unwrap_err();
@@ -710,15 +854,6 @@ async fn product_launch_on_native_daemon() {
     // Exit 42 proves the image process also reached the fixture registry
     // through the CNI gateway at 10.90.10.1:5284.
     assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
-    // A foreign token must be refused before any task mutation. The owned task
-    // is still present and stopped after the refusal.
-    let foreign_quiesce = quiesce_owned_task(&client, quiesce_request([2; 16]))
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        foreign_quiesce,
-        CleanupFailure::Metadata(MetadataError::OwnershipMismatch)
-    ));
     assert_eq!(
         task.observe(&client, timeout)
             .await
@@ -726,11 +861,28 @@ async fn product_launch_on_native_daemon() {
             .map(|observed| observed.status),
         Some(TaskStatus::Stopped)
     );
-    quiesce_owned_task(&client, quiesce_request([1; 16]))
+
+    // A foreign token must be refused before any task mutation. The owned task
+    // is still present and stopped after the refusal.
+    let foreign_quiesce = quiesce_owned_task(&client, cleanup_request([2; 16]))
         .await
-        .unwrap();
-    assert!(task.observe(&client, timeout).await.unwrap().is_none());
-    // Quiescing releases only the task; metadata removal stays with the caller.
+        .unwrap_err();
+    assert!(matches!(
+        foreign_quiesce,
+        CleanupFailure::Metadata(MetadataError::OwnershipMismatch)
+    ));
+    // The cleanup boundary also rejects mismatched persisted identities before
+    // any side effect.
+    let foreign_cleanup = cleanup_attempt(
+        &client,
+        &request,
+        cleanup_request([2; 16]),
+        &image.snapshot_parent,
+        lease_id,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(foreign_cleanup, AttemptError::IdentityMismatch));
     assert!(
         record
             .observe_owned(&client, timeout)
@@ -738,44 +890,55 @@ async fn product_launch_on_native_daemon() {
             .unwrap()
             .is_some()
     );
+    assert!(request.namespace_path().is_file());
+    assert!(
+        store
+            .read_owned(&request.attempt_key(), namespace, id)
+            .is_ok()
+    );
+    assert_eq!(
+        task.observe(&client, timeout)
+            .await
+            .unwrap()
+            .map(|observed| observed.status),
+        Some(TaskStatus::Stopped)
+    );
+    // A foreign owner cannot remove the runtime artifacts either.
+    assert!(matches!(
+        release_runtime_artifacts(
+            &client,
+            cleanup_request([2; 16]),
+            &image.snapshot_parent,
+            lease_id,
+        )
+        .await,
+        Err(CleanupFailure::Metadata(MetadataError::OwnershipMismatch))
+    ));
 
-    // Remove the operator's conflist before release. The durable receipt is
+    // Remove the operator's conflist before cleanup. The durable receipt is
     // the only source for the reverse-order DEL, so the saved original
     // configuration must still release the host-local lease.
     let config_path = config_directory.join("10-nanofaas.conflist");
     let conflist_bytes = std::fs::read(&config_path).unwrap();
     std::fs::remove_file(&config_path).unwrap();
-    release(&request)
-        .await
-        .expect("release uses the receipt's original conflist after the operator file is gone");
+    cleanup_attempt(
+        &client,
+        &request,
+        cleanup_request([1; 16]),
+        &image.snapshot_parent,
+        lease_id,
+    )
+    .await
+    .expect("cleanup quiesces the stopped task, releases the receipt and artifacts");
     assert!(
         !own_allocation.exists(),
         "host-local lease was not released"
     );
-    assert!(!attached.namespace_path.exists());
+    assert!(!request.namespace_path().exists());
     assert!(matches!(
         store.read_owned(&request.attempt_key(), namespace, id),
         Err(CniAttachmentError::Missing)
     ));
-    assert!(peer_allocation.exists() && peer_attachment.namespace_path.is_file());
-    release(&peer).await.unwrap();
-    assert!(!peer_allocation.exists());
-
-    let release_artifacts = |owner| {
-        release_runtime_artifacts(
-            &client,
-            quiesce_request(owner),
-            &image.snapshot_parent,
-            lease_id,
-        )
-    };
-    assert!(matches!(
-        release_artifacts([2; 16]).await,
-        Err(CleanupFailure::Metadata(MetadataError::OwnershipMismatch))
-    ));
-    // Metadata, snapshot and lease are released in that order after the
-    // network is gone.
-    release_artifacts([1; 16]).await.unwrap();
     assert!(
         record
             .observe_owned(&client, timeout)
@@ -783,55 +946,100 @@ async fn product_launch_on_native_daemon() {
             .unwrap()
             .is_none()
     );
+    assert!(task.observe(&client, timeout).await.unwrap().is_none());
+    assert!(peer_allocation.exists() && peer_attachment.namespace_path.is_file());
+
+    // Repeating cleanup against the same persisted attempt is idempotent.
+    cleanup_attempt(
+        &client,
+        &request,
+        cleanup_request([1; 16]),
+        &image.snapshot_parent,
+        lease_id,
+    )
+    .await
+    .expect("repeated cleanup also succeeds after the artifacts are gone");
+    release(&peer).await.unwrap();
+    assert!(!peer_allocation.exists());
+
     if cgroup.is_some() {
         std::fs::write(&config_path, &conflist_bytes).unwrap();
         let live_request = NetworkRequest {
             token: [4; 16],
             ..request
         };
-        let reattached = attach(&live_request).await.unwrap();
-        std::fs::create_dir(&live_scratch).unwrap();
         let sleep = ["/bin/busybox".into(), "sleep".into(), "60".into()];
-        let mut running = launch_request(live_request.token, &live_scratch, &image.process);
+        let mut running = launch_request(live_request.token, &image.process);
         running.overrides.command = Some(&sleep);
-        running.overrides.network_namespace = Some(reattached.namespace_path.to_str().unwrap());
-        let pid = launch(&client, running).await.unwrap();
-        let observed = task.observe(&client, timeout).await.unwrap().unwrap();
-        assert_eq!((observed.pid, observed.status), (pid, TaskStatus::Running));
-        quiesce_owned_task(&client, quiesce_request(live_request.token))
+        let live_started = begin_attempt(&client, &live_request, running)
             .await
             .unwrap();
-        assert!(task.observe(&client, timeout).await.unwrap().is_none());
+        let observed = task.observe(&client, timeout).await.unwrap().unwrap();
+        assert_eq!(
+            (observed.pid, observed.status),
+            (live_started.pid, TaskStatus::Running)
+        );
         std::fs::remove_file(&config_path).unwrap();
-        release(&live_request).await.unwrap();
-        release_artifacts(live_request.token).await.unwrap();
-        std::fs::remove_dir(&live_scratch).unwrap();
+        cleanup_attempt(
+            &client,
+            &live_request,
+            cleanup_request(live_request.token),
+            &image.snapshot_parent,
+            lease_id,
+        )
+        .await
+        .unwrap();
+        assert!(task.observe(&client, timeout).await.unwrap().is_none());
+        assert!(!live_request.namespace_path().exists());
+        assert!(matches!(
+            store.read_owned(&live_request.attempt_key(), namespace, id),
+            Err(CniAttachmentError::Missing)
+        ));
+        assert!(
+            ContainerRecord::new(&metadata_namespace, id, id, live_request.token)
+                .unwrap()
+                .observe_owned(&client, timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
-    quiesce_owned_task(&client, quiesce_request([1; 16]))
-        .await
-        .expect("repeated cleanup also succeeds after metadata removal");
-    release(&request)
-        .await
-        .expect("repeated network release is idempotent");
-    release_artifacts([1; 16]).await.unwrap();
-    let mut invalid_request = launch_request([3; 16], &invalid_scratch, &invalid_image);
-    invalid_request.overrides.network_namespace = None;
-    let invalid = launch(&client, invalid_request).await.unwrap_err();
-    assert!(matches!(
-        invalid.detail,
-        LaunchFailure::User(MountedUserError::Resolve {
-            unmount: Ok(()),
-            ..
-        })
-    ));
-    assert_eq!(
-        invalid.may_exist,
-        MayExist {
-            lease: true,
-            snapshot: true,
-            ..MayExist::default()
+
+    // A failed user resolution after the network attachment leaves the lease
+    // and snapshot behind. Cleanup releases the network first and then the
+    // owned artifacts, and can be retried against the same persisted attempt.
+    std::fs::write(&config_path, &conflist_bytes).unwrap();
+    let invalid_request = NetworkRequest {
+        token: [3; 16],
+        ..request
+    };
+    let invalid = begin_attempt(
+        &client,
+        &invalid_request,
+        launch_request([3; 16], &invalid_image),
+    )
+    .await
+    .unwrap_err();
+    match invalid {
+        AttemptError::Launch(error) => {
+            assert!(matches!(
+                error.detail,
+                LaunchFailure::User(MountedUserError::Resolve {
+                    unmount: Ok(()),
+                    ..
+                })
+            ));
+            assert_eq!(
+                error.may_exist,
+                MayExist {
+                    lease: true,
+                    snapshot: true,
+                    ..MayExist::default()
+                }
+            );
         }
-    );
+        other => panic!("unexpected begin failure: {other:?}"),
+    }
     let invalid_record = ContainerRecord::new(&metadata_namespace, id, id, [3; 16]).unwrap();
     assert!(
         invalid_record
@@ -841,8 +1049,69 @@ async fn product_launch_on_native_daemon() {
             .is_none()
     );
     assert!(task.observe(&client, timeout).await.unwrap().is_none());
-    std::fs::remove_dir(&invalid_scratch).unwrap();
-    release_artifacts([3; 16]).await.unwrap();
-    std::fs::remove_dir(&owned_scratch).unwrap();
-    std::fs::remove_dir(&foreign_scratch).unwrap();
+    assert!(invalid_request.namespace_path().is_file());
+    let receipt = store
+        .read_owned(&invalid_request.attempt_key(), namespace, id)
+        .unwrap();
+    let invalid_address = first_task_address(
+        receipt
+            .add_result
+            .as_ref()
+            .expect("ADD result is persisted before user resolution"),
+        &invalid_request.namespace_path(),
+        request.interface,
+    )
+    .unwrap()
+    .unwrap();
+    let invalid_allocation = ipam_directory.join(invalid_address.to_string());
+    assert!(invalid_allocation.exists());
+
+    // Simulate retry with a scratch mount left behind after account lookup.
+    let scratch = scratch_path(&invalid_request);
+    let held = dir.join("held-scratch-fixture");
+    std::fs::create_dir(&held).unwrap();
+    assert!(
+        std::process::Command::new("mount")
+            .arg("--bind")
+            .arg(&held)
+            .arg(&scratch)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    std::fs::remove_file(&config_path).unwrap();
+    cleanup_attempt(
+        &client,
+        &invalid_request,
+        cleanup_request([3; 16]),
+        &image.snapshot_parent,
+        lease_id,
+    )
+    .await
+    .expect("cleanup releases the network and artifacts left by the failed user resolution");
+    assert!(!invalid_allocation.exists());
+    assert!(!scratch.exists());
+    std::fs::remove_dir(held).unwrap();
+    assert!(!invalid_request.namespace_path().exists());
+    assert!(matches!(
+        store.read_owned(&invalid_request.attempt_key(), namespace, id),
+        Err(CniAttachmentError::Missing)
+    ));
+    assert!(
+        invalid_record
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    cleanup_attempt(
+        &client,
+        &invalid_request,
+        cleanup_request([3; 16]),
+        &image.snapshot_parent,
+        lease_id,
+    )
+    .await
+    .expect("cleanup is retryable after a failed user resolution");
 }

@@ -22,7 +22,10 @@ pub use image_config::{ImageConfigError, ImageProcess, LoadedImage, load_image};
 pub use image_transfer::{TransferError, pull_overlayfs};
 pub use image_user::{ImageUser, ImageUserError, resolve_image_user};
 #[cfg(target_os = "linux")]
-pub use image_user::{MountedUserError, resolve_rootfs_user, resolve_user_in_overlayfs_mount};
+pub use image_user::{
+    MountedUserError, release_scratch_mountpoint, resolve_rootfs_user,
+    resolve_user_in_overlayfs_mount,
+};
 pub use lease::{LeaseError, LeaseRecord};
 pub use metadata::{ContainerRecord, MetadataError};
 pub use network_attachment::first_task_address;

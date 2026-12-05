@@ -103,13 +103,9 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     );
     let account = resolve_rootfs_user(&rootfs, Some("app"), 65_536);
     let user = resolve_rootfs_user(&rootfs, image.process.user.as_deref(), 65_536);
-    assert!(
-        Command::new("umount")
-            .arg(&rootfs)
-            .status()
-            .unwrap()
-            .success()
-    );
+    nanofaas_containerd_transport_probe::release_scratch_mountpoint(&rootfs).unwrap();
+    assert!(!rootfs.exists());
+    nanofaas_containerd_transport_probe::release_scratch_mountpoint(&rootfs).unwrap();
     let account = account.unwrap();
     assert_eq!(
         (account.uid, account.gid, account.additional_gids),

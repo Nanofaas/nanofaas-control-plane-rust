@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fmt};
 #[cfg(target_os = "linux")]
 use std::{
     ffi::CString,
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     os::fd::AsRawFd,
     path::Path,
@@ -177,6 +177,20 @@ pub fn resolve_user_in_overlayfs_mount(
             error,
             unmount: Err(unmount.into()),
         }),
+    }
+}
+
+/// Releases a scratch path reserved for this attempt under private state.
+/// The caller serializes access and owns the exact path.
+#[cfg(target_os = "linux")]
+pub fn release_scratch_mountpoint(mountpoint: &Path) -> io::Result<()> {
+    match fs::remove_dir(mountpoint) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+            unmount(mountpoint, UnmountFlags::NOFOLLOW)?;
+            fs::remove_dir(mountpoint)
+        }
+        result => result,
     }
 }
 

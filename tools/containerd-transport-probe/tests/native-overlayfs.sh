@@ -67,8 +67,8 @@ cleanup() {
         ip netns delete nanofaas-cni-check || status=1
     fi
     if [ -d "$fixture/cni-state" ]; then
-        for path in "$fixture"/cni-state/*.netns; do
-            if [ -f "$path" ] && mountpoint -q "$path"; then
+        for path in "$fixture"/cni-state/*.netns "$fixture"/cni-state/*.rootfs; do
+            if [ -e "$path" ] && mountpoint -q "$path"; then
                 umount "$path" || status=1
             fi
         done

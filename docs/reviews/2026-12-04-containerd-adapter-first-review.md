@@ -283,3 +283,21 @@ Dopo l’arresto libera la rete con il conflist salvato, poi rimuove
 metadati, snapshot e lease. Un secondo tentativo reale conserva la
 propria allocazione mentre il primo viene rimosso. I test rifiutano anche
 un rilascio con namespace containerd o ID della replica diversi.
+
+## Avvio e compensazione di un tentativo
+
+I due ingressi del candidato lavorano sull’identità del tentativo
+conservata dal chiamante. L’avvio verifica l’identità prima di collegare
+la rete, passa all’OCI il namespace restituito da CNI e comunica IP e PID.
+La compensazione arresta il task di proprietà verificata, libera la rete
+dalla ricetta salvata, smonta il percorso temporaneo del rootfs e rimuove
+metadati, snapshot e lease. Un errore interrompe la sequenza e il prossimo
+retry usa lo stesso tentativo.
+
+La fixture locale con containerd e crun copre il rilascio dopo un task
+fermo, dopo un task attivo con cgroup delegati e dopo un errore nella
+risoluzione dell’utente. Nell’ultimo caso lascia appositamente un mount
+nel percorso riservato e verifica che la compensazione lo rimuova.
+La suite del profilo containerd ha superato 1.199 test e le nove regole
+della scansione sorgente sono passate. Il coordinatore deve ancora
+salvare e ripristinare l’intento nelle registrazioni ordinarie.
