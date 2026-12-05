@@ -71,3 +71,26 @@ che l’SDK risponda con `31` e che la CLI rimuova la replica. Sul binario di
 passa registrazione, invocazioni, recupero e rimozione con Podman 4.3.1.
 Una prova separata sullo stesso runtime ha confermato che `podman build
 --iidfile` e `podman image inspect` restituiscono lo stesso digest completo.
+
+La variante Docker usa lo stesso smoke test, con un socket e la CLI
+che raggiunge quel daemon. Il suo `DOCKER_CONFIG` deve rendere
+Buildx disponibile. Tutti i componenti condividono lo store di prova.
+
+```sh
+NANOFAAS_NATIVE_ONE_SHOT_BINARY="$workload" \
+NANOFAAS_NATIVE_DEPLOY_CLI="$PWD/target/debug/nanofaas" \
+  sh scripts/test-docker-native.sh "$TEST_DOCKER_SOCKET" \
+    "$PWD/target/debug/nanofaas-control-plane" "$DOCKER_ADAPTER"
+```
+
+Con Docker Engine 20.10.24 e [Buildx 0.13.1](https://github.com/docker/buildx/releases/tag/v0.13.1),
+una build `FROM scratch` con `--load --iidfile` ha scritto lo stesso
+ID di `docker image inspect --format '{{.Id}}'`; `docker run` ha
+avviato l’immagine tramite quell’ID nel daemon di prova. Il checksum
+SHA-256 del plugin Linux amd64 verificato contro il file ufficiale è
+`3e2bc8ed25a9125d6aeec07df4e0211edea6288e075b524160ef3fd305d3d74c`.
+La prova CLI sul binario di `0b4e6ed` raggiunge lo stesso rifiuto del
+flag osservato con Podman. Il passaggio completo via deploy richiede
+la correzione in corso.
+La variante Docker CLI preesistente ha completato registrazione,
+invocazioni, recupero dopo riavvio e cancellazione con l’SDK originale.

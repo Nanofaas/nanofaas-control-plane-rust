@@ -28,8 +28,12 @@ if [ -n "$deploy_cli" ]; then
     deploy_cli=$(realpath "$deploy_cli")
     test -x "$deploy_cli"
     test -n "$adapter"
-    test -z "$docker_host"
     test -n "${NANOFAAS_NATIVE_ONE_SHOT_BINARY-}"
+    if [ -n "$docker_host" ]; then
+        deploy_runtime=docker
+    else
+        deploy_runtime=podman
+    fi
 fi
 command -v awk >/dev/null
 workload=${NANOFAAS_NATIVE_ONE_SHOT_BINARY-}
@@ -267,7 +271,7 @@ sys.exit(not (result["state"] == "RELEASED" and result["handlerStarted"]))
 
 run_cli() {
     env -i PATH="$fixture/cli-bin:$PATH" HOME="$fixture" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR-}" \
-        "$deploy_cli" --endpoint "http://$ip:28080" "$@"
+        DOCKER_HOST="$docker_host" DOCKER_CONFIG="${DOCKER_CONFIG-}" "$deploy_cli" --endpoint "http://$ip:28080" "$@"
 }
 
 verify_local_deploy() {
@@ -278,7 +282,7 @@ verify_local_deploy() {
     fi
     build_image=$image
     mkdir "$fixture/cli-bin" "$fixture/build"
-    ln -s "$adapter" "$fixture/cli-bin/podman"
+    ln -s "$adapter" "$fixture/cli-bin/$deploy_runtime"
     mv "$fixture/rootfs" "$fixture/build/rootfs"
     cat > "$fixture/build/Containerfile" <<'CONTAINERFILE'
 FROM scratch
@@ -300,7 +304,7 @@ x-cli:
     dockerfile: Containerfile
     push: false
 YAML
-    run_cli deploy -f "$fixture/deploy.yaml" --runtime podman --local-image
+    run_cli deploy -f "$fixture/deploy.yaml" --runtime "$deploy_runtime" --local-image
     runtime_at image inspect --format '{{.Id}}' "$build_image" > "$fixture/built-id"
     run_cli fn get "$function_name" > "$fixture/function.json"
     run_cli fn replicas get "$function_name" > "$fixture/replicas.json"
@@ -322,7 +326,7 @@ assert invocation["status"] == "success" and invocation["output"] == 31, invocat
 PYTHON
     run_cli fn delete "$function_name"
     test -z "$(replicas -aq)"
-    printf '%s\n' 'Local Podman deploy pinned the built image and ran the unchanged SDK'
+    printf 'Local %s deploy pinned the built image and ran the unchanged SDK\n' "$deploy_runtime"
 }
 
 start_control_plane
