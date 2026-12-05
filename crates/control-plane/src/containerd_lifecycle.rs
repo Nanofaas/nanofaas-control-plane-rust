@@ -23,6 +23,7 @@ use crate::containerd_recovery::{
 };
 use crate::containerd_replica::{
     AttemptError, CleanupRequest, LaunchRequest, StartedAttempt, begin_attempt, cleanup_attempt,
+    observe_running_attempt,
 };
 
 pub(crate) struct ContainerdConfig {
@@ -42,6 +43,16 @@ pub(crate) struct ContainerdConfig {
 }
 
 impl ContainerdConfig {
+    fn attempt_request<'a>(&self, record: &'a AttemptRecord) -> CleanupRequest<'a> {
+        CleanupRequest {
+            namespace: &record.location.namespace,
+            container_id: &record.identity.container_id,
+            snapshot_id: &record.identity.snapshot_key,
+            owner: record.identity.token,
+            timeout: self.timeout,
+        }
+    }
+
     fn network<'a>(&'a self, identity: &'a AttemptIdentity) -> NetworkRequest<'a> {
         NetworkRequest {
             namespace: &self.location.namespace,
@@ -83,6 +94,8 @@ impl ContainerdConfig {
 #[derive(Debug)]
 pub(crate) enum LifecycleError {
     Record(RecordError),
+    MissingRecord,
+    PendingRecord,
     Namespace,
     Connect(String),
     Transfer(TransferError),
@@ -95,6 +108,8 @@ impl fmt::Display for LifecycleError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Record(error) => error.fmt(out),
+            Self::MissingRecord => out.write_str("containerd catalog entry has no owned attempt"),
+            Self::PendingRecord => out.write_str("containerd attempt is pending publication"),
             Self::Namespace => out.write_str("invalid containerd namespace"),
             Self::Connect(error) => write!(out, "cannot connect to containerd ({error})"),
             Self::Transfer(error) => error.fmt(out),
@@ -112,7 +127,11 @@ impl std::error::Error for LifecycleError {
             Self::Transfer(error) => Some(error),
             Self::Image(error) => Some(error),
             Self::Attempt(error) => Some(error),
-            Self::Namespace | Self::Connect(_) | Self::Unready => None,
+            Self::MissingRecord
+            | Self::PendingRecord
+            | Self::Namespace
+            | Self::Connect(_)
+            | Self::Unready => None,
         }
     }
 }
@@ -218,7 +237,6 @@ impl PreparedAttempt {
         config: &ContainerdConfig,
         spec: &FunctionSpec,
     ) -> Result<String, LifecycleError> {
-        let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
         let environment: Vec<_> = runtime_environment(spec, None)
             .into_iter()
             .map(|(key, value)| format!("{key}={value}"))
@@ -238,17 +256,7 @@ impl PreparedAttempt {
                 spec.resources.as_ref(),
             )
             .await?;
-        if started.address.is_unspecified() || started.address.is_loopback() {
-            return Err(LifecycleError::Unready);
-        }
-        let base = host_url(started.address, FUNCTION_PORT);
-        if !probe
-            .wait_ready(&base, config.timeout, Duration::from_millis(250))
-            .await
-        {
-            return Err(LifecycleError::Unready);
-        }
-        Ok(format!("{base}/invoke"))
+        ready_endpoint(config, started).await
     }
 
     pub(crate) async fn launch(
@@ -281,6 +289,67 @@ impl PreparedAttempt {
     }
 }
 
+/// Recover a published endpoint without starting, stopping or adopting an
+/// unowned task. A verified absent, created or stopped task returns `None`.
+pub(crate) async fn recover_ready_endpoint(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<Option<String>, LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    if record.phase != AttemptPhase::Published {
+        return Err(LifecycleError::PendingRecord);
+    }
+    let client = config.recovery_client(&record).await?;
+    let network = config.network(&record.identity);
+    let attempt = observe_running_attempt(&client, &network, config.attempt_request(&record))
+        .await
+        .map_err(LifecycleError::Attempt)?;
+    match attempt {
+        Some(started) => ready_endpoint(config, started).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Remove the attempt identified by a durable catalog entry. Both phases
+/// retain ownership of any resources remaining from the attempt.
+pub(crate) async fn cleanup_catalog_attempt(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<(), LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    cleanup(config, &record).await
+}
+
+fn catalog_record(
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<AttemptRecord, LifecycleError> {
+    crate::containerd_recovery::read(objects, max_bytes)
+        .map_err(LifecycleError::Record)?
+        .ok_or(LifecycleError::MissingRecord)
+}
+
+async fn ready_endpoint(
+    config: &ContainerdConfig,
+    started: StartedAttempt,
+) -> Result<String, LifecycleError> {
+    let address = started.address.to_canonical();
+    if address.is_unspecified() || address.is_loopback() {
+        return Err(LifecycleError::Unready);
+    }
+    let base = host_url(address, FUNCTION_PORT);
+    let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
+    if !probe
+        .wait_ready(&base, config.timeout, Duration::from_millis(250))
+        .await
+    {
+        return Err(LifecycleError::Unready);
+    }
+    Ok(format!("{base}/invoke"))
+}
+
 /// Retry cleanup from the persisted identity after checking the exact location.
 pub(crate) async fn cleanup(
     config: &ContainerdConfig,
@@ -289,17 +358,10 @@ pub(crate) async fn cleanup(
     let client = config.recovery_client(record).await?;
     let identity = &record.identity;
     let network = config.network(identity);
-    let request = CleanupRequest {
-        namespace: &record.location.namespace,
-        container_id: &identity.container_id,
-        snapshot_id: &identity.snapshot_key,
-        owner: identity.token,
-        timeout: config.timeout,
-    };
     cleanup_attempt(
         &client,
         &network,
-        request,
+        config.attempt_request(record),
         &identity.parent_chain_id,
         &identity.lease_id,
     )

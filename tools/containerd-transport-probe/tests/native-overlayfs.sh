@@ -36,7 +36,7 @@ if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
     test "$test_target" = native_task
 fi
 if [ "${NANOFAAS_NATIVE_RESTART-}" = 1 ]; then
-    test "${NANOFAAS_NATIVE_CNI_INGRESS-}" = 1
+    test "${NANOFAAS_NATIVE_CNI_INGRESS-}" = 1 || test "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1
     test -n "${NANOFAAS_NATIVE_CGROUP-}"
 fi
 if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then

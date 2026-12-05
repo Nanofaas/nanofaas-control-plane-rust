@@ -258,6 +258,13 @@ mount producono errori distinti. Dopo la pulizia, la stessa osservazione
 conferma l’assenza del task. Il coordinatore di startup potrà usare questo
 riscontro prima di verificare la readiness della replica.
 
+Con `NANOFAAS_NATIVE_CONTROL_PLANE=1 NANOFAAS_NATIVE_RESTART=1`, la fixture
+delegata riavvia containerd dopo la pubblicazione. Una nuova connessione
+rilegge l’identità dal catalogo, verifica il task e la ricevuta CNI e
+controlla `/health`. La prova conferma lo stesso PID e lo stesso endpoint,
+poi completa la pulizia usando il record salvato. Un record assente,
+corrotto o ancora pendente restituisce un esito distinto.
+
 ## SDK Rust originale nel task containerd
 
 La fixture delegata ha avviato il binario `one-shot-workload` compilato con

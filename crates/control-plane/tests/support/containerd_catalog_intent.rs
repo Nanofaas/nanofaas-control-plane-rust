@@ -13,8 +13,10 @@ use crate::{
     catalog::{Catalog, CatalogLimits, test_hooks::FaultPoint},
     catalog_coordinator::{CatalogCoordinator, MutationError, TestPause},
     config::FunctionDefaults,
-    containerd_lifecycle::{ContainerdConfig, cleanup},
-    containerd_recovery::{AttemptPhase, read},
+    containerd_lifecycle::{
+        ContainerdConfig, LifecycleError, cleanup_catalog_attempt, recover_ready_endpoint,
+    },
+    containerd_recovery::{AttemptPhase, RecordError, read},
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
     registry::{DispatchLookup, Registry, RegistryError},
@@ -230,8 +232,17 @@ pub(crate) async fn verify_registration(
     config: Arc<ContainerdConfig>,
     image: &str,
 ) {
+    assert!(matches!(
+        recover_ready_endpoint(&config, &Default::default(), LIMITS.max_bytes).await,
+        Err(LifecycleError::MissingRecord)
+    ));
+    let corrupt = [(CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(), "{".to_owned())].into();
+    assert!(matches!(
+        recover_ready_endpoint(&config, &corrupt, LIMITS.max_bytes).await,
+        Err(LifecycleError::Record(RecordError::InvalidJson))
+    ));
     let namespace = config.location.namespace.parse().unwrap();
-    let (client, _) = connect_version(
+    let (mut client, _) = connect_version(
         Path::new(&config.location.socket_path),
         &namespace,
         config.timeout,
@@ -300,6 +311,15 @@ pub(crate) async fn verify_registration(
             .unwrap()
             .unwrap();
         assert_eq!(observed.status, TaskStatus::Running);
+        assert!(matches!(
+            recover_ready_endpoint(
+                &config,
+                &entry.deployment_metadata.deployment_objects,
+                LIMITS.max_bytes
+            )
+            .await,
+            Err(LifecycleError::PendingRecord)
+        ));
         drop(final_save);
 
         let result = register.await;
@@ -324,6 +344,31 @@ pub(crate) async fn verify_registration(
             assert_eq!(published.location, config.location);
             let endpoint = entry.spec.endpoint_url.as_deref().unwrap();
             assert!(endpoint.starts_with("http://") && endpoint.ends_with(":8080/invoke"));
+            let objects = &entry.deployment_metadata.deployment_objects;
+            if fault.is_none() && std::env::var("NANOFAAS_NATIVE_RESTART").as_deref() == Ok("1") {
+                std::fs::write(fixture.join("restart-request"), b"").unwrap();
+                tokio::time::timeout(config.timeout, async {
+                    while !fixture.join("daemon-restarted").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("containerd restarts before catalog recovery");
+                (client, _) = connect_version(
+                    Path::new(&config.location.socket_path),
+                    &namespace,
+                    config.timeout,
+                )
+                .await
+                .unwrap();
+            }
+            assert_eq!(
+                recover_ready_endpoint(&config, objects, LIMITS.max_bytes)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(endpoint)
+            );
             if fault.is_some() {
                 assert!(matches!(result, Ok(Err(MutationError::CommitUncertain(_)))));
                 assert!(visible.is_none());
@@ -347,7 +392,15 @@ pub(crate) async fn verify_registration(
                 task.observe(&client, config.timeout).await.unwrap(),
                 Some(observed)
             );
-            cleanup(&config, &published).await.unwrap();
+            cleanup_catalog_attempt(&config, objects, LIMITS.max_bytes)
+                .await
+                .unwrap();
+            assert_eq!(
+                recover_ready_endpoint(&config, objects, LIMITS.max_bytes)
+                    .await
+                    .unwrap(),
+                None
+            );
         }
         assert!(
             task.observe(&client, config.timeout)

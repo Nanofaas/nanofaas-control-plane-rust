@@ -1255,8 +1255,19 @@ async fn product_launch_on_native_daemon() {
     std::fs::write(&config_path, &conflist_bytes).unwrap();
     crate::containerd_catalog_intent_tests::verify_pending_catalog(&dir, &config, image_id).await;
     if cgroup.is_some() {
-        crate::containerd_catalog_intent_tests::verify_registration(&dir, config.clone(), image_id)
+        // Poll registration and recovery separately from the native lifecycle fixture.
+        let fixture = dir.clone();
+        let registration_config = config.clone();
+        tokio::spawn(async move {
+            crate::containerd_catalog_intent_tests::verify_registration(
+                &fixture,
+                registration_config,
+                image_id,
+            )
             .await;
+        })
+        .await
+        .unwrap();
     }
     let mut config = std::sync::Arc::into_inner(config).unwrap();
     let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
