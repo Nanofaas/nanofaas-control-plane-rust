@@ -1,0 +1,6 @@
+before-ack	accept	2	2.0	5.2	0	0	true	false
+after-ack	accept	2	2.0	2.2	0	3	true	false
+seller-ready	accept	1	0.0	0.0	1	0	true	false
+zero-ready	reject
+over-capacity	reject
+wrong-generation	reject

@@ -27,6 +27,16 @@ pub(crate) struct AuctionEpoch {
     pub(crate) revision: i64,
 }
 
+pub(crate) struct FinalAllocation<'a> {
+    pub(crate) function: &'a str,
+    pub(crate) identity: &'a FunctionVersion,
+    pub(crate) desired_replicas: i32,
+    pub(crate) local_units: f64,
+    pub(crate) memory_mib: i64,
+    pub(crate) solver_demand: f64,
+    pub(crate) utilization: f64,
+}
+
 pub(crate) struct FunctionVersion {
     pub(crate) version: String,
     pub(crate) generation: i64,
@@ -215,6 +225,22 @@ impl AuctionState {
             .iter()
             .zip(&self.functions)
             .map(|(row, state)| (row.id.as_str(), state.replicas))
+    }
+
+    pub(crate) fn final_allocations(&self) -> impl Iterator<Item = FinalAllocation<'_>> {
+        self.problem
+            .functions
+            .iter()
+            .zip(&self.functions)
+            .map(|(row, state)| FinalAllocation {
+                function: &row.id,
+                identity: &state.identity,
+                desired_replicas: state.replicas,
+                local_units: row.fixed_local,
+                memory_mib: row.memory_mib,
+                solver_demand: row.demand_seconds,
+                utilization: row.utilization,
+            })
     }
 
     pub(crate) fn local_offers(&self) -> Vec<Offer> {

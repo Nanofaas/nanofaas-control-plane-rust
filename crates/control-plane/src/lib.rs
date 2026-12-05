@@ -111,6 +111,9 @@ mod offload_coordinator;
 mod offload_readiness;
 
 #[cfg(test)]
+mod offload_routing_plan;
+
+#[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 

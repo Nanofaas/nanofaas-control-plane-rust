@@ -694,3 +694,11 @@ risultano confermate dopo la risposta del venditore, sia in V1 sia in V2.
 Rust corregge il rifiuto atomico delle conferme discordanti nello stesso
 batch. Il trasporto, le repliche fisiche e l’instradamento rimangono
 da collegare. [Prova di conferma e issue Java #325](../tools/java-oracles/one-shot-readiness/README.md)
+
+
+Il piano di instradamento one-shot parte dalle repliche osservate e
+riserva prima la capacità promessa in ingresso. Nella prova a tre
+nodi con previsione di 7,2 richieste/s, il compratore mantiene 2
+richieste/s in locale e riduce il cloud da 5,2 a 2,2 dopo aver
+confermato 3 richieste/s verso i peer.
+[Confronto con il piano Java](../tools/java-oracles/one-shot-routing-plan/README.md)

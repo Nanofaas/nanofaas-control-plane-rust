@@ -263,6 +263,9 @@ impl EpochCoordinator {
 mod tests {
     use super::*;
     use crate::offload_auction_state::{AuctionEpoch, FunctionVersion};
+    use crate::offload_routing_plan::{
+        ReplicaObservation, RoutingError, RoutingPlan, prepare_local,
+    };
     use crate::offload_solver::{Function, LocalProblem, Model};
 
     const NODES: [&str; 3] = ["a", "b", "c"];
@@ -334,6 +337,28 @@ mod tests {
             SellerPrices::new(0.0, 0.0).unwrap(),
         )
         .unwrap()
+    }
+
+    fn check_route(name: &str, plan: &RoutingPlan) {
+        let fixture = include_str!("../../../tools/java-oracles/one-shot-routing-plan/results.tsv");
+        let expected = fixture
+            .lines()
+            .find(|line| line.split_once('\t').unwrap().0 == name)
+            .unwrap();
+        let f = &plan.functions["f"];
+        let inbound: i64 = f.inbound.iter().map(|grant| grant.quantity).sum();
+        let outbound: i64 = f.outbound.iter().map(|grant| grant.quantity).sum();
+        assert_eq!(
+            format!(
+                "{name}\taccept\t{}\t{:?}\t{:?}\t{inbound}\t{outbound}\t{}\t{}",
+                f.ready_replicas,
+                f.local_rate,
+                f.cloud_rate,
+                plan.valid_at(0),
+                plan.valid_at(100)
+            ),
+            expected,
+        );
     }
 
     #[test]
@@ -428,12 +453,53 @@ mod tests {
 
             let mut buyer = nodes.get_mut("a").unwrap().take_readiness(200).unwrap();
             assert!(nodes.get_mut("a").unwrap().take_readiness(200).is_none());
+            let forecast = BTreeMap::from([("f", 7.2)]);
+            let stale = BTreeMap::from([(
+                "f",
+                ReplicaObservation {
+                    ready: 2,
+                    generation: 1,
+                },
+            )]);
+            assert!(matches!(
+                prepare_local(nodes["a"].auction(), &buyer, &stale, &forecast),
+                Err(RoutingError::InvalidObservation(function)) if function == "f"
+            ));
+            let observed = BTreeMap::from([(
+                "f",
+                ReplicaObservation {
+                    ready: 2,
+                    generation: 3,
+                },
+            )]);
+            let mut buyer_plan =
+                prepare_local(nodes["a"].auction(), &buyer, &observed, &forecast).unwrap();
+            check_route("before-ack", buyer_plan.local_plan());
+            buyer_plan.advertise(&mut buyer).unwrap();
             for (seller, generation, quantity) in [("b", 7, 1), ("c", 9, 2)] {
                 let coordinator = nodes.get_mut(seller).unwrap();
-                let id = coordinator.auction().assignments()[0].id.clone();
                 let mut seller_ready = coordinator.take_readiness(200).unwrap();
                 assert!(seller_ready.request("a", Phase::Ready).unwrap().is_none());
-                assert!(seller_ready.local_ready(&id, quantity));
+                let observed = BTreeMap::from([(
+                    "f",
+                    ReplicaObservation {
+                        ready: quantity as i32,
+                        generation,
+                    },
+                )]);
+                let forecast = BTreeMap::from([("f", 0.0)]);
+                let mut seller_plan =
+                    prepare_local(coordinator.auction(), &seller_ready, &observed, &forecast)
+                        .unwrap();
+                let local = &seller_plan.local_plan().functions["f"];
+                assert_eq!(local.inbound[0].quantity, quantity);
+                assert_eq!(local.ready_replicas, quantity as i32);
+                assert_eq!(local.local_rate, 0.0);
+                if seller == "b" {
+                    check_route("seller-ready", seller_plan.local_plan());
+                }
+                assert!(seller_ready.request("a", Phase::Ready).unwrap().is_none());
+                seller_plan.advertise(&mut seller_ready).unwrap();
                 let ready = seller_ready.request("a", Phase::Ready).unwrap().unwrap();
                 assert_eq!(
                     buyer.receive(seller, &ready, 120, true, |_, generation| generation == 3),
@@ -462,6 +528,13 @@ mod tests {
                 buyer.committed().map(|grant| grant.quantity).sum::<i64>(),
                 3
             );
+            let plan = buyer_plan
+                .publish(&buyer, |name, generation| name == "f" && generation == 3)
+                .unwrap();
+            check_route("after-ack", &plan);
+            assert_eq!(plan.functions["f"].memory_mib, 1);
+            assert_eq!(plan.functions["f"].forecast_rate, 7.2);
+            assert!(plan.valid_at(99));
         }
     }
 

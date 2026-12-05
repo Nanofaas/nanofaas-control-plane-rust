@@ -35,6 +35,7 @@ pub(crate) struct PreparedEpoch {
 pub(crate) struct PreparedFunctionIdentity {
     pub(crate) generation: FunctionGeneration,
     pub(crate) image_digest: String,
+    pub(crate) forecast_rate: f64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,7 +92,7 @@ pub(crate) fn prepare(
             function: name.clone(),
             id: registration.generation,
         };
-        let quantity = predict(
+        let (quantity, forecast_rate) = predict(
             forecasts,
             &grid,
             &generation,
@@ -116,6 +117,7 @@ pub(crate) fn prepare(
         identities.push(PreparedFunctionIdentity {
             generation,
             image_digest: policy.image_digest.clone(),
+            forecast_rate,
         });
     }
     Ok(PreparedEpoch {
@@ -205,13 +207,15 @@ fn predict(
     generation: &FunctionGeneration,
     demand_seconds: f64,
     oracle_revision: &mut Option<u64>,
-) -> Result<Quantity, InputError> {
+) -> Result<(Quantity, f64), InputError> {
     let unavailable = || InputError::UnavailableForecast(generation.function.clone());
     if forecasts.provider() != ForecastProvider::Oracle {
         let snapshot = forecasts.forecast(generation).ok_or_else(unavailable)?;
-        return grid
-            .convert(snapshot.rate.unwrap_or(0.0), demand_seconds, false)
-            .map_err(InputError::Grid);
+        let rate = snapshot.rate.unwrap_or(0.0);
+        let quantity = grid
+            .convert(rate, demand_seconds, false)
+            .map_err(InputError::Grid)?;
+        return Ok((quantity, rate));
     }
     let mut weighted = grid.oracle_grid();
     let (revision, _) = forecasts
@@ -224,7 +228,14 @@ fn predict(
     {
         return Err(InputError::OracleRevisionChanged);
     }
-    weighted.finish(demand_seconds).map_err(InputError::Grid)
+    let quantity = weighted.finish(demand_seconds).map_err(InputError::Grid)?;
+    let rate = grid.grid_rate(quantity.units);
+    if !rate.is_finite() {
+        return Err(InputError::Grid(
+            "oracle forecast is outside the rate range",
+        ));
+    }
+    Ok((quantity, rate))
 }
 
 #[cfg(test)]
@@ -347,6 +358,7 @@ mod tests {
             },
         )]);
         let prepared = prepare(&settings, &profile, &window, &catalog).unwrap();
+        assert_eq!(prepared.identities[0].forecast_rate, 0.4);
         assert_eq!(prepared.configuration_revision, 1);
         assert_eq!(prepared.profile_revision, 1);
         assert_eq!(prepared.profile_hash, PROFILE_HASH);
@@ -423,6 +435,7 @@ mod tests {
         assert_eq!(
             predict(&window, &pressure, &function, 1.0, &mut revision)
                 .unwrap()
+                .0
                 .units,
             1
         );

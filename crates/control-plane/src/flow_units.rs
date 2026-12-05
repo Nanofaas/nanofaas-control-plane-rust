@@ -39,6 +39,14 @@ impl FlowUnits {
         )
     }
 
+    pub(crate) fn grid_rate(&self, units: u64) -> f64 {
+        Decimal {
+            coefficient: self.0.coefficient * u128::from(units),
+            exponent: self.0.exponent,
+        }
+        .as_float()
+    }
+
     pub(crate) fn oracle_grid(&self) -> OracleGrid<'_> {
         OracleGrid {
             grid: self,

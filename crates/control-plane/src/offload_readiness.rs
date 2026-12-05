@@ -55,20 +55,38 @@ impl Readiness {
         }
     }
 
-    /// The caller installs seller capacity before providing an observation.
-    /// Once published, a confirmed quantity cannot be changed by this epoch.
-    pub(crate) fn local_ready(&mut self, assignment_id: &str, quantity: i64) -> bool {
-        let Some(grant) = self.grants.get_mut(assignment_id) else {
-            return false;
-        };
+    pub(crate) fn context(&self) -> (&RoundEnvelope, f64) {
+        (&self.local, self.epoch.quantum)
+    }
+
+    pub(crate) fn inbound_grants(&self) -> impl Iterator<Item = &Assignment> {
+        self.grants
+            .values()
+            .filter(|grant| grant.original.seller == self.local.sender)
+            .map(|grant| &grant.original)
+    }
+
+    /// The caller installs seller capacity before providing these observations.
+    /// Check every grant before publishing any of them.
+    pub(crate) fn install_local(&mut self, quantities: &BTreeMap<String, i64>) -> bool {
         if self.closed
-            || grant.original.seller != self.local.sender
-            || !(0..=grant.original.quantity).contains(&quantity)
-            || grant.ready.is_some_and(|previous| previous != quantity)
+            || !quantities.iter().all(|(id, quantity)| {
+                self.grants.get(id).is_some_and(|grant| {
+                    grant.original.seller == self.local.sender
+                        && (0..=grant.original.quantity).contains(quantity)
+                        && (!grant.original.ready || *quantity == grant.original.quantity)
+                        && grant.ready.is_none_or(|previous| previous == *quantity)
+                })
+            })
         {
             return false;
         }
-        grant.ready = Some(quantity);
+        for (id, quantity) in quantities {
+            self.grants
+                .get_mut(id)
+                .expect("validated local grant")
+                .ready = Some(*quantity);
+        }
         true
     }
 
