@@ -55,3 +55,21 @@ sh scripts/check_architecture.sh
 
 The actuator is compiled only in Unix tests. Production scheduling and
 automatic invocation of retirement on expiry remain to be wired.
+
+
+## Scambio di readiness V2
+
+Il driver usa lo stesso orologio monotono dell’asta e il budget di
+preparazione del lifecycle. La finestra delle ricevute termina alla
+scadenza dell’epoca. I test Docker collegano profilo HTTP, Oracle, asta,
+ammissioni locali e READY attraverso un canale limitato. La prova a
+tempo virtuale scambia un’assegnazione ridotta da tre a due unità, perde
+la risposta a READY_ACK e verifica i ritentativi con gli stessi byte a
+distanza di 20 ms. Il venditore conserva le due unità confermate e il
+compratore non apre la rotta peer. Il caso con risposta apre la rotta
+per le due unità. Il driver è compilato nei test locali.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api --lib offload_
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api --lib docker_one_shot
+```

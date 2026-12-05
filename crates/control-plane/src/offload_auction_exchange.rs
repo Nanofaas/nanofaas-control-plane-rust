@@ -3,30 +3,25 @@
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::mpsc,
     time::{Instant, Interval, MissedTickBehavior, interval, sleep_until, timeout_at},
 };
 
-use super::{ConfiguredEpoch, Phase, Progress, Receipt};
-
-pub(crate) struct InboundAuction {
-    pub(crate) sender: String,
-    pub(crate) bytes: Arc<[u8]>,
-    pub(crate) reply: oneshot::Sender<Receipt>,
-}
+use super::{ConfiguredEpoch, Phase, Progress};
+use crate::offload_round_inbox::InboundPeer;
 
 const PEER_POLL: Duration = Duration::from_millis(10);
 
 impl ConfiguredEpoch {
     pub(crate) fn inbound_channel(
         &self,
-    ) -> (mpsc::Sender<InboundAuction>, mpsc::Receiver<InboundAuction>) {
+    ) -> (mpsc::Sender<InboundPeer>, mpsc::Receiver<InboundPeer>) {
         mpsc::channel(self.coordinator.queue_capacity())
     }
 
     pub(crate) async fn drive<S, F>(
         &mut self,
-        inbound: &mut mpsc::Receiver<InboundAuction>,
+        inbound: &mut mpsc::Receiver<InboundPeer>,
         send: &S,
         peers_current: impl Fn() -> bool,
     ) -> Progress
@@ -80,7 +75,7 @@ impl ConfiguredEpoch {
 }
 
 struct Exchange<'a, S, L> {
-    inbound: &'a mut mpsc::Receiver<InboundAuction>,
+    inbound: &'a mut mpsc::Receiver<InboundPeer>,
     send: &'a S,
     peers_current: L,
     deadline: Instant,
@@ -159,7 +154,7 @@ where
         }
     }
 
-    fn deliver(&mut self, epoch: &mut ConfiguredEpoch, incoming: Option<InboundAuction>) {
+    fn deliver(&mut self, epoch: &mut ConfiguredEpoch, incoming: Option<InboundPeer>) {
         if let Some(incoming) = incoming {
             let receipt = epoch.receive(&incoming.sender, &incoming.bytes, (self.peers_current)());
             let _ = incoming.reply.send(receipt);

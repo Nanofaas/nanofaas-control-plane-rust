@@ -18,6 +18,13 @@ impl Receipt {
     }
 }
 
+#[cfg(unix)]
+pub(crate) struct InboundPeer {
+    pub(crate) sender: String,
+    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) reply: tokio::sync::oneshot::Sender<Receipt>,
+}
+
 #[derive(Clone)]
 pub(crate) struct RoundEpoch {
     pub(crate) epoch: i64,

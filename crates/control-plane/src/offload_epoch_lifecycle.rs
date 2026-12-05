@@ -2,6 +2,9 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+#[path = "offload_readiness_exchange.rs"]
+mod exchange;
+
 use crate::AppState;
 use crate::offload_actuation::{ActuationError, EpochActuation};
 use crate::offload_auction_state::AuctionState;
@@ -22,6 +25,8 @@ struct Pending {
 pub(crate) struct LogicalEpochs {
     session: String,
     drain_grace: Duration,
+    preparation_budget: Duration,
+    peer_timeout: Duration,
     latest: Option<i64>,
     last_closed: Option<ClosedAuction>,
     pending: Option<Pending>,
@@ -31,10 +36,17 @@ pub(crate) struct LogicalEpochs {
 }
 
 impl LogicalEpochs {
-    pub(crate) fn new(session: String, drain_grace: Duration) -> Self {
+    pub(crate) fn new(
+        session: String,
+        drain_grace: Duration,
+        preparation_budget: Duration,
+        peer_timeout: Duration,
+    ) -> Self {
         Self {
             session,
             drain_grace,
+            preparation_budget,
+            peer_timeout,
             latest: None,
             last_closed: None,
             pending: None,
@@ -129,7 +141,10 @@ impl LogicalEpochs {
         if self.active.is_some() && self.previous.is_some() {
             return Err(ActuationError::Phase);
         }
-        pending.activating = true;
+        if !pending.activating {
+            pending.actuation.start_preparation(self.preparation_budget);
+            pending.activating = true;
+        }
         if let Some((_, mut old)) = self.active.take() {
             old.withdraw();
             self.previous = Some(old);

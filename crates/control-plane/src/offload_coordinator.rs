@@ -54,13 +54,18 @@ pub(crate) struct LogicalEpochStart {
     pub(crate) auction_budget: Duration,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct LogicalEpochTiming {
     pub(crate) activation: Instant,
     pub(crate) expiry: Instant,
-    expiry_nanos: i64,
+    origin: Instant,
 }
 
 impl LogicalEpochTiming {
+    pub(crate) fn tick(self, instant: Instant) -> i64 {
+        i64::try_from(instant.saturating_duration_since(self.origin).as_nanos()).unwrap_or(i64::MAX)
+    }
+
     pub(crate) fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
         const DAY: Duration = Duration::from_secs(86_400);
         let session = epoch.session.as_deref()?;
@@ -90,12 +95,13 @@ impl LogicalEpochTiming {
         let activation = start.started.checked_add(start.activation_delay)?;
         let expiry = activation.checked_add(period)?;
         let nanos = |instant: Instant| i64::try_from((instant - start.origin).as_nanos()).ok();
+        nanos(expiry)?;
         Some((
             nanos(auction)?,
             Self {
                 activation,
                 expiry,
-                expiry_nanos: nanos(expiry)?,
+                origin: start.origin,
             },
         ))
     }
@@ -295,7 +301,7 @@ impl EpochCoordinator {
         let mut epoch = self.inbox.epoch().clone();
         epoch.deadline = self
             .logical_timing()
-            .map(|timing| timing.expiry_nanos)
+            .map(|timing| timing.tick(timing.expiry))
             .or(legacy_receive_until)?;
         epoch.max_rounds = local.round + 1;
         let peers = self.auction.peers().clone();
@@ -846,13 +852,13 @@ mod tests {
             let (deadline, timing) = capture(&epoch, Duration::from_secs(budget)).unwrap();
             assert_eq!(
                 (timing.expiry - origin).as_nanos(),
-                timing.expiry_nanos as u128
+                timing.tick(timing.expiry) as u128
             );
             writeln!(
                 results,
                 "{budget}\t{deadline}\t{}\t{}",
                 (timing.activation - origin).as_nanos(),
-                timing.expiry_nanos,
+                timing.tick(timing.expiry),
             )
             .unwrap();
         }

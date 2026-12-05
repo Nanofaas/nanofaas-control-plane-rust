@@ -5,7 +5,6 @@ use tokio::time::Instant;
 
 #[path = "offload_auction_exchange.rs"]
 mod exchange;
-pub(crate) use exchange::InboundAuction;
 
 use crate::offload_auction_codec::{CodecError, Phase};
 use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion, SellerPrices};

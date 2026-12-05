@@ -55,6 +55,11 @@ impl Readiness {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn peers(&self) -> &Arc<BTreeMap<String, String>> {
+        &self.peers
+    }
+
     pub(crate) fn context(&self) -> (&RoundEnvelope, f64) {
         (&self.local, self.epoch.quantum)
     }

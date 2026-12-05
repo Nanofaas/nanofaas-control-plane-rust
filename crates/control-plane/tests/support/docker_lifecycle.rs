@@ -1371,11 +1371,11 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
-    use crate::offload_configured_epoch::{ConfiguredEpoch, InboundAuction, StartError};
+    use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::LogicalEpochs;
-    use crate::offload_round_inbox::Receipt;
+    use crate::offload_round_inbox::{InboundPeer, Receipt};
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
     use crate::offload_solver::SolveStatus;
@@ -1625,7 +1625,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             };
             let (reply, result) = tokio::sync::oneshot::channel();
             to_edge
-                .send(InboundAuction {
+                .send(InboundPeer {
                     sender: "neighbor".into(),
                     bytes,
                     reply,
@@ -1642,7 +1642,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             assert_eq!(peer, "neighbor");
             let (reply, result) = tokio::sync::oneshot::channel();
             to_neighbor
-                .send(InboundAuction {
+                .send(InboundPeer {
                     sender: "edge".into(),
                     bytes,
                     reply,
@@ -1662,6 +1662,14 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(captured.len(), 10);
     assert!(Arc::ptr_eq(&captured[1], &captured[2]));
     let last_request = captured.last().unwrap();
+    let (mut neighbor_coordinator, _) = neighbor.into_activation();
+    let mut neighbor_ready = neighbor_coordinator.take_readiness(None).unwrap();
+    assert!(neighbor_ready.install_local(&BTreeMap::new()));
+    let neighbor_packet: Arc<[u8]> = neighbor_ready
+        .request("edge", crate::offload_auction_codec::Phase::Ready)
+        .unwrap()
+        .unwrap()
+        .into();
     let (coordinator, forecasts) = configured.into_activation();
     assert_eq!(coordinator.auction().envelope("", "").revision, 1);
     let allocation = coordinator.auction().final_allocations().next().unwrap();
@@ -1671,7 +1679,17 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         target.id
     );
     assert_eq!(allocation.local_units, 4.0);
-    let mut lifecycle = LogicalEpochs::new("session".into(), Duration::from_secs(30));
+    let peer_timeout = Duration::from_nanos(
+        u64::try_from(selected.settings.negotiation.peer_timeout.as_nanos()).unwrap(),
+    );
+    let mut lifecycle = LogicalEpochs::new(
+        "session".into(),
+        Duration::from_secs(30),
+        Duration::from_nanos(
+            u64::try_from(selected.settings.preparation_budget.as_nanos()).unwrap(),
+        ),
+        peer_timeout,
+    );
     lifecycle.stage(coordinator, forecasts, false).unwrap();
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
@@ -1691,7 +1709,38 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         .activate_local(&state, "session", 0)
         .await
         .unwrap();
-    lifecycle.finish(&state, "session", 0).unwrap();
+    let (to_readiness, mut readiness_inbox) = tokio::sync::mpsc::channel(1);
+    let send_ready = |peer: String, _packet: Arc<[u8]>| {
+        let to_readiness = &to_readiness;
+        let neighbor_packet = Arc::clone(&neighbor_packet);
+        async move {
+            assert_eq!(peer, "neighbor");
+            let (reply, result) = tokio::sync::oneshot::channel();
+            to_readiness
+                .send(InboundPeer {
+                    sender: peer,
+                    bytes: neighbor_packet,
+                    reply,
+                })
+                .await
+                .unwrap();
+            assert_eq!(result.await.unwrap(), Receipt::Accepted);
+            Some(vec![1])
+        }
+    };
+    assert!(
+        lifecycle
+            .confirm(
+                &state,
+                "session",
+                0,
+                &mut readiness_inbox,
+                &send_ready,
+                || true,
+            )
+            .await
+            .unwrap()
+    );
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
@@ -1707,8 +1756,27 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         ),
         Ok(Route::Local),
     );
+    let replay_readiness = |lifecycle: &mut LogicalEpochs| {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        lifecycle.receive_readiness(
+            &state,
+            "session",
+            0,
+            InboundPeer {
+                sender: "neighbor".into(),
+                bytes: Arc::clone(&neighbor_packet),
+                reply,
+            },
+            true,
+        );
+        result
+    };
     tokio::time::pause();
     tokio::time::advance(started + Duration::from_secs(1) - Instant::now()).await;
+    assert_eq!(
+        replay_readiness(&mut lifecycle).await.unwrap(),
+        Receipt::Accepted
+    );
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
@@ -1716,6 +1784,12 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     tokio::time::advance(started + Duration::from_secs(5) - Instant::now()).await;
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
+        Receipt::Rejected
+    );
+    assert!(lifecycle.router().is_some());
+    tokio::time::advance(started + Duration::from_secs(7) - Instant::now()).await;
+    assert_eq!(
+        replay_readiness(&mut lifecycle).await.unwrap(),
         Receipt::Rejected
     );
     assert!(lifecycle.router().is_some());
@@ -1773,7 +1847,12 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     let target = generation_of(&state, "echo");
     let generation = i64::try_from(target.id).unwrap();
     let capacity = state.invocation().capacity();
-    let mut epochs = LogicalEpochs::new("session".into(), Duration::from_secs(30));
+    let mut epochs = LogicalEpochs::new(
+        "session".into(),
+        Duration::from_secs(30),
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+    );
     let period = Duration::from_secs(60);
     let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
     let assert_route = |epochs: &LogicalEpochs, expected: Route<'static>| {
@@ -1822,7 +1901,17 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
             )
             .is_err()
     );
-    epochs.finish(&state, "session", 1).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let (_, mut inbox) = tokio::sync::mpsc::channel(1);
+    let send = |_, _| std::future::ready(None);
+    assert!(
+        epochs
+            .confirm(&state, "session", 1, &mut inbox, &send, || true)
+            .await
+            .unwrap()
+    );
+    tokio::time::resume();
     assert!(epochs.readiness("session", 1).is_some());
     assert_route(&epochs, Route::Cloud);
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();

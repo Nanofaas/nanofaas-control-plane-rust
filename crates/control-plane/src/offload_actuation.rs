@@ -7,8 +7,9 @@ use tokio::time::Instant;
 use crate::AppState;
 use crate::catalog_coordinator::{MutationError, OneShotWindow, PreparedOneShot};
 use crate::generation::FunctionGeneration;
+use crate::offload_auction_codec::CodecError;
 use crate::offload_auction_state::{AuctionState, RoundStatus};
-use crate::offload_coordinator::EpochCoordinator;
+use crate::offload_coordinator::{EpochCoordinator, LogicalEpochTiming};
 use crate::offload_readiness::Readiness;
 use crate::offload_router::{PlanRouter, RouteError};
 use crate::offload_routing_plan::{
@@ -17,6 +18,7 @@ use crate::offload_routing_plan::{
 
 pub(crate) enum ActuationError {
     Phase,
+    Codec(CodecError),
     Mutation(MutationError),
     Routing(RoutingError),
     Route(RouteError),
@@ -26,6 +28,7 @@ impl std::fmt::Debug for ActuationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Phase => formatter.write_str("wrong actuation phase"),
+            Self::Codec(error) => error.fmt(formatter),
             Self::Mutation(error) => error.fmt(formatter),
             Self::Routing(error) => error.fmt(formatter),
             Self::Route(error) => error.fmt(formatter),
@@ -41,6 +44,7 @@ pub(crate) struct EpochActuation {
     local_fallback: bool,
     retiring: bool,
     window: OneShotWindow,
+    timing: Option<LogicalEpochTiming>,
 }
 
 struct ReplicaChange {
@@ -54,7 +58,7 @@ impl EpochActuation {
         coordinator: &mut EpochCoordinator,
         drain_grace: Duration,
     ) -> Option<Self> {
-        let timing = coordinator.logical_timing()?;
+        let timing = *coordinator.logical_timing()?;
         if Instant::now() >= timing.activation {
             return None;
         }
@@ -65,10 +69,14 @@ impl EpochActuation {
             hold_until: timing.expiry.checked_add(drain_grace)?,
         };
         let readiness = coordinator.take_readiness(None)?;
-        Some(Self::new(readiness, window))
+        Some(Self::new(readiness, window, Some(timing)))
     }
 
-    fn new(readiness: Readiness, window: OneShotWindow) -> Self {
+    fn new(
+        readiness: Readiness,
+        window: OneShotWindow,
+        timing: Option<LogicalEpochTiming>,
+    ) -> Self {
         Self {
             readiness,
             changes: BTreeMap::new(),
@@ -77,11 +85,12 @@ impl EpochActuation {
             local_fallback: false,
             retiring: false,
             window,
+            timing,
         }
     }
 
     pub(crate) fn from_legacy_readiness(readiness: Readiness, expires_at: Instant) -> Option<Self> {
-        (!readiness.is_logical()).then(|| Self::new(readiness, expires_at.into()))
+        (!readiness.is_logical()).then(|| Self::new(readiness, expires_at.into(), None))
     }
 
     pub(crate) fn router(&self) -> Option<&PlanRouter> {
@@ -99,12 +108,28 @@ impl EpochActuation {
         // until epoch expiry, even after its allocation has been finalized.
         let published =
             self.router.is_some() && self.draft.as_ref().is_none_or(PreparedRouting::advertised);
-        (published && Instant::now() < self.window.prepare_until).then_some(&mut self.readiness)
+        (published && Instant::now() < self.epoch_expiry()).then_some(&mut self.readiness)
     }
 
     pub(crate) fn readiness_open(&self) -> bool {
-        self.window.prepare_until > Instant::now()
+        self.epoch_expiry() > Instant::now()
             && self.draft.as_ref().is_some_and(PreparedRouting::advertised)
+    }
+
+    fn epoch_expiry(&self) -> Instant {
+        self.timing
+            .map_or(self.window.prepare_until, |timing| timing.expiry)
+    }
+
+    pub(crate) fn start_preparation(&mut self, budget: Duration) {
+        let now = Instant::now();
+        self.window.prepare_until =
+            now + budget.min(self.epoch_expiry().saturating_duration_since(now));
+    }
+
+    pub(crate) fn confirmation_window(&self) -> Option<(LogicalEpochTiming, Instant)> {
+        self.timing
+            .map(|timing| (timing, self.window.prepare_until))
     }
 
     pub(crate) fn accepts_activation(&self) -> bool {
@@ -263,15 +288,13 @@ impl EpochActuation {
 
     /// Atomically replace the local-only picker with one that includes ACKed grants.
     pub(crate) fn finish(&mut self, state: &AppState) -> Result<(), ActuationError> {
-        if self.window.prepare_until <= Instant::now() {
+        if self.epoch_expiry() <= Instant::now() {
             return Err(ActuationError::Phase);
         }
         let draft = self.draft.as_ref().ok_or(ActuationError::Phase)?;
         let plan = draft
             .publish(&self.readiness, |name, generation| {
-                matches!(state.dispatch_lookup(name),
-                    crate::registry::DispatchLookup::Available(_, current)
-                    if Ok(current) == u64::try_from(generation))
+                generation_is_current(state, name, generation)
             })
             .map_err(ActuationError::Routing)?;
         self.router = Some(
@@ -314,4 +337,10 @@ impl EpochActuation {
         }
         result
     }
+}
+
+pub(crate) fn generation_is_current(state: &AppState, name: &str, generation: i64) -> bool {
+    matches!(state.dispatch_lookup(name),
+        crate::registry::DispatchLookup::Available(_, current)
+        if Ok(current) == u64::try_from(generation))
 }

@@ -792,6 +792,19 @@ prova con due partecipanti simulati perde una ricevuta dopo l’accettazione
 e completa l’asta ritrasmettendo gli stessi byte. Un test con tempo
 virtuale verifica il timeout di ogni tentativo e il limite dell’intera asta.
 
+L’attivazione locale e lo scambio READY e READY_ACK condividono il
+budget di preparazione, limitato anche dalla scadenza dell’epoca. Durante
+l’attesa il driver continua a servire il canale in ingresso. Se la
+risposta a READY_ACK va persa, il venditore conserva la capacità
+prenotata e il compratore lascia il traffico senza conferma al percorso
+cloud. Il piano locale già pubblicato può essere finalizzato dopo il
+budget di preparazione. Le ricevute restano valide fino alla scadenza
+dell’epoca. Lo scambio è ancora eseguito nei test, tramite un adattatore
+locale, senza il servizio P2P di produzione. Prima di collegare la
+schedulazione automatica, occorre ritirare e liberare un candidato la
+cui preparazione scade dopo aver già richiesto mutazioni al catalogo.
+[Lifecycle e comandi di verifica](testing/one-shot-offload-actuation.md)
+
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

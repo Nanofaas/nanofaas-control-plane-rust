@@ -1,0 +1,380 @@
+//! Confirms replica grants while servicing the bounded readiness inbox.
+
+use std::{future::Future, sync::Arc, time::Duration};
+
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until, timeout_at},
+};
+
+use super::LogicalEpochs;
+use crate::AppState;
+use crate::offload_actuation::{ActuationError, generation_is_current};
+use crate::offload_auction_codec::Phase;
+use crate::offload_coordinator::LogicalEpochTiming;
+use crate::offload_readiness::Readiness;
+use crate::offload_round_inbox::{InboundPeer, Receipt};
+
+const RETRY_DELAY: Duration = Duration::from_millis(20);
+
+impl LogicalEpochs {
+    /// Finish over the published local plan, even when confirmation runs out of time.
+    /// The boolean describes the exchange, independently of physical replica readiness.
+    pub(crate) async fn confirm<S, F>(
+        &mut self,
+        state: &AppState,
+        session: &str,
+        epoch: i64,
+        inbound: &mut mpsc::Receiver<InboundPeer>,
+        send: &S,
+        peers_current: impl Fn() -> bool,
+    ) -> Result<bool, ActuationError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let reserve = Duration::from_millis(100).min(self.preparation_budget / 10);
+        let peer_timeout = self.peer_timeout;
+        let actuation = self
+            .active_for(session, epoch)
+            .ok_or(ActuationError::Phase)?;
+        if !actuation.readiness_open() {
+            return Err(ActuationError::Phase);
+        }
+        let (timing, deadline) = actuation
+            .confirmation_window()
+            .ok_or(ActuationError::Phase)?;
+        let readiness = actuation.readiness().ok_or(ActuationError::Phase)?;
+        let mut exchange = Exchange {
+            readiness,
+            inbound,
+            deadline,
+            timing,
+            peers_current,
+            generation: |name: &str, generation| generation_is_current(state, name, generation),
+        };
+        let complete = exchange.run(send, peer_timeout, reserve).await?;
+        actuation.finish(state)?;
+        Ok(complete)
+    }
+
+    /// Keep processing correlated retries after finalizing the published picker.
+    pub(crate) fn receive_readiness(
+        &mut self,
+        state: &AppState,
+        session: &str,
+        epoch: i64,
+        incoming: InboundPeer,
+        peers_current: bool,
+    ) {
+        let receipt = self
+            .active_for(session, epoch)
+            .and_then(|actuation| {
+                let (timing, _) = actuation.confirmation_window()?;
+                Some((actuation.readiness()?, timing))
+            })
+            .map_or(Receipt::Rejected, |(readiness, timing)| {
+                let now = timing.tick(Instant::now());
+                readiness.receive(
+                    &incoming.sender,
+                    &incoming.bytes,
+                    now,
+                    peers_current,
+                    |name, generation| generation_is_current(state, name, generation),
+                )
+            });
+        let _ = incoming.reply.send(receipt);
+    }
+}
+
+struct Exchange<'a, P, G> {
+    readiness: &'a mut Readiness,
+    inbound: &'a mut mpsc::Receiver<InboundPeer>,
+    deadline: Instant,
+    timing: LogicalEpochTiming,
+    peers_current: P,
+    generation: G,
+}
+
+impl<P, G> Exchange<'_, P, G>
+where
+    P: Fn() -> bool,
+    G: Fn(&str, i64) -> bool,
+{
+    async fn run<S, F>(
+        &mut self,
+        send: &S,
+        peer_timeout: Duration,
+        reserve: Duration,
+    ) -> Result<bool, ActuationError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let peers = Arc::clone(self.readiness.peers());
+        let mut remaining = (2 * peers.len()).max(1) as u32;
+        let mut complete = true;
+
+        for phase in [Phase::Ready, Phase::ReadyAck] {
+            for peer in peers.keys() {
+                if phase == Phase::ReadyAck {
+                    self.wait_for_ready(peer, reserve).await;
+                    complete &= self.readiness.received_ready(peer);
+                }
+                let Some(bytes) = self
+                    .readiness
+                    .request(peer, phase)
+                    .map_err(ActuationError::Codec)?
+                else {
+                    complete &= phase != Phase::Ready;
+                    continue;
+                };
+                let now = Instant::now();
+                let allowance = (self.deadline.saturating_duration_since(now) / remaining.max(1))
+                    .min(peer_timeout);
+                remaining = remaining.saturating_sub(1);
+                let bytes: Arc<[u8]> = bytes.into();
+                let accepted = self.send(send, peer, &bytes, now + allowance).await;
+                complete &= accepted
+                    && (phase != Phase::ReadyAck
+                        || self.readiness.acknowledge(
+                            peer,
+                            &bytes,
+                            &[1],
+                            self.timing.tick(Instant::now()),
+                            (self.peers_current)(),
+                            &self.generation,
+                        ));
+            }
+        }
+        Ok(complete)
+    }
+
+    async fn send<S, F>(&mut self, send: &S, peer: &str, bytes: &Arc<[u8]>, until: Instant) -> bool
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        while Instant::now() < until && (self.peers_current)() {
+            let result = self
+                .while_receiving(timeout_at(until, send(peer.to_owned(), Arc::clone(bytes))))
+                .await;
+            if matches!(result, Ok(Some(reply)) if reply == [1])
+                && Instant::now() < until
+                && (self.peers_current)()
+            {
+                return true;
+            }
+            self.while_receiving(sleep_until((Instant::now() + RETRY_DELAY).min(until)))
+                .await;
+        }
+        false
+    }
+
+    async fn wait_for_ready(&mut self, peer: &str, reserve: Duration) {
+        let until = self.deadline - reserve;
+        while Instant::now() < until
+            && (self.peers_current)()
+            && !self.readiness.received_ready(peer)
+        {
+            tokio::select! {
+                biased;
+                _ = sleep_until((Instant::now() + RETRY_DELAY).min(until)) => {}
+                Some(incoming) = self.inbound.recv() => self.deliver(incoming),
+            }
+        }
+    }
+
+    fn deliver(&mut self, incoming: InboundPeer) {
+        let receipt = self.readiness.receive(
+            &incoming.sender,
+            &incoming.bytes,
+            self.timing.tick(Instant::now()),
+            (self.peers_current)(),
+            &self.generation,
+        );
+        let _ = incoming.reply.send(receipt);
+    }
+
+    async fn while_receiving<F: Future>(&mut self, future: F) -> F::Output {
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut future => return result,
+                Some(incoming) = self.inbound.recv() => self.deliver(incoming),
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
+    use crate::offload_auction_codec::LogicalBatch;
+    use crate::offload_auction_state::{Assignment, RoundEnvelope};
+    use crate::offload_coordinator::LogicalEpochStart;
+    use crate::offload_round_inbox::RoundEpoch;
+    use std::{cell::RefCell, collections::BTreeMap};
+    use tokio::sync::oneshot;
+
+    for lose_ack_reply in [false, true] {
+        let start = Instant::now();
+        let mut epoch = RoundEpoch {
+            epoch: 1,
+            starts_at: 0,
+            ends_at: 1_000_000_000,
+            max_rounds: 2,
+            quantum: 1.0,
+            session: Some("session".into()),
+            deadline: 0,
+        };
+        let (_, timing) = LogicalEpochTiming::capture(
+            &epoch,
+            LogicalEpochStart {
+                origin: start,
+                started: start,
+                activation_delay: Duration::from_millis(10),
+                auction_budget: Duration::from_millis(5),
+            },
+        )
+        .unwrap();
+        epoch.deadline = timing.tick(timing.expiry);
+        let grant = Assignment {
+            id: "capacity".into(),
+            buyer: "buyer".into(),
+            buyer_incarnation: "b".into(),
+            seller: "seller".into(),
+            seller_incarnation: "s".into(),
+            function: "f".into(),
+            version: "image".into(),
+            seller_generation: 1,
+            buyer_generation: 2,
+            epoch: 1,
+            quantity: 3,
+            ready: false,
+        };
+        let readiness = |sender: &str, incarnation: &str, peer: &str, peer_incarnation: &str| {
+            Readiness::new(
+                RoundEnvelope {
+                    sender: sender.into(),
+                    incarnation: incarnation.into(),
+                    target: String::new(),
+                    epoch: 1,
+                    round: 1,
+                    message: String::new(),
+                    revision: 1,
+                    start: epoch.starts_at,
+                    end: epoch.ends_at,
+                },
+                epoch.clone(),
+                Arc::new(BTreeMap::from([(peer.into(), peer_incarnation.into())])),
+                vec![grant.clone()],
+            )
+        };
+        let mut seller = readiness("seller", "s", "buyer", "b");
+        assert!(seller.install_local(&BTreeMap::from([(grant.id.clone(), 2)])));
+        let mut buyer = readiness("buyer", "b", "seller", "s");
+        let (to_seller, mut seller_inbox) = mpsc::channel::<InboundPeer>(1);
+        let (to_buyer, mut buyer_inbox) = mpsc::channel::<InboundPeer>(1);
+        let (buyer_finished, mut buyer_done) = oneshot::channel();
+        let ack_packets = RefCell::new(Vec::new());
+        let send_to_seller = |_: String, bytes: Arc<[u8]>| async {
+            let bytes = bytes;
+            let batch = LogicalBatch::decode(&bytes)
+                .unwrap()
+                .for_session("session", 2)
+                .unwrap();
+            let is_ack = batch.position().1 == Phase::ReadyAck;
+            if is_ack {
+                ack_packets
+                    .borrow_mut()
+                    .push((Instant::now(), Arc::clone(&bytes)));
+            }
+            let (reply, result) = oneshot::channel();
+            to_seller
+                .send(InboundPeer {
+                    sender: "buyer".into(),
+                    bytes,
+                    reply,
+                })
+                .await
+                .unwrap();
+            assert_eq!(result.await.unwrap(), Receipt::Accepted);
+            // The seller acted successfully even though its reply was lost.
+            (!(is_ack && lose_ack_reply)).then_some(vec![1])
+        };
+        let send_to_buyer = |_: String, bytes: Arc<[u8]>| async {
+            let (reply, result) = oneshot::channel();
+            to_buyer
+                .send(InboundPeer {
+                    sender: "seller".into(),
+                    bytes,
+                    reply,
+                })
+                .await
+                .unwrap();
+            Some(result.await.unwrap().wire().to_vec())
+        };
+        let deadline = start + Duration::from_millis(85);
+        let timeout = Duration::from_millis(60);
+        let reserve = Duration::from_millis(8);
+        let (buyer_completed, seller_completed) = tokio::join!(
+            async {
+                let mut exchange = Exchange {
+                    readiness: &mut buyer,
+                    inbound: &mut buyer_inbox,
+                    timing,
+                    deadline,
+                    peers_current: || true,
+                    generation: |_: &str, generation| generation == 2,
+                };
+                let result = exchange
+                    .run(&send_to_seller, timeout, reserve)
+                    .await
+                    .unwrap();
+                buyer_finished.send(()).unwrap();
+                result
+            },
+            async {
+                let mut exchange = Exchange {
+                    readiness: &mut seller,
+                    inbound: &mut seller_inbox,
+                    timing,
+                    deadline,
+                    peers_current: || true,
+                    generation: |_: &str, generation| generation == 1,
+                };
+                let result = exchange
+                    .run(&send_to_buyer, timeout, reserve)
+                    .await
+                    .unwrap();
+                // The seller has finalized and still acknowledges matching inbound batches.
+                exchange.readiness.close();
+                exchange.while_receiving(&mut buyer_done).await.unwrap();
+                result
+            },
+        );
+        assert!(seller_completed);
+        assert_eq!(buyer_completed, !lose_ack_reply);
+        assert_eq!(seller.committed().next().unwrap().quantity, 2);
+        assert_eq!(
+            buyer.committed().next().map(|grant| grant.quantity),
+            (!lose_ack_reply).then_some(2)
+        );
+        let ack_packets = ack_packets.into_inner();
+        assert_eq!(ack_packets.len(), if lose_ack_reply { 3 } else { 1 });
+        for (index, (at, bytes)) in ack_packets.iter().enumerate() {
+            assert_eq!(*at, start + RETRY_DELAY * index as u32);
+            assert!(Arc::ptr_eq(bytes, &ack_packets[0].1));
+        }
+        assert_eq!(
+            Instant::now(),
+            start
+                + if lose_ack_reply {
+                    timeout
+                } else {
+                    Duration::ZERO
+                }
+        );
+    }
+}
