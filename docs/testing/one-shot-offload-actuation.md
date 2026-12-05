@@ -192,3 +192,27 @@ dopo il rilascio. Le prove delle code tengono un ticket già
 accettato mentre il successivo rifiuto per profondità usa il cloud.
 La chiave del fallback riproduce lo stesso esito e il ticket
 accettato raggiunge solo l’endpoint locale.
+
+
+## Rilascio amministrativo
+
+`POST /v1/admin/offload/one-shot/drain-and-release` restituisce
+`false` durante un impegno attivo o mentre il rilascio fisico
+è incompleto. La negoziazione che occupa il permesso di
+preparazione produce 409. Durante l’attivazione fisica la
+richiesta riceve subito `false`.
+
+Scaduto l’impegno, il task della sessione ritira rotte e
+ricevute. Se un’invocazione occupa ancora la capacità, il
+catalogo conserva la proprietà della replica e il client
+può ritentare. Il completamento restituisce `true`, ripristina
+la capacità configurata e lascia attiva la configurazione.
+Il replay dell’attivazione ritirata produce 409 e il vincolo
+di monotonicità continua a valere.
+[Riproduzione Java #332](../../tools/java-oracles/one-shot-drain-activation/README.md)
+
+Le fixture HTTP con Oracle ed EWMA coprono l’impegno ancora
+valido, il tentativo concorrente con la negoziazione, la lease
+in corso, il successivo rilascio e il replay. La fixture con
+salvataggio del catalogo sospeso verifica la risposta durante
+l’attivazione. Peer e Docker Engine sono simulati in locale.

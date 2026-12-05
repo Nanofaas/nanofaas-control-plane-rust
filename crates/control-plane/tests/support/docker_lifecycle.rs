@@ -1544,6 +1544,13 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
                 .unwrap(),
         )
     };
+    let release = || {
+        admin.clone().oneshot(
+            Request::post("/v1/admin/offload/one-shot/drain-and-release")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
     let put_config = |expected: &'static str, settings: &Value| {
         admin.clone().oneshot(
             Request::put("/v1/admin/offload/one-shot/config")
@@ -1680,6 +1687,13 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     let live = data(get_status().await.unwrap()).await;
     assert_eq!(live["state"], "PREPARED");
     assert_eq!(live["activePlan"], activated["plan"]);
+    let before_release = fake.requests().len();
+    assert_eq!(data(release().await.unwrap()).await, false);
+    assert_eq!(fake.requests().len(), before_release);
+    assert_eq!(
+        data(get_status().await.unwrap()).await["activePlan"],
+        activated["plan"]
+    );
     assert_eq!(
         put_config("1", &settings).await.unwrap().status(),
         StatusCode::OK
@@ -1702,6 +1716,7 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
                 let status = data(get_status().await.unwrap()).await;
                 if status["busy"] == true {
                     assert_eq!(status["activePlan"]["epoch"], 0);
+                    assert_eq!(release().await.unwrap().status(), StatusCode::CONFLICT);
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -1730,12 +1745,33 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         after_refusal["peerEndpoints"][0]["invocationUri"],
         "https://neighbor:8080/"
     );
+    let capacity = state.invocation().capacity();
+    let occupied = capacity.try_acquire_direct("f", 1).unwrap();
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(8)).await;
     tokio::time::resume();
     let expired = data(get_status().await.unwrap()).await;
     assert_eq!(expired["activePlan"], json!({}));
     assert_eq!(expired["revision"], 2);
+    assert_eq!(data(release().await.unwrap()).await, false);
+    assert_eq!(fake.requests().len(), before);
+    assert_eq!(service.route_view().with_no_plan(|| ()), None);
+    drop(occupied);
+    assert_eq!(data(release().await.unwrap()).await, true);
+    assert_eq!(service.route_view().with_no_plan(|| ()), Some(()));
+    let after_release = fake.requests().len();
+    assert!(after_release > before);
+    assert_eq!(data(release().await.unwrap()).await, true);
+    assert_eq!(fake.requests().len(), after_release);
+    assert_eq!(
+        post(1, "activate", Value::Null).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post(1, "prepare", window(1)).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(data(get_status().await.unwrap()).await["revision"], 2);
     service.shutdown().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
@@ -2724,6 +2760,22 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status["activePlan"], json!({}));
         assert_eq!(status["localEndpoint"], json!({}));
+        let release = tokio::time::timeout(
+            duration,
+            admin.clone().oneshot(
+                axum::http::Request::post("/v1/admin/offload/one-shot/drain-and-release")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(release.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(release.into_body(), 32).await.unwrap(),
+            "false"
+        );
         let report = tokio::time::timeout(
             duration,
             admin.clone().oneshot(

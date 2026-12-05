@@ -1,0 +1,93 @@
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+public class OneShotOperations {
+    private static final Instant START = Instant.EPOCH;
+    private static final Instant END = START.plusSeconds(5);
+    private final AtomicBoolean busy = new AtomicBoolean();
+    private final LongSupplier nanos = () -> 0;
+    private final long lifecycle = 0;
+    private final boolean running = true;
+    private final Actuator actuator = new Actuator();
+    private final LogicalPreparation logicalPreparation =
+            new LogicalPreparation(1, new EpochTiming("session", actuator.now), "fixture", 0, lifecycle);
+
+    private record PlanActivation(String status, Instant endsAt, Map<String, Integer> plan) {}
+    private record EpochTiming(String sessionId, Supplier<Instant> now) {
+        Instant expiryDeadline() { return END; }
+        boolean expired(Instant deadline) { return !now.get().isBefore(deadline); }
+    }
+    private record Ready(EpochTiming timing) {}
+    private static final class Control {
+        int releases;
+        boolean drainAndReleaseReplicaLease(String lease, int target) {
+            releases++;
+            return true;
+        }
+    }
+
+    private static final class Actuator {
+        Instant clock = START;
+        final Supplier<Instant> now = () -> clock;
+        final AtomicReference<Instant> reservedUntil = new AtomicReference<>(START);
+        final AtomicReference<PlanActivation> preparing = new AtomicReference<>();
+        final AtomicReference<PlanActivation> active = new AtomicReference<>();
+        final AtomicReference<PlanActivation> pending = new AtomicReference<>();
+        final AtomicReference<Ready> logicalReady = new AtomicReference<>();
+        final AtomicReference<Long> logicalEpoch = new AtomicReference<>(1L);
+        final Map<String, String> leases = new HashMap<>();
+        final Map<String, Integer> leaseTargets = new HashMap<>();
+        final Control control = new Control();
+        final reactor.core.scheduler.Scheduler scheduler = Schedulers.immediate();
+        int activations;
+
+        Mono<PlanActivation> activate(String session, long epoch) {
+            return Mono.fromCallable(() -> {
+                activations++;
+                var plan = new PlanActivation("PREPARED", END, Map.of("function", 1));
+                active.set(plan);
+                logicalReady.set(new Ready(new EpochTiming(session, now)));
+                leases.put("function", "lease");
+                leaseTargets.put("function", 1);
+                return plan;
+            });
+        }
+
+UPSTREAM_ACTUATOR_DRAIN
+    }
+
+UPSTREAM_PREPARATION
+UPSTREAM_ACTIVATE
+UPSTREAM_OPERATIONS_DRAIN
+
+    private void recordLogical(long epoch, PlanActivation result, String id, long duration, boolean activated) {}
+    private void recordLogicalFailure(long epoch, long duration) {}
+
+    private static void require(boolean condition) {
+        if (!condition) throw new AssertionError("Unexpected upstream lifecycle result");
+    }
+
+    public static void main(String[] args) {
+        var operations = new OneShotOperations();
+        var actuator = operations.actuator;
+        var first = operations.activate("session", 1).block();
+        require(first != null && first.status().equals("PREPARED") && !first.plan().isEmpty());
+        require(Boolean.FALSE.equals(operations.drainAndRelease().block()));
+
+        actuator.clock = END;
+        var released = operations.drainAndRelease().block();
+        require(Boolean.TRUE.equals(released));
+        require(actuator.active.get() == null && actuator.logicalReady.get() == null);
+        require(actuator.logicalEpoch.get() == null && actuator.leases.isEmpty() && actuator.control.releases == 1);
+
+        var replay = operations.activate("session", 1).block();
+        require(replay == first && actuator.activations == 1 && actuator.active.get() == null);
+        System.out.printf("first=%s %s release=%s active=%s remainingLeases=%d replay=%s %s physicalActivations=%d%n",
+                first.status(), first.plan(), released, actuator.active.get(), actuator.leases.size(),
+                replay.status(), replay.plan(), actuator.activations);
+    }
+}

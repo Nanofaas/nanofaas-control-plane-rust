@@ -326,6 +326,7 @@ impl LogicalEpochs {
     pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
         self.draining = true;
         self.routes.send_replace(RoutePublication::Draining);
+        self.last_closed = None;
         if let Some(active) = &mut self.active {
             active.actuation.withdraw();
         }
@@ -340,5 +341,18 @@ impl LogicalEpochs {
         self.retire_previous(state).await?;
         self.draining = false;
         Ok(())
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    fn can_release(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_none_or(|active| !active.actuation.has_live_commitment())
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    fn reopen_after_release(&self) {
+        debug_assert!(!self.draining && self.active.is_none() && self.pending.is_none());
+        self.routes.send_replace(RoutePublication::Idle);
     }
 }

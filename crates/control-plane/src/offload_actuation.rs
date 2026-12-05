@@ -161,6 +161,11 @@ impl EpochActuation {
             .map_or(self.window.prepare_until, |timing| timing.expiry)
     }
 
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn has_live_commitment(&self) -> bool {
+        self.router.is_some() && Instant::now() < self.epoch_expiry()
+    }
+
     pub(crate) fn start_preparation(&mut self, budget: Duration) {
         let now = Instant::now();
         self.window.prepare_until =

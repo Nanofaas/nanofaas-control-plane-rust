@@ -896,6 +896,14 @@ il campione UTC esterno usato da `clockHealthy`. Un campione
 con lo stesso timestamp può correggere l’offset e mantiene
 l’età originale. La diagnostica è indipendente dai timer
 monotoni di V2.
+
+`POST .../drain-and-release` ritira le rotte dopo la scadenza
+dell’impegno e ripristina la capacità configurata dopo la
+conclusione delle invocazioni fisiche. Il rilascio invalida
+i risultati ripetibili dell’epoca e conserva il vincolo di
+monotonicità. [Prove locali](testing/one-shot-offload-actuation.md#rilascio-amministrativo)
+e [riproduzione Java #332](../tools/java-oracles/one-shot-drain-activation/README.md).
+
 Restano il trasporto operativo, la diagnostica per assegnazione
 e le modalità V1 e pianificata.
 

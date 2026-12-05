@@ -118,6 +118,11 @@ enum Command {
     Configure(Box<Configure>),
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     Prepare(prepare_service::Prepare),
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    DrainAndRelease {
+        permit: tokio::sync::OwnedSemaphorePermit,
+        reply: oneshot::Sender<bool>,
+    },
     Shutdown(oneshot::Sender<Result<(), ActuationError>>),
 }
 
@@ -299,18 +304,20 @@ impl Owner {
                     Some(Command::Configure(command)) => self.configure(*command),
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     Some(Command::Prepare(command)) => self.prepare(command, &send, &peers_current).await,
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    Some(Command::DrainAndRelease { permit, reply }) => {
+                        let released = self.drain_and_release().await;
+                        drop(permit);
+                        let _ = reply.send(released);
+                    }
                     Some(Command::Shutdown(reply)) => {
-                        self.published.send_replace(None);
-                        self.slot = None;
-                        let result = self.lifecycle.drain(&self.state).await;
+                        let result = self.drain().await;
                         let finished = result.is_ok();
                         let _ = reply.send(result);
                         if finished { return Ok(()); }
                     }
                     None => {
-                        self.published.send_replace(None);
-                        self.slot = None;
-                        return self.lifecycle.drain(&self.state).await;
+                        return self.drain().await;
                     }
                 },
                 Some(incoming) = self.inbound.recv() => {
@@ -318,6 +325,21 @@ impl Owner {
                 }
             }
         }
+    }
+
+    async fn drain(&mut self) -> Result<(), ActuationError> {
+        self.published.send_replace(None);
+        self.slot = None;
+        self.lifecycle.drain(&self.state).await
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    async fn drain_and_release(&mut self) -> bool {
+        if !self.lifecycle.can_release() || self.drain().await.is_err() {
+            return false;
+        }
+        self.lifecycle.reopen_after_release();
+        true
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]

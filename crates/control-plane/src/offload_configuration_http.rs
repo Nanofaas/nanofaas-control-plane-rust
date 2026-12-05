@@ -50,6 +50,10 @@ impl LogicalEpochService {
             .route("/v1/admin/offload/one-shot/status", get(status))
             .route("/v1/admin/offload/one-shot/clock-health", put(clock_health))
             .route(
+                "/v1/admin/offload/one-shot/drain-and-release",
+                post(drain_and_release),
+            )
+            .route(
                 "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/prepare",
                 post(prepare),
             )
@@ -69,6 +73,33 @@ impl LogicalEpochService {
                 state: self.state.clone(),
                 clock: Arc::clone(&self.clock),
             })
+    }
+}
+
+async fn drain_and_release(State(admin): State<Admin>) -> Response {
+    let Ok(permit) = admin.preparation.try_acquire_owned() else {
+        return conflict();
+    };
+    if admin
+        .activation
+        .borrow()
+        .as_ref()
+        .is_some_and(|ticket| *ticket.request.borrow() && ticket.outcome.borrow().is_none())
+    {
+        return Json(false).into_response();
+    }
+    let (reply, result) = oneshot::channel();
+    if admin
+        .commands
+        .send(Command::DrainAndRelease { permit, reply })
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match result.await {
+        Ok(released) => Json(released).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
