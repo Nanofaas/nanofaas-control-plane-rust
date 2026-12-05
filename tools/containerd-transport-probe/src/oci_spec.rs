@@ -430,7 +430,10 @@ mod tests {
             },
         );
         assert_eq!(spec["linux"]["cgroupsPath"], "user.slice:nanofaas:replica");
-        assert_eq!(spec["linux"]["resources"], json!({"cpu": {"cpus": "1,3-4"}}));
+        assert_eq!(
+            spec["linux"]["resources"],
+            json!({"cpu": {"cpus": "1,3-4"}})
+        );
         assert_eq!(
             RuntimeOptions {
                 systemd_cgroup: true,
