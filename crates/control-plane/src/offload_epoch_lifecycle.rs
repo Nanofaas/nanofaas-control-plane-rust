@@ -195,7 +195,7 @@ impl LogicalEpochs {
     ) -> Result<(), ActuationError> {
         self.active_for(session, epoch)
             .ok_or(ActuationError::Phase)?
-            .finish(state)
+            .finish(state, true)
     }
 
     fn active_for(&mut self, session: &str, epoch: i64) -> Option<&mut EpochActuation> {

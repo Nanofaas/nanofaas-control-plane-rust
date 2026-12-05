@@ -1,7 +1,7 @@
 //! Apply a finalized one-shot auction through the owned catalog mutations.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::time::Instant;
 
 use crate::AppState;
@@ -13,7 +13,7 @@ use crate::offload_coordinator::{EpochCoordinator, LogicalEpochTiming};
 use crate::offload_readiness::Readiness;
 use crate::offload_router::{PlanRouter, RouteError};
 use crate::offload_routing_plan::{
-    PreparedRouting, ReplicaObservation, RoutingError, prepare_local, same_epoch,
+    PreparedRouting, ReplicaObservation, RoutingError, RoutingPlan, prepare_local, same_epoch,
 };
 
 pub(crate) enum ActuationError {
@@ -36,6 +36,19 @@ impl std::fmt::Debug for ActuationError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivationStatus {
+    Prepared,
+    Degraded,
+}
+
+pub(crate) struct ActivationOutcome {
+    pub(crate) status: ActivationStatus,
+    pub(crate) plan: Arc<RoutingPlan>,
+    pub(crate) desired_replicas: BTreeMap<String, i32>,
+    pub(crate) ready_replicas: BTreeMap<String, i32>,
+}
+
 pub(crate) struct EpochActuation {
     readiness: Readiness,
     changes: BTreeMap<String, ReplicaChange>,
@@ -45,6 +58,7 @@ pub(crate) struct EpochActuation {
     retiring: bool,
     window: OneShotWindow,
     timing: Option<LogicalEpochTiming>,
+    status: Option<ActivationStatus>,
 }
 
 struct ReplicaChange {
@@ -86,6 +100,7 @@ impl EpochActuation {
             retiring: false,
             window,
             timing,
+            status: None,
         }
     }
 
@@ -286,8 +301,33 @@ impl EpochActuation {
         Ok(())
     }
 
+    pub(crate) fn activation_outcome(&self) -> Option<ActivationOutcome> {
+        let status = self.status?;
+        let plan = Arc::clone(self.router.as_ref()?.plan());
+        let desired_replicas = self
+            .changes
+            .iter()
+            .map(|(name, change)| (name.clone(), change.replicas))
+            .collect();
+        let ready_replicas = plan
+            .functions
+            .iter()
+            .map(|(name, row)| (name.clone(), row.ready_replicas))
+            .collect();
+        Some(ActivationOutcome {
+            status,
+            plan,
+            desired_replicas,
+            ready_replicas,
+        })
+    }
+
     /// Atomically replace the local-only picker with one that includes ACKed grants.
-    pub(crate) fn finish(&mut self, state: &AppState) -> Result<(), ActuationError> {
+    pub(crate) fn finish(
+        &mut self,
+        state: &AppState,
+        exchange_complete: bool,
+    ) -> Result<(), ActuationError> {
         if self.epoch_expiry() <= Instant::now() {
             return Err(ActuationError::Phase);
         }
@@ -297,6 +337,12 @@ impl EpochActuation {
                 generation_is_current(state, name, generation)
             })
             .map_err(ActuationError::Routing)?;
+        let incomplete = !exchange_complete
+            || self.readiness.has_unconfirmed_outbound()
+            || self
+                .changes
+                .iter()
+                .any(|(name, change)| plan.functions[name].ready_replicas < change.replicas);
         self.router = Some(
             PlanRouter::new(
                 plan,
@@ -309,12 +355,18 @@ impl EpochActuation {
         );
         self.readiness.close();
         self.draft = None;
+        self.status = Some(if incomplete {
+            ActivationStatus::Degraded
+        } else {
+            ActivationStatus::Prepared
+        });
         Ok(())
     }
 
     /// Withdraw routing before the next epoch changes replica ownership.
     pub(crate) fn withdraw(&mut self) {
         self.retiring = true;
+        self.status = None;
         self.router = None;
         self.draft = None;
         self.readiness.close();

@@ -81,3 +81,13 @@ la sua conclusione, anche la cancellazione dell’attesa di rilascio
 lascia il catalogo responsabile del comando. Il nuovo tentativo
 osserva una sola rimozione fisica, attiva il successore e verifica
 che l’epoca ritirata non possa riaprire le ammissioni.
+
+
+La prova `docker_one_shot_freezes_uploaded_profile_and_app_forecast`
+interrompe l’attivazione dopo l’apertura del percorso locale, mentre
+READY è in attesa. Il nuovo tentativo riprende la stessa epoca e
+restituisce `DEGRADED` quando la risposta del peer va persa, anche
+con tutte le repliche locali pronte. Una ripetizione restituisce
+lo stesso piano dopo la scadenza delle ricevute, senza rete o nuove
+mutazioni. La prova di rollover senza peer verifica `PREPARED` e
+i conteggi delle repliche.

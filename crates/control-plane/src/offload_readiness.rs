@@ -291,6 +291,15 @@ impl Readiness {
         self.ready_closures.contains(peer)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn has_unconfirmed_outbound(&self) -> bool {
+        self.grants.values().any(|grant| {
+            grant.original.buyer == self.local.sender
+                && grant.original.quantity > 0
+                && (!grant.committed || grant.ready != Some(grant.original.quantity))
+        })
+    }
+
     pub(crate) fn committed(&self) -> impl Iterator<Item = Assignment> + '_ {
         self.grants
             .values()

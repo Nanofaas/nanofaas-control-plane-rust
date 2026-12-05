@@ -1300,13 +1300,13 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     assert_eq!(route(0.75), Ok(Route::Cloud));
     assert!(!capacity.can_dispatch(&target));
     assert!(epoch.readiness().is_none());
-    assert!(epoch.finish(&state).is_err());
+    assert!(epoch.finish(&state, true).is_err());
     assert!(!capacity.can_dispatch(&target));
 
     epoch.open_local(&state).await.unwrap();
     assert!(capacity.can_dispatch(&target));
     assert!(epoch.readiness().is_some());
-    epoch.finish(&state).unwrap();
+    epoch.finish(&state, true).unwrap();
     let published = epoch.router().unwrap();
     assert_eq!(
         published.route("echo", generation, -1, Origin::Original, 0.75, |_, _| false),
@@ -1371,6 +1371,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
+    use crate::offload_actuation::ActivationStatus;
     use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
@@ -1708,11 +1709,32 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         lifecycle.replay_auction_receipt("neighbor", last_request, false),
         Receipt::Rejected
     );
-    lifecycle
-        .activate_local(&state, "session", 0)
-        .await
-        .unwrap();
     let (to_readiness, mut readiness_inbox) = tokio::sync::mpsc::channel(1);
+    let send_started = std::cell::Cell::new(false);
+    let stalled_send = |_, _| {
+        send_started.set(true);
+        std::future::pending()
+    };
+    {
+        let activation = lifecycle.activate(
+            &state,
+            "session",
+            0,
+            &mut readiness_inbox,
+            &stalled_send,
+            || true,
+        );
+        tokio::pin!(activation);
+        tokio::select! {
+            result = &mut activation => panic!("activation ended while confirmation was stalled: {}", result.is_ok()),
+            () = async {
+                while !send_started.get() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+    assert!(lifecycle.router().is_some());
     let send_ready = |peer: String, _packet: Arc<[u8]>| {
         let to_readiness = &to_readiness;
         let neighbor_packet = Arc::clone(&neighbor_packet);
@@ -1728,22 +1750,23 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
                 .await
                 .unwrap();
             assert_eq!(result.await.unwrap(), Receipt::Accepted);
-            Some(vec![1])
+            None
         }
     };
-    assert!(
-        lifecycle
-            .confirm(
-                &state,
-                "session",
-                0,
-                &mut readiness_inbox,
-                &send_ready,
-                || true,
-            )
-            .await
-            .unwrap()
-    );
+    let report = lifecycle
+        .activate(
+            &state,
+            "session",
+            0,
+            &mut readiness_inbox,
+            &send_ready,
+            || true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.status, ActivationStatus::Degraded);
+    assert_eq!(report.desired_replicas, report.ready_replicas);
+    assert_eq!(report.ready_replicas["f"], 1);
     assert_eq!(
         lifecycle.replay_auction_receipt("neighbor", last_request, true),
         Receipt::Accepted
@@ -1796,6 +1819,24 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         Receipt::Rejected
     );
     assert!(lifecycle.router().is_some());
+    let unexpected_send = |_, _| -> std::future::Ready<Option<Vec<u8>>> {
+        panic!("activation replay sent a peer packet")
+    };
+    let replay = lifecycle
+        .activate(
+            &state,
+            "session",
+            0,
+            &mut readiness_inbox,
+            &unexpected_send,
+            || false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.status, report.status);
+    assert_eq!(replay.ready_replicas, report.ready_replicas);
+    assert!(Arc::ptr_eq(&report.plan, &replay.plan));
+    assert_eq!(fake.requests().len(), 4);
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
@@ -1803,6 +1844,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
 #[tokio::test]
 async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     use crate::catalog_coordinator::TestPause;
+    use crate::offload_actuation::ActivationStatus;
     use crate::offload_epoch_lifecycle::LogicalEpochs;
     use crate::offload_round_inbox::Receipt;
     use crate::offload_router::{Origin, Route};
@@ -1914,12 +1956,13 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     tokio::time::advance(Duration::from_secs(10)).await;
     let (_, mut inbox) = tokio::sync::mpsc::channel(1);
     let send = |_, _| std::future::ready(None);
-    assert!(
-        epochs
-            .confirm(&state, "session", 1, &mut inbox, &send, || true)
-            .await
-            .unwrap()
-    );
+    let report = epochs
+        .activate(&state, "session", 1, &mut inbox, &send, || true)
+        .await
+        .unwrap();
+    assert_eq!(report.status, ActivationStatus::Prepared);
+    assert_eq!(report.desired_replicas["echo"], 1);
+    assert_eq!(report.ready_replicas["echo"], 1);
     tokio::time::resume();
     assert!(epochs.readiness("session", 1).is_some());
     assert_route(&epochs, Route::Cloud);

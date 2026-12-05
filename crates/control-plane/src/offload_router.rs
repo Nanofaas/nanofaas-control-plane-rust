@@ -159,6 +159,11 @@ impl PlanRouter {
     }
 
     #[cfg(unix)]
+    pub(crate) fn plan(&self) -> &Arc<RoutingPlan> {
+        &self.plan
+    }
+
+    #[cfg(unix)]
     pub(crate) fn permit_logical_until(&mut self, deadline: Instant) {
         self.logical_expiry = Some(deadline);
     }

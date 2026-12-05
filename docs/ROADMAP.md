@@ -808,6 +808,16 @@ durante il primo tentativo, cancella il secondo attendente a salvataggio
 avviato e verifica il rilascio e l’attivazione successiva.
 [Lifecycle e comandi di verifica](testing/one-shot-offload-actuation.md)
 
+Il comando interno di attivazione V2 restituisce il piano immutabile
+installato, le repliche richieste e pronte e l’esito `PREPARED` oppure
+`DEGRADED`. Una richiesta ripetuta per l’ultima epoca conclusa con un
+piano restituisce lo stesso piano, anche se la relativa finestra di
+routing è terminata. La prova interrompe l’attesa durante READY,
+riprende entro il budget originale e ripete l’attivazione senza
+nuovi scambi o mutazioni. L’attivazione è ancora collegata tramite
+il driver locale di prova. Restano il comando HTTP operativo e il
+lavoro posseduto dal servizio per le richieste concorrenti disconnesse.
+
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
 era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)

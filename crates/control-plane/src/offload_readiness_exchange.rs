@@ -9,7 +9,7 @@ use tokio::{
 
 use super::LogicalEpochs;
 use crate::AppState;
-use crate::offload_actuation::{ActuationError, generation_is_current};
+use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::LogicalEpochTiming;
 use crate::offload_readiness::Readiness;
@@ -18,9 +18,9 @@ use crate::offload_round_inbox::{InboundPeer, Receipt};
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 
 impl LogicalEpochs {
-    /// Finish over the published local plan, even when confirmation runs out of time.
-    /// The boolean describes the exchange, independently of physical replica readiness.
-    pub(crate) async fn confirm<S, F>(
+    /// Actuate a staged epoch and return the final plan and realized capacity.
+    /// A replay of this epoch shares the installed plan and skips all mutations.
+    pub(crate) async fn activate<S, F>(
         &mut self,
         state: &AppState,
         session: &str,
@@ -28,16 +28,20 @@ impl LogicalEpochs {
         inbound: &mut mpsc::Receiver<InboundPeer>,
         send: &S,
         peers_current: impl Fn() -> bool,
-    ) -> Result<bool, ActuationError>
+    ) -> Result<ActivationOutcome, ActuationError>
     where
         S: Fn(String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
     {
+        self.activate_local(state, session, epoch).await?;
         let reserve = Duration::from_millis(100).min(self.preparation_budget / 10);
         let peer_timeout = self.peer_timeout;
         let actuation = self
             .active_for(session, epoch)
             .ok_or(ActuationError::Phase)?;
+        if let Some(outcome) = actuation.activation_outcome() {
+            return Ok(outcome);
+        }
         if !actuation.readiness_open() {
             return Err(ActuationError::Phase);
         }
@@ -54,8 +58,8 @@ impl LogicalEpochs {
             generation: |name: &str, generation| generation_is_current(state, name, generation),
         };
         let complete = exchange.run(send, peer_timeout, reserve).await?;
-        actuation.finish(state)?;
-        Ok(complete)
+        actuation.finish(state, complete)?;
+        actuation.activation_outcome().ok_or(ActuationError::Phase)
     }
 
     /// Keep processing correlated retries after finalizing the published picker.
@@ -357,6 +361,8 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
         assert!(seller_completed);
         assert_eq!(buyer_completed, !lose_ack_reply);
         assert_eq!(seller.committed().next().unwrap().quantity, 2);
+        assert!(!seller.has_unconfirmed_outbound());
+        assert!(buyer.has_unconfirmed_outbound());
         assert_eq!(
             buyer.committed().next().map(|grant| grant.quantity),
             (!lose_ack_reply).then_some(2)
