@@ -62,7 +62,9 @@ its backend, checks the V1 and V2 budget rules, and freezes the accepted
 configuration for the local solver. The test starts the configured V2
 auction, exchanges encoded batches with a simulated peer and activates
 the Docker-backed local route. It also checks the canonical label grid,
-initial solver size limit and auction expiry. The configuration and
+initial solver size limit, auction expiry and byte-exact receipt replay
+after publication. Receipt replay ends at the activation deadline while
+local routing can remain available. The configuration and
 activation entry points are internal to this test composition.
 
 ```sh

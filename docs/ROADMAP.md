@@ -778,9 +778,13 @@ La stessa prova avvia l’asta V2 con le etichette della griglia, il
 digest dell’immagine e i limiti della revisione acquisita. Verifica
 il rifiuto di un’asta scaduta o fuori griglia e di un solutore privo
 del budget necessario. Due partecipanti scambiano batch e ricevute
-V2 prima che l’attuatore pubblichi il percorso locale. Restano aperti
-le API di preparazione, il trasporto di rete e il replay delle
-ricevute d’asta dopo il passaggio all’attuatore.
+V2 prima che l’attuatore pubblichi il percorso locale. Nel passaggio
+all’attuatore la sessione conserva le impronte dei batch già accettati
+dell’ultima asta conclusa con successo. Fino alla scadenza di attivazione
+il peer corrente può ritentare gli stessi byte. La prova verifica il
+ritentativo dopo la pubblicazione, il rifiuto di byte alterati e la
+scadenza della ricevuta mentre il piano è ancora attivo. Restano aperti
+le API di preparazione e il trasporto di rete.
 
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java

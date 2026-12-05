@@ -97,52 +97,21 @@ impl RoundInbox {
         if !window_and_peers_current {
             return Receipt::Rejected;
         }
-
-        let Some((peer, (_, incarnation))) = self
-            .peers
-            .iter()
-            .enumerate()
-            .find(|(_, (id, _))| id.as_str() == sender)
-        else {
+        let Some((key, batch)) = self.incoming(sender, bytes) else {
             return Receipt::Rejected;
         };
-        let batch = match &self.epoch.session {
-            None => Batch::decode(bytes).ok(),
-            Some(session) => LogicalBatch::decode(bytes)
-                .ok()
-                .and_then(|wire| wire.for_session(session, self.epoch.max_rounds)),
-        };
-        let Some(batch) = batch else {
-            return Receipt::Rejected;
-        };
-        if batch.sender() != (sender, incarnation.as_str())
-            || !batch.matches_epoch(
-                self.epoch.epoch,
-                self.epoch.starts_at,
-                self.epoch.ends_at,
-                self.epoch.quantum,
-            )
-        {
-            return Receipt::Rejected;
+        if let Some(previous) = self.existing_receipt(&key, bytes) {
+            return previous;
         }
-        let (round, phase) = batch.position();
-        if matches!(phase, Phase::Ready | Phase::ReadyAck) {
-            return Receipt::Rejected;
-        }
-        let key = Key { round, phase, peer };
-        if let Some(previous) = self.accepted.get(&key) {
-            return if digest(&SHA256, bytes).as_ref() == previous.fingerprint {
-                Receipt::Accepted
-            } else {
-                Receipt::Rejected
-            };
-        }
-        if self.closed || now >= self.epoch.deadline || round < self.round || round > self.round + 1
+        if self.closed
+            || now >= self.epoch.deadline
+            || key.round < self.round
+            || key.round > self.round + 1
         {
             return Receipt::Rejected;
         }
         // HELLO proves reachability. It has no closure slot or payload.
-        if phase == Phase::Hello {
+        if key.phase == Phase::Hello {
             return Receipt::Accepted;
         }
         if self.pending >= self.capacity {
@@ -160,6 +129,51 @@ impl RoundInbox {
         );
         self.pending += 1;
         Receipt::Accepted
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn replay(&self, sender: &str, bytes: &[u8]) -> Receipt {
+        self.incoming(sender, bytes)
+            .and_then(|(key, _)| self.existing_receipt(&key, bytes))
+            .unwrap_or(Receipt::Rejected)
+    }
+
+    fn incoming(&self, sender: &str, bytes: &[u8]) -> Option<(Key, Batch)> {
+        let (peer, (_, incarnation)) = self
+            .peers
+            .iter()
+            .enumerate()
+            .find(|(_, (id, _))| id.as_str() == sender)?;
+        let batch = match &self.epoch.session {
+            None => Batch::decode(bytes).ok(),
+            Some(session) => LogicalBatch::decode(bytes)
+                .ok()
+                .and_then(|wire| wire.for_session(session, self.epoch.max_rounds)),
+        }?;
+        if batch.sender() != (sender, incarnation.as_str())
+            || !batch.matches_epoch(
+                self.epoch.epoch,
+                self.epoch.starts_at,
+                self.epoch.ends_at,
+                self.epoch.quantum,
+            )
+        {
+            return None;
+        }
+        let (round, phase) = batch.position();
+        if matches!(phase, Phase::Ready | Phase::ReadyAck) {
+            return None;
+        }
+        Some((Key { round, phase, peer }, batch))
+    }
+
+    fn existing_receipt(&self, key: &Key, bytes: &[u8]) -> Option<Receipt> {
+        let previous = self.accepted.get(key)?;
+        Some(if digest(&SHA256, bytes).as_ref() == previous.fingerprint {
+            Receipt::Accepted
+        } else {
+            Receipt::Rejected
+        })
     }
 
     pub(crate) fn take_phase(&mut self, phase: Phase) -> Vec<Batch> {
@@ -282,6 +296,14 @@ mod tests {
         );
         assert_eq!(inbox.receive("edge-a", &wire, 100, true), Receipt::Accepted);
         inbox.close();
+        assert!(inbox.accepted.values().all(|entry| entry.batch.is_none()));
+        #[cfg(unix)]
+        {
+            assert_eq!(inbox.replay("edge-a", &wire), Receipt::Accepted);
+            assert_eq!(inbox.replay("edge-a", &different), Receipt::Rejected);
+            let unseen = serde_json::to_vec(&fixture("grant", 0)).unwrap();
+            assert_eq!(inbox.replay("edge-a", &unseen), Receipt::Rejected);
+        }
         assert_eq!(inbox.receive("edge-a", &wire, 150, true), Receipt::Accepted);
         assert_eq!(
             inbox.receive("edge-a", &wire, 150, false),

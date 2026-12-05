@@ -114,6 +114,22 @@ pub(crate) struct EpochCoordinator {
     logical_timing: Option<LogicalEpochTiming>,
 }
 
+#[cfg(unix)]
+pub(crate) struct ClosedAuction {
+    inbox: RoundInbox,
+    activation: Instant,
+}
+
+#[cfg(unix)]
+impl ClosedAuction {
+    pub(crate) fn replay(&self, peer: &str, bytes: &[u8], peers_current: bool) -> Receipt {
+        if !peers_current || Instant::now() >= self.activation {
+            return Receipt::Rejected;
+        }
+        self.inbox.replay(peer, bytes)
+    }
+}
+
 impl EpochCoordinator {
     pub(crate) fn open(
         auction: AuctionState,
@@ -226,8 +242,18 @@ impl EpochCoordinator {
     }
 
     #[cfg(unix)]
-    pub(crate) fn into_auction(self) -> AuctionState {
-        self.auction
+    pub(crate) fn into_closed_auction(self) -> Option<(AuctionState, ClosedAuction)> {
+        if self.done != Some(Progress::Completed) || !self.readiness_taken {
+            return None;
+        }
+        let activation = self.logical_timing?.activation;
+        Some((
+            self.auction,
+            ClosedAuction {
+                inbox: self.inbox,
+                activation,
+            },
+        ))
     }
 
     #[cfg(unix)]

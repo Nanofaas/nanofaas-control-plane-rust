@@ -1615,10 +1615,12 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         let receipt = receiver.receive(from, &request, true);
         assert_eq!(receipt, Receipt::Accepted);
         assert!(sender.acknowledge(to, position, &receipt.wire()));
+        request
     };
+    let mut last_request = Vec::new();
     for phase in 0..9 {
         exchange(&mut configured, &mut neighbor, "edge", "neighbor");
-        exchange(&mut neighbor, &mut configured, "neighbor", "edge");
+        last_request = exchange(&mut neighbor, &mut configured, "neighbor", "edge");
         let expected = if phase == 8 {
             Progress::Completed
         } else {
@@ -1638,11 +1640,29 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(allocation.local_units, 4.0);
     let mut lifecycle = LogicalEpochs::new("session".into(), Duration::from_secs(30));
     lifecycle.stage(coordinator, forecasts, false).unwrap();
+    assert_eq!(
+        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        Receipt::Accepted
+    );
+    let mut changed = last_request.clone();
+    changed.push(b' ');
+    assert_eq!(
+        lifecycle.replay_auction_receipt("neighbor", &changed, true),
+        Receipt::Rejected
+    );
+    assert_eq!(
+        lifecycle.replay_auction_receipt("neighbor", &last_request, false),
+        Receipt::Rejected
+    );
     lifecycle
         .activate_local(&state, "session", 0)
         .await
         .unwrap();
     lifecycle.finish(&state, "session", 0).unwrap();
+    assert_eq!(
+        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        Receipt::Accepted
+    );
     assert_eq!(
         lifecycle.router().unwrap().route(
             "f",
@@ -1654,6 +1674,18 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         ),
         Ok(Route::Local),
     );
+    tokio::time::pause();
+    tokio::time::advance(started + Duration::from_secs(1) - Instant::now()).await;
+    assert_eq!(
+        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        Receipt::Accepted
+    );
+    tokio::time::advance(started + Duration::from_secs(5) - Instant::now()).await;
+    assert_eq!(
+        lifecycle.replay_auction_receipt("neighbor", &last_request, true),
+        Receipt::Rejected
+    );
+    assert!(lifecycle.router().is_some());
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
@@ -1662,6 +1694,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
 async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     use crate::catalog_coordinator::TestPause;
     use crate::offload_epoch_lifecycle::LogicalEpochs;
+    use crate::offload_round_inbox::Receipt;
     use crate::offload_router::{Origin, Route};
     use crate::{AppState, Config};
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -1740,6 +1773,10 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
         )
         .unwrap();
     assert!(epochs.router().is_none());
+    assert_eq!(
+        epochs.replay_auction_receipt("unknown", b"", true),
+        Receipt::Rejected
+    );
     epochs.activate_local(&state, "session", 1).await.unwrap();
     assert!(epochs.readiness("other", 1).is_none());
     assert!(epochs.readiness("session", 1).is_some());

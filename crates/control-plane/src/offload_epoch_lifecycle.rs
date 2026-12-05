@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, time::Duration};
 use crate::AppState;
 use crate::offload_actuation::{ActuationError, EpochActuation};
 use crate::offload_auction_state::AuctionState;
-use crate::offload_coordinator::EpochCoordinator;
+use crate::offload_coordinator::{ClosedAuction, EpochCoordinator};
 use crate::offload_readiness::Readiness;
+use crate::offload_round_inbox::Receipt;
 use crate::offload_router::PlanRouter;
 
 struct Pending {
@@ -22,6 +23,7 @@ pub(crate) struct LogicalEpochs {
     session: String,
     drain_grace: Duration,
     latest: Option<i64>,
+    last_closed: Option<ClosedAuction>,
     pending: Option<Pending>,
     active: Option<(i64, EpochActuation)>,
     previous: Option<EpochActuation>,
@@ -34,6 +36,7 @@ impl LogicalEpochs {
             session,
             drain_grace,
             latest: None,
+            last_closed: None,
             pending: None,
             active: None,
             previous: None,
@@ -67,16 +70,33 @@ impl LogicalEpochs {
         }
         let actuation = EpochActuation::from_logical_auction(&mut coordinator, self.drain_grace)
             .ok_or(ActuationError::Phase)?;
+        let (auction, receipts) = coordinator
+            .into_closed_auction()
+            .ok_or(ActuationError::Phase)?;
         self.pending = Some(Pending {
             epoch,
             actuation,
-            auction: coordinator.into_auction(),
+            auction,
             forecasts,
             local_fallback,
             activating: false,
         });
+        self.last_closed = Some(receipts);
         self.latest = Some(epoch);
         Ok(())
+    }
+
+    pub(crate) fn replay_auction_receipt(
+        &self,
+        peer: &str,
+        bytes: &[u8],
+        peers_current: bool,
+    ) -> Receipt {
+        self.last_closed
+            .as_ref()
+            .map_or(Receipt::Rejected, |closed| {
+                closed.replay(peer, bytes, peers_current)
+            })
     }
 
     pub(crate) fn router(&self) -> Option<&PlanRouter> {
