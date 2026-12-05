@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from check_sdk_python_local import verify_process
+from sdk_process_check import verify_process
 
 
 if __name__ == '__main__':

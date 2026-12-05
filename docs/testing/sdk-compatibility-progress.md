@@ -158,3 +158,48 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_go_local.py --server-binary "$1" \
     --function-binary "$2"' sh "$SERVER_BINARY" "$stage/probe"
 ```
+
+## Unchanged Java Lite SDK runtime
+
+JDK 25 compiled the original Java Lite and its two upstream libraries from
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8`. The process used the declared
+Jackson 2 runtime. Jackson 3 was present only while compiling the upstream
+common library. The fixture passed the 200, 404 and 500 handler responses,
+metadata and IDs, callback 204 for attempt 2, and keyed replay without
+another dispatch, all against the core release from `2f9652d`. This is the
+standalone Java Lite SDK; the Spring-based Java SDK has a separate runtime.
+
+Set `SERVER_BINARY` to an absolute path and put JDK 25 on `PATH`. The
+downloaded JARs are verified against the versioned hashes before compile.
+Execution uses a Linux user/network namespace with loopback only.
+
+```sh
+set -eu
+fixture="$PWD/tools/java-oracles/sdk-java-lite"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+git -C "${JAVA_CHECKOUT:-../nanofaas}" archive "$base" -- \
+  sdks/java-lite platform/libs/common platform/libs/logging-runtime |
+  tar -xf - -C "$stage"
+mkdir "$stage/jars" "$stage/compile-only" "$stage/classes"
+while read -r digest bucket remote; do
+  output="$stage/$bucket/${remote##*/}"
+  curl --proto '=https' --fail --silent --show-error \
+    "https://repo.maven.apache.org/maven2/$remote" -o "$output"
+  printf '%s  %s\n' "$digest" "$output" | sha256sum --check
+done < "$fixture/dependencies.tsv"
+(
+  cd "$stage"
+  find sdks/java-lite/src/main/java platform/libs/common/src/main/java \
+    platform/libs/logging-runtime/src/main/java -name '*.java' -print > sources.txt
+  javac -encoding UTF-8 -cp 'jars/*:compile-only/*' -d classes \
+    @sources.txt "$fixture/JavaLiteSdkFunction.java"
+)
+classpath="$stage/classes:$stage/jars/*:$stage/sdks/java-lite/src/main/resources"
+classpath="$classpath:$stage/platform/libs/logging-runtime/src/main/resources"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B scripts/check_sdk_java_lite_local.py \
+    --server-binary "$1" --java "$2" --classpath "$3"' \
+  sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
+```
