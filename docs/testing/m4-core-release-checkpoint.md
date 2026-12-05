@@ -98,3 +98,14 @@ python3 scripts/measure_timer_profiles_local.py \
   --binary target/release/nanofaas-control-plane --composition core \
   --functions 64 --repeats 3 --profiles basic
 ```
+
+Il pacchetto core prodotto da `xtask` sullo stesso sorgente ha superato
+anche il [protocollo smoke M2](m2-core-checkpoint-footprint.md). La prova
+e il ciclo hanno completato 20 richieste ciascuno, a 10 richieste/s, senza
+errori, rifiuti o richieste residue. I cinque contatori del drain sono
+tornati a zero in circa 30 secondi in entrambi i casi. Il picco RSS/HWM
+del control plane è stato **5,54 MiB** nella prova e **5,56 MiB** nel ciclo.
+L’eseguibile assemblato pesa 7.576.376 byte, con SHA-256
+`424afce6e144e1698cb87d4c9f10b7b401beaaafbcddb495aba9639155151d5a`.
+Per ripetere la misura con l’ambiente usato per la build, avviare
+`measure_local.py` con `env -u NANOFAAS_ROOT`.
