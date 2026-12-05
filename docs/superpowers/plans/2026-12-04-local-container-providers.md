@@ -331,6 +331,22 @@ registration and accepted deletion. A desired deployment can have an
 empty replica map. Cleanup and readiness retain exact per-attempt
 identity and phase.
 
+For ordinary DELETE, validate the entire saved collection before touching
+the runtime. Save the function-level cleanup intent before closing the
+generation's admission. Let physical HTTP leases drain under one absolute
+function deadline, then attempt all exact cleanups. Keep the durable
+collection if any attempt still owns resources. Repeated cleanup of an
+already removed attempt must succeed safely. Startup must finish the same
+intent before dropping the function. Exercise an empty deployment, a
+failed save before rename, partial cleanup of two attempts, and recovery
+when the cleanup intent is on disk after an uncertain save.
+
+For initial multi-replica registration, reserve the name with a cleanup
+intent and persist an attempt before creating its runtime resources.
+Publish the desired deployment only once every requested replica is
+ready. A known failed launch may clean up proven saved identities. An
+uncertain commit leaves startup to read and act on the saved intent.
+
 Resolve and unpack the image before saving the attempt. This populates
 containerd’s shared image cache and supplies the overlayfs parent chain ID.
 Persist that parent with the attempt before creating its lease, snapshot,
