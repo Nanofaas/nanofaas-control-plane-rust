@@ -591,6 +591,23 @@ tra generazioni e produce una sola osservazione per il calcolo. La prova
 locale esercita la capacità reale e il cambio di generazione. Il ciclo
 periodico e l’applicazione delle modifiche al provider restano da integrare.
 
+L'integrazione parte dalla scrittura condizionale nel coordinatore del
+catalogo. L'endpoint amministrativo attuale indirizza il ridimensionamento
+per nome. Una decisione automatica può invece arrivare dopo un DELETE e
+una ricreazione, un PATCH o una variazione manuale delle repliche. Il
+coordinatore deve ricontrollare sotto il lock seriale la generazione, la
+configurazione di scaling e il target desiderato del campione prima di
+salvare o contattare il provider. Il PATCH conserva la generazione di
+invocazione, quindi la generazione da sola non basta. Le prove devono
+coprire i tre cambiamenti e la scrittura valida.
+
+Il worker periodico possiederà campioni, cooldown e stato di avanzamento
+del rollout. Catalogo e provider conserveranno le rispettive responsabilità
+per il target e le osservazioni. La discesa a zero richiede anche il
+risveglio attraverso l'ammissione reale, con una prova locale di lavoro
+arrivato prima, durante e dopo la riduzione. La feature deve restare fuori
+dal core e passare i profili con ciascuna coda supportata.
+
 ### Offload one-shot
 
 La conversione del carico per il solver usa il quanto decimale e
