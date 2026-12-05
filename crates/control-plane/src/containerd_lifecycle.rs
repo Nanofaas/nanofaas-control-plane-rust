@@ -11,10 +11,16 @@ use nanofaas_containerd_transport_probe::{
     Client, ImageConfigError, ImageProcess, OciProcessOverrides, Platform, RuntimeOptions,
     TransferError, connect_version, load_image, pull_overlayfs,
 };
-use nanofaas_protocol::ResourceSpec;
+use nanofaas_protocol::{FunctionSpec, ResourceSpec};
+
+use crate::container_env::runtime_environment;
+use crate::container_ports::{FUNCTION_PORT, host_url};
+use crate::container_readiness::ReadinessProbe;
 
 use crate::containerd_cni_lifecycle::NetworkRequest;
-use crate::containerd_recovery::{AttemptIdentity, AttemptRecord, RecordError, RecoveryLocation};
+use crate::containerd_recovery::{
+    AttemptIdentity, AttemptPhase, AttemptRecord, RecordError, RecoveryLocation,
+};
 use crate::containerd_replica::{
     AttemptError, CleanupRequest, LaunchRequest, StartedAttempt, begin_attempt, cleanup_attempt,
 };
@@ -32,6 +38,7 @@ pub(crate) struct ContainerdConfig {
     pub(crate) registry_hosts: Option<PathBuf>,
     pub(crate) platform: Platform,
     pub(crate) runtime: RuntimeOptions,
+    pub(crate) cgroups_path: Option<String>,
 }
 
 impl ContainerdConfig {
@@ -81,6 +88,7 @@ pub(crate) enum LifecycleError {
     Transfer(TransferError),
     Image(ImageConfigError),
     Attempt(AttemptError),
+    Unready,
 }
 
 impl fmt::Display for LifecycleError {
@@ -92,6 +100,7 @@ impl fmt::Display for LifecycleError {
             Self::Transfer(error) => error.fmt(out),
             Self::Image(error) => error.fmt(out),
             Self::Attempt(error) => error.fmt(out),
+            Self::Unready => out.write_str("containerd function did not become ready"),
         }
     }
 }
@@ -103,7 +112,7 @@ impl std::error::Error for LifecycleError {
             Self::Transfer(error) => Some(error),
             Self::Image(error) => Some(error),
             Self::Attempt(error) => Some(error),
-            Self::Namespace | Self::Connect(_) => None,
+            Self::Namespace | Self::Connect(_) | Self::Unready => None,
         }
     }
 }
@@ -189,8 +198,61 @@ impl PreparedAttempt {
             .map_err(LifecycleError::Record)
     }
 
+    /// Encode the same attempt identity with the PUBLISHED phase. The identity
+    /// fields are retained unchanged so recovery observes one owner.
+    pub(crate) fn published_objects(
+        &self,
+        max_bytes: usize,
+    ) -> Result<BTreeMap<String, String>, LifecycleError> {
+        let mut record = self.record.clone();
+        record.phase = AttemptPhase::Published;
+        let mut objects = BTreeMap::new();
+        crate::containerd_recovery::store(&mut objects, &record, max_bytes)
+            .map_err(LifecycleError::Record)?;
+        Ok(objects)
+    }
+
+    /// Starts one task and returns its invocation endpoint after HTTP readiness.
+    pub(crate) async fn launch_ready(
+        &self,
+        config: &ContainerdConfig,
+        spec: &FunctionSpec,
+    ) -> Result<String, LifecycleError> {
+        let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
+        let environment: Vec<_> = runtime_environment(spec, None)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        let started = self
+            .launch(
+                config,
+                OciProcessOverrides {
+                    command: spec
+                        .command
+                        .as_deref()
+                        .filter(|command| !command.is_empty()),
+                    environment: &environment,
+                    cgroups_path: config.cgroups_path.as_deref(),
+                    ..OciProcessOverrides::default()
+                },
+                spec.resources.as_ref(),
+            )
+            .await?;
+        if started.address.is_unspecified() || started.address.is_loopback() {
+            return Err(LifecycleError::Unready);
+        }
+        let base = host_url(started.address, FUNCTION_PORT);
+        if !probe
+            .wait_ready(&base, config.timeout, Duration::from_millis(250))
+            .await
+        {
+            return Err(LifecycleError::Unready);
+        }
+        Ok(format!("{base}/invoke"))
+    }
+
     pub(crate) async fn launch(
-        self,
+        &self,
         config: &ContainerdConfig,
         overrides: OciProcessOverrides<'_>,
         resources: Option<&ResourceSpec>,

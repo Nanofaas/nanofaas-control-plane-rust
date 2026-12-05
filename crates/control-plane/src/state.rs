@@ -538,6 +538,8 @@ impl AppState {
                 container_provider,
                 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
                 container_callback,
+                #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+                None,
                 catalog_limits,
                 Arc::clone(&registry),
                 config.max_registry_bytes,

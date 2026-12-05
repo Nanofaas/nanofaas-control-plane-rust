@@ -1227,7 +1227,7 @@ async fn product_launch_on_native_daemon() {
 
     // Exercise the same native daemon through the coordinator-facing facade.
     let path_text = |path: &std::path::Path| path.to_str().unwrap().to_owned();
-    let mut config = ContainerdConfig {
+    let config = std::sync::Arc::new(ContainerdConfig {
         location: RecoveryLocation {
             socket_path: path_text(&dir.join("containerd.sock")),
             namespace: namespace.to_owned(),
@@ -1250,9 +1250,15 @@ async fn product_launch_on_native_daemon() {
             root: path_text(&dir.join("crun")),
             ..RuntimeOptions::default()
         },
-    };
+        cgroups_path: cgroup.clone(),
+    });
     std::fs::write(&config_path, &conflist_bytes).unwrap();
     crate::containerd_catalog_intent_tests::verify_pending_catalog(&dir, &config, image_id).await;
+    if cgroup.is_some() {
+        crate::containerd_catalog_intent_tests::verify_registration(&dir, config.clone(), image_id)
+            .await;
+    }
+    let mut config = std::sync::Arc::into_inner(config).unwrap();
     let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
     let prepared = prepare(&config, image_id).await.unwrap();
     let mut objects = std::collections::BTreeMap::new();

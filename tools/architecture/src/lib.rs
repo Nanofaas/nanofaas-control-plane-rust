@@ -338,6 +338,12 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
     if let Some(dependency) = leaf_dependency {
         return source != target && file_stem(target) != dependency;
     }
+    if file_stem(source) == "containerd_lifecycle"
+        && matches!(file_stem(target), "container_ports" | "container_readiness")
+        && matches!(kind, ImportKind::Use | ImportKind::PathReference)
+    {
+        return false;
+    }
     let source_docker = is_docker_impl(source);
     let source_containerd = is_containerd_impl(source);
     let target_docker = is_docker_impl(target);

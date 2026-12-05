@@ -4,17 +4,18 @@ use std::{
     time::Duration,
 };
 
-use nanofaas_containerd_transport_probe::{ContainerRecord, Task, connect_version};
+use nanofaas_containerd_transport_probe::{ContainerRecord, Task, TaskStatus, connect_version};
 use serde_json::json;
 
 use crate::{
     Config,
     capacity::CapacityRegistry,
     catalog::{Catalog, CatalogLimits, test_hooks::FaultPoint},
-    catalog_coordinator::{CatalogCoordinator, MutationError},
+    catalog_coordinator::{CatalogCoordinator, MutationError, TestPause},
     config::FunctionDefaults,
-    containerd_lifecycle::ContainerdConfig,
+    containerd_lifecycle::{ContainerdConfig, cleanup},
     containerd_recovery::{AttemptPhase, read},
+    deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
     registry::{DispatchLookup, Registry, RegistryError},
     resolve::{ResolvedFunctionSpec, resolve},
@@ -29,6 +30,7 @@ const LIFETIME: Duration = Duration::from_secs(30 * 60);
 fn coordinator(
     catalog: Option<Catalog>,
     registry: Arc<Mutex<Registry>>,
+    containerd: Option<Arc<ContainerdConfig>>,
 ) -> Arc<CatalogCoordinator> {
     let invocation = InvocationShared::new(Config {
         experimental_in_memory: true,
@@ -40,6 +42,7 @@ fn coordinator(
         None,
         None,
         None,
+        containerd,
         LIMITS,
         registry,
         LIMITS.max_bytes,
@@ -66,7 +69,7 @@ pub(crate) async fn verify_pending_catalog(fixture: &Path, config: &ContainerdCo
         "executionMode": "DEPLOYMENT",
     }));
     let registry = Arc::new(Mutex::new(Registry::new()));
-    let memory = coordinator(None, registry.clone());
+    let memory = coordinator(None, registry.clone(), None);
     assert!(matches!(
         memory.save_containerd_intent(&pending, config).await,
         Err(MutationError::Unsupported(reason)) if reason.contains("durable function catalog")
@@ -93,7 +96,7 @@ pub(crate) async fn verify_pending_catalog(fixture: &Path, config: &ContainerdCo
     ] {
         let catalog = Catalog::new(fixture.join(name));
         let registry = Arc::new(Mutex::new(Registry::new()));
-        let owner = coordinator(Some(catalog.clone()), registry.clone());
+        let owner = coordinator(Some(catalog.clone()), registry.clone(), None);
         if let Some(fault) = fault {
             owner.arm_fault(fault);
         }
@@ -191,5 +194,173 @@ pub(crate) async fn verify_pending_catalog(fixture: &Path, config: &ContainerdCo
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+/// Block an actual catalog save while observing the serialized registration.
+struct SavePause(Arc<TestPause>);
+
+impl SavePause {
+    fn arm(owner: &CatalogCoordinator) -> Self {
+        let pause = TestPause::new();
+        owner.arm_pause(pause.clone());
+        Self(pause)
+    }
+
+    async fn entered(&self) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !self.0.has_entered() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("catalog save reached the expected boundary");
+    }
+}
+
+impl Drop for SavePause {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Drives a real owned registration to the final save with a healthy replica.
+pub(crate) async fn verify_registration(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let receipt_count = std::fs::read_dir(&config.location.receipt_directory)
+        .unwrap()
+        .count();
+    for (name, fault) in [
+        ("registration-cancelled", None),
+        ("registration-rejected", Some(FaultPoint::AfterFileSync)),
+        ("registration-uncertain", Some(FaultPoint::AfterRename)),
+    ] {
+        let catalog_path = fixture.join(format!("{name}.json"));
+        let catalog = Catalog::new(&catalog_path);
+        let registry = Arc::new(Mutex::new(Registry::new()));
+        let owner = coordinator(
+            Some(catalog.clone()),
+            registry.clone(),
+            Some(config.clone()),
+        );
+        let pending_save = SavePause::arm(&owner);
+        let pending = spec(json!({
+            "name": name,
+            "image": image,
+            "executionMode": "DEPLOYMENT",
+            "command": ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/app"],
+        }));
+        let register = tokio::spawn({
+            let owner = Arc::clone(&owner);
+            async move { owner.register(pending).await }
+        });
+        pending_save.entered().await;
+        assert!(catalog.load(LIMITS).unwrap().is_empty());
+        assert!(matches!(
+            registry.lock().unwrap().dispatch_lookup(name),
+            DispatchLookup::Missing
+        ));
+        let final_save = SavePause::arm(&owner);
+        if let Some(point) = fault {
+            owner.arm_fault(point);
+        } else {
+            register.abort();
+        }
+        drop(pending_save);
+
+        final_save.entered().await;
+        assert!(matches!(
+            registry.lock().unwrap().dispatch_lookup(name),
+            DispatchLookup::Unavailable { .. }
+        ));
+        let [entry]: [crate::catalog::CatalogEntry; 1] =
+            catalog.load(LIMITS).unwrap().try_into().unwrap();
+        let pending = read(
+            &entry.deployment_metadata.deployment_objects,
+            LIMITS.max_bytes,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(pending.phase, AttemptPhase::Pending);
+        let task = Task::new(&namespace, &pending.identity.container_id).unwrap();
+        let observed = task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.status, TaskStatus::Running);
+        drop(final_save);
+
+        let result = register.await;
+        owner.join().await.unwrap();
+        let visible = registry.lock().unwrap().get(name);
+        let entries = catalog.load(LIMITS).unwrap();
+        if matches!(fault, Some(FaultPoint::AfterFileSync)) {
+            assert!(matches!(result, Ok(Err(MutationError::SaveFailed(_)))));
+            assert!(visible.is_none());
+            assert!(entries.is_empty());
+            assert!(!owner.is_failed());
+        } else {
+            let [entry]: [crate::catalog::CatalogEntry; 1] = entries.try_into().unwrap();
+            let published = read(
+                &entry.deployment_metadata.deployment_objects,
+                LIMITS.max_bytes,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(published.phase, AttemptPhase::Published);
+            assert_eq!(published.identity, pending.identity);
+            assert_eq!(published.location, config.location);
+            let endpoint = entry.spec.endpoint_url.as_deref().unwrap();
+            assert!(endpoint.starts_with("http://") && endpoint.ends_with(":8080/invoke"));
+            if fault.is_some() {
+                assert!(matches!(result, Ok(Err(MutationError::CommitUncertain(_)))));
+                assert!(visible.is_none());
+                assert!(owner.is_failed());
+            } else {
+                assert!(matches!(result, Err(error) if error.is_cancelled()));
+                let response = visible.unwrap();
+                assert_eq!(
+                    response.deployment_backend.as_deref(),
+                    Some(CONTAINERD_BACKEND_ID)
+                );
+                assert_eq!(response.endpoint_url.as_deref(), Some(endpoint));
+                assert!(
+                    !response
+                        .deployment_objects
+                        .contains_key(CONTAINERD_ATTEMPT_RECORD_KEY)
+                );
+                assert!(!owner.is_failed());
+            }
+            assert_eq!(
+                task.observe(&client, config.timeout).await.unwrap(),
+                Some(observed)
+            );
+            cleanup(&config, &published).await.unwrap();
+        }
+        assert!(
+            task.observe(&client, config.timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            std::fs::read_dir(&config.location.receipt_directory)
+                .unwrap()
+                .count(),
+            receipt_count
+        );
+        std::fs::remove_file(&catalog_path).unwrap();
     }
 }

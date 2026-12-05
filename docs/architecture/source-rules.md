@@ -1,9 +1,12 @@
-# Source-boundary rules (version 13)
+# Source-boundary rules (version 14)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
 coordinator may privately import `containerd_lifecycle`. Direct recovery-codec
 imports and facade re-exports remain forbidden.
+Version 14 lets that facade privately import and call the existing local
+runtime readiness and address helpers. The catalog coordinator reaches
+them through the facade.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.

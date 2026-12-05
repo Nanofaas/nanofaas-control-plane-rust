@@ -232,10 +232,22 @@ non osserva nuovi namespace o ricevute CNI. Con un salvataggio riuscito
 il registro riserva il nome e un successivo salvataggio per un’altra
 funzione conserva esattamente il record pendente.
 
-Questa integrazione è compilata per i test della feature containerd.
-La prossima prova deve usare la normale mutazione gestita dal coordinatore
-per salvataggio iniziale, avvio, readiness e pubblicazione finale, anche
-quando il chiamante si disconnette durante il salvataggio.
+La normale mutazione di registrazione del coordinatore comprende ora il
+salvataggio iniziale, l’avvio, la readiness HTTP e il salvataggio finale.
+La prova nativa con cgroup delegati annulla il chiamante durante il primo
+salvataggio e conferma che il coordinatore completa la pubblicazione.
+Quando il task è già sano e il salvataggio finale è sospeso, il registro
+mantiene la funzione indisponibile.
+
+La stessa prova inietta due errori al salvataggio finale. Prima del rename,
+il coordinatore rimuove il task, libera l’allocazione CNI e poi rimuove il
+record pendente. Se il rename è riuscito e la conferma è incerta, conserva
+il task, lascia la funzione indisponibile e blocca le mutazioni. Il record
+sul disco ha la stessa identità del tentativo pendente.
+
+Questa integrazione è compilata per i test della feature containerd. Il
+dispatch dalle API del control plane e il recupero del catalogo al riavvio
+restano da collegare.
 
 ## Osservazione di una replica esistente
 

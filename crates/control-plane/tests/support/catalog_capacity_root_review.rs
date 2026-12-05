@@ -32,6 +32,8 @@ async fn capacity_notification_releases_the_catalog_transaction_lock() {
         None,
         #[cfg(unix)]
         None,
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        None,
         CatalogLimits {
             max_functions: 8,
             max_bytes: 1024 * 1024,

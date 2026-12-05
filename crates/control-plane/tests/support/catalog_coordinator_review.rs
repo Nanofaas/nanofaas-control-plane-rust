@@ -32,6 +32,8 @@ async fn sequential_mutations_do_not_retain_completed_tasks_without_test_cleanup
         None,
         #[cfg(unix)]
         None,
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        None,
         CatalogLimits {
             max_functions: 8,
             max_bytes: 1024 * 1024,

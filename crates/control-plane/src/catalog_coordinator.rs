@@ -72,7 +72,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::{ContainerdConfig, PreparedAttempt, prepare};
+use crate::containerd_lifecycle::{ContainerdConfig, PreparedAttempt, cleanup, prepare};
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
@@ -304,6 +304,10 @@ pub(crate) struct CatalogCoordinator {
     managed_container: Option<Arc<DockerLifecycle>>,
     #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
     container_callback: Option<String>,
+    /// Private feature/testing composition only: selects containerd for
+    /// DEPLOYMENT registrations. No public configuration selects it.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    containerd: Option<Arc<ContainerdConfig>>,
     limits: CatalogLimits,
     registry: Arc<Mutex<Registry>>,
     max_registry_bytes: usize,
@@ -525,6 +529,9 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider",
         ))]
         container_callback: Option<String>,
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))] containerd: Option<
+            Arc<ContainerdConfig>,
+        >,
         limits: CatalogLimits,
         registry: Arc<Mutex<Registry>>,
         max_registry_bytes: usize,
@@ -541,6 +548,8 @@ impl CatalogCoordinator {
             managed_container,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
             container_callback,
+            #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+            containerd,
             limits,
             registry,
             max_registry_bytes,
@@ -1113,6 +1122,13 @@ impl CatalogCoordinator {
         ))]
         if let Mutation::RetryRestore { name, generation } = &mutation {
             return self.retry_restore(name, *generation).await;
+        }
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if let Mutation::Register(spec) = &mutation
+            && spec.execution_mode == ExecutionMode::Deployment
+            && let Some(config) = self.containerd.as_ref()
+        {
+            return self.run_containerd_register(spec, config).await;
         }
         #[cfg(any(
             test,
@@ -1729,6 +1745,18 @@ impl CatalogCoordinator {
                 return Err(MutationError::Closed);
             }
         }
+        self.persist_containerd_intent(spec, config).await
+    }
+
+    /// Durably save the PENDING attempt and reserve the name before any
+    /// per-attempt runtime resource exists. The caller must hold the serial
+    /// mutation lock.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    async fn persist_containerd_intent(
+        &self,
+        spec: &ResolvedFunctionSpec,
+        config: &ContainerdConfig,
+    ) -> Result<PreparedAttempt, MutationError> {
         if self.catalog.is_none() {
             return Err(MutationError::Unsupported(
                 "containerd registration requires a durable function catalog".to_owned(),
@@ -1765,6 +1793,78 @@ impl CatalogCoordinator {
         self.save_optional(candidate.catalog_entries()).await?;
         *self.lock_registry() = candidate;
         Ok(prepared)
+    }
+
+    /// The owned registration mutation: pending save, launch, bounded readiness
+    /// and final save. On a precommit final-save failure, cleanup runs against
+    /// the saved identity; the pending record is removed only after cleanup
+    /// succeeds and a removal save commits. An uncertain commit is never
+    /// cleaned up speculatively.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    async fn run_containerd_register(
+        &self,
+        spec: &ResolvedFunctionSpec,
+        config: &ContainerdConfig,
+    ) -> Result<MutationOutcome, MutationError> {
+        let prepared = self.persist_containerd_intent(spec, config).await?;
+        let name = &spec.name;
+        let result = async {
+            let objects = prepared
+                .published_objects(self.limits.max_bytes)
+                .map_err(|error| MutationError::SaveFailed(error.to_string()))?;
+            let endpoint = prepared
+                .launch_ready(config, &spec.to_function_spec())
+                .await
+                .map_err(|_| MutationError::Provider)?;
+            let entry = managed_entry(
+                spec,
+                &ProvisionResult {
+                    endpoint_url: Some(endpoint),
+                    effective_execution_mode: ExecutionMode::Deployment,
+                    backend_id: CONTAINERD_BACKEND_ID.to_owned(),
+                    degradation_reason: None,
+                    deployment_objects: objects,
+                },
+            );
+            let mut candidate = self.lock_registry().clone();
+            let generation = candidate
+                .generation(name)
+                .expect("pending registration has an identity");
+            let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
+            self.save_optional(candidate.catalog_entries()).await?;
+            self.publish_managed(candidate, &response, generation);
+            Ok(MutationOutcome::Function(response))
+        }
+        .await;
+        match result {
+            Err(error @ MutationError::CommitUncertain(_)) => Err(error),
+            Err(error) => {
+                self.abandon_containerd_register(name, &prepared, config)
+                    .await?;
+                Err(error)
+            }
+            success => success,
+        }
+    }
+
+    /// Stop the owned attempt and then remove the pending identity from the
+    /// live registry and the durable catalog. Any failure leaves the pending
+    /// record in place so recovery can retry it.
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    async fn abandon_containerd_register(
+        &self,
+        name: &str,
+        prepared: &PreparedAttempt,
+        config: &ContainerdConfig,
+    ) -> Result<(), MutationError> {
+        cleanup(config, prepared.record())
+            .await
+            .map_err(|_| MutationError::Provider)?;
+        let mut candidate = self.lock_registry().clone();
+        candidate.detach(name);
+        self.save_optional(candidate.catalog_entries()).await?;
+        *self.lock_registry() = candidate;
+        Ok(())
     }
 
     #[cfg(any(
