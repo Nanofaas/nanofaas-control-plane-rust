@@ -628,3 +628,26 @@ A focused test verifies both string formats. The native cgroupfs suite
 passed again in 63.90 seconds with the unchanged SDK. No native systemd
 launch was exercised by this suite. The nine source rules passed with
 7,332 unresolved references outside the verified scope.
+
+### Ordinary replica status GET
+
+The pinned Java provider reports the number of tracked replicas as
+`desiredReplicas`, even when that differs from the persisted scale
+target. Its verified partial growth from one to four returns 2/2.
+[Java provider oracle](../../tools/java-oracles/container-ordinary-lifecycle/README.md)
+
+Review adjusted DeepSeek's GET proposal to preserve the Java counts.
+The snapshot comes from the existing admission membership and durable
+attempts. A matching live task and HTTP health response are required for
+the ready count. The coordinator releases its locks before probing and
+rechecks the target and membership afterward. The GET has a bounded
+observation window and performs no lifecycle mutation.
+
+On the previous build, the held-lease test received HTTP 500. The
+reviewed native suite passed in 72.03 seconds using the original SDK.
+It checks zero with the function still registered, 2/2 while a physical
+lease holds the departing task and the catalog target is already one,
+and 1/0 after partial cleanup stops the last tracked task. The library
+suite passed 1,212 tests with three native cases ignored by default.
+All nine source rules passed with 7,344 unresolved references outside
+the verified scope.

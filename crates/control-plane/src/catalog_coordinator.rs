@@ -74,8 +74,8 @@ use tokio::time::Instant;
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdConfig, LifecycleError, PreparedAttempt, PreparedDeployment, ScaleAttempts,
-    classify_startup, cleanup_catalog_removal, empty_desired_objects, load_scale_attempts, prepare,
-    prepare_catalog_cleanup, prepare_growth, prepare_many,
+    classify_startup, cleanup_catalog_removal, empty_desired_objects, load_scale_attempts,
+    observe_tracked_replicas, prepare, prepare_catalog_cleanup, prepare_growth, prepare_many,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -842,6 +842,51 @@ impl CatalogCoordinator {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) async fn containerd_replica_counts(
+        &self,
+        name: &str,
+        generation: u64,
+    ) -> Result<(i32, i32), MutationError> {
+        let config = self.containerd.as_ref().ok_or(MutationError::Provider)?;
+        let admission = self
+            .invocation
+            .containerd_admission
+            .as_ref()
+            .ok_or(MutationError::Provider)?;
+        let observed_target = {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            if record.generation != generation
+                || record.response.deployment_backend.as_deref() != Some(CONTAINERD_BACKEND_ID)
+            {
+                return Err(MutationError::Provider);
+            }
+            record.entry.deployment_metadata.clone()
+        };
+        let tracked = admission.tracked_attempts(name);
+        let status = observe_tracked_replicas(
+            config,
+            &observed_target.deployment_objects,
+            &tracked,
+            self.limits.max_bytes,
+        )
+        .await
+        .map_err(|_| MutationError::Provider)?;
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
+        let unchanged = {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            record.generation == generation && record.entry.deployment_metadata == observed_target
+        };
+        if !unchanged || admission.tracked_attempts(name) != tracked {
+            return Err(MutationError::Provider);
+        }
+        Ok((status.desired_replicas, status.ready_replicas))
     }
 
     fn lock_registry(&self) -> MutexGuard<'_, Registry> {

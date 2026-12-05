@@ -17,7 +17,7 @@ use nanofaas_protocol::{FunctionSpec, ResourceSpec};
 use crate::container_env::runtime_environment;
 use crate::container_ports::{FUNCTION_PORT, host_url};
 use crate::container_readiness::ReadinessProbe;
-use crate::deployment_result::CONTAINERD_ATTEMPT_RECORD_KEY;
+use crate::deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, ReplicaStatus};
 
 use crate::containerd_cni_lifecycle::NetworkRequest;
 use crate::containerd_recovery::{
@@ -990,6 +990,15 @@ impl ContainerdAdmission {
         functions.get(function)?.endpoints.get(attempt_id).cloned()
     }
 
+    pub(crate) fn tracked_attempts(&self, function: &str) -> Vec<String> {
+        self.functions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(function)
+            .map(|membership| membership.endpoints.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn acquire(&self, function: &str) -> Option<ContainerdLease> {
         let functions = self
             .functions
@@ -1060,15 +1069,77 @@ pub(crate) async fn recover_single_member(
     observe_ready_member(config, attempt).await
 }
 
+/// Count healthy, exact tracked attempts without extending startup readiness
+/// waits to a management read. Reserved but unpublished attempts are excluded.
+pub(crate) async fn observe_tracked_replicas(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    tracked: &[String],
+    max_bytes: usize,
+) -> Result<ReplicaStatus, LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    if record.intent != AttemptIntent::Desired {
+        return Err(LifecycleError::PendingRecord);
+    }
+    let attempts = record
+        .attempts
+        .values()
+        .filter(|attempt| {
+            tracked
+                .binary_search(&attempt.identity.container_id)
+                .is_ok()
+        })
+        .collect::<Vec<_>>();
+    if attempts.len() != tracked.len() {
+        return Err(LifecycleError::Unready);
+    }
+    if attempts.is_empty() {
+        return Ok(ReplicaStatus {
+            desired_replicas: 0,
+            ready_replicas: 0,
+        });
+    }
+    let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
+    let ready_replicas = tokio::time::timeout(config.timeout, async {
+        let mut ready = 0;
+        for attempt in attempts {
+            if let Ok(Some(task)) = observe_owned_attempt(config, attempt).await {
+                let address = task.address.to_canonical();
+                if !address.is_unspecified()
+                    && !address.is_loopback()
+                    && probe.ready_now(&host_url(address, FUNCTION_PORT)).await
+                {
+                    ready += 1;
+                }
+            }
+        }
+        ready
+    })
+    .await
+    .map_err(|_| LifecycleError::Unready)?;
+    let desired_replicas = i32::try_from(tracked.len()).map_err(|_| LifecycleError::Unready)?;
+    Ok(ReplicaStatus {
+        desired_replicas,
+        ready_replicas,
+    })
+}
+
+async fn observe_owned_attempt(
+    config: &ContainerdConfig,
+    attempt: &AttemptRecord,
+) -> Result<Option<StartedAttempt>, LifecycleError> {
+    let client = config.recovery_client(attempt).await?;
+    let network = config.network(&attempt.identity);
+    observe_running_attempt(&client, &network, config.attempt_request(attempt))
+        .await
+        .map_err(LifecycleError::Attempt)
+}
+
 async fn observe_ready_member(
     config: &ContainerdConfig,
     attempt: &AttemptRecord,
 ) -> Result<Option<RecoveredReplica>, LifecycleError> {
-    let client = config.recovery_client(attempt).await?;
-    let network = config.network(&attempt.identity);
-    let observed = observe_running_attempt(&client, &network, config.attempt_request(attempt))
-        .await
-        .map_err(LifecycleError::Attempt)?;
+    let observed = observe_owned_attempt(config, attempt).await?;
     let Some(started) = observed else {
         return Ok(None);
     };

@@ -91,9 +91,10 @@ riavvio. Il recupero ricrea gli indici mancanti o un task assente e
 mantiene PID e identità delle repliche sane. La prova nativa copre anche
 la ripresa di uno shrink interrotto, inclusa la riduzione a zero. Il PUT
 ordinario scala a caldo preservando la generazione e le repliche sane,
-anche durante il drain e con retry dopo un errore CNI. Prima di esporre
-il provider restano il GET dello stato delle repliche e il dispatch
-one-shot.
+anche durante il drain e con retry dopo un errore CNI. Il GET ordinario
+riporta le repliche ancora tracciate e verifica quali sono pronte,
+anche mentre lo scaling attende una lease. Prima di esporre il provider
+resta da completare il lifecycle one-shot.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

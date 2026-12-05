@@ -1099,6 +1099,16 @@ impl AppState {
             let status = self.observe_docker_replicas(&target).await?;
             return Ok((status.desired_replicas, status.ready_replicas));
         }
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if self.inner.invocation.containerd_admission.is_some() {
+            return self
+                .inner
+                .catalog
+                .as_ref()
+                .ok_or(MutationError::Provider)?
+                .containerd_replica_counts(name, _generation)
+                .await;
+        }
         Err(MutationError::Provider)
     }
 

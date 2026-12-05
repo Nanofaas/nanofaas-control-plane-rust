@@ -96,6 +96,14 @@ impl ReadinessProbe {
         Some(url)
     }
 
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    pub(crate) async fn ready_now(&self, base_url: &str) -> bool {
+        match self.endpoint(base_url, "/health") {
+            Some(url) => self.is_ready(&url).await,
+            None => false,
+        }
+    }
+
     pub(crate) async fn wait_ready(
         &self,
         base_url: &str,

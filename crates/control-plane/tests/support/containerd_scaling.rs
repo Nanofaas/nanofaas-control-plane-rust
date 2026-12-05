@@ -63,6 +63,28 @@ async fn put_replicas(router: &axum::Router, name: &str, replicas: i32) -> (u16,
     (status, serde_json::from_slice(&body).unwrap())
 }
 
+async fn assert_replica_counts(router: &axum::Router, name: &str, desired: i32, ready: i32) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::get(format!("/v1/functions/{name}/replicas"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+    let counts: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        counts,
+        json!({"name": name, "desiredReplicas": desired, "readyReplicas": ready})
+    );
+}
+
 async fn invoke(router: &axum::Router, name: &str, seed: i32) -> (u16, Value) {
     let response = router
         .clone()
@@ -223,6 +245,7 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
         panic!("zero replicas must keep a registered generation");
     };
 
+    assert_replica_counts(&router, name, 0, 0).await;
     let entries = catalog.load(LIMITS).unwrap();
     let [entry] = entries.as_slice() else {
         panic!("zero registration must persist exactly one function");
@@ -397,6 +420,9 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
         running_pid(&client, &config.location.namespace, &second, config.timeout).await,
         second_pid
     );
+    // Java's ordinary provider reports the replicas it still tracks while
+    // the catalog already contains the smaller requested target.
+    assert_replica_counts(&router, name, 2, 2).await;
     drop(departing);
     let (status, shrunk) = shrinking.await.unwrap();
     assert_eq!(status, 200, "{shrunk}");
@@ -482,6 +508,7 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
     .unwrap();
     assert_eq!(retiring.attempts[&1].identity, first.identity);
     assert_eq!(retiring.attempts[&1].phase, AttemptPhase::Replacing);
+    assert_replica_counts(&router, name, 1, 0).await;
 
     let (status, zeroed) = put_replicas(&router, name, 0).await;
     assert_eq!(status, 200, "{zeroed}");
