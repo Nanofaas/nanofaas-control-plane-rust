@@ -1,0 +1,11 @@
+{
+  "cniVersion": "1.1.0",
+  "interfaces": [
+    {"name": "edge0"},
+    {"name": "eth0", "sandbox": "/run/netns/replica"}
+  ],
+  "ips": [
+    {"interface": 0, "address": "192.0.2.1/24"},
+    {"interface": 1, "address": "198.51.100.2/24"}
+  ]
+}

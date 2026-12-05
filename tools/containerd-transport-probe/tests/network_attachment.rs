@@ -4,6 +4,17 @@ use nanofaas_containerd_transport_probe::first_task_address;
 use serde_json::json;
 
 #[test]
+fn rejects_the_preceding_host_address_in_the_java_oracle() {
+    let path = Path::new("/run/netns/replica");
+    let result = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/local-provider/containerd-cni-address.json"
+    ))
+    .unwrap();
+    let selected = first_task_address(&result, path, "eth0").unwrap();
+    assert_eq!(selected, Some("198.51.100.2".parse::<IpAddr>().unwrap()));
+}
+
+#[test]
 fn uses_first_address_on_the_requested_sandbox_interface() {
     let path = Path::new("/run/netns/replica");
     let result = json!({
