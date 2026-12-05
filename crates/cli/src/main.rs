@@ -8,6 +8,7 @@ mod spec;
 
 use client::{ClientError, ControlPlaneClient};
 use config::GlobalOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -25,6 +26,7 @@ Options:
   --config <path>    Config file (default: ~/.config/nanofaas/config.yaml).
   --endpoint <url>   Control-plane base URL (overrides config/env).
   -h, --help         Show this help.
+  -V, --version      Show the CLI version.
 ";
 
 const HELP_FN: &str = "\
@@ -122,6 +124,19 @@ Options:
 ";
 
 const HELP_CONTROL_PLANE: &str = "\
+Usage: nanofaas control-plane <info|contract|config> [<args>]
+";
+const HELP_CONTROL_PLANE_INFO: &str = "\
+Usage: nanofaas control-plane info
+
+Prints the control-plane build metadata and advertised capabilities.
+";
+const HELP_CONTROL_PLANE_CONTRACT: &str = "\
+Usage: nanofaas control-plane contract
+
+Prints the OpenAPI contract unchanged.
+";
+const HELP_CONFIG: &str = "\
 Usage: nanofaas control-plane config <get|validate|patch> [<args>]
 ";
 const HELP_CONFIG_GET: &str = "\
@@ -157,6 +172,8 @@ enum State {
     Exec,
     ExecGet,
     ControlPlane,
+    ControlPlaneInfo,
+    ControlPlaneContract,
     RuntimeConfig,
     RuntimeConfigGet,
     RuntimeConfigValidate,
@@ -172,6 +189,7 @@ struct Parsed {
 #[derive(Debug)]
 enum Command {
     Help(&'static str),
+    Version,
     FnApply {
         file: PathBuf,
         replace: bool,
@@ -201,6 +219,8 @@ enum Command {
         execution_id: String,
         watch: Option<execution::Watch>,
     },
+    ControlPlaneInfo,
+    ControlPlaneContract,
     RuntimeConfig(runtime_config::Command),
 }
 
@@ -225,6 +245,10 @@ fn run() -> Result<i32, CliError> {
     match command {
         Command::Help(text) => {
             print!("{text}");
+            Ok(0)
+        }
+        Command::Version => {
+            println!("nanofaas {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         Command::FnApply { file, replace } => {
@@ -339,6 +363,32 @@ fn run() -> Result<i32, CliError> {
         } => run_http(&globals, |client| async move {
             execution::get(client, &execution_id, watch).await
         }),
+        Command::ControlPlaneInfo => run_http(&globals, |client| async move {
+            let capabilities = client.capabilities().await.map_err(ClientError::into_cli)?;
+            let metadata = if capabilities.build_metadata {
+                client
+                    .build_metadata()
+                    .await
+                    .map_err(ClientError::into_cli)?
+            } else {
+                None
+            };
+            println!(
+                "{}",
+                serde_json::json!({"metadata": metadata, "capabilities": capabilities})
+            );
+            Ok(0)
+        }),
+        Command::ControlPlaneContract => run_http(&globals, |client| async move {
+            let document = client.openapi().await.map_err(ClientError::into_cli)?;
+            std::io::stdout()
+                .lock()
+                .write_all(&document)
+                .map_err(|error| {
+                    CliError::Runtime(format!("Failed to write OpenAPI document: {error}"))
+                })?;
+            Ok(0)
+        }),
         Command::RuntimeConfig(command) => {
             run_http(&globals, |client| runtime_config::run(client, command))
         }
@@ -391,6 +441,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
 
         match state {
             State::Root => {
+                if matches!(argument.as_str(), "--version" | "-V") {
+                    return Ok(Parsed {
+                        globals,
+                        command: Command::Version,
+                    });
+                }
                 if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 }
@@ -566,11 +622,19 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
                 state = match (state, argument.as_str()) {
                     (State::ControlPlane, "config") => State::RuntimeConfig,
+                    (State::ControlPlane, "info") => State::ControlPlaneInfo,
+                    (State::ControlPlane, "contract") => State::ControlPlaneContract,
                     (State::RuntimeConfig, "get") => State::RuntimeConfigGet,
                     (State::RuntimeConfig, "validate") => State::RuntimeConfigValidate,
                     (State::RuntimeConfig, "patch") => State::RuntimeConfigPatch,
                     _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
                 };
+            }
+            State::ControlPlaneInfo | State::ControlPlaneContract => {
+                if argument.starts_with('-') {
+                    return Err(unknown_option(argument));
+                }
+                return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
             }
         }
 
@@ -579,6 +643,14 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
 
     match state {
         State::Root => Err(CliError::Usage("Missing required command".to_string())),
+        State::ControlPlaneInfo => Ok(Parsed {
+            globals,
+            command: Command::ControlPlaneInfo,
+        }),
+        State::ControlPlaneContract => Ok(Parsed {
+            globals,
+            command: Command::ControlPlaneContract,
+        }),
         State::Fn
         | State::FnReplicas
         | State::Exec
@@ -778,7 +850,10 @@ fn help_for(state: State) -> &'static str {
         State::Enqueue => HELP_ENQUEUE,
         State::Exec => HELP_EXEC,
         State::ExecGet => HELP_EXEC_GET,
-        State::ControlPlane | State::RuntimeConfig => HELP_CONTROL_PLANE,
+        State::ControlPlane => HELP_CONTROL_PLANE,
+        State::ControlPlaneInfo => HELP_CONTROL_PLANE_INFO,
+        State::ControlPlaneContract => HELP_CONTROL_PLANE_CONTRACT,
+        State::RuntimeConfig => HELP_CONFIG,
         State::RuntimeConfigGet => HELP_CONFIG_GET,
         State::RuntimeConfigValidate => HELP_CONFIG_VALIDATE,
         State::RuntimeConfigPatch => HELP_CONFIG_PATCH,

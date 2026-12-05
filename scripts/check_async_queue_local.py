@@ -433,6 +433,15 @@ def check_cli(binary, root, cli):
             assert output.returncode == 0, output.stderr
             return output.stdout
 
+        status, _, contract = call(api, 'GET', '/openapi.yaml')
+        assert status == 200 and run('control-plane', 'contract').encode() == contract
+        info = json.loads(run('control-plane', 'info'))
+        assert info['capabilities']['asyncInvocation']
+        status, _, metadata = request(api, 'GET', '/modules/build-metadata')
+        assert status in (200, 404), (status, metadata)
+        assert info['capabilities']['buildMetadata'] == (status == 200), info
+        assert info['metadata'] == (metadata if status == 200 else None), info
+
         patch = root / 'function.json'
         patch.write_text(json.dumps({
             'name': 'work', 'image': 'unused', 'executionMode': 'EXTERNAL',
@@ -455,7 +464,8 @@ def check_cli(binary, root, cli):
         assert completed['status'] == 'success' and completed['output'] == {'seen': {'job': 42}}, completed
         until(lambda: drained(management))
         assert count[0] == 1, count
-        return {'case': 'cli-enqueue-and-get', 'status': completed['status'], 'upstreamCalls': count[0]}
+        return {'case': 'cli-enqueue-and-get', 'status': completed['status'],
+                'upstreamCalls': count[0], 'buildMetadata': info['capabilities']['buildMetadata']}
 
 
 if __name__ == '__main__':

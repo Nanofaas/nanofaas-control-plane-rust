@@ -29,6 +29,18 @@ python3 scripts/check_async_queue_local.py --case cli \
   --binary target/debug/nanofaas-control-plane --cli target/debug/nanofaas
 ```
 
+## Control-plane inspection
+
+`nanofaas control-plane contract` copies the served OpenAPI document to
+stdout. `nanofaas control-plane info` prints the advertised capabilities
+and fetches build metadata only when the contract advertises the route.
+The metadata field is null when the route is absent or returns HTTP 404.
+`nanofaas --version` prints the version of the compiled CLI locally.
+
+The CLI process check compares the contract verbatim and compares the build
+metadata with the server response. Run it with the build above and repeat
+with `--features async-queue,build-metadata` to cover both profiles.
+
 ## Execution watching
 
 `nanofaas exec get <execution-id> --watch` prints one JSON line for each

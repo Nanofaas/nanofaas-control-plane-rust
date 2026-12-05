@@ -5,7 +5,7 @@ use crate::spec::{
     ReplicaStatus, Spec,
 };
 use reqwest::{Client, Method, Url};
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -49,6 +49,37 @@ struct Response {
     status: u16,
     headers: reqwest::header::HeaderMap,
     body: Vec<u8>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Capabilities {
+    function_update: bool,
+    replicas: bool,
+    async_invocation: bool,
+    pub(crate) build_metadata: bool,
+    runtime_config: bool,
+}
+
+impl Capabilities {
+    fn from_openapi(document: &[u8]) -> Result<Self, ClientError> {
+        let spec: Value = serde_yaml::from_slice(document)
+            .map_err(|_| ClientError::Parse("Failed to parse OpenAPI document"))?;
+        let paths = &spec["paths"];
+        let has = |path: &str, method: &str| paths[path].get(method).is_some();
+        let replicas = "/v1/functions/{name}/replicas";
+        Ok(Self {
+            function_update: has("/v1/functions/{name}", "patch"),
+            replicas: has(replicas, "get") && has(replicas, "put"),
+            async_invocation: paths["/v1/functions/{name}:enqueue"]["post"]["responses"]
+                .get("202")
+                .is_some(),
+            build_metadata: has("/modules/build-metadata", "get"),
+            runtime_config: has("/v1/admin/runtime-config", "get")
+                && has("/v1/admin/runtime-config/{namespace}", "patch")
+                && has("/v1/admin/runtime-config/{namespace}/validate", "post"),
+        })
+    }
 }
 
 enum InvocationMode {
@@ -134,7 +165,7 @@ impl ControlPlaneClient {
         Ok((response.body, value))
     }
 
-    async fn openapi_document(&self) -> Result<Value, ClientError> {
+    pub(crate) async fn openapi(&self) -> Result<Vec<u8>, ClientError> {
         let url = self.endpoint("openapi.yaml")?;
         let response = self
             .send(Method::GET, url.clone(), None, &[], MANAGEMENT_TIMEOUT)
@@ -147,66 +178,71 @@ impl ControlPlaneClient {
                 &response.body,
             ));
         }
-        serde_yaml::from_slice(&response.body)
-            .map_err(|_| ClientError::Parse("Failed to parse OpenAPI document"))
+        Ok(response.body)
     }
 
-    pub(crate) async fn require_async_invocation(&self) -> Result<(), ClientError> {
-        let spec = self.openapi_document().await?;
-        if spec["paths"]["/v1/functions/{name}:enqueue"]["post"]["responses"]
-            .get("202")
-            .is_some()
-        {
-            Ok(())
-        } else {
-            Err(ClientError::Runtime(
-                "Asynchronous invocation is not supported by this control-plane build".to_string(),
-            ))
+    pub(crate) async fn capabilities(&self) -> Result<Capabilities, ClientError> {
+        Capabilities::from_openapi(&self.openapi().await?)
+    }
+
+    pub(crate) async fn build_metadata(
+        &self,
+    ) -> Result<Option<serde_json::Map<String, Value>>, ClientError> {
+        let url = self.endpoint("modules/build-metadata")?;
+        let response = self
+            .send(Method::GET, url.clone(), None, &[], MANAGEMENT_TIMEOUT)
+            .await?;
+        match response.status {
+            404 => Ok(None),
+            200 => serde_json::from_slice(&response.body)
+                .map_err(|_| ClientError::Parse("Failed to parse build metadata JSON")),
+            status => Err(http_error(
+                status,
+                "get build metadata",
+                &url,
+                &response.body,
+            )),
         }
     }
 
+    pub(crate) async fn require_async_invocation(&self) -> Result<(), ClientError> {
+        self.require_capability(
+            |caps| caps.async_invocation,
+            "Asynchronous invocation is not supported by this control-plane build",
+        )
+        .await
+    }
+
     pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
-        self.require_operations(
-            &[
-                ("/v1/admin/runtime-config", "get"),
-                ("/v1/admin/runtime-config/{namespace}", "patch"),
-                ("/v1/admin/runtime-config/{namespace}/validate", "post"),
-            ],
+        self.require_capability(
+            |caps| caps.runtime_config,
             "Runtime configuration is not supported by this control-plane build",
         )
         .await
     }
 
     pub(crate) async fn require_function_update(&self) -> Result<(), ClientError> {
-        self.require_operations(
-            &[("/v1/functions/{name}", "patch")],
+        self.require_capability(
+            |caps| caps.function_update,
             "Function updates are not supported by this control-plane build",
         )
         .await
     }
 
     pub(crate) async fn require_replica_management(&self) -> Result<(), ClientError> {
-        self.require_operations(
-            &[
-                ("/v1/functions/{name}/replicas", "get"),
-                ("/v1/functions/{name}/replicas", "put"),
-            ],
+        self.require_capability(
+            |caps| caps.replicas,
             "Replica management is not supported by this control-plane build",
         )
         .await
     }
 
-    async fn require_operations(
+    async fn require_capability(
         &self,
-        operations: &[(&str, &str)],
+        available: impl FnOnce(Capabilities) -> bool,
         unavailable: &str,
     ) -> Result<(), ClientError> {
-        let spec = self.openapi_document().await?;
-        let paths = &spec["paths"];
-        if operations
-            .iter()
-            .all(|&(path, method)| paths[path].get(method).is_some())
-        {
+        if available(self.capabilities().await?) {
             Ok(())
         } else {
             Err(ClientError::Runtime(unavailable.to_owned()))
