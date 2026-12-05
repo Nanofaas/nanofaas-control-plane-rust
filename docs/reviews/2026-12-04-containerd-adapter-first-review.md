@@ -357,9 +357,16 @@ task e lascia la ricevuta CNI. L’avvio rimuove la vecchia ricevuta, usa
 un nuovo token e ripristina le invocazioni. Le invocazioni dopo ogni
 recupero riuscito restituiscono 200 e output 41.
 
-Le fixture simulano le fasi già scritte nel catalogo. I fault mirati
-prima e dopo il rename del salvataggio di sostituzione restano da
-esercitare sul percorso d’avvio.
+La fixture dei guasti usa lo stesso salvataggio atomico del prodotto e
+inietta un errore prima o dopo il rename, sia alla riserva sia alla
+pubblicazione. In tutti e quattro i casi l’avvio restituisce un errore.
+Un errore alla riserva lascia rispettivamente la vecchia identità
+pubblicata o la nuova identità in fase `replacing`. In entrambi i casi
+la prova osserva l’assenza del task e di una nuova ricevuta CNI.
+Un errore alla pubblicazione lascia il task pronto con la nuova
+identità. L’avvio successivo legge la fase effettivamente scritta e
+mantiene la replica e il PID già presenti. Dopo il recupero, DELETE
+rimuove la replica e restituisce 204 in tutti i casi.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può

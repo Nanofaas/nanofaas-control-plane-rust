@@ -1289,10 +1289,21 @@ async fn product_launch_on_native_daemon() {
                 .await;
                 crate::containerd_catalog_intent_tests::verify_pending_startup(
                     &fixture,
-                    registration_config,
+                    registration_config.clone(),
                     sdk,
                 )
                 .await;
+                let fault_fixture = fixture.clone();
+                tokio::spawn(async move {
+                    crate::containerd_startup_save_fault_tests::verify_startup_save_faults(
+                        &fault_fixture,
+                        registration_config,
+                        sdk,
+                    )
+                    .await;
+                })
+                .await
+                .unwrap();
             }
         })
         .await

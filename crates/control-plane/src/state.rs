@@ -2942,6 +2942,23 @@ async fn reserve_and_launch_containerd_replacement(
 }
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+tokio::task_local! {
+    static CONTAINERD_STARTUP_SAVE_FAULT:
+        std::cell::Cell<Option<(usize, crate::catalog::test_hooks::FaultPoint)>>;
+}
+
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+pub(crate) async fn with_containerd_startup_save_fault<F: std::future::Future>(
+    prior_saves: usize,
+    point: crate::catalog::test_hooks::FaultPoint,
+    startup: F,
+) -> F::Output {
+    CONTAINERD_STARTUP_SAVE_FAULT
+        .scope(std::cell::Cell::new(Some((prior_saves, point))), startup)
+        .await
+}
+
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 async fn save_containerd_entries(
     storage: &Catalog,
     registry: &Registry,
@@ -2949,8 +2966,29 @@ async fn save_containerd_entries(
 ) -> Result<(), AppStateError> {
     let storage = storage.clone();
     let entries = registry.catalog_entries();
-    tokio::task::spawn_blocking(move || storage.save(&entries, limits))
-        .await
-        .map_err(|error| AppStateError::Catalog(error.to_string()))?
-        .map_err(|error| AppStateError::Catalog(error.to_string()))
+    let fault = CONTAINERD_STARTUP_SAVE_FAULT
+        .try_with(|fault| {
+            let (prior_saves, point) = fault.get()?;
+            if prior_saves == 0 {
+                fault.set(None);
+                Some(point)
+            } else {
+                fault.set(Some((prior_saves - 1, point)));
+                None
+            }
+        })
+        .unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        if let Some(point) = fault {
+            crate::catalog::test_hooks::arm(point);
+        }
+        let result = storage.save(&entries, limits);
+        if fault.is_some() {
+            crate::catalog::test_hooks::disarm();
+        }
+        result
+    })
+    .await
+    .map_err(|error| AppStateError::Catalog(error.to_string()))?
+    .map_err(|error| AppStateError::Catalog(error.to_string()))
 }
