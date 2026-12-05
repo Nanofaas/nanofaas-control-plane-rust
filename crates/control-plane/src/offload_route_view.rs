@@ -140,7 +140,34 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
 
 #[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
 #[tokio::test]
-async fn offload_cloud_dispatch_bypasses_local_capacity_and_keeps_origin_id() {
+async fn offload_cloud_dispatch_and_direct_fallback_keep_origin_id() {
+    exercise_cloud_fallback(crate::config::AdmissionProfile::Direct).await;
+}
+
+#[cfg(all(
+    test,
+    feature = "forecasting",
+    feature = "offload-profile-api",
+    feature = "sync-queue"
+))]
+#[tokio::test]
+async fn offload_sync_queue_pressure_falls_back_before_accepting_a_ticket() {
+    exercise_cloud_fallback(crate::config::AdmissionProfile::SyncQueue).await;
+}
+
+#[cfg(all(
+    test,
+    feature = "forecasting",
+    feature = "offload-profile-api",
+    any(feature = "sync-queue", feature = "async-queue")
+))]
+#[tokio::test]
+async fn offload_function_queue_pressure_falls_back_before_accepting_a_ticket() {
+    exercise_cloud_fallback(crate::config::AdmissionProfile::FunctionQueue).await;
+}
+
+#[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
+async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     use crate::kubernetes_http_fixture::{Fixture, Reply};
     use crate::offload_auction_state::RoundEnvelope;
     use crate::offload_invocation::OffloadIngress;
@@ -178,18 +205,41 @@ async fn offload_cloud_dispatch_bypasses_local_capacity_and_keeps_origin_id() {
             }),
         ),
     );
+    let local_path = "/local/invoke";
+    cloud.push("POST", path, Reply::DelayedResponse {
+        code: 200,
+        value: json!({"executionId": "cloud.fallback", "status": "success", "output": { "served": "cloud" }}),
+        delay: Duration::from_millis(25),
+    });
+    cloud.push(
+        "POST",
+        local_path,
+        Reply::Json(200, json!({"served":"local"})),
+    );
     let state = crate::AppState::new(crate::Config {
         experimental_in_memory: true,
+        admission_profile: profile,
         #[cfg(feature = "sync-queue")]
-        admission_profile: crate::config::AdmissionProfile::FunctionQueue,
+        sync_queue: crate::config::SyncQueueConfig {
+            max_depth: 1,
+            ..Default::default()
+        },
         ..crate::Config::default()
     })
     .await
     .unwrap();
+    state.start_background();
     let app = crate::router(state.clone());
     let register = Request::post("/v1/functions")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"name":"f","image":"unused","executionMode":"EXTERNAL","endpointUrl":"http://127.0.0.1:1/unreachable","concurrency":1,"timeoutMs":1000,"maxRetries":3}"#))
+        .body(Body::from(
+            json!({
+                "name":"f","image":"unused","executionMode":"EXTERNAL",
+                "endpointUrl":format!("http://{}{local_path}", cloud.addr),
+                "concurrency":1,"queueSize":1,"timeoutMs":2000,"maxRetries":3
+            })
+            .to_string(),
+        ))
         .unwrap();
     let registered = app.clone().oneshot(register).await.unwrap();
     assert_eq!(registered.status(), StatusCode::CREATED);
@@ -211,42 +261,45 @@ async fn offload_cloud_dispatch_bypasses_local_capacity_and_keeps_origin_id() {
     calibrated.generation = generation as i64;
     calibrated.input_hash =
         "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777".into();
-    let router = PlanRouter::new(
-        RoutingPlan {
-            local: RoundEnvelope {
-                epoch: 7,
-                revision: 1,
-                sender: "edge".into(),
-                incarnation: "edge-run".into(),
-                start: 0,
-                end: 100,
-                round: 1,
-                message: "route".into(),
-                target: String::new(),
-            },
-            quantum: 1.0,
-            functions: BTreeMap::from([(
-                "f".into(),
-                FunctionPlan {
-                    version: calibrated.image_digest.clone(),
-                    generation: generation as i64,
-                    ready_replicas: 0,
-                    local_rate: 0.0,
-                    cloud_rate: 1.0,
-                    forecast_rate: 1.0,
-                    memory_mib: 1,
-                    demand_seconds: 1.0,
-                    utilization: 1.0,
-                    inbound: Vec::new(),
-                    outbound: Vec::new(),
+    let version = calibrated.image_digest.clone();
+    let router = |local_first| {
+        PlanRouter::new(
+            RoutingPlan {
+                local: RoundEnvelope {
+                    epoch: if local_first { 8 } else { 7 },
+                    revision: 1,
+                    sender: "edge".into(),
+                    incarnation: "edge-run".into(),
+                    start: 0,
+                    end: 100,
+                    round: 1,
+                    message: "route".into(),
+                    target: String::new(),
                 },
-            )]),
-        },
-        false,
-        Some(Instant::now() + Duration::from_secs(30)),
-    )
-    .unwrap();
-    let (owner, current) = watch::channel(RoutePublication::Active(Arc::new(router)));
+                quantum: 1.0,
+                functions: BTreeMap::from([(
+                    "f".into(),
+                    FunctionPlan {
+                        version: version.clone(),
+                        generation: generation as i64,
+                        ready_replicas: i32::from(local_first),
+                        local_rate: 0.0,
+                        cloud_rate: 1.0,
+                        forecast_rate: 1.0,
+                        memory_mib: 1,
+                        demand_seconds: 1.0,
+                        utilization: 1.0,
+                        inbound: Vec::new(),
+                        outbound: Vec::new(),
+                    },
+                )]),
+            },
+            local_first,
+            Some(Instant::now() + Duration::from_secs(30)),
+        )
+        .unwrap()
+    };
+    let (owner, current) = watch::channel(RoutePublication::Active(Arc::new(router(false))));
     let ingress = OffloadIngress::new(
         Arc::new(Snapshot {
             revision: 1,
@@ -290,8 +343,59 @@ async fn offload_cloud_dispatch_bypasses_local_capacity_and_keeps_origin_id() {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| request.path() == path));
     assert_eq!(requests[0].json()["input"], json!({"a":1,"b":2}));
-    drop(owner);
+    owner.send_replace(RoutePublication::Active(Arc::new(router(true))));
+    // With a queue, retain the first ticket while its replica capacity is
+    // occupied. A second request is refused before the queue owns it.
+    #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
+    let pending = if profile != crate::config::AdmissionProfile::Direct {
+        let queued = tokio::spawn(invoke("queued-key"));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !state.queue().is_queue_full("f") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        Some(queued)
+    } else {
+        None
+    };
+
+    let (fallback, duplicate) = tokio::join!(invoke("fallback-key"), invoke("fallback-key"));
+    let fallback = fallback.unwrap();
+    let duplicate = duplicate.unwrap();
+    assert_eq!(fallback.status(), StatusCode::OK);
+    let duplicate: Value =
+        serde_json::from_slice(&to_bytes(duplicate.into_body(), 8192).await.unwrap()).unwrap();
+    let fallback: Value =
+        serde_json::from_slice(&to_bytes(fallback.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(fallback["output"]["served"], "cloud");
+    assert_ne!(fallback["executionId"], "cloud.fallback");
+    assert_eq!(duplicate["executionId"], fallback["executionId"]);
+    let replay = invoke("fallback-key").await.unwrap();
+    let replay: Value =
+        serde_json::from_slice(&to_bytes(replay.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(replay["executionId"], fallback["executionId"]);
+    assert_eq!(cloud.requests().len(), 3);
+
     drop(slot);
+    #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
+    let local = if let Some(queued) = pending {
+        queued.await.unwrap().unwrap()
+    } else {
+        invoke("local-key").await.unwrap()
+    };
+    #[cfg(not(any(feature = "sync-queue", feature = "async-queue")))]
+    let local = invoke("local-key").await.unwrap();
+    assert_eq!(local.status(), StatusCode::OK);
+    let local: Value =
+        serde_json::from_slice(&to_bytes(local.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(local["output"]["served"], "local");
+    let requests = cloud.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].path(), local_path);
+    drop(owner);
+    state.begin_shutdown();
     state.join_shutdown().await.unwrap();
     cloud.shutdown().await;
 }

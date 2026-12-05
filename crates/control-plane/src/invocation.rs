@@ -1778,6 +1778,33 @@ impl InvocationShared {
         )
     }
 
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    pub(crate) fn redirect_rejected_queue_to_cloud(
+        &self,
+        execution_id: &str,
+    ) -> Result<(), AdmissionError> {
+        let mut inner = self.lock_inner();
+        let record = inner
+            .live
+            .get_mut(execution_id)
+            .filter(|record| {
+                record.queued
+                    && record.attempt == 1
+                    && record.attempt_started_at.is_none()
+                    && record.task.is_none()
+                    && !record.completed
+            })
+            .ok_or(AdmissionError::Closed)?;
+        // A refused enqueue never transfers the ticket to the engine. Keep
+        // the logical record, input owner and waiter; remove queue retry state.
+        record.queued = false;
+        record.max_retries = 0;
+        record.ownership = None;
+        record.grant_tx = None;
+        record.queue_size = 0;
+        Ok(())
+    }
+
     fn insert_record(
         &self,
         execution_id: &str,
@@ -3191,7 +3218,7 @@ impl InvocationShared {
     /// until every physical attempt has drained.
     pub(crate) fn spawn_execution(
         self: &Arc<Self>,
-        context: ExecutionContext,
+        mut context: ExecutionContext,
         ownership: ExecutionOwnership,
         waiter: oneshot::Sender<Arc<TerminalAnswer>>,
         claim: Option<&mut KeyedClaimGuard>,
@@ -3200,12 +3227,6 @@ impl InvocationShared {
         let generation = context.generation;
         let started_at = context.started_at;
         let concurrency = context.dispatch.concurrency;
-        let bypasses_local_capacity = context.input.bypasses_local_capacity();
-        let max_retries = if bypasses_local_capacity {
-            0
-        } else {
-            context.dispatch.max_retries
-        };
         let name = ownership.name.clone();
         let idempotency_key = claim.as_ref().map(|claim| claim.key.clone());
         let claim_token = claim.as_ref().map(|claim| claim.token.clone());
@@ -3215,10 +3236,22 @@ impl InvocationShared {
         // action preceding publishAdmission. A refusal therefore leaves the
         // claim pending for the RAII guard to abandon, never a published
         // binding with no live record.
-        let first_slot = if bypasses_local_capacity {
+        let first_slot = if context.input.bypasses_local_capacity() {
             None
         } else {
-            Some(self.try_concurrency_direct(&name, concurrency)?)
+            match self.try_concurrency_direct(&name, concurrency) {
+                Ok(slot) => {
+                    context.input.resolve_local_first(false);
+                    Some(slot)
+                }
+                Err(AdmissionError::Saturated) if context.input.resolve_local_first(true) => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let max_retries = if context.input.bypasses_local_capacity() {
+            0
+        } else {
+            context.dispatch.max_retries
         };
         if let Err(error) = self.insert_live(
             &execution_id,
@@ -3433,6 +3466,8 @@ pub enum DispatchInput {
     PlannedLocal(Bytes, crate::offload_invocation::RouteFence),
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
     PlannedCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    PlannedLocalThenCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
     Local(Arc<RawValue>),
 }
 
@@ -3446,6 +3481,21 @@ impl DispatchInput {
         {
             false
         }
+    }
+
+    /// Resolve a local-first route at admission, before it reaches any transport.
+    pub(crate) fn resolve_local_first(&mut self, cloud: bool) -> bool {
+        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        if let Self::PlannedLocalThenCloud(body, forward) = self {
+            *self = if cloud {
+                Self::PlannedCloud(body.clone(), forward.clone())
+            } else {
+                Self::PlannedLocal(body.clone(), forward.fence.clone())
+            };
+            return true;
+        }
+        let _ = cloud;
+        false
     }
 }
 
@@ -3670,7 +3720,7 @@ struct AttemptOutcome {
 /// admission for the whole invocation, dispatches one transport per attempt,
 /// and waits for a prepared retry without holding physical capacity. It never
 /// performs a second public admission.
-async fn run_execution(
+pub(crate) async fn run_execution(
     shared: Arc<InvocationShared>,
     context: ExecutionContext,
     ownership: Arc<ExecutionOwnership>,
@@ -4628,6 +4678,8 @@ async fn dispatch_attempt(
             body
         }
 
+        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        DispatchInput::PlannedLocalThenCloud(..) => unreachable!("resolved at admission"),
         DispatchInput::Local(_) => {
             return Ok(TerminalAnswer::error(
                 "EXTERNAL_INPUT_MISSING",

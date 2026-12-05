@@ -852,9 +852,13 @@ idempotente all’origine, inoltra un solo hop e accetta l’envelope
 pubblico del destinatario. Non acquisisce uno slot locale e non
 ritenta un errore cloud. In loopback una funzione con tutti gli slot
 locali occupati esegue il carico remoto. Un replay usa il risultato
-archiviato e un 503 produce una sola richiesta. Restano il fallback
-`LOCAL_THEN_CLOUD`, l’invio ai peer, l’uso in assenza di piano pronto
-e il collegamento al servizio di produzione.
+archiviato e un 503 produce una sola richiesta. Il fallback
+`LOCAL_THEN_CLOUD` riusa l’ammissione logica quando manca uno slot
+diretto o la coda rifiuta il ticket per capacità o attesa stimata.
+Un ticket accettato resta locale. Le prove locali esercitano
+l’ammissione diretta, la coda per funzione e quella sincrona.
+Restano l’invio ai peer, l’uso in assenza di piano pronto e il
+collegamento al servizio di produzione.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

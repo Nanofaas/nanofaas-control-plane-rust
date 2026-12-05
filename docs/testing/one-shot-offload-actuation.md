@@ -110,7 +110,7 @@ Lo shutdown ritira la rotta prima del rilascio del catalogo. La prova
 con profilo e Oracle legge il piano locale mentre READY è sospeso
 e verifica che la selezione cessi al termine della finestra di grazia.
 
-La prova `offload_cloud_dispatch_bypasses_local_capacity_and_keeps_origin_id`
+La prova `offload_cloud_dispatch_and_direct_fallback_keep_origin_id`
 invia HTTP al cloud simulato con l’unico slot locale occupato.
 Verifica che il proprio identificativo rimanga nella risposta
 pubblica e che l’identificativo del destinatario sia riportato a
@@ -120,3 +120,10 @@ senza ritentare, anche se la funzione locale ha retry configurati.
 Il test del parser del gateway distingue un 404 marcato come risposta della
 funzione da un 404 di registrazione e conserva `Retry-After` per
 un 503 senza envelope.
+
+Con `LOCAL_THEN_CLOUD`, la prova diretta occupa l’unico slot e
+verifica una sola chiamata cloud, seguita da una chiamata locale
+dopo il rilascio. Le prove delle code tengono un ticket già
+accettato mentre il successivo rifiuto per profondità usa il cloud.
+La chiave del fallback riproduce lo stesso esito e il ticket
+accettato raggiunge solo l’endpoint locale.

@@ -1060,6 +1060,9 @@ fn planned_offload_input(
             (DispatchInput::External(body), IngressRoute::Cloud(cloud)) => {
                 Ok(DispatchInput::PlannedCloud(body, Box::new(cloud)))
             }
+            (DispatchInput::External(body), IngressRoute::LocalThenCloud(cloud)) => {
+                Ok(DispatchInput::PlannedLocalThenCloud(body, Box::new(cloud)))
+            }
             _ => Err(Box::new(service_unavailable())),
         },
         Err(RouteRefusal::Calibration) => Err(Box::new(api_error(
@@ -1385,7 +1388,7 @@ async fn admit_queued(
     name: &str,
     dispatch: DispatchSpec,
     generation: u64,
-    dispatch_input: DispatchInput,
+    mut dispatch_input: DispatchInput,
     input_bytes: usize,
     readable: bool,
     waiter: Option<oneshot::Sender<Arc<TerminalAnswer>>>,
@@ -1448,11 +1451,14 @@ async fn admit_queued(
             state
                 .invocation()
                 .record_queue_metric(name, crate::capacity::QueueMetric::Admitted(kind));
-            initial_lease = Some(
-                state
-                    .invocation()
-                    .try_concurrency_direct(name, dispatch.concurrency)?,
-            );
+            initial_lease = match state
+                .invocation()
+                .try_concurrency_direct(name, dispatch.concurrency)
+            {
+                Ok(lease) => Some(lease),
+                Err(AdmissionError::Saturated) if dispatch_input.resolve_local_first(true) => None,
+                Err(error) => return Err(error),
+            };
         }
         None
     } else {
@@ -1530,12 +1536,17 @@ async fn admit_queued(
                                 crate::capacity::ApplicationMetric::QueueRejected,
                             );
                         }
-                        state.invocation().cleanup_spawned_admission(
-                            &execution_id,
-                            name,
-                            idempotency_key.as_deref(),
-                        );
-                        return Err(sync_gateway_error(error, kind));
+                        let pressure = matches!(&error, crate::queue::SyncEnqueueError::Rejected(rejection)
+                            if matches!(rejection.reason, crate::sync_queue::SyncQueueRejectReason::Depth
+                                | crate::sync_queue::SyncQueueRejectReason::EstWait));
+                        if !pressure || !dispatch_input.resolve_local_first(true) {
+                            state.invocation().cleanup_spawned_admission(
+                                &execution_id,
+                                name,
+                                idempotency_key.as_deref(),
+                            );
+                            return Err(sync_gateway_error(error, kind));
+                        }
                     }
                 }
             }
@@ -1584,22 +1595,38 @@ async fn admit_queued(
                     crate::capacity::ApplicationMetric::QueueRejected,
                 );
                 drop(guard);
-                state.invocation().cleanup_spawned_admission(
-                    &execution_id,
-                    name,
-                    idempotency_key.as_deref(),
-                );
-                return Err(AdmissionError::Saturated);
+                if !dispatch_input.resolve_local_first(true) {
+                    state.invocation().cleanup_spawned_admission(
+                        &execution_id,
+                        name,
+                        idempotency_key.as_deref(),
+                    );
+                    return Err(AdmissionError::Saturated);
+                }
+            } else {
+                state
+                    .invocation()
+                    .record_queue_metric(name, crate::capacity::QueueMetric::Admitted(kind));
+                state
+                    .invocation()
+                    .record_application_metric(name, crate::capacity::ApplicationMetric::Enqueue);
             }
-            state
-                .invocation()
-                .record_queue_metric(name, crate::capacity::QueueMetric::Admitted(kind));
-            state
-                .invocation()
-                .record_application_metric(name, crate::capacity::ApplicationMetric::Enqueue);
         }
     }
 
+    dispatch_input.resolve_local_first(false);
+    if dispatch_input.bypasses_local_capacity()
+        && let Err(error) = state
+            .invocation()
+            .redirect_rejected_queue_to_cloud(&execution_id)
+    {
+        state.invocation().cleanup_spawned_admission(
+            &execution_id,
+            name,
+            idempotency_key.as_deref(),
+        );
+        return Err(error);
+    }
     let context = crate::invocation::ExecutionContext {
         execution_id: execution_id.clone(),
         dispatch,
@@ -1655,8 +1682,20 @@ async fn finish_queued_coordinator(
     let coordinator_ownership = Arc::clone(ownership);
     let coordinator_wake = Arc::clone(wake);
     let coordinator_tx = grant_tx.clone();
+    let cloud = context.input.bypasses_local_capacity();
     let task = tokio::spawn(async move {
         if start_rx.await.is_err() {
+            return;
+        }
+        if cloud {
+            crate::invocation::run_execution(
+                shared,
+                context,
+                coordinator_ownership,
+                None,
+                coordinator_wake,
+            )
+            .await;
             return;
         }
         crate::invocation::run_queued_execution(
@@ -1679,13 +1718,22 @@ async fn finish_queued_coordinator(
         drop(start_tx);
         return Err(AdmissionError::Closed);
     }
-    if start_tx.send(()).is_err() {
-        state.queue().remove_execution(execution_id);
-        state
-            .invocation()
-            .cleanup_spawned_admission(execution_id, name, idempotency_key);
-        return Err(AdmissionError::Closed);
-    }
+    let start = |sender: oneshot::Sender<()>| {
+        if sender.send(()).is_err() {
+            state.queue().remove_execution(execution_id);
+            state
+                .invocation()
+                .cleanup_spawned_admission(execution_id, name, idempotency_key);
+            return Err(AdmissionError::Closed);
+        }
+        Ok(())
+    };
+    let cloud_start = if cloud {
+        Some(start_tx)
+    } else {
+        start(start_tx)?;
+        None
+    };
     if let (Some(key), Some(token)) = (idempotency_key, claim_token) {
         if let Err(error) = state
             .invocation()
@@ -1703,6 +1751,9 @@ async fn finish_queued_coordinator(
         if let Some(claim) = claim.as_mut() {
             claim.mark_published();
         }
+    }
+    if let Some(sender) = cloud_start {
+        start(sender)?;
     }
     Ok(())
 }

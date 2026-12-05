@@ -24,6 +24,7 @@ pub(crate) enum RouteRefusal {
 pub(crate) enum IngressRoute {
     Local(RouteFence),
     Cloud(CloudForward),
+    LocalThenCloud(CloudForward),
 }
 
 #[derive(Debug, Clone)]
@@ -98,7 +99,9 @@ impl OffloadIngress {
         };
         match selected {
             Ok(Some(InvocationRoute::Local(epoch))) => Ok(Some(IngressRoute::Local(fence(epoch)))),
-            Ok(Some(InvocationRoute::Cloud(epoch))) => {
+            Ok(Some(
+                route @ (InvocationRoute::Cloud(epoch) | InvocationRoute::LocalThenCloud(epoch)),
+            )) => {
                 let origin = self
                     .routes
                     .with_active(name, generation, revision, epoch, |plan| {
@@ -113,7 +116,10 @@ impl OffloadIngress {
                     headers,
                 )
                 .ok_or(RouteRefusal::Unavailable)?;
-                Ok(Some(IngressRoute::Cloud(cloud)))
+                Ok(Some(match route {
+                    InvocationRoute::LocalThenCloud(_) => IngressRoute::LocalThenCloud(cloud),
+                    _ => IngressRoute::Cloud(cloud),
+                }))
             }
             _ => Err(RouteRefusal::Unavailable),
         }
