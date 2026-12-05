@@ -632,3 +632,10 @@ per tutta l’epoca. Un cambio di revisione Oracle durante le query invalida
 l’input. La prova passa dal catalogo Rust al solver con un carico Oracle
 esatto che Java rifiuta. Restano configurazione, API e ciclo di attuazione.
 [Confini e verifica locale](testing/one-shot-epoch-input.md)
+
+L’asta locale riproduce l’ordinamento delle offerte, i prezzi proposti, le
+richieste aggregate e il riparto proporzionale della memoria. Le richieste
+di sola memoria producono conteggi di repliche e restano fuori dalle
+assegnazioni di traffico. I due calcoli sono verificati nei test. Restano
+lo stato dei round, le conferme e il trasporto tra nodi.
+[Confronto con il motore Java](../tools/java-oracles/one-shot-auction/README.md)

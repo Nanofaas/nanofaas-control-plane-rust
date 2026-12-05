@@ -89,6 +89,12 @@ mod flow_units;
 #[cfg(test)]
 mod offload_solver;
 
+#[cfg(test)]
+mod offload_bids;
+
+#[cfg(test)]
+mod offload_auction_memory;
+
 #[cfg(all(test, feature = "forecasting"))]
 mod offload_epoch_input;
 

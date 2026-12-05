@@ -105,7 +105,7 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         id: RuleId::NumericLeafBoundary,
-        summary: "flow_units, forecast_model, holt, offload_solver and scaling_decision may only reference their named internal helpers",
+        summary: "forecasting, scaling and offload calculations may only reference their named internal helpers",
     },
 ];
 
@@ -206,6 +206,8 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
                 "flow_units",
                 "forecast_model",
                 "holt",
+                "offload_auction_memory",
+                "offload_bids",
                 "offload_solver",
                 "scaling_decision",
             ],

@@ -1,0 +1,8 @@
+reference_aggregate	node-2,2,3f847ae147ae147b,false;node-1,1,3f847ae147ae147b,false
+reference_unit	node-2,1,3f847ae147ae147b,false;node-2,1,3f847ae147ae147b,false;node-1,1,3f847ae147ae147b,false
+weighted	b,2,3fd570a3d70a3d6f,false;a,1,3fbc28f5c28f5c29,false
+memory_residual	a,2,3fe3851eb851eb85,false;b,1,3fda3d70a3d70a3e,false;a,0,0000000000000000,true;b,0,0000000000000000,true;d,0,0000000000000000,true
+utf16_tie	node-,1,3f847ae147ae147b,false
+large_aggregate	seller,9007199254740991,3f847ae147ae147b,false
+large_units	bid count limit
+zero_wanted	none

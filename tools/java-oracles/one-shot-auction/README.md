@@ -1,0 +1,25 @@
+# Local one-shot auction calculations
+
+The buyer step ranks compatible offers by utility, forms aggregate or unit
+bids, and requests spare memory when the load remains uncovered. The
+seller's memory-only step reserves replicas in proportion to the number
+of requests. It has no ready grant or traffic to publish. NanoFaaS Java's
+`EpochCoordinator` calls the buyer step in each auction round. The seller
+uses the memory allocation only when closing a round without traffic bids.
+
+The probes compile the original auction and solver classes at
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8` with JDK 25 from the sibling
+`../nanofaas` checkout. Run from the Rust repository root:
+
+```sh
+sh tools/java-oracles/one-shot-auction/run.sh bids | diff -u tools/java-oracles/one-shot-auction/bids.tsv -
+sh tools/java-oracles/one-shot-auction/run.sh memory | diff -u tools/java-oracles/one-shot-auction/memory.tsv -
+cargo test --locked --offline --no-default-features --features forecasting,runtime-config -p nanofaas-control-plane --lib offload_
+sh scripts/check_architecture.sh
+```
+
+The Rust tests check exact bid prices and order, UTF-16 tie breaks, memory
+requests, resource bounds and the reference outcomes. Rust uses bounded
+integer arithmetic for proportional memory and checks replica-count limits
+before accepting an allocation. Both calculations are compiled only in
+tests while the stateful auction and peer exchange are pending.

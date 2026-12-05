@@ -8,3 +8,7 @@ mod scaling_decision;
 mod flow_units;
 #[cfg(test)]
 mod offload_solver;
+#[cfg(test)]
+mod offload_auction_memory;
+#[cfg(test)]
+mod offload_bids;
