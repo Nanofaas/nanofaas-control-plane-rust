@@ -277,6 +277,20 @@ artifact contract for local process launches. An image-based NanoLab
 workflow needs real image identities and an explicit Rust input to the
 distribution consumer. Preserve the Java plugin for existing Java
 recipes and SDK builds. This inventory comes from source inspection.
+The local integration oracle invokes the real NanoLab
+`read_distribution` from `d9f768b3`, using a hash-matched synthetic
+single-platform profile and report. The Java identity was accepted. Changing
+only the control-plane SDK to `rust` failed with
+`Recipe distribution components differ from recipe`. This checks the
+consumer's component-identity validation and uses no image or daemon.
+An end-to-end NanoLab recipe integration needs a consumer path that accepts
+an explicitly Rust component.
+
+```sh
+# NANOLAB_PYTHON points to the environment for NanoLab d9f768b3.
+"$NANOLAB_PYTHON" -B tools/nanolab-oracles/distribution_identity.py
+```
+
 Exercise a local Rust launch and a local image assembly before claiming
 NanoLab coverage for those workflows.
 
