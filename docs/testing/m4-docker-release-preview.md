@@ -47,3 +47,29 @@ La prova one-shot usa una singola funzione su rete nominata e l'Engine simulato.
 Il picco copre registrazione, callback, conferma del rilascio, nuova invocazione
 e cancellazione. Le due righe descrivono scenari diversi e non costituiscono
 un confronto prestazionale fra modalità.
+
+## Prova locale con Docker Engine reale
+
+Su Linux x86_64, la prova ha usato Docker Engine Debian 20.10.24 con
+API 1.41, un daemon effimero in namespace utente, mount, rete e PID
+privati e un binario debug con il solo provider container locale.
+Il control plane e il runtime HTTP sintetico erano nella stessa rete
+Docker. Non sono stati pubblicati servizi sull’host né scaricate immagini.
+
+Usa un socket Docker Unix su un daemon di test e un binario Linux con
+`container-deployment-provider`. La prova importa le immagini dal
+filesystem locale, crea una rete dedicata e rimuove le risorse che ha
+creato. Il processo di test deve raggiungere gli indirizzi del bridge
+Docker. Servono Rust, la CLI Docker, `curl` e la toolchain GNU locale.
+
+```sh
+cargo build --locked --offline --no-default-features \
+  --features container-deployment-provider -p nanofaas-control-plane
+sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane
+```
+
+La sequenza osservata è stata HTTP 201, 200, 200 e 204. Il test confronta
+l’ID della replica prima e dopo il riavvio del control plane con catalogo
+persistente e verifica che la cancellazione la rimuova. La prova copre
+una funzione ordinaria via Docker Engine. Restano aperte le prove
+one-shot su daemon reale e quelle degli adattatori CLI e Podman.
