@@ -160,10 +160,14 @@ public final class OrdinaryLifecycleProbe {
             }
             require(adapter.started.stream().sorted().toList().equals(List.of(2, 3, 4)), "wrong launched indices");
             require(adapter.removed.equals(List.of(PREFIX + "-r3", PREFIX + "-r4")), "wrong suffix cleanup");
-            require(provider.getReplicaStatus("echo").readyReplicas() == 2, "ready prefix was not retained");
+            var reported = provider.getReplicaStatus("echo");
+            require(reported.readyReplicas() == 2, "ready prefix was not retained");
+            require(reported.desiredReplicas() == 2, "status should report the tracked replicas after failure");
             require(provider.provision(spec).deploymentObjects().equals(current.deploymentObjects()),
                     "scale-up replaced the invocation target");
-            System.out.println("partialScaleUp=retained1And2 removed3And4 sameGeneration=true");
+            System.out.printf("partialScaleUp=retained1And2 removed3And4 sameGeneration=true"
+                    + " requested=4 reportedDesired=%d reportedReady=%d%n",
+                    reported.desiredReplicas(), reported.readyReplicas());
         }
     }
 

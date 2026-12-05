@@ -24,7 +24,13 @@ can still admit work while an existing dispatch is active. When scaling from
 one to four and replica 3 fails readiness, the provider keeps ready replica 2
 and removes replicas 3 and 4. Both operations preserve the invocation target
 identity. The fake runtime records actual starts and removals, including the
-ready replica 4 that the provider removes after the gap.
+ready replica 4 that the provider removes after the gap. After requesting
+four replicas, the provider reports `desiredReplicas=2` and `readyReplicas=2`
+because the status read counts the two tracked replicas. The pinned
+`FunctionController` receives this value through `FunctionService` and
+`ManagedDeploymentCoordinator`, which returns the provider observation.
+This probe exercises the provider with a fake runtime and follows the REST
+wiring in source.
 
 A failed rolling timeout update leaves replicas 1 and 3. The probe constructs
 `{"timeoutMs":40}` with the original `FunctionUpdateRequest` and applies it to
@@ -72,7 +78,7 @@ order=[http://replica-1:8080, http://replica-2:8080, http://replica-1:8080, http
 busyScaleDown=refusedWithoutRemoval busyDelete=removedAfterDrainBudget
 shortDrain releaseWithinBudget=true first=false immediateRetry=true
 scaleDown=removed3Then2 retainedBusyReplica=admitted sameGeneration=true
-partialScaleUp=retained1And2 removed3And4 sameGeneration=true
+partialScaleUp=retained1And2 removed3And4 sameGeneration=true requested=4 reportedDesired=2 reportedReady=2
 identicalTimeoutPatchRetry=returnedSuccess noNewLaunches ready=2 oldReplica1Unchanged=true
 failedRollingUpdate=missing2 scaleRetry=conflictAt3 survivors=[1, 3]
 overflow replicas=2 perReplica=1073741824 admitted=1 second=refused
