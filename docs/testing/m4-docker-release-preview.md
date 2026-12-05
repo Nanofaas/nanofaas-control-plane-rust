@@ -89,6 +89,32 @@ sh scripts/test-docker-native.sh - target/debug/nanofaas-control-plane /percorso
 Tutte e tre le varianti hanno risposto con HTTP 201, 200, 200 e 204.
 Il test confronta l’ID della replica prima e dopo il riavvio del control
 plane con catalogo persistente e verifica che la cancellazione la
-rimuova. La prova copre una funzione ordinaria. Restano aperte le prove
-one-shot su daemon reale. [Issue Java #339](https://github.com/Nanofaas/nanofaas/issues/339)
+rimuova. La prova copre una funzione ordinaria. [Issue Java #339](https://github.com/Nanofaas/nanofaas/issues/339)
 · [Issue Java #340](https://github.com/Nanofaas/nanofaas/issues/340)
+
+
+## One-shot con SDK Rust su Docker Engine reale
+
+La prova locale usa il workload `one-shot-workload` e l’SDK Rust dal
+commit Java `8a681ff4a83badd28f8350f68f227737e8cb5ce8`. Docker Engine
+20.10.24 esegue il control plane e la funzione nella stessa rete nominata.
+La prova registra la funzione, invoca due volte la stessa replica,
+riavvia il control plane, verifica il riuso dell’ID e invoca di nuovo.
+Controlla output, ricevute `RELEASED` del runtime originale, esattamente
+tre handler con esito positivo e la rimozione della replica al DELETE.
+Il profilo eseguibile è debug e la modalità della prova è Engine.
+
+```sh
+set -eu
+sources=$(mktemp -d)
+trap 'rm -rf "$sources"' EXIT
+git -C ../nanofaas archive 8a681ff4a83badd28f8350f68f227737e8cb5ce8 \
+  functions/rust/one-shot-workload sdks/rust |
+  tar -x -C "$sources"
+cargo build --locked --offline --target-dir "$sources/target" \
+  --manifest-path "$sources/functions/rust/one-shot-workload/Cargo.toml"
+cargo build --locked --offline --no-default-features \
+  --features container-deployment-provider -p nanofaas-control-plane
+NANOFAAS_NATIVE_ONE_SHOT_BINARY="$sources/target/debug/one-shot-workload" \
+  sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane
+```

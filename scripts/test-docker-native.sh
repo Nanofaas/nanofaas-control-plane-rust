@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ordinary NanoFaaS deployment against a disposable Linux container runtime.
+# NanoFaaS deployment against a disposable Linux container runtime.
 set -eu
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -24,6 +24,16 @@ else
 fi
 test -x "$binary"
 command -v awk >/dev/null
+workload=${NANOFAAS_NATIVE_ONE_SHOT_BINARY-}
+if [ -n "$workload" ]; then
+    if [ -n "$adapter" ]; then
+        printf '%s\n' 'The SDK one-shot fixture requires the Docker Engine named-network mode' >&2
+        exit 2
+    fi
+    workload=$(realpath "$workload")
+    test -x "$workload"
+    command -v python3 >/dev/null
+fi
 runtime_at() {
     if [ -n "$docker_host" ]; then
         env -u DOCKER_CONTEXT docker --host "$docker_host" "$@"
@@ -32,10 +42,11 @@ runtime_at() {
     fi
 }
 
-fixture=$(mktemp -d /tmp/nanofaas-docker-product.XXXXXX)
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/nanofaas-docker-product.XXXXXX")
 suffix=$(basename "$fixture" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')
 function_name="echo-$suffix"
 network="nanofaas-smoke-$suffix"
+plane_name="nanofaas-plane-$suffix"
 control_plane=
 runtime_image=
 product_image=
@@ -89,8 +100,13 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$fixture/rootfs/bin" "$fixture/rootfs/etc/ssl/certs" "$fixture/catalog"
-rustc --edition 2024 -O "$root/tests/fixtures/local-provider/docker-native-runtime.rs" \
-    -o "$fixture/runtime"
+if [ -z "$workload" ]; then
+    workload_binary="$fixture/runtime"
+    rustc --edition 2024 -O "$root/tests/fixtures/local-provider/docker-native-runtime.rs" \
+        -o "$workload_binary"
+else
+    workload_binary="$workload"
+fi
 
 install_binary() {
     from=$1
@@ -109,7 +125,7 @@ if [ -n "$docker_host" ]; then
 else
     runtime_at version
 fi
-install_binary "$fixture/runtime" fixture
+install_binary "$workload_binary" fixture
 runtime_image=$(tar -C "$fixture/rootfs" -cf - . |
     runtime_at import --change 'CMD ["/bin/fixture"]' -)
 if [ -z "$adapter" ]; then
@@ -131,13 +147,14 @@ start_control_plane() {
         control_plane=$!
         ip=127.0.0.1
     else
-        control_plane=$(runtime_at run --network "$network" -d \
+        control_plane=$(runtime_at run --network "$network" --name "$plane_name" -d \
             --volume "$socket:/daemon.sock" --volume "$fixture/catalog:/data" \
             --env DOCKER_HOST=unix:///daemon.sock \
             "$product_image" /bin/nanofaas --listen 0.0.0.0:28080 --management-listen 0.0.0.0:28081 \
             --catalog-path /data/catalog.json \
             --nanofaas.container-local.runtime-adapter=docker-java \
-            "--nanofaas.container-local.network-name=$network")
+            "--nanofaas.container-local.network-name=$network" \
+            "--nanofaas.container-local.callback-url=http://$plane_name:28080/v1/internal/executions")
         ip=$(runtime_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$control_plane")
     fi
     api="http://$ip:28080/v1/functions"
@@ -155,11 +172,15 @@ start_control_plane() {
     return 1
 }
 
+request_api() {
+    code=$(curl --noproxy '*' --silent --show-error --max-time 30 --output "$fixture/body" \
+        --write-out '%{http_code}' "$@")
+}
+
 call_api() {
     expected=$1
     shift
-    code=$(curl --noproxy '*' --silent --show-error --max-time 30 --output "$fixture/body" \
-        --write-out '%{http_code}' "$@")
+    request_api "$@"
     if [ "$code" != "$expected" ]; then
         printf 'Expected HTTP %s, received %s\n' "$expected" "$code" >&2
         cat "$fixture/body" >&2
@@ -169,20 +190,87 @@ call_api() {
 }
 
 
+invoke_fixture() {
+    seed=$1
+    if [ -z "$workload" ]; then
+        call_api 200 -H 'content-type: application/json' --data "{\"input\":$seed}" \
+            "$api/$function_name:invoke"
+        grep -q '"from":"docker"' "$fixture/body"
+        return
+    fi
+
+    input=$(printf '{"input":{"iterations":0,"working_set_bytes":0,"seed":%s}}' "$seed")
+    for attempt in $(seq 1 50); do
+        request_api -H 'content-type: application/json' --data "$input" "$api/$function_name:invoke"
+        if [ "$code" = 200 ]; then
+            break
+        fi
+        if [ "$code" != 503 ] || ! python3 -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    assert json.load(f)["error"]["code"] == "RUNTIME_HANDLER_SATURATED"
+' "$fixture/body"; then
+            break
+        fi
+        # The SDK exposes release before the control plane observes it.
+        sleep 0.1
+    done
+    if [ "$code" != 200 ]; then
+        printf 'Expected a completed one-shot invocation, received HTTP %s\n' "$code" >&2
+        cat "$fixture/body" >&2
+        return 1
+    fi
+    printf 'HTTP %s\n' "$code"
+    execution=$(python3 -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    result = json.load(f)
+assert result["output"] == int(sys.argv[2]), result
+print(result["executionId"])
+' "$fixture/body" "$seed")
+    replica_ip=$(runtime_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$before")
+    for attempt in $(seq 1 50); do
+        if curl --noproxy '*' --silent --fail --max-time 1 \
+            "http://$replica_ip:8080/runtime/executions/$execution" |
+            python3 -c '
+import json, sys
+try:
+    result = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(not (result["state"] == "RELEASED" and result["handlerStarted"]))
+'; then
+            return
+        fi
+        sleep 0.1
+    done
+    printf 'No physical release receipt for execution %s\n' "$execution" >&2
+    return 1
+}
+
 start_control_plane
-spec=$(printf '{"name":"%s","image":"%s","executionMode":"DEPLOYMENT","maxRetries":0,"concurrency":1}' \
-    "$function_name" "$runtime_image")
+env_spec=
+if [ -n "$workload" ]; then
+    env_spec=',"runtimeMode":"HTTP","env":{"PORT":"8080","NANOFAAS_ONE_SHOT_PROFILE":"true","NANOFAAS_MAX_CONCURRENT_HANDLERS":"1"}'
+fi
+spec=$(printf '{"name":"%s","image":"%s","executionMode":"DEPLOYMENT","maxRetries":0,"concurrency":1%s}' \
+    "$function_name" "$runtime_image" "$env_spec")
 call_api 201 -H 'content-type: application/json' --data "$spec" "$api"
 before=$(replicas -q)
 test -n "$before"
-call_api 200 -H 'content-type: application/json' --data '{"input":1}' "$api/$function_name:invoke"
-grep -q '"from":"docker"' "$fixture/body"
+invoke_fixture 1
+if [ -n "$workload" ]; then
+    invoke_fixture 2
+fi
 stop_control_plane
 control_plane=
 start_control_plane
 test "$(replicas -q)" = "$before"
-call_api 200 -H 'content-type: application/json' --data '{"input":2}' "$api/$function_name:invoke"
-grep -q '"from":"docker"' "$fixture/body"
+invoke_fixture 3
+if [ -n "$workload" ]; then
+    curl --noproxy '*' --silent --fail --max-time 2 "http://$replica_ip:8080/metrics" |
+        grep -Fx 'nanofaas_runtime_invocations_total{status="success"} 3'
+fi
 call_api 204 -X DELETE "$api/$function_name"
 test -z "$(replicas -aq)"
 printf '%s\n' 'Container registration, dispatch, recovery and cleanup passed'
