@@ -6,16 +6,17 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const PREFIX_BYTES: u32 = 4;
-const MAX_PAYLOAD_BYTES: u32 = 2 * 1024 * 1024 - PREFIX_BYTES;
+pub(super) const MAX_PAYLOAD_BYTES: u32 = 2 * 1024 * 1024 - PREFIX_BYTES;
 
 pub(crate) async fn read_frame(
     reader: &mut (impl AsyncRead + Unpin),
 ) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; PREFIX_BYTES as usize];
-    if reader.read(&mut prefix[..1]).await? == 0 {
+    let received = reader.read(&mut prefix).await?;
+    if received == 0 {
         return Ok(None);
     }
-    reader.read_exact(&mut prefix[1..]).await?;
+    reader.read_exact(&mut prefix[received..]).await?;
     let length = u32::from_be_bytes(prefix);
     if length > MAX_PAYLOAD_BYTES {
         return Err(io::Error::new(
@@ -87,16 +88,56 @@ mod tests {
         assert_eq!(&frame[..4], &[0, 0, 0, 117]);
     }
 
+    #[test]
+    fn rust_encodes_application_messages_like_the_java_fixtures() {
+        use crate::p2p_application_envelope::{ApplicationMessage, encode};
+
+        let frames: std::collections::BTreeMap<_, _> = java_frames().collect();
+        for (name, message, payload) in [
+            (
+                "application",
+                ApplicationMessage::Request {
+                    topic: "test-topic",
+                    correlation: "request-1",
+                },
+                &[1, 2, 3][..],
+            ),
+            (
+                "application-send",
+                ApplicationMessage::Send {
+                    topic: "caffè-😀"
+                },
+                &[][..],
+            ),
+        ] {
+            assert_eq!(
+                encode("127.0.0.1:4801", message, payload).unwrap(),
+                frames[name]
+            );
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerClusterEnvelopeProbe classpath"]
     async fn exchanges_java_application_messages_over_tcp() {
         use std::{process::Command, time::Duration};
+
+        use crate::p2p_application_envelope::{ApplicationMessage, encode};
 
         const CLASS: &str =
             "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerClusterEnvelopeProbe";
         let classpath = std::env::var_os("NANOFAAS_JAVA_CLUSTER_PROBE_CLASSPATH")
             .expect("set the probe classpath as described in the Java oracle README");
         let frames: std::collections::BTreeMap<_, _> = java_frames().collect();
+        let reply = encode(
+            "127.0.0.1:4802",
+            ApplicationMessage::Response {
+                correlation: "request-1",
+            },
+            &[4, 5, 6],
+        )
+        .unwrap();
+        assert_eq!(reply, frames["application-response"]);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut java = Command::new("java")
             .arg("-cp")
@@ -112,7 +153,7 @@ mod tests {
         let exchange = tokio::time::timeout(Duration::from_secs(8), async {
             let (mut socket, _) = listener.accept().await?;
             let request = read_frame(&mut socket).await?;
-            write_frame(&mut socket, &frames["application-response"]).await?;
+            write_frame(&mut socket, &reply).await?;
             socket.shutdown().await?;
             Ok::<_, io::Error>(request)
         })

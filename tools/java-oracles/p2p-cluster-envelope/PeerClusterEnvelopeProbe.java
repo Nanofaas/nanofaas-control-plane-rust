@@ -33,6 +33,11 @@ public final class PeerClusterEnvelopeProbe {
                 .data(syncData())
                 .build());
         emit("application-response", applicationResponse());
+        emit("application-send", Message.withQualifier("p2p.msg")
+                .header("topic", "caffè-😀")
+                .sender(ADDRESS)
+                .data(new byte[0])
+                .build());
     }
 
     private static Message applicationRequest() {

@@ -1145,8 +1145,9 @@ aperte. [Prova locale e issue Java #326](../tools/java-oracles/p2p-late-ping/REA
 Il framing TCP privato legge e scrive i frame con il prefisso ScalaCube
 e il limite di 2 MiB. Le prove locali riproducono un messaggio applicativo
 e una sincronizzazione di membership generati dal codec Java originale.
-Il framing conserva il payload opaco. La membership e una prova con
-nodi Java e Rust sono ancora da collegare.
+Il framing conserva il payload opaco. La prova su loopback verifica anche
+che il codec Java originale accetti una risposta generata da Rust. Restano
+la decodifica Rust dell’envelope e la prova di membership tra nodi Java e Rust.
 [Fixture dell’envelope ScalaCube](../tools/java-oracles/p2p-cluster-envelope/README.md)
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
