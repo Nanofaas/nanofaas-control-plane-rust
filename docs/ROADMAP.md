@@ -623,3 +623,12 @@ parziale alla scadenza. La stessa suite di 80 casi è eseguita sul solver
 Java e sul port Rust. Il solver è compilato nei test, in attesa del
 collegamento all’input e al ciclo dell’epoca.
 [Contributo DeepSeek, revisione e prove](../tools/java-oracles/one-shot-solver/README.md)
+
+La preparazione locale dell’epoca collega catalogo, profilo, forecasting
+ed LSP nel profilo di test con `forecasting`. Verifica generazione, digest,
+backend, runtime, quote, co-location e controllo fisico delle repliche
+prima di produrre l’input. Una selezione dei parametri di forecasting vale
+per tutta l’epoca. Un cambio di revisione Oracle durante le query invalida
+l’input. La prova passa dal catalogo Rust al solver con un carico Oracle
+esatto che Java rifiuta. Restano configurazione, API e ciclo di attuazione.
+[Confini e verifica locale](testing/one-shot-epoch-input.md)

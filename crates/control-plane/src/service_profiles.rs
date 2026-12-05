@@ -55,24 +55,24 @@ struct Environment {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CalibratedFunction {
-    function: String,
-    image_digest: String,
-    runtime: String,
-    backend: String,
-    input_hash: String,
+    pub(crate) function: String,
+    pub(crate) image_digest: String,
+    pub(crate) runtime: String,
+    pub(crate) backend: String,
+    pub(crate) input_hash: String,
     #[serde(deserialize_with = "decimal")]
-    cpu_quota: f64,
+    pub(crate) cpu_quota: f64,
     #[serde(rename = "memoryMiB")]
-    memory_mib: i64,
+    pub(crate) memory_mib: i64,
     replicas: i32,
     #[serde(deserialize_with = "bounded_list")]
-    co_location: Vec<String>,
+    pub(crate) co_location: Vec<String>,
     #[serde(deserialize_with = "decimal")]
-    service_seconds: f64,
+    pub(crate) service_seconds: f64,
     #[serde(deserialize_with = "object")]
     statistics: Statistics,
     #[serde(deserialize_with = "object")]
-    validity: Validity,
+    pub(crate) validity: Validity,
     #[serde(deserialize_with = "object")]
     measurement: Measurement,
 }
@@ -91,9 +91,9 @@ struct Statistics {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Validity {
-    min_replicas: i32,
-    max_replicas: i32,
+pub(crate) struct Validity {
+    pub(crate) min_replicas: i32,
+    pub(crate) max_replicas: i32,
     #[serde(deserialize_with = "decimal")]
     max_relative_capacity_error: f64,
 }

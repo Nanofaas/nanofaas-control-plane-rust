@@ -76,8 +76,6 @@ impl Forecasting {
             .unwrap_or_else(|error| error.into_inner()) = selected;
     }
 
-    /// The offload module will query this owner using the node and function
-    /// generation observed for the epoch.
     #[allow(dead_code, reason = "The offload module is not wired yet")]
     pub(crate) fn forecast(
         &self,
@@ -87,17 +85,102 @@ impl Forecasting {
         start: i128,
         end: i128,
     ) -> Option<crate::forecast_observations::ForecastEstimate> {
+        self.window(local_node, node, start, end)
+            .forecast(generation)
+    }
+
+    pub(crate) fn window<'a>(
+        &'a self,
+        local_node: &'a str,
+        node: &'a str,
+        start: i128,
+        end: i128,
+    ) -> ForecastWindow<'a> {
+        ForecastWindow {
+            source: self,
+            selected: self.selection(),
+            local_node,
+            node,
+            start,
+            end,
+        }
+    }
+}
+
+/// An epoch uses the same provider and model parameters for every query.
+/// The snapshot carries no lock across storage access or model execution.
+#[cfg(feature = "forecasting")]
+pub(crate) struct ForecastWindow<'a> {
+    source: &'a Forecasting,
+    selected: ForecastSelection,
+    local_node: &'a str,
+    node: &'a str,
+    start: i128,
+    end: i128,
+}
+
+#[cfg(feature = "forecasting")]
+impl ForecastWindow<'_> {
+    fn oracle_query<'a>(
+        &'a self,
+        generation: &'a FunctionGeneration,
+    ) -> Option<crate::forecast_oracle::OracleQuery<'a>> {
+        crate::forecast_oracle::OracleQuery::new(
+            self.node,
+            &generation.function,
+            generation.id,
+            self.start,
+            self.end,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn duration_nanos(&self) -> Option<i128> {
+        self.end.checked_sub(self.start).filter(|nanos| *nanos > 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn provider(&self) -> crate::config::ForecastProvider {
+        self.selected.provider
+    }
+
+    #[cfg(test)]
+    pub(crate) fn oracle_segments(
+        &self,
+        generation: &FunctionGeneration,
+        visit: impl FnMut(f64, i128),
+    ) -> Option<Result<(u64, i128), crate::forecast_oracle::OracleSnapshot>> {
+        let query = self.oracle_query(generation)?;
+        Some(
+            self.source
+                .oracle
+                .visit_segments(&query, self.source.now(), visit),
+        )
+    }
+
+    pub(crate) fn forecast(
+        &self,
+        generation: &FunctionGeneration,
+    ) -> Option<crate::forecast_observations::ForecastEstimate> {
         use crate::config::ForecastProvider;
         use crate::forecast_model::TrendModel;
         use crate::forecast_observations::{ForecastEstimate, ForecastStatus};
-        use crate::forecast_oracle::{OracleQuery, OracleStatus};
+        use crate::forecast_oracle::OracleStatus;
 
-        let selected = self.selection();
-        let now = self.now();
-        let query = OracleQuery::new(node, &generation.function, generation.id, start, end)?;
+        let selected = self.selected;
+        let Self {
+            source,
+            local_node,
+            node,
+            start,
+            end,
+            ..
+        } = *self;
+        let now = source.now();
+        let query = self.oracle_query(generation)?;
         let model = match selected.provider {
             ForecastProvider::Oracle => {
-                let value = self.oracle.forecast(&query, now);
+                let value = source.oracle.forecast(&query, now);
                 let status = match value.status {
                     OracleStatus::Available => ForecastStatus::Available,
                     OracleStatus::Missing => ForecastStatus::Missing,
@@ -124,8 +207,8 @@ impl Forecasting {
                 produced_at: None,
             });
         }
-        let sample = self.sample(generation, model, now);
-        let evaluated_at = self.now();
+        let sample = source.sample(generation, model, now);
+        let evaluated_at = source.now();
         #[cfg(feature = "forecasting-wasm")]
         if selected.provider == ForecastProvider::HoltWasm {
             return Some(sample.estimate_with(
@@ -138,7 +221,13 @@ impl Forecasting {
                         window,
                         from,
                         until,
-                        |rates, steps| self.wasm.lock().ok()?.forecast(rates, steps, selected.holt),
+                        |rates, steps| {
+                            source
+                                .wasm
+                                .lock()
+                                .ok()?
+                                .forecast(rates, steps, selected.holt)
+                        },
                     )
                 },
             ));
@@ -279,10 +368,12 @@ mod tests {
             forecast.replace_selection(next);
         };
 
+        let saved = forecast.window("edge", "edge", observed_end, forecast_end);
         let earlier = query();
         assert_eq!(earlier.rate, Some(0.1));
         switch("oracle");
         assert_eq!(query().rate, Some(9.0));
+        assert_eq!(saved.forecast(&generation).unwrap().rate, Some(0.1));
         switch("ewma");
         assert_eq!(query().rate, Some(0.1));
         assert_eq!(earlier.rate, Some(0.1));

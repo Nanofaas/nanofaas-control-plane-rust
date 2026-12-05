@@ -1,0 +1,463 @@
+//! Freeze validated calibration, registrations and forecast inputs for one solve.
+//! The caller supplies detached catalog responses and provider capabilities.
+
+use std::collections::BTreeMap;
+
+use nanofaas_protocol::{ConcurrencyControlMode, ExecutionMode, FunctionResponse, RuntimeMode};
+
+use crate::config::ForecastProvider;
+use crate::flow_units::{FlowUnits, Quantity};
+use crate::forecasting::ForecastWindow;
+use crate::generation::FunctionGeneration;
+use crate::offload_solver::{Function, LocalProblem, Model};
+use crate::service_profiles::{CalibratedFunction, ProfileError, Purpose, ServiceProfileStore};
+
+pub(crate) struct FunctionPolicy<'a> {
+    pub(crate) generation: u64,
+    pub(crate) image_digest: &'a str,
+    pub(crate) input_hash: &'a str,
+    pub(crate) utilization: f64,
+    pub(crate) alpha: f64,
+    pub(crate) delta: f64,
+    pub(crate) gamma: f64,
+}
+
+/// The fields of a validated configuration needed to prepare the local solve.
+pub(crate) struct PlanSettings<'a> {
+    pub(crate) revision: i64,
+    pub(crate) profile_id: &'a str,
+    pub(crate) fingerprint: &'a str,
+    pub(crate) purpose: Purpose,
+    pub(crate) allow_synthetic: bool,
+    pub(crate) period_nanos: i128,
+    pub(crate) memory_mib: i64,
+    pub(crate) quantum: f64,
+    pub(crate) functions: BTreeMap<&'a str, FunctionPolicy<'a>>,
+}
+
+pub(crate) struct ReplicaRegistration<'a> {
+    pub(crate) function: &'a FunctionResponse,
+    pub(crate) generation: u64,
+    pub(crate) physical_control: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedEpoch {
+    pub(crate) configuration_revision: i64,
+    pub(crate) profile_revision: i64,
+    pub(crate) profile_hash: String,
+    pub(crate) forecast_provider: ForecastProvider,
+    pub(crate) oracle_revision: Option<u64>,
+    /// Same deterministic function order as `problem.functions`.
+    pub(crate) identities: Vec<PreparedFunctionIdentity>,
+    pub(crate) problem: LocalProblem,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedFunctionIdentity {
+    pub(crate) generation: FunctionGeneration,
+    pub(crate) image_digest: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InputError {
+    PeriodMismatch,
+    Profile(ProfileError),
+    MissingFunction(String),
+    IncompatibleFunction(String),
+    UnavailableForecast(String),
+    OracleRevisionChanged,
+    Grid(&'static str),
+}
+
+pub(crate) fn prepare(
+    settings: &PlanSettings<'_>,
+    profiles: &ServiceProfileStore,
+    forecasts: &ForecastWindow<'_>,
+    registered: &BTreeMap<&str, ReplicaRegistration<'_>>,
+) -> Result<PreparedEpoch, InputError> {
+    if forecasts.duration_nanos() != Some(settings.period_nanos) {
+        return Err(InputError::PeriodMismatch);
+    }
+    let profile = profiles
+        .compatible(
+            settings.profile_id,
+            settings.fingerprint,
+            settings.purpose,
+            settings.allow_synthetic,
+            settings.functions.keys().copied(),
+        )
+        .map_err(InputError::Profile)?;
+    let grid = FlowUnits::new(settings.quantum).map_err(InputError::Grid)?;
+    let mut measurements: Vec<_> = profile.profile.functions.iter().collect();
+    measurements.sort_unstable_by(|left, right| {
+        left.function
+            .encode_utf16()
+            .cmp(right.function.encode_utf16())
+    });
+    let mut identities = Vec::with_capacity(measurements.len());
+    let mut functions = Vec::with_capacity(measurements.len());
+    let mut oracle_revision = None;
+
+    for measured in measurements {
+        let name = &measured.function;
+        let policy = &settings.functions[name.as_str()];
+        let registration = registered
+            .get(name.as_str())
+            .ok_or_else(|| InputError::MissingFunction(name.clone()))?;
+        if !matches_calibration(measured, settings, policy, registration) {
+            return Err(InputError::IncompatibleFunction(name.clone()));
+        }
+        let generation = FunctionGeneration {
+            function: name.clone(),
+            id: registration.generation,
+        };
+        let quantity = predict(
+            forecasts,
+            &grid,
+            &generation,
+            measured.service_seconds,
+            &mut oracle_revision,
+        )?;
+        functions.push(Function {
+            id: name.clone(),
+            // FlowUnits fences this cast to the exactly representable integer range.
+            load: quantity.units as f64,
+            demand_seconds: quantity.solver_demand_seconds,
+            utilization: policy.utilization,
+            memory_mib: measured.memory_mib,
+            alpha: policy.alpha,
+            delta: policy.delta,
+            gamma: policy.gamma,
+            price: 0.0,
+            fixed_local: 0.0,
+            fixed_offload: 0.0,
+            inbound: 0.0,
+        });
+        identities.push(PreparedFunctionIdentity {
+            generation,
+            image_digest: policy.image_digest.into(),
+        });
+    }
+    Ok(PreparedEpoch {
+        configuration_revision: settings.revision,
+        profile_revision: profile.revision,
+        profile_hash: profile.content_hash.clone(),
+        forecast_provider: forecasts.provider(),
+        oracle_revision,
+        identities,
+        problem: LocalProblem {
+            model: Model::Lsp,
+            memory_capacity_mib: settings.memory_mib,
+            functions,
+        },
+    })
+}
+
+fn matches_calibration(
+    profile: &CalibratedFunction,
+    settings: &PlanSettings<'_>,
+    policy: &FunctionPolicy<'_>,
+    registered: &ReplicaRegistration<'_>,
+) -> bool {
+    let function = registered.function;
+    let Some(limits) = function
+        .resources
+        .as_ref()
+        .and_then(|resources| resources.limits.as_ref())
+    else {
+        return false;
+    };
+    let Some(control) = function
+        .scaling_config
+        .as_ref()
+        .and_then(|scaling| scaling.concurrency_control.as_ref())
+    else {
+        return false;
+    };
+    let runtime = match function.runtime_mode {
+        Some(RuntimeMode::Http) => "HTTP",
+        Some(RuntimeMode::Stdio) => "STDIO",
+        Some(RuntimeMode::File) => "FILE",
+        None => return false,
+    };
+    let max = settings.memory_mib / profile.memory_mib;
+    registered.generation == policy.generation
+        && registered.generation > 0
+        && function.name == profile.function
+        && registered.physical_control
+        && function.effective_execution_mode == ExecutionMode::Deployment
+        && function.deployment_backend.as_deref() == Some(profile.backend.as_str())
+        && profile.image_digest == policy.image_digest
+        && (function.image == policy.image_digest
+            || function
+                .image
+                .strip_suffix(policy.image_digest)
+                .is_some_and(|repository| repository.ends_with('@')))
+        && profile.input_hash == policy.input_hash
+        && profile.runtime.eq_ignore_ascii_case(runtime)
+        && limits.memory_mib.map(i64::from) == Some(profile.memory_mib)
+        && limits.cpu.as_ref().and_then(serde_json::Number::as_f64) == Some(profile.cpu_quota)
+        && profile.co_location.len() + 1 == settings.functions.len()
+        && profile.co_location.iter().all(|other| {
+            other != &profile.function && settings.functions.contains_key(other.as_str())
+        })
+        && max >= 1
+        && profile.validity.min_replicas <= 1
+        && i64::from(profile.validity.max_replicas) >= max
+        && i64::from(function.concurrency) >= max
+        && control.mode == Some(ConcurrencyControlMode::StaticPerPod)
+        && control.target_in_flight_per_pod == Some(1)
+        && function
+            .env
+            .get("NANOFAAS_MAX_CONCURRENT_HANDLERS")
+            .map(String::as_str)
+            == Some("1")
+        && function
+            .env
+            .get("NANOFAAS_ONE_SHOT_PROFILE")
+            .map(String::as_str)
+            == Some("true")
+}
+
+fn predict(
+    forecasts: &ForecastWindow<'_>,
+    grid: &FlowUnits,
+    generation: &FunctionGeneration,
+    demand_seconds: f64,
+    oracle_revision: &mut Option<u64>,
+) -> Result<Quantity, InputError> {
+    let unavailable = || InputError::UnavailableForecast(generation.function.clone());
+    if forecasts.provider() != ForecastProvider::Oracle {
+        let snapshot = forecasts.forecast(generation).ok_or_else(unavailable)?;
+        return grid
+            .convert(snapshot.rate.unwrap_or(0.0), demand_seconds, false)
+            .map_err(InputError::Grid);
+    }
+    let mut weighted = grid.oracle_grid();
+    let (revision, _) = forecasts
+        .oracle_segments(generation, |rate, nanos| weighted.record(rate, nanos))
+        .ok_or_else(unavailable)?
+        .map_err(|_| unavailable())?;
+    if oracle_revision
+        .replace(revision)
+        .is_some_and(|previous| previous != revision)
+    {
+        return Err(InputError::OracleRevisionChanged);
+    }
+    weighted.finish(demand_seconds).map_err(InputError::Grid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ForecastingConfig;
+    use crate::forecast_oracle::{OracleEntry, OracleTrace};
+    use crate::forecasting::Forecasting;
+    use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
+    use crate::resolve::resolve;
+    use nanofaas_protocol::FunctionSpec;
+    use std::time::Duration;
+
+    const SECOND: i128 = 1_000_000_000;
+    const IMAGE: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const INPUT: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const FINGERPRINT: &str =
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PROFILE: &str =
+        include_str!("../../../tools/java-oracles/one-shot-service-profiles/profile.json");
+    const PROFILE_HASH: &str =
+        "sha256:1e312b4da225159a647c6d47705a492480f016c6e8018dc19a503018e6ac4003";
+
+    fn deployed() -> (FunctionResponse, u64) {
+        let spec: FunctionSpec = serde_json::from_value(serde_json::json!({
+            "name": "f", "image": format!("runner@{IMAGE}"), "executionMode": "DEPLOYMENT",
+            "runtimeMode": "HTTP", "concurrency": 8, "timeoutMs": 1000,
+            "env": {"NANOFAAS_MAX_CONCURRENT_HANDLERS": "1", "NANOFAAS_ONE_SHOT_PROFILE": "true"},
+            "resources": {"limits": {"cpu": 1, "memoryMiB": 1}},
+            "scalingConfig": {"concurrencyControl": {"mode": "STATIC_PER_POD", "targetInFlightPerPod": 1}}
+        })).unwrap();
+        let spec = resolve(
+            spec,
+            crate::config::FunctionDefaults::default(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let mut metadata =
+            crate::catalog::DeploymentMetadata::non_managed(Some(ExecutionMode::Deployment), None);
+        metadata.deployment_backend = Some("local".into());
+        let mut registry = crate::registry::Registry::default();
+        let response = registry
+            .register_entry(
+                crate::catalog::CatalogEntry::new(spec.to_function_spec(), Some(metadata)),
+                10,
+                64 * 1024,
+            )
+            .unwrap();
+        (response, registry.generation("f").unwrap())
+    }
+
+    fn settings(generation: u64) -> PlanSettings<'static> {
+        PlanSettings {
+            revision: 3,
+            profile_id: "profile",
+            fingerprint: FINGERPRINT,
+            purpose: Purpose::WorkflowValidation,
+            allow_synthetic: false,
+            period_nanos: 2 * SECOND,
+            memory_mib: 8,
+            quantum: 0.1,
+            functions: BTreeMap::from([(
+                "f",
+                FunctionPolicy {
+                    generation,
+                    image_digest: IMAGE,
+                    input_hash: INPUT,
+                    utilization: 1.0,
+                    alpha: 2.0,
+                    delta: 1.0,
+                    gamma: 0.1,
+                },
+            )]),
+        }
+    }
+
+    #[test]
+    fn complete_epoch_uses_exact_oracle_weights_and_reaches_the_solver() {
+        let (registered, generation) = deployed();
+        let settings = settings(generation);
+        let profile = ServiceProfileStore::default();
+        profile
+            .replace("profile", 0, PROFILE_HASH, PROFILE.as_bytes())
+            .unwrap();
+        let forecast = Forecasting::new(&ForecastingConfig {
+            enabled: true,
+            node_id: "edge".into(),
+            provider: ForecastProvider::Oracle,
+            max_age: Duration::from_secs(60),
+            window: Duration::from_secs(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let start = forecast.now();
+        let row = |from, until, rate| OracleEntry {
+            function: "f".into(),
+            generation,
+            start: from,
+            end: until,
+            rate,
+            unit: "requests/s".into(),
+        };
+        forecast
+            .oracle()
+            .replace(
+                0,
+                OracleTrace {
+                    schema_version: 1,
+                    node_id: "edge".into(),
+                    revision: 2,
+                    provider: "oracle".into(),
+                    produced_at: start,
+                    entries: vec![
+                        row(start, start + SECOND, 0.1),
+                        row(start + SECOND, start + 2 * SECOND, 0.7),
+                    ],
+                },
+            )
+            .unwrap();
+        let window = forecast.window("edge", "edge", start, start + 2 * SECOND);
+        let mut catalog = BTreeMap::from([(
+            "f",
+            ReplicaRegistration {
+                function: &registered,
+                generation,
+                physical_control: true,
+            },
+        )]);
+        let prepared = prepare(&settings, &profile, &window, &catalog).unwrap();
+        assert_eq!(prepared.configuration_revision, 3);
+        assert_eq!(prepared.profile_revision, 1);
+        assert_eq!(prepared.profile_hash, PROFILE_HASH);
+        assert_eq!(prepared.oracle_revision, Some(2));
+        assert_eq!(prepared.forecast_provider, ForecastProvider::Oracle);
+        assert_eq!(prepared.identities[0].generation.id, generation);
+        assert_eq!(prepared.identities[0].image_digest, IMAGE);
+        assert_eq!(prepared.problem.functions[0].load, 4.0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        let result = LocalReplicaSolver::new(|| 0).solve(&prepared.problem, &limits);
+        assert_eq!(result.status(), SolveStatus::Optimal);
+        assert_eq!(result.local(), &[4.0]);
+        assert_eq!(result.replicas(), &[1]);
+
+        catalog.get_mut("f").unwrap().generation = generation + 1;
+        assert_eq!(
+            prepare(&settings, &profile, &window, &catalog).unwrap_err(),
+            InputError::IncompatibleFunction("f".into())
+        );
+        catalog.get_mut("f").unwrap().generation = generation;
+        catalog.get_mut("f").unwrap().physical_control = false;
+        assert_eq!(
+            prepare(&settings, &profile, &window, &catalog).unwrap_err(),
+            InputError::IncompatibleFunction("f".into())
+        );
+        catalog.get_mut("f").unwrap().physical_control = true;
+        let wrong_node = forecast.window("edge", "other", start, start + 2 * SECOND);
+        assert_eq!(
+            prepare(&settings, &profile, &wrong_node, &catalog).unwrap_err(),
+            InputError::UnavailableForecast("f".into())
+        );
+    }
+
+    #[test]
+    fn an_oracle_update_between_queries_rejects_the_mixed_epoch() {
+        let forecast = Forecasting::new(&ForecastingConfig {
+            enabled: true,
+            node_id: "edge".into(),
+            provider: ForecastProvider::Oracle,
+            max_age: Duration::from_secs(60),
+            window: Duration::from_secs(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let start = forecast.now();
+        let install = |before, revision, rate| {
+            forecast
+                .oracle()
+                .replace(
+                    before,
+                    OracleTrace {
+                        schema_version: 1,
+                        node_id: "edge".into(),
+                        revision,
+                        provider: "oracle".into(),
+                        produced_at: start,
+                        entries: vec![OracleEntry {
+                            function: "f".into(),
+                            generation: 1,
+                            start,
+                            end: start + SECOND,
+                            rate,
+                            unit: "requests/s".into(),
+                        }],
+                    },
+                )
+                .unwrap()
+        };
+        install(0, 1, 0.1);
+        let pressure = FlowUnits::new(0.1).unwrap();
+        let window = forecast.window("edge", "edge", start, start + SECOND);
+        let function = FunctionGeneration::new("f", 1).unwrap();
+        let mut revision = None;
+        assert_eq!(
+            predict(&window, &pressure, &function, 1.0, &mut revision)
+                .unwrap()
+                .units,
+            1
+        );
+        install(1, 2, 0.2);
+        assert!(matches!(
+            predict(&window, &pressure, &function, 1.0, &mut revision),
+            Err(InputError::OracleRevisionChanged)
+        ));
+    }
+}

@@ -89,6 +89,9 @@ mod flow_units;
 #[cfg(test)]
 mod offload_solver;
 
+#[cfg(all(test, feature = "forecasting"))]
+mod offload_epoch_input;
+
 #[cfg(test)]
 mod service_profiles;
 
