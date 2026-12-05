@@ -87,3 +87,13 @@ prevista dal formato OCI. La verifica Java usa stub gRPC locali. Il test
 Rust usa il daemon e il registry sintetico.
 [Issue Java #336](https://github.com/Nanofaas/nanofaas/issues/336) ·
 [Oracolo Java riproducibile](../../tools/java-oracles/containerd-oci-media-type/README.md)
+
+## Esecuzione reale del task
+
+La fixture usa la configurazione letta dal registry per avviare BusyBox
+con containerd e shim 2.2.2 e crun 1.8.1. Dopo l’avvio attende il codice
+42, che richiede ambiente e directory di lavoro corretti. Rimuove task,
+metadati e snapshot, nell’ordine. I cgroup sono disabilitati nel wrapper
+del test. L’identità, la lease e il momento in cui rilasciarla restano
+responsabilità del lifecycle del provider.
+[Prova riproducibile con crun](../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun)

@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import platform
 import sys
 import tarfile
@@ -25,12 +26,20 @@ def descriptor(media_type, body):
 
 directory = Path(sys.argv[1])
 architecture = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+busybox = os.environ.get("NANOFAAS_NATIVE_BUSYBOX")
 uncompressed = io.BytesIO()
 with tarfile.open(fileobj=uncompressed, mode="w") as archive:
     marker = tarfile.TarInfo("fixture.txt")
     marker.size = 7
     marker.mode = 0o644
     archive.addfile(marker, io.BytesIO(b"fixture"))
+    if busybox:
+        archive.add(busybox, arcname="bin/busybox")
+        for path in ("app", "bin", "dev", "proc", "sys"):
+            item = tarfile.TarInfo(path)
+            item.type = tarfile.DIRTYPE
+            item.mode = 0o755
+            archive.addfile(item)
 layer = gzip.compress(uncompressed.getvalue(), mtime=0)
 diff_id = digest(uncompressed.getvalue())
 config_type = "application/vnd.oci.image.config.v1+json"
@@ -44,14 +53,14 @@ objects = {
 }
 
 
-def image(arch):
+def image(arch, process=None):
     target = {"architecture": arch, "os": "linux"}
     if arch == "arm64":
         target["variant"] = "v8"
     config = encode({
         **target,
         "rootfs": {"type": "layers", "diff_ids": [diff_id]},
-        "config": {
+        "config": process if process is not None else {
             "Entrypoint": ["/fixture"], "Cmd": [arch],
             "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": "1000:1000",
         },
@@ -73,6 +82,13 @@ index = encode({"schemaVersion": 2, "mediaType": index_type, "manifests": [forei
 objects[base + "/manifests/fixture"] = (index_type, index)
 objects[base + "/manifests/" + digest(index)] = (index_type, index)
 objects[base + "/manifests/single"] = objects[base + "/manifests/" + native["digest"]]
+if busybox:
+    task, _ = image(architecture, {
+        "Entrypoint": ["/bin/busybox"],
+        "Cmd": ["sh", "-c", 'test "$MODE" = fixture && test "$PWD" = /app && exit 42'],
+        "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": "0:0",
+    })
+    objects[base + "/manifests/task"] = objects[base + "/manifests/" + task["digest"]]
 directory.joinpath("config-digest").write_text(native_digest)
 directory.joinpath("foreign-config-digest").write_text(foreign_digest)
 directory.joinpath("diff-id").write_text(diff_id)

@@ -12,6 +12,13 @@ exec unshare --user --map-root-user --mount --propagation private --net \
 daemon=$1
 test_dir=$2
 workspace=$(dirname "$test_dir")
+test_target=native_overlayfs
+if [ -n "${NANOFAAS_NATIVE_CRUN-}" ]; then
+    test -x "$NANOFAAS_NATIVE_CRUN"
+    test -x "$NANOFAAS_NATIVE_BUSYBOX"
+    command -v containerd-shim-runc-v2 >/dev/null
+    test_target=native_task
+fi
 fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
 registry_pid=
 daemon_pid=
@@ -65,7 +72,7 @@ done
 export NANOFAAS_NATIVE_CONTAINERD_DIR="$fixture"
 if [ ! -S "$fixture/containerd.sock" ] || [ ! -f "$fixture/registry-ready" ] || \
     ! cargo test --locked --offline --manifest-path "$workspace/Cargo.toml" \
-        --test native_overlayfs -- --ignored; then
+        --test "$test_target" -- --ignored; then
     cat "$fixture/daemon.log" "$fixture/registry.log" >&2
     exit 1
 fi

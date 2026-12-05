@@ -56,9 +56,8 @@ Prima di `Snapshots/Remove`, la libreria richiede che `Stat` confermi nome,
 padre, tipo attivo e il token dell’operazione. Le fixture sul socket Unix
 coprono un `AlreadyExists` con proprietario diverso. Il chiamante del
 futuro lifecycle dovrà conservare la stessa identità e gestire la lease
-fino alla creazione dei metadati del container. Le prove in questo progetto
-coprono il trasporto. L’integrazione col lifecycle, la rete CNI e l’avvio
-con `crun` restano aperti.
+fino alla creazione dei metadati del container. L’integrazione con il
+lifecycle del provider e la rete CNI restano aperte.
 [Piano del provider](../../docs/superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance)
 
 La libreria espone anche `pull_overlayfs`. Delega al daemon il pull dal
@@ -97,5 +96,27 @@ Il lettore gRPC riceve dal chiamante il limite di byte e applica una sola
 scadenza a ogni stream. Le fixture su socket verificano offset contigui,
 lettura troncata e dati oltre la dimensione dichiarata. Il resolver attuale
 gestisce manifest diretti e indici a un livello con piattaforme dichiarate.
-La prova reale usa un solo layer. Avvio dei task, `crun`, CNI, accesso a
-registry autenticati e ripristino dopo riavvio restano da verificare.
+La prova reale usa un solo layer. CNI, accesso a registry autenticati e
+ripristino dopo riavvio restano da verificare.
+
+## Prova locale del task con crun
+
+Lo stesso script può avviare un task OCI tramite `containerd-shim-runc-v2`.
+Metti lo shim della stessa release del daemon nel `PATH` e fornisci un
+BusyBox statico per l’architettura locale. Per la prova senza cgroup delegati
+fornisci come `NANOFAAS_NATIVE_CRUN` un wrapper eseguibile che chiami
+`crun --cgroup-manager=disabled "$@"`.
+
+```sh
+NANOFAAS_NATIVE_CRUN=/percorso/crun-di-prova \
+  NANOFAAS_NATIVE_BUSYBOX=/percorso/busybox-static \
+  sh tools/containerd-transport-probe/tests/native-overlayfs.sh /percorso/containerd
+```
+
+La prova crea metadati container e snapshot, rilascia la lease dopo aver
+confermato i metadati, avvia `Entrypoint` e `Cmd` dell’immagine e attende
+il codice 42. Il processo restituisce 42 solo con ambiente e directory di
+lavoro attesi. La prova rimuove il task terminato, i metadati e lo snapshot.
+Verificata su Linux x86_64 con containerd e shim 2.2.2 e crun 1.8.1. Usa
+namespace utente, mount e rete privati. Il test copre l’avvio e la pulizia
+nominali, con la configurazione OCI costruita nel fixture.
