@@ -114,6 +114,10 @@ The Cargo manifests and build guards determine which artifacts can be built.
   for readiness. Readiness from an invocation or a periodic observation clears
   only the matching transition of the current registration. A provider write
   acknowledgement alone leaves the readiness gate active for later arrivals.
+  With Kubernetes and `autoscaler` enabled, publishing a positive registration
+  or restoring it from the catalog also stages this marker before admission.
+  The marker uses the registration ID and is rebuilt on restart. The provider
+  requires both a current Deployment observation and a reachable endpoint.
 - Automatic scale-to-zero pauses dispatch under the capacity mutex only when
   no lease belongs to the sampled generation. The catalog then checks logical
   execution reservations. An owned pause spans the save and provider operation

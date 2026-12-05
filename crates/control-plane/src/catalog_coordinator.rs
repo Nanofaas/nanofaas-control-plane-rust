@@ -658,16 +658,22 @@ impl CatalogCoordinator {
 
         let registry = self.lock_registry();
         let record = registry.replica_target(&target.function).ok()?;
-        let scaling = record.entry.spec.scaling_config.as_ref()?;
-        if record.generation != target.id
-            || record.pending_update
-            || scaling.strategy != Some(ScalingStrategy::Internal)
-            || scaling.min_replicas != Some(0)
-        {
+        if record.generation != target.id {
             return None;
         }
         let desired = record.entry.deployment_metadata.desired_replicas?;
-        Some((desired, record.pending_scale.and_then(ScaleSource::wake_up)))
+        let pending = record.pending_scale.and_then(ScaleSource::wake_up);
+        let can_wake_from_zero = !record.pending_update
+            && record
+                .entry
+                .spec
+                .scaling_config
+                .as_ref()
+                .is_some_and(|scaling| {
+                    scaling.strategy == Some(ScalingStrategy::Internal)
+                        && scaling.min_replicas == Some(0)
+                });
+        (desired > 0 || can_wake_from_zero).then_some((desired, pending))
     }
 
     #[cfg(all(
@@ -1672,6 +1678,8 @@ impl CatalogCoordinator {
         response: &FunctionResponse,
         generation: u64,
     ) {
+        #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+        self.mark_initial_readiness(&mut candidate, response);
         let opened = {
             let mut registry = self.lock_registry();
             let candidate_generation = FunctionGeneration::new(&response.name, generation)
@@ -1921,6 +1929,8 @@ impl CatalogCoordinator {
             let response = registry
                 .get(name)
                 .expect("just restored available function");
+            #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+            self.mark_initial_readiness(&mut registry, &response);
             let generation = FunctionGeneration::new(name, id)
                 .expect("restored generation is positive and nonblank");
             let (chosen, opened) = self.capacity.install_generation(
@@ -1939,6 +1949,15 @@ impl CatalogCoordinator {
             self.capacity.notify_capacity_available(name);
         }
         Ok(())
+    }
+
+    #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+    fn mark_initial_readiness(&self, registry: &mut Registry, response: &FunctionResponse) {
+        if self.managed_provider.as_ref().is_some_and(|provider| {
+            response.deployment_backend.as_deref() == Some(provider.backend_id())
+        }) {
+            registry.await_initial_readiness(&response.name);
+        }
     }
 
     async fn save_optional(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {

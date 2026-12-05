@@ -1980,13 +1980,62 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             stop(process).await;
             let mut scaled_deployment = deployment_object;
             scaled_deployment["spec"]["replicas"] = json!(2);
-            kube.set_method_reply("GET", &deployment, Reply::Json(200, scaled_deployment));
+            kube.set_method_reply(
+                "GET",
+                &deployment,
+                Reply::Json(200, scaled_deployment.clone()),
+            );
             kube.set_method_reply("GET", HPA, Reply::Status(404));
             process = ServerProcess::spawn_binary(server_binary, &args, &envs);
             wait_until_ready(management).await;
             let restored = request(api, "GET", REPLICAS, &[], b"").await;
             assert_eq!(restored.status, 200, "{restored:?}");
             assert_eq!(restored.json()["desiredReplicas"], 2);
+            #[cfg(feature = "autoscaler")]
+            if measurement_binary.is_none() {
+                // The EndpointSlice still advertises a reachable endpoint, while
+                // the controller has yet to observe the replacement Deployment.
+                scaled_deployment["metadata"]["generation"] = json!(2);
+                kube.set_method_reply(
+                    "GET",
+                    &deployment,
+                    Reply::Json(200, scaled_deployment.clone()),
+                );
+                let before = runtime.paths().len();
+                let scale_writes = || {
+                    kube.requests()
+                        .iter()
+                        .filter(|r| r.method == "PUT" && r.path() == scale)
+                        .count()
+                };
+                let previous_writes = scale_writes();
+                let mut invocation = tokio::spawn(async move {
+                    request(
+                        api,
+                        "POST",
+                        "/v1/functions/echo:invoke",
+                        &json_headers(),
+                        br#"{"input":1}"#,
+                    )
+                    .await
+                });
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(600), &mut invocation)
+                        .await
+                        .is_err(),
+                    "restored function dispatched before the current Deployment was ready"
+                );
+                assert_eq!(runtime.paths().len(), before);
+                scaled_deployment["status"]["observedGeneration"] = json!(2);
+                kube.set_method_reply("GET", &deployment, Reply::Json(200, scaled_deployment));
+                let response = tokio::time::timeout(WAIT, invocation)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(response.json()["status"], "success", "{response:?}");
+                assert_eq!(&runtime.paths()[before..], ["/invoke"]);
+                assert_eq!(scale_writes(), previous_writes);
+            }
         }
         let partial = request(api, "DELETE", "/v1/functions/echo", &[], b"").await;
         assert_eq!(partial.status, 409, "{partial:?}");

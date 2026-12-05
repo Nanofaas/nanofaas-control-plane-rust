@@ -929,6 +929,26 @@ impl Registry {
         record.pending_scale = None;
     }
 
+    /// Registration and reconciliation can finish before the first replicas
+    /// are ready. The registration ID identifies this first observation.
+    #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+    pub(crate) fn await_initial_readiness(&mut self, name: &str) {
+        if let Some(record) = self.functions.get_mut(name)
+            && record.is_available()
+            && record.response.effective_execution_mode == ExecutionMode::Deployment
+            && record.pending_scale.is_none()
+            && record
+                .entry
+                .deployment_metadata
+                .desired_replicas
+                .is_some_and(|desired| desired > 0)
+        {
+            record.pending_scale = Some(ScaleSource::WakeUp(WakeUpTransition::AwaitingReady(
+                record.generation,
+            )));
+        }
+    }
+
     #[cfg(all(
         feature = "autoscaler",
         any(

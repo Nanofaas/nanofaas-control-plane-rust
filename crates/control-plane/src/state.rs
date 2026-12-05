@@ -408,6 +408,8 @@ impl AppState {
                             registry
                                 .replace_entry(&name, entry, config.max_registry_bytes)
                                 .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                            #[cfg(feature = "autoscaler")]
+                            registry.await_initial_readiness(&name);
                         }
                         Err(error) => {
                             registry.mark_restore_failed(&name, error.to_string());
