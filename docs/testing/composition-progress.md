@@ -289,3 +289,36 @@ loopback. This exercises the artifact and server launch outside NanoLab.
 ```text
 64b4dfefc2922b92dffeb4639072a8a7bd982bda7c0bdc7f1beb1737145fa6db
 ```
+
+### Core release checkpoint after containerd scaling
+
+The local release build of `recipes/core.yaml` at
+`d13894c9d5dd589316255007e57262d60dc23051` produced a 7,576,376-byte
+Linux x86-64 executable with an empty module list. Its SHA-256 matched
+the manifest.
+
+```text
+be6fa0a1145f26c55ef4e7c4f947cbde107cc92adecfe8dc33b2b017034dc645
+```
+
+With a loopback upstream, a fresh trial and a load/drain cycle each
+completed 20 requests. The server RSS peaked at 5,980,160 bytes during
+the trial and 5,914,624 bytes during the cycle. Both phases returned the
+tracked gauges to zero. This short run covers the bare release binary.
+The distribution image and the nominal workload need separate evidence.
+
+```sh
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/core.yaml --output /tmp/nanofaas-core-artifact
+env -i PATH=/usr/bin:/bin LANG=C python3 scripts/measure_local.py \
+  --binary /tmp/nanofaas-core-artifact/nanofaas-control-plane \
+  --manifest /tmp/nanofaas-core-artifact/artifact-manifest.json \
+  --output /tmp/nanofaas-core-measurement --smoke
+```
+
+The workspace passed 1,633 tests, with six ignored. The architecture
+script passed all 470 dependency profiles for normal and build edges
+and the nine configured source rules. The source analyzer reported
+7,332 unresolved references outside the verified scope. The native
+containerd evidence is recorded separately in the
+[provider review](../reviews/2026-12-04-containerd-adapter-first-review.md).
