@@ -46,20 +46,25 @@ pub(crate) async fn write_frame(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn scalecube_payloads_round_trip_as_distinct_frames() {
-        let wire = include_str!("../../../tools/java-oracles/p2p-cluster-envelope/wire.tsv");
-        let (mut client, mut server) = tokio::io::duplex(16);
-        let java_payloads: Vec<Vec<u8>> = wire
+    fn java_frames() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        include_str!("../../../tools/java-oracles/p2p-cluster-envelope/wire.tsv")
             .lines()
             .map(|line| {
-                let hex = line.split('\t').nth(3).unwrap();
-                (0..hex.len())
+                let mut fields = line.split('\t');
+                let name = fields.next().unwrap();
+                let hex = fields.nth(2).unwrap();
+                let payload = (0..hex.len())
                     .step_by(2)
                     .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-                    .collect()
+                    .collect();
+                (name, payload)
             })
-            .collect();
+    }
+
+    #[tokio::test]
+    async fn scalecube_payloads_round_trip_as_distinct_frames() {
+        let (mut client, mut server) = tokio::io::duplex(16);
+        let java_payloads: Vec<_> = java_frames().map(|(_, payload)| payload).collect();
         let send = async {
             for payload in &java_payloads {
                 write_frame(&mut client, payload).await.unwrap();
@@ -80,6 +85,51 @@ mod tests {
         let mut frame = Vec::new();
         write_frame(&mut frame, &java_payloads[0]).await.unwrap();
         assert_eq!(&frame[..4], &[0, 0, 0, 117]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerClusterEnvelopeProbe classpath"]
+    async fn exchanges_java_application_messages_over_tcp() {
+        use std::{process::Command, time::Duration};
+
+        const CLASS: &str =
+            "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerClusterEnvelopeProbe";
+        let classpath = std::env::var_os("NANOFAAS_JAVA_CLUSTER_PROBE_CLASSPATH")
+            .expect("set the probe classpath as described in the Java oracle README");
+        let frames: std::collections::BTreeMap<_, _> = java_frames().collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut java = Command::new("java")
+            .arg("-cp")
+            .arg(classpath)
+            .args([
+                CLASS,
+                "--exchange",
+                &listener.local_addr().unwrap().port().to_string(),
+            ])
+            .spawn()
+            .unwrap();
+
+        let exchange = tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut socket, _) = listener.accept().await?;
+            let request = read_frame(&mut socket).await?;
+            write_frame(&mut socket, &frames["application-response"]).await?;
+            socket.shutdown().await?;
+            Ok::<_, io::Error>(request)
+        })
+        .await;
+        if !matches!(&exchange, Ok(Ok(_))) {
+            let _ = java.kill();
+        }
+        let status = java.wait().unwrap();
+
+        assert_eq!(
+            exchange.unwrap().unwrap().as_ref(),
+            Some(&frames["application"])
+        );
+        assert!(
+            status.success(),
+            "Java codec rejected the application reply"
+        );
     }
 
     #[tokio::test]

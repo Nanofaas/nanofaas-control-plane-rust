@@ -2,13 +2,14 @@
 
 This probe runs the unchanged NanoFaaS `PeerClusterCodec` from
 `8a681ff4a83badd28f8350f68f227737e8cb5ce8` with ScalaCube 2.7.12. It
-encodes and decodes two valid messages without opening a socket. The
+encodes and decodes three valid messages for the static fixtures. The
 samples contain synthetic node identities and loopback addresses.
 
 | Message | Decoded payload | Envelope bytes |
 | --- | --- | --- |
 | `p2p.req` | Opaque `byte[]` with application topic and correlation ID in headers | 117 |
 | `sc/membership/sync` | `SyncData` containing one live `MembershipRecord` and a `Member` | 404 |
+| `p2p.res` | Opaque `byte[]` with the request correlation ID in its headers | 95 |
 
 Both envelopes start with the Java object stream header `aced0005`.
 An implementation of the NanoFaaS application payload codecs alone
@@ -19,9 +20,14 @@ mixed-cluster test. The scope of these fixtures is codec bytes.
 The TCP handler in `scalecube-transport-netty` 2.7.12 uses a four-byte
 length prepender and a decoder that strips those four bytes.
 `TransportConfig.DEFAULT_MAX_FRAME_LENGTH` is 2,097,152 bytes for
-the entire frame. The private Rust framing tests send both payloads
+the entire frame. The private Rust framing tests send the payloads
 through a fragmented stream and check the prefix and read limit.
-This exercises frame handling without a membership service.
+The opt-in TCP test starts the Java probe as a client. Java encodes a
+request with the production codec and sends it over loopback. Rust checks
+the incoming frame against the Java fixture and sends back the captured
+application reply. Java decodes that reply and checks its correlation ID,
+sender and payload. The test exercises transport and framing without
+implementing peer membership or claiming that Rust encodes the Java reply.
 
 Run from the Rust checkout with a JDK 25 on PATH and the pinned Java
 commit present in the sibling checkout.
@@ -45,4 +51,8 @@ java -cp "$scratch/classes:$scratch/*" \
   it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerClusterEnvelopeProbe \
   > "$scratch/wire.tsv"
 diff -u "$fixture/wire.tsv" "$scratch/wire.tsv"
+
+NANOFAAS_JAVA_CLUSTER_PROBE_CLASSPATH="$scratch/classes:$scratch/*" \
+  cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+    --lib p2p_frame::tests -- --include-ignored
 ```

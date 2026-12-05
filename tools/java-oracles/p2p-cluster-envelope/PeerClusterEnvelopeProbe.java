@@ -5,6 +5,11 @@ import io.scalecube.cluster.transport.api.Message;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HexFormat;
@@ -14,17 +19,70 @@ public final class PeerClusterEnvelopeProbe {
     private static final String ADDRESS = "127.0.0.1:4801";
 
     public static void main(String[] args) throws Exception {
-        emit("application", Message.withQualifier("p2p.req")
-                .correlationId("request-1")
-                .header("topic", "test-topic")
-                .sender(ADDRESS)
-                .data(new byte[] {1, 2, 3})
-                .build());
+        if (args.length == 2 && args[0].equals("--exchange")) {
+            exchange(Integer.parseInt(args[1]));
+            return;
+        }
+        if (args.length != 0) {
+            throw new IllegalArgumentException("expected --exchange PORT or no arguments");
+        }
+        emit("application", applicationRequest());
         emit("membership-sync", Message.withQualifier("sc/membership/sync")
                 .correlationId("sync-1")
                 .sender(ADDRESS)
                 .data(syncData())
                 .build());
+        emit("application-response", applicationResponse());
+    }
+
+    private static Message applicationRequest() {
+        return Message.withQualifier("p2p.req")
+                .correlationId("request-1")
+                .header("topic", "test-topic")
+                .sender(ADDRESS)
+                .data(new byte[] {1, 2, 3})
+                .build();
+    }
+
+    private static Message applicationResponse() {
+        return Message.withQualifier("p2p.res")
+                .correlationId("request-1")
+                .sender("127.0.0.1:4802")
+                .data(new byte[] {4, 5, 6})
+                .build();
+    }
+
+    private static void exchange(int port) throws Exception {
+        PeerClusterCodec codec = new PeerClusterCodec();
+        var buffer = new ByteArrayOutputStream();
+        codec.serialize(applicationRequest(), buffer);
+        byte[] request = buffer.toByteArray();
+
+        try (var socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+            socket.setSoTimeout(5000);
+            var output = new DataOutputStream(socket.getOutputStream());
+            output.writeInt(request.length);
+            output.write(request);
+            output.flush();
+
+            var input = new DataInputStream(socket.getInputStream());
+            int length = input.readInt();
+            if (length <= 0 || length > 2 * 1024 * 1024 - Integer.BYTES) {
+                throw new AssertionError("invalid application reply frame length");
+            }
+            byte[] reply = input.readNBytes(length);
+            if (reply.length != length) {
+                throw new EOFException("truncated application reply");
+            }
+            Message actual = codec.deserialize(new ByteArrayInputStream(reply));
+            Message expected = applicationResponse();
+            if (!actual.headers().equals(expected.headers())
+                    || !(actual.data() instanceof byte[] data)
+                    || !Arrays.equals(data, (byte[]) expected.data())) {
+                throw new AssertionError("unexpected application reply");
+            }
+        }
     }
 
     private static Object syncData() throws ReflectiveOperationException {
