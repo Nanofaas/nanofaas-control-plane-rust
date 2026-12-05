@@ -402,10 +402,28 @@ repliche. Per ciascuna invocazione la ricevuta `RELEASED` compare su un
 solo endpoint. Gli ID e i PID dei task restano identici dopo il riavvio.
 La stessa fixture verifica il caso a zero e la rimozione dell’endpoint
 precedente dal catalogo. Il recupero di indici mancanti e le mutazioni
-di registrazione, scaling e rimozione su più repliche restano da
-collegare. Il controllo sorgente ammette l’import privato della
+di registrazione e scaling su più repliche restano da collegare.
+Il controllo sorgente ammette l’import privato della
 facciata da `invocation` e la fixture vieta gli import diretti del
 codec e del runtime.
+
+### Cancellazione di più repliche
+
+DELETE persiste l’intento di pulizia prima di ritirare la generazione
+della funzione. L’ammissione del pool si chiude e le lease HTTP già
+spedite condividono la scadenza determinata dal timeout della funzione.
+La pulizia verifica le posizioni di tutti i tentativi e prova a rimuoverli
+in ordine decrescente di indice. Un errore lascia durature tutte le
+identità. L’API segnala solo quelle che richiedono ancora pulizia.
+
+Con due task reali, il guasto prima del rename restituisce 503 e lascia
+entrambi in esecuzione. La fixture rimuove temporaneamente la ricevuta
+CNI dell’indice 2 e verifica 409 `FUNCTION_REMOVAL_PENDING`, la rimozione
+completa dell’indice 1 e il rifiuto delle nuove invocazioni. Dopo il
+riavvio, l’intento resta identico e l’API indica ancora l’identità
+dell’indice 2 come pendente. Ripristinata la ricevuta, DELETE restituisce 204 e rimuove il
+record. La fixture conserva un record estraneo malformato. Verifica
+anche DELETE di una funzione registrata con zero repliche.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può

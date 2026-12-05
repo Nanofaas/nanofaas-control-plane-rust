@@ -12,8 +12,8 @@ use crate::containerd_lifecycle::{
     StartupAttempt::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
-    classify_startup, cleanup_catalog_attempt, prepare, publish_catalog_replacement,
-    recover_desired_membership, recover_single_member,
+    classify_startup, cleanup_catalog_attempt, cleanup_catalog_removal, prepare,
+    publish_catalog_replacement, recover_desired_membership, recover_single_member,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -2809,10 +2809,14 @@ async fn reconcile_containerd_catalog(
         let unavailable = match phase {
             Unowned => "legacy containerd record has no owned attempt".to_owned(),
             Invalid => "invalid containerd attempt or recovery location".to_owned(),
-            Cleanup => match cleanup_catalog_attempt(provider, objects, limits.max_bytes).await {
-                Ok(()) => {
+            Cleanup => match cleanup_catalog_removal(provider, objects, limits.max_bytes).await {
+                Ok(resources) if resources.is_empty() => {
                     registry.detach(&name);
                     changed = true;
+                    continue;
+                }
+                Ok(resources) => {
+                    assert!(registry.mark_removal_pending(&name, resources));
                     continue;
                 }
                 Err(error) => error.to_string(),

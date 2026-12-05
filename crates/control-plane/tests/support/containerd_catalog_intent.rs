@@ -1373,9 +1373,295 @@ pub(crate) async fn verify_multi_replica_startup(
     let invocation: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(invocation["error"]["code"], "RUNTIME_HANDLER_SATURATED");
     assert_eq!(invocation["statusCode"], 503);
+    let removal = crate::api::router(zero.clone())
+        .oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removal.status().as_u16(), 204);
+    assert!(catalog.load(LIMITS).unwrap().is_empty());
+    assert!(zero.get_function(name).is_none());
     zero.begin_shutdown();
     zero.join_catalog_mutations().await.unwrap();
     zero.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
+}
+
+/// Ordinary DELETE of a two-replica desired deployment. A precommit catalog
+/// fault preserves both tasks. Withholding one real CNI receipt leaves a
+/// retryable partial cleanup: the other replica is removed, the function stays
+/// fenced and a later DELETE completes once the receipt is restored.
+pub(crate) async fn verify_multi_replica_delete(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let catalog_path = fixture.join("delete-multi.json");
+    let name = "delete-multi";
+    let catalog = Catalog::new(catalog_path.clone());
+    let settings = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let resolved = spec(json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": 30_000,
+        "concurrency": 1,
+    }));
+    let function_spec = resolved.to_function_spec();
+    let prepared1 = prepare(&config, image).await.unwrap();
+    let endpoint1 = prepared1
+        .launch_ready(&config, &function_spec)
+        .await
+        .unwrap();
+    let prepared2 = prepare(&config, image).await.unwrap();
+    let _endpoint2 = prepared2
+        .launch_ready(&config, &function_spec)
+        .await
+        .unwrap();
+    let mut record1 = prepared1.record().clone();
+    record1.phase = AttemptPhase::Published;
+    let mut record2 = prepared2.record().clone();
+    record2.phase = AttemptPhase::Published;
+    let mut objects = BTreeMap::new();
+    store(
+        &mut objects,
+        &AttemptsRecord::new(
+            AttemptIntent::Desired,
+            BTreeMap::from([(1, record1.clone()), (2, record2.clone())]),
+        ),
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    let metadata = DeploymentMetadata::new(
+        Some(ExecutionMode::Deployment),
+        Some(ExecutionMode::Deployment),
+        Some(CONTAINERD_BACKEND_ID.to_owned()),
+        None,
+        Some(endpoint1.clone()),
+        Some(objects),
+        Some(2),
+    )
+    .unwrap();
+    let mut entry = CatalogEntry::new(function_spec, Some(metadata));
+    entry.spec.endpoint_url = Some(endpoint1);
+    let unrelated = deployment_entry(
+        "other-invalid",
+        BTreeMap::from([(CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(), "{".to_owned())]),
+    );
+    catalog.save(&[entry, unrelated.clone()], LIMITS).unwrap();
+    let load_target = || {
+        catalog
+            .load(LIMITS)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.spec.name.as_deref() == Some(name))
+            .unwrap()
+    };
+
+    let task1 = Task::new(&namespace, &record1.identity.container_id).unwrap();
+    let task2 = Task::new(&namespace, &record2.identity.container_id).unwrap();
+    assert_eq!(
+        task1
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    assert_eq!(
+        task2
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+
+    let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    let router = crate::api::router(state.clone());
+    let delete = || {
+        router.clone().oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    state.arm_catalog_fault(FaultPoint::AfterFileSync);
+    let write_failed = delete().await.unwrap();
+    assert_eq!(write_failed.status().as_u16(), 503);
+    let body = axum::body::to_bytes(write_failed.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let failure: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("injected catalog fault")
+    );
+    assert_eq!(
+        task1
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    assert_eq!(
+        task2
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    let entry = load_target();
+    let before = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(before.intent, AttemptIntent::Desired);
+    assert_eq!(before.attempts.get(&1), Some(&record1));
+    assert_eq!(before.attempts.get(&2), Some(&record2));
+
+    let token2 = u128::from_be_bytes(record2.identity.token);
+    let receipt2 =
+        Path::new(&config.location.receipt_directory).join(format!("{token2:032x}.json"));
+    let withheld = fixture.join("withheld-delete-multi-receipt.json");
+    std::fs::rename(&receipt2, &withheld).unwrap();
+    let partial = delete().await.unwrap();
+    assert_eq!(partial.status().as_u16(), 409);
+    let body = axum::body::to_bytes(partial.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let partial: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(partial["error"], "FUNCTION_REMOVAL_PENDING");
+
+    assert!(
+        task1
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none(),
+        "the descending cleanup removes index 1 after index 2 fails"
+    );
+    let token1 = u128::from_be_bytes(record1.identity.token);
+    let receipt1 =
+        Path::new(&config.location.receipt_directory).join(format!("{token1:032x}.json"));
+    assert!(!receipt1.exists(), "index 1 was fully removed");
+    assert!(withheld.exists(), "the withheld receipt still owns index 2");
+    let DispatchLookup::RemovalPending {
+        remaining_resources,
+        ..
+    } = state.dispatch_lookup(name)
+    else {
+        panic!("the function must remain fenced after partial cleanup");
+    };
+    assert_eq!(remaining_resources, [record2.identity.container_id.clone()]);
+    let rejected = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/functions/{name}:invoke"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"input":0}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected.status().as_u16(), 409);
+    let entry = load_target();
+    let pending = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.intent, AttemptIntent::Cleanup);
+    assert_eq!(pending.attempts[&1].identity, record1.identity);
+    assert_eq!(pending.attempts[&2].identity, record2.identity);
+    assert!(
+        pending
+            .attempts
+            .values()
+            .all(|attempt| attempt.phase == AttemptPhase::Pending)
+    );
+
+    drop(router);
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    let restarted = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        restarted.dispatch_lookup(name),
+        DispatchLookup::RemovalPending { .. }
+    ));
+    assert_eq!(
+        load_target(),
+        entry,
+        "startup keeps the exact intent after partial cleanup"
+    );
+
+    std::fs::rename(&withheld, &receipt2).unwrap();
+    let retried = crate::api::router(restarted.clone())
+        .oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried.status().as_u16(), 204);
+    assert_eq!(catalog.load(LIMITS).unwrap(), [unrelated]);
+    assert!(restarted.get_function(name).is_none());
+    assert!(
+        task1
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        task2
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!receipt1.exists() && !receipt2.exists());
+
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
     std::fs::remove_file(catalog_path).unwrap();
 }
 

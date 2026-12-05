@@ -1281,6 +1281,18 @@ async fn product_launch_on_native_daemon() {
                     sdk,
                 )
                 .await;
+                let delete_fixture = fixture.clone();
+                let delete_config = registration_config.clone();
+                tokio::spawn(async move {
+                    crate::containerd_catalog_intent_tests::verify_multi_replica_delete(
+                        &delete_fixture,
+                        delete_config,
+                        sdk,
+                    )
+                    .await;
+                })
+                .await
+                .unwrap();
                 crate::containerd_catalog_intent_tests::verify_published_startup(
                     &fixture,
                     registration_config.clone(),

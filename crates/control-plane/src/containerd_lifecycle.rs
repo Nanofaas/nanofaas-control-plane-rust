@@ -101,6 +101,7 @@ pub(crate) enum LifecycleError {
     Record(RecordError),
     MissingRecord,
     PendingRecord,
+    CleanupIntentRequired,
     Namespace,
     Connect(String),
     Transfer(TransferError),
@@ -115,6 +116,9 @@ impl fmt::Display for LifecycleError {
             Self::Record(error) => error.fmt(out),
             Self::MissingRecord => out.write_str("containerd catalog entry has no owned attempt"),
             Self::PendingRecord => out.write_str("containerd attempt is pending publication"),
+            Self::CleanupIntentRequired => {
+                out.write_str("containerd removal requires a durable cleanup intent")
+            }
             Self::Namespace => out.write_str("invalid containerd namespace"),
             Self::Connect(error) => write!(out, "cannot connect to containerd ({error})"),
             Self::Transfer(error) => error.fmt(out),
@@ -134,6 +138,7 @@ impl std::error::Error for LifecycleError {
             Self::Attempt(error) => Some(error),
             Self::MissingRecord
             | Self::PendingRecord
+            | Self::CleanupIntentRequired
             | Self::Namespace
             | Self::Connect(_)
             | Self::Unready => None,
@@ -385,13 +390,16 @@ struct FunctionMembership {
 }
 
 impl ContainerdAdmission {
-    pub(crate) fn remove(&self, function: &str) {
-        let removed = self
+    /// Close admission and move this function's membership outside the lock
+    /// so the caller can wait for already dispatched leases.
+    pub(crate) fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
+        let membership = self
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(function);
-        drop(removed);
+            .remove(function)?;
+        membership.pool.close();
+        Some(ContainerdDrain(membership))
     }
 
     /// Replace one function's derived membership. Callers observe first and
@@ -441,6 +449,20 @@ impl ContainerdAdmission {
         let lease = membership.pool.acquire()?;
         let endpoint = membership.endpoints.get(lease.backend()).cloned()?;
         Some(ContainerdLease { lease, endpoint })
+    }
+}
+
+/// Membership detached from the admission lock for an explicit drain.
+pub(crate) struct ContainerdDrain(FunctionMembership);
+
+impl ContainerdDrain {
+    /// A timeout ends draining and leaves the caller free to remove resources.
+    pub(crate) async fn wait(&self, deadline: tokio::time::Instant) {
+        for backend in self.0.endpoints.keys() {
+            if !self.0.pool.wait_drained(backend, deadline).await {
+                break;
+            }
+        }
     }
 }
 
@@ -527,7 +549,7 @@ pub(crate) fn publish_catalog_replacement(
     crate::containerd_recovery::store(objects, &record, max_bytes).map_err(LifecycleError::Record)
 }
 
-/// Remove only the runtime resources owned by the durable attempt.
+/// Remove the exact single attempt owned by a replacement record.
 pub(crate) async fn cleanup_catalog_attempt(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
@@ -536,6 +558,31 @@ pub(crate) async fn cleanup_catalog_attempt(
     let record = catalog_record(objects, max_bytes)?;
     let attempt = record.single_attempt().map_err(LifecycleError::Record)?;
     cleanup(config, attempt).await
+}
+
+/// Remove all owned attempts of a saved cleanup intent. Validate all locations
+/// before any RPC, then report only the identities still needing cleanup.
+pub(crate) async fn cleanup_catalog_removal(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<Vec<String>, LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    if record.intent != AttemptIntent::Cleanup {
+        return Err(LifecycleError::CleanupIntentRequired);
+    }
+    for attempt in record.attempts.values() {
+        attempt
+            .verify_location(&config.location)
+            .map_err(LifecycleError::Record)?;
+    }
+    let mut remaining = Vec::new();
+    for (_, attempt) in record.attempts.into_iter().rev() {
+        if cleanup(config, &attempt).await.is_err() {
+            remaining.push(attempt.identity.container_id);
+        }
+    }
+    Ok(remaining)
 }
 
 /// Startup classification for one recognized containerd catalog entry.
@@ -585,20 +632,18 @@ pub(crate) fn classify_startup<'a>(
                         .any(|attempt| attempt.verify_location(&config.location).is_err())
                 {
                     StartupAttempt::Invalid
-                } else if record.intent == AttemptIntent::Desired && record.attempts.is_empty() {
+                } else if record.intent == AttemptIntent::Cleanup {
+                    StartupAttempt::Cleanup
+                } else if record.attempts.is_empty() {
                     StartupAttempt::DesiredEmpty
                 } else {
                     match record.single_attempt() {
-                        Ok(_) if record.intent == AttemptIntent::Cleanup => StartupAttempt::Cleanup,
                         Ok(attempt) => match attempt.phase {
                             AttemptPhase::Replacing => StartupAttempt::Replacing,
                             AttemptPhase::Published => StartupAttempt::Published,
                             AttemptPhase::Pending => StartupAttempt::Unsupported,
                         },
-                        Err(_) if record.intent == AttemptIntent::Desired => {
-                            StartupAttempt::DesiredMulti
-                        }
-                        Err(_) => StartupAttempt::Unsupported,
+                        Err(_) => StartupAttempt::DesiredMulti,
                     }
                 };
                 owned.extend(record.attempts.into_values());
@@ -622,22 +667,26 @@ pub(crate) fn prepare_catalog_cleanup(
     config: &ContainerdConfig,
     objects: &mut BTreeMap<String, String>,
     max_bytes: usize,
-) -> Result<String, LifecycleError> {
+) -> Result<Vec<String>, LifecycleError> {
     let mut record = catalog_record(objects, max_bytes)?;
-    let id = {
-        let attempt = record
-            .single_attempt_mut()
-            .map_err(LifecycleError::Record)?;
+    for attempt in record.attempts.values() {
         attempt
             .verify_location(&config.location)
             .map_err(LifecycleError::Record)?;
-        attempt.phase = AttemptPhase::Pending;
-        attempt.identity.container_id.clone()
-    };
+    }
+    let ids = record
+        .attempts
+        .values()
+        .rev()
+        .map(|attempt| attempt.identity.container_id.clone())
+        .collect();
     record.intent = AttemptIntent::Cleanup;
+    for attempt in record.attempts.values_mut() {
+        attempt.phase = AttemptPhase::Pending;
+    }
     crate::containerd_recovery::store(objects, &record, max_bytes)
         .map_err(LifecycleError::Record)?;
-    Ok(id)
+    Ok(ids)
 }
 
 fn catalog_record(

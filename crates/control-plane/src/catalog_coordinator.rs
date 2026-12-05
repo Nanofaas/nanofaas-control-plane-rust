@@ -73,7 +73,7 @@ use tokio::time::Instant;
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig, PreparedAttempt, cleanup, cleanup_catalog_attempt, prepare,
+    ContainerdConfig, PreparedAttempt, classify_startup, cleanup, cleanup_catalog_removal, prepare,
     prepare_catalog_cleanup,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
@@ -1897,7 +1897,23 @@ impl CatalogCoordinator {
         let Some(mut entry) = candidate.recovery_entry(name) else {
             return Ok(MutationOutcome::NotFound);
         };
-        let id = prepare_catalog_cleanup(
+        let ownership_objects: Vec<_> = candidate
+            .recovery_names_for(CONTAINERD_BACKEND_ID)
+            .into_iter()
+            .filter_map(|recovery_name| {
+                candidate
+                    .recovery_entry(&recovery_name)
+                    .map(|entry| entry.deployment_metadata.deployment_objects)
+            })
+            .collect();
+        classify_startup(config, ownership_objects.iter(), self.limits.max_bytes).map_err(
+            |error| RegistryError::ManagedUnavailable {
+                name: name.to_owned(),
+                reason: error.to_string(),
+            },
+        )?;
+
+        let ids = prepare_catalog_cleanup(
             config,
             &mut entry.deployment_metadata.deployment_objects,
             self.limits.max_bytes,
@@ -1908,7 +1924,7 @@ impl CatalogCoordinator {
         })?;
         let cleanup_objects = entry.deployment_metadata.deployment_objects.clone();
         let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
-        assert!(candidate.mark_removal_pending(name, [id]));
+        assert!(candidate.mark_removal_pending(name, ids));
         let generation = FunctionGeneration::new(
             name,
             candidate
@@ -1922,34 +1938,28 @@ impl CatalogCoordinator {
             self.capacity.retire_generation(&generation);
             *registry = candidate;
         }
-        if let Some(admission) = &self.invocation.containerd_admission {
-            admission.remove(name);
+        self.invocation.retire_function(name);
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(response.timeout_ms.max(1) as u64))
+            .expect("a function timeout is representable");
+        if let Some(admission) = &self.invocation.containerd_admission
+            && let Some(drain) = admission.close_and_take(name)
+        {
+            drain.wait(deadline).await;
         }
         self.invocation.pool().remove_reference(name);
-        self.invocation.retire_function(name);
 
-        // Ordinary removal gives already dispatched work the function's timeout
-        // to finish, matching the Java local provider.
-        let deadline = Duration::from_millis(response.timeout_ms.max(1) as u64);
-        let _ = tokio::time::timeout(deadline, async {
-            while self
-                .capacity
-                .generation_state(&generation)
-                .is_some_and(|state| state.in_flight != 0)
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let remaining =
+            cleanup_catalog_removal(config, &cleanup_objects, self.limits.max_bytes).await;
+        if !matches!(&remaining, Ok(resources) if resources.is_empty()) {
+            let mut registry = self.lock_registry();
+            if let Ok(resources) = remaining {
+                assert!(registry.mark_removal_pending(name, resources));
             }
-        })
-        .await;
-
-        if cleanup_catalog_attempt(config, &cleanup_objects, self.limits.max_bytes)
-            .await
-            .is_err()
-        {
             let crate::registry::DispatchLookup::RemovalPending {
                 remaining_resources,
                 ..
-            } = self.lock_registry().dispatch_lookup(name)
+            } = registry.dispatch_lookup(name)
             else {
                 unreachable!("durable intent already reserves the function for removal")
             };
