@@ -203,3 +203,55 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
     --server-binary "$1" --java "$2" --classpath "$3"' \
   sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
 ```
+
+## Unchanged Java Spring SDK runtime
+
+The Spring-based SDK from the same upstream baseline ran its original
+auto-configuration in a Spring Boot 4.2.0 process on JDK 25. The fixture
+uses Maven to resolve the test classpath with the upstream Boot BOM and
+explicit logging dependencies. It compiles the original SDK, common and
+logging-runtime sources and uses their unchanged resources. This verifies
+runtime interoperability before SDK distribution and Gradle integration
+acceptance.
+
+For the three handler-selected statuses 200, 404 and 500, the core
+preserved the function result and metadata. One synthetic retryable
+failure preceded each successful physical dispatch. The real Spring SDK
+callback was acknowledged with 204 and attempt 2. A keyed replay returned
+the original result without another dispatch. Both processes used loopback
+in an isolated local namespace.
+
+Set `SERVER_BINARY` to an absolute path and put Maven and JDK 25 on
+`PATH`. Use a `TMPDIR` with room for the disposable Maven repository.
+
+```sh
+set -eu
+fixture="$PWD/tools/java-oracles/sdk-java-spring"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+git -C "${JAVA_CHECKOUT:-../nanofaas}" archive "$base" -- \
+  sdks/java platform/libs/common platform/libs/logging-runtime |
+  tar -xf - -C "$stage"
+printf '%s\n' '<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"/>' > "$stage/settings.xml"
+export MAVEN_OPTS="-Djava.io.tmpdir=$stage"
+mvn --batch-mode --no-transfer-progress -f "$fixture/pom.xml" \
+  -gs "$stage/settings.xml" -s "$stage/settings.xml" -Dmaven.repo.local="$stage/m2" \
+  org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
+  -Dmdep.outputFile="$stage/classpath.txt"
+classpath=$(cat "$stage/classpath.txt")
+(
+  cd "$stage"
+  mkdir classes
+  find sdks/java/src/main/java platform/libs/common/src/main/java \
+    platform/libs/logging-runtime/src/main/java -name '*.java' -print > sources.txt
+  javac -encoding UTF-8 -cp "$classpath" -d classes \
+    @sources.txt "$fixture/JavaSpringSdkFunction.java"
+)
+classpath="$stage/classes:$stage/sdks/java/src/main/resources:$classpath"
+classpath="$stage/platform/libs/logging-runtime/src/main/resources:$classpath"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B scripts/check_sdk_java_spring_local.py \
+    --server-binary "$1" --java "$2" --classpath "$3"' \
+  sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
+```

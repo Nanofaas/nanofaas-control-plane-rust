@@ -1,0 +1,32 @@
+package local.nanofaas.fixture;
+
+import it.unimib.datai.nanofaas.common.model.InvocationRequest;
+import it.unimib.datai.nanofaas.common.runtime.FunctionHandler;
+import it.unimib.datai.nanofaas.common.runtime.HandlerResponse;
+import it.unimib.datai.nanofaas.sdk.FunctionContext;
+import it.unimib.datai.nanofaas.sdk.NanofaasFunction;
+import java.util.Map;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class JavaSpringSdkFunction {
+    public static void main(String[] args) {
+        SpringApplication.run(JavaSpringSdkFunction.class, args);
+    }
+}
+
+@NanofaasFunction
+class ProbeHandler implements FunctionHandler {
+    @Override
+    public Object handle(InvocationRequest request) {
+        var input = (Map<?, ?>) request.input();
+        var status = ((Number) input.get("status")).intValue();
+        return HandlerResponse.of(Map.of(
+                "input", input,
+                "executionId", FunctionContext.getExecutionId(),
+                "traceId", FunctionContext.getTraceId(),
+                "metadata", request.metadata(),
+                "headers", request.headers()), status, Map.of("ETag", "SDK-Unchanged"));
+    }
+}
