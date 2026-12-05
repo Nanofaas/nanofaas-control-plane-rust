@@ -223,6 +223,24 @@ reverse-order `DEL`. Reuse the existing bounded CLI runner and direct-child
 owner for plugin execution when wiring the provider. Keep process protocol,
 OCI construction and durable catalog effects in their respective owners.
 
+Managed registration currently saves the catalog after provisioning.
+For containerd, the coordinator must durably record the replica attempt
+before its first side effect. Otherwise a crash during CNI ADD can leave
+an attachment that the next control plane cannot identify. Keep the
+function out of dispatch until readiness and the final catalog commit.
+The catalog owns the desired state and attempt identity. The private
+containerd state directory holds the CNI configuration and result used
+for cleanup. Associate those files with the same attempt and daemon
+namespace, so recovery can use the original configuration after an
+operator edits the CNI directory.
+
+Create the network namespace at an attempt-specific path in the private
+state directory. The native CNI fixture attaches and detaches real plugins
+using an `unshare --net=<path>` bind mount under a temporary directory.
+Keep the mount until task stop and CNI DEL complete. Recovery tests must
+exercise a crash before catalog publication and a retry after partial
+cleanup through the real coordinator.
+
 Before exposing the provider, drive registration and both HTTP directions
 from the actual control-plane process. Test catalog recovery, concurrent
 lifecycle fencing, ordinary and one-shot dispatch, and a failure after
