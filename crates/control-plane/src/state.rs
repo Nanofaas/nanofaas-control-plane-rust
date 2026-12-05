@@ -12,9 +12,7 @@ use crate::containerd_lifecycle::{
     StartupAttempt::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
-    classify_startup, cleanup_catalog_attempt, cleanup_catalog_removal, prepare,
-    prune_catalog_departures, publish_catalog_replacement, recover_desired_membership,
-    recover_single_member,
+    classify_startup, cleanup_catalog_removal, plan_startup_restore,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -2794,6 +2792,8 @@ async fn reconcile_containerd_catalog(
             (name, entry)
         })
         .collect();
+    // Structural ownership validation runs across the whole catalog before any
+    // daemon effect, including mismatched and malformed decoded records.
     let classified = classify_startup(
         provider,
         entries
@@ -2805,152 +2805,61 @@ async fn reconcile_containerd_catalog(
 
     let mut changed = false;
     let mut pending_admissions = Vec::new();
-    for ((name, mut entry), mut phase) in entries.into_iter().zip(classified) {
-        let mut pruned = false;
-        if matches!(phase, DesiredEmpty | DesiredMulti | Published | Replacing) {
-            let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
-            let Ok(desired) = u32::try_from(desired) else {
-                registry.mark_restore_failed(
-                    &name,
-                    "invalid containerd desired replica count".to_owned(),
-                );
-                continue;
-            };
-            match prune_catalog_departures(
-                provider,
-                &mut entry.deployment_metadata.deployment_objects,
-                desired,
-                limits.max_bytes,
-            )
-            .await
-            {
-                Ok(Some(current)) => {
-                    phase = current;
-                    pruned = true;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    registry.mark_restore_failed(&name, error.to_string());
-                    continue;
-                }
-            }
-        }
-        let objects = &entry.deployment_metadata.deployment_objects;
+    for ((name, entry), phase) in entries.into_iter().zip(classified) {
         let unavailable = match phase {
             Unowned => "legacy containerd record has no owned attempt".to_owned(),
             Invalid => "invalid containerd attempt or recovery location".to_owned(),
-            Cleanup => match cleanup_catalog_removal(provider, objects, limits.max_bytes).await {
-                Ok(resources) if resources.is_empty() => {
-                    registry.detach(&name);
-                    changed = true;
-                    continue;
-                }
-                Ok(resources) => {
-                    assert!(registry.mark_removal_pending(&name, resources));
-                    continue;
-                }
-                Err(error) => error.to_string(),
-            },
-            DesiredEmpty if entry.deployment_metadata.desired_replicas == Some(0) => {
-                changed |= pruned | entry.spec.endpoint_url.take().is_some();
-                changed |= entry
-                    .deployment_metadata
-                    .effective_endpoint_url
-                    .take()
-                    .is_some();
-                registry
-                    .replace_entry(&name, entry, max_registry_bytes)
-                    .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                continue;
-            }
-            DesiredEmpty => "containerd desired deployment has no attempts".to_owned(),
-            DesiredMulti => {
-                let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
-                if desired <= 1 {
-                    "containerd desired multi-replica count is invalid".to_owned()
-                } else {
-                    match recover_desired_membership(
-                        provider,
-                        objects,
-                        desired as u32,
-                        limits.max_bytes,
-                    )
-                    .await
-                    {
-                        Ok(members) => {
-                            let endpoint = members
-                                .first()
-                                .map(|replica| replica.endpoint.clone())
-                                .expect("index 1 is observed before membership");
-                            changed |= pruned | update_containerd_endpoint(&mut entry, endpoint);
-                            let configured_concurrency = entry.spec.concurrency;
-                            registry
-                                .replace_entry(&name, entry, max_registry_bytes)
-                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                            pending_admissions.push((name, members, configured_concurrency));
-                            continue;
-                        }
-                        Err(error) => error.to_string(),
-                    }
-                }
-            }
-            Unsupported => {
-                "containerd multi-attempt deployment is not supported by startup".to_owned()
-            }
-            Published | Replacing => {
-                match recover_single_member(provider, objects, limits.max_bytes).await {
-                    Ok(Some(member)) => {
-                        if matches!(phase, Replacing) {
-                            publish_catalog_replacement(
-                                &mut entry.deployment_metadata.deployment_objects,
-                                limits.max_bytes,
-                            )
-                            .map_err(|error| AppStateError::Catalog(error.to_string()))?;
-                            changed = true;
-                        }
-                        changed |= pruned
-                            | update_containerd_endpoint(&mut entry, member.endpoint.clone());
-                        let configured_concurrency = entry.spec.concurrency;
-                        registry
-                            .replace_entry(&name, entry, max_registry_bytes)
-                            .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                        pending_admissions.push((name, vec![member], configured_concurrency));
+            Cleanup => {
+                match cleanup_catalog_removal(
+                    provider,
+                    &entry.deployment_metadata.deployment_objects,
+                    limits.max_bytes,
+                )
+                .await
+                {
+                    Ok(resources) if resources.is_empty() => {
+                        registry.detach(&name);
+                        changed = true;
                         continue;
                     }
-                    Ok(None) => {
-                        if let Err(error) =
-                            cleanup_catalog_attempt(provider, objects, limits.max_bytes).await
-                        {
-                            registry.mark_restore_failed(&name, error.to_string());
-                            continue;
-                        }
-                        if let Some((ready, member)) = reserve_and_launch_containerd_replacement(
-                            registry,
-                            provider,
-                            storage,
-                            limits,
-                            max_registry_bytes,
-                            &name,
-                            entry,
-                        )
-                        .await?
-                        {
-                            let configured_concurrency = ready.spec.concurrency;
-                            registry
-                                .replace_entry(&name, ready, max_registry_bytes)
-                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                            pending_admissions.push((name, vec![member], configured_concurrency));
-                            changed = true;
-                        }
+                    Ok(resources) => {
+                        assert!(registry.mark_removal_pending(&name, resources));
                         continue;
                     }
                     Err(error) => error.to_string(),
                 }
             }
+            DesiredEmpty | DesiredMulti | Published | Replacing => {
+                match reconcile_containerd_desired(
+                    registry,
+                    provider,
+                    storage,
+                    limits,
+                    max_registry_bytes,
+                    &name,
+                    entry,
+                )
+                .await?
+                {
+                    Ok((members, concurrency, dirty)) => {
+                        changed |= dirty;
+                        if !members.is_empty() {
+                            pending_admissions.push((name, members, concurrency));
+                        }
+                        continue;
+                    }
+                    Err(reason) => reason,
+                }
+            }
+            Unsupported => {
+                "containerd multi-attempt deployment is not supported by startup".to_owned()
+            }
         };
         registry.mark_restore_failed(&name, unavailable);
     }
 
+    // Published attempts are durable before admission opens. The helper may
+    // already have saved a Replacing intent before its per-attempt RPC.
     if changed {
         save_containerd_entries(storage, registry, limits).await?;
     }
@@ -2961,18 +2870,7 @@ async fn reconcile_containerd_catalog(
 }
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-fn update_containerd_endpoint(entry: &mut CatalogEntry, endpoint: String) -> bool {
-    let changed = entry.spec.endpoint_url.as_deref() != Some(endpoint.as_str())
-        || entry.deployment_metadata.effective_endpoint_url.as_deref() != Some(endpoint.as_str());
-    entry.spec.endpoint_url = Some(endpoint.clone());
-    entry.deployment_metadata.effective_endpoint_url = Some(endpoint);
-    changed
-}
-
-/// The old attempt is gone. Save the new identity before mutating per-attempt
-/// resources. The caller saves all ready entries before building admission.
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-async fn reserve_and_launch_containerd_replacement(
+async fn reconcile_containerd_desired(
     registry: &mut Registry,
     provider: &ContainerdConfig,
     storage: &Catalog,
@@ -2980,64 +2878,55 @@ async fn reserve_and_launch_containerd_replacement(
     max_registry_bytes: usize,
     name: &str,
     mut entry: CatalogEntry,
-) -> Result<Option<(CatalogEntry, RecoveredReplica)>, AppStateError> {
-    let Some(image) = entry
-        .spec
-        .image
-        .as_deref()
-        .filter(|image| !image.trim().is_empty())
-    else {
-        registry.mark_restore_failed(name, "containerd replacement has no image".to_owned());
-        return Ok(None);
+) -> Result<Result<(Vec<RecoveredReplica>, Option<i32>, bool), String>, AppStateError> {
+    let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
+    let Ok(desired) = u32::try_from(desired) else {
+        return Ok(Err("invalid containerd desired replica count".to_owned()));
     };
-    let prepared = match prepare(provider, image).await {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            registry.mark_restore_failed(name, error.to_string());
-            return Ok(None);
-        }
+    let restore = match plan_startup_restore(
+        provider,
+        &entry.spec,
+        &mut entry.deployment_metadata.deployment_objects,
+        desired,
+        limits.max_bytes,
+    )
+    .await
+    {
+        Ok(restore) => restore,
+        Err(reason) => return Ok(Err(reason)),
     };
-    prepared
-        .store_replacing(
+    if restore.must_save_before_launch() {
+        registry
+            .replace_entry(name, entry.clone(), max_registry_bytes)
+            .map_err(|error| AppStateError::Registry(error.to_string()))?;
+        registry.mark_restore_failed(
+            name,
+            "containerd replacement is pending readiness".to_owned(),
+        );
+        save_containerd_entries(storage, registry, limits).await?;
+    }
+    let (members, mut changed) = match restore
+        .finish(
+            provider,
+            &entry.spec,
             &mut entry.deployment_metadata.deployment_objects,
             limits.max_bytes,
         )
-        .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+        .await
+    {
+        Ok(finished) => finished,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let endpoint = members.first().map(|member| member.endpoint.clone());
+    changed |= entry.spec.endpoint_url != endpoint
+        || entry.deployment_metadata.effective_endpoint_url != endpoint;
+    entry.spec.endpoint_url = endpoint.clone();
+    entry.deployment_metadata.effective_endpoint_url = endpoint;
+    let concurrency = entry.spec.concurrency;
     registry
-        .replace_entry(name, entry.clone(), max_registry_bytes)
+        .replace_entry(name, entry, max_registry_bytes)
         .map_err(|error| AppStateError::Registry(error.to_string()))?;
-    registry.mark_restore_failed(
-        name,
-        "containerd replacement is pending readiness".to_owned(),
-    );
-    save_containerd_entries(storage, registry, limits).await?;
-
-    match prepared.launch_ready(provider, &entry.spec).await {
-        Ok(endpoint) => {
-            publish_catalog_replacement(
-                &mut entry.deployment_metadata.deployment_objects,
-                limits.max_bytes,
-            )
-            .map_err(|error| AppStateError::Catalog(error.to_string()))?;
-            update_containerd_endpoint(&mut entry, endpoint.clone());
-            Ok(Some((entry, prepared.ready_member(endpoint))))
-        }
-        Err(error) => {
-            // The durable replacement survives a failed launch or cleanup.
-            let cleanup = cleanup_catalog_attempt(
-                provider,
-                &entry.deployment_metadata.deployment_objects,
-                limits.max_bytes,
-            )
-            .await;
-            let reason = match cleanup {
-                Ok(()) => error.to_string(),
-                Err(cleanup) => format!("{error} (cleanup failed: {cleanup})"),
-            };
-            registry.mark_restore_failed(name, reason);
-            Ok(None)
-        }
-    }
+    Ok(Ok((members, concurrency, changed)))
 }
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]

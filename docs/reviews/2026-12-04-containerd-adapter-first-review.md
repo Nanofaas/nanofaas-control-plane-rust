@@ -571,3 +571,23 @@ surviving PID. After restoring the receipt, the next startup completed
 the shrink and dispatched through the surviving replica. The full
 native run, including the subsequent reduction to zero, passed in
 61.54 seconds.
+
+### Restart with missing or absent indices
+
+DeepSeek implemented the indexed repair and native fixture. Review moved
+codec access, read-only observations, preparation and exact cleanup into
+the containerd lifecycle facade. AppState alone updates the durable
+catalog and opens admission after publication. An earlier catalog save
+reserves new identities before any per-attempt launch. Observing an
+unknown in-range attempt leaves the recorded ownership unavailable.
+
+The integrated native run completed in 71.02 seconds with the unchanged
+SDK. It started with only index 2 ready, filled index 1, dispatched
+through both, and reused both exact tasks at the next startup. When the
+task for index 2 was then removed, startup replaced that index and
+preserved the PID and attempt identity for index 1. The native run also
+included the interrupted shrink, CNI retry and startup save-fault cases.
+
+The source gate passed its nine rules. It reported 7,303 unresolved
+references outside the verified scope. The containerd provider remains
+private while live scaling and one-shot dispatch are reviewed.

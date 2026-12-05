@@ -87,8 +87,10 @@ per il dispatch ordinario due repliche pronte registrate nel catalogo.
 La registrazione crea il numero di repliche richiesto e pubblica il
 deployment dopo la readiness. La DELETE rimuove più repliche e conserva
 le identità necessarie per riprendere una pulizia parziale dopo il
-riavvio. Prima di esporre il provider restano scaling, recupero degli
-indici mancanti e dispatch one-shot.
+riavvio. Il recupero ricrea gli indici mancanti o un task assente e
+mantiene PID e identità delle repliche sane. La prova nativa copre anche
+la ripresa di uno shrink interrotto, inclusa la riduzione a zero. Prima
+di esporre il provider restano scaling a caldo e dispatch one-shot.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

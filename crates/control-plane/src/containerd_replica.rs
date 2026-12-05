@@ -1282,6 +1282,10 @@ async fn product_launch_on_native_daemon() {
                 sdk
             );
             run_case!(
+                crate::containerd_catalog_intent_tests::verify_sparse_multi_startup,
+                sdk
+            );
+            run_case!(
                 crate::containerd_catalog_intent_tests::verify_multi_replica_delete,
                 sdk
             );

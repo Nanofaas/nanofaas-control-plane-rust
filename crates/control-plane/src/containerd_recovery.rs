@@ -168,13 +168,6 @@ impl AttemptsRecord {
         self.attempts.get(&1).ok_or(RecordError::NotSingle)
     }
 
-    pub(crate) fn single_attempt_mut(&mut self) -> Result<&mut AttemptRecord, RecordError> {
-        if self.attempts.len() != 1 {
-            return Err(RecordError::NotSingle);
-        }
-        self.attempts.get_mut(&1).ok_or(RecordError::NotSingle)
-    }
-
     pub(crate) fn validate(&self) -> Result<(), RecordError> {
         if self.version != VERSION_V2 {
             return Err(RecordError::UnsupportedVersion(self.version));

@@ -288,6 +288,63 @@ impl PreparedDeployment {
             .map_err(LifecycleError::Record)?;
         Ok(objects)
     }
+
+    /// Launch only the exact attempt at a fixed index, sharing the batch's
+    /// resolved image metadata, and return its ready membership.
+    async fn launch_ready_index(
+        &self,
+        config: &ContainerdConfig,
+        spec: &FunctionSpec,
+        index: u32,
+    ) -> Result<RecoveredReplica, LifecycleError> {
+        let attempt = self
+            .record
+            .attempts
+            .get(&index)
+            .ok_or(LifecycleError::Unready)?;
+        let prepared = PreparedAttempt {
+            record: attempt.clone(),
+            image_reference: self.image_reference.clone(),
+            image_process: Arc::clone(&self.image_process),
+        };
+        let endpoint = prepared.launch_ready(config, spec).await?;
+        Ok(prepared.ready_member(endpoint))
+    }
+
+    /// Remove only the exact new attempt at a fixed index after a failed
+    /// launch. Its saved Replacing identity remains durable.
+    async fn cleanup_index(
+        &self,
+        config: &ContainerdConfig,
+        index: u32,
+    ) -> Result<(), LifecycleError> {
+        let attempt = self
+            .record
+            .attempts
+            .get(&index)
+            .ok_or(LifecycleError::Unready)?;
+        cleanup(config, attempt).await
+    }
+}
+
+/// Measure how many generated attempts fit the catalog byte budget from one
+/// resolved attempt. The estimate uses the index-1 encoding; longer indices and
+/// separators only add bytes, and the final store enforces the exact budget.
+fn attempt_entry_budget(
+    first: &PreparedAttempt,
+    max_bytes: usize,
+) -> Result<usize, LifecycleError> {
+    let mut objects = BTreeMap::new();
+    let envelope = AttemptsRecord::new(AttemptIntent::Cleanup, BTreeMap::new());
+    crate::containerd_recovery::store(&mut objects, &envelope, max_bytes)
+        .map_err(LifecycleError::Record)?;
+    let envelope_bytes = objects[CONTAINERD_ATTEMPT_RECORD_KEY].len();
+    first.store_attempt(&mut objects, max_bytes)?;
+    let entry_bytes = objects[CONTAINERD_ATTEMPT_RECORD_KEY].len() - envelope_bytes;
+    if entry_bytes == 0 {
+        return Err(LifecycleError::Record(RecordError::TooLarge));
+    }
+    Ok(max_bytes.saturating_sub(envelope_bytes) / entry_bytes)
 }
 
 /// Resolve the image once. Bound the number of identities by the catalog
@@ -302,18 +359,12 @@ pub(crate) async fn prepare_many(
 ) -> Result<PreparedDeployment, LifecycleError> {
     debug_assert!(desired > 0);
     let first = prepare(config, image_reference).await?;
-    let mut objects = BTreeMap::new();
-    let mut record = AttemptsRecord::new(AttemptIntent::Cleanup, BTreeMap::new());
-    crate::containerd_recovery::store(&mut objects, &record, max_bytes)
-        .map_err(LifecycleError::Record)?;
-    let envelope_bytes = objects[CONTAINERD_ATTEMPT_RECORD_KEY].len();
-    first.store_attempt(&mut objects, max_bytes)?;
-    let entry_bytes = objects[CONTAINERD_ATTEMPT_RECORD_KEY].len() - envelope_bytes;
-    let entry_budget = (max_bytes - envelope_bytes) / entry_bytes;
+    let entry_budget = attempt_entry_budget(&first, max_bytes)?;
     if desired as usize > entry_budget {
         return Err(LifecycleError::Record(RecordError::TooLarge));
     }
     let parent_chain_id = first.record.identity.parent_chain_id.clone();
+    let mut record = AttemptsRecord::new(AttemptIntent::Cleanup, BTreeMap::new());
     record.attempts.insert(1, first.record);
     for index in 2..=desired {
         record.attempts.insert(
@@ -343,6 +394,35 @@ pub(crate) fn empty_desired_objects(
     Ok(objects)
 }
 
+/// Mark exact fixed indices Published in the saved Desired record. Returns
+/// whether the encoded record changed; the caller owns the durable save.
+fn promote_catalog_attempts(
+    objects: &mut BTreeMap<String, String>,
+    indices: impl IntoIterator<Item = u32>,
+    max_bytes: usize,
+) -> Result<bool, LifecycleError> {
+    let mut record = catalog_record(objects, max_bytes)?;
+    if record.intent != AttemptIntent::Desired {
+        return Err(LifecycleError::PendingRecord);
+    }
+    let mut changed = false;
+    for index in indices {
+        let attempt = record
+            .attempts
+            .get_mut(&index)
+            .ok_or(LifecycleError::Record(RecordError::InvalidIndex))?;
+        if attempt.phase != AttemptPhase::Published {
+            attempt.phase = AttemptPhase::Published;
+            changed = true;
+        }
+    }
+    if changed {
+        crate::containerd_recovery::store(objects, &record, max_bytes)
+            .map_err(LifecycleError::Record)?;
+    }
+    Ok(changed)
+}
+
 impl PreparedAttempt {
     pub(crate) fn record(&self) -> &AttemptRecord {
         &self.record
@@ -365,28 +445,32 @@ impl PreparedAttempt {
         .map_err(LifecycleError::Record)
     }
 
-    /// Encode the new identity while preserving other deployment objects.
-    /// A scalar replacement may only replace an existing single index-1
-    /// attempt; empty and multi-attempt records are left untouched.
-    pub(crate) fn store_replacing(
-        &self,
-        objects: &mut BTreeMap<String, String>,
-        max_bytes: usize,
-    ) -> Result<(), LifecycleError> {
-        let existing = catalog_record(objects, max_bytes)?;
-        if existing.intent != AttemptIntent::Desired {
-            return Err(LifecycleError::PendingRecord);
+    /// How many generated attempts fit the catalog byte budget, measured from
+    /// this resolved attempt's encoded size. The caller checks this before
+    /// materializing identities for an untrusted desired count.
+    fn entry_budget(&self, max_bytes: usize) -> Result<usize, LifecycleError> {
+        attempt_entry_budget(self, max_bytes)
+    }
+
+    /// Build a batch of fresh identities at the exact fixed indices, reusing
+    /// this attempt's resolved image metadata. This has no catalog or daemon
+    /// effect; the caller saves the Replacing identities before any launch.
+    fn repair_attempts(&self, indices: impl IntoIterator<Item = u32>) -> PreparedDeployment {
+        let parent_chain_id = self.record.identity.parent_chain_id.clone();
+        let mut attempts = BTreeMap::new();
+        for index in indices {
+            let attempt = if index == 1 {
+                self.record.clone()
+            } else {
+                new_attempt(&self.record.location, parent_chain_id.clone())
+            };
+            attempts.insert(index, attempt);
         }
-        existing.single_attempt().map_err(LifecycleError::Record)?;
-        let mut record = self.record.clone();
-        record.phase = AttemptPhase::Replacing;
-        crate::containerd_recovery::store_single(
-            objects,
-            AttemptIntent::Desired,
-            &record,
-            max_bytes,
-        )
-        .map_err(LifecycleError::Record)
+        PreparedDeployment {
+            image_reference: self.image_reference.clone(),
+            image_process: Arc::clone(&self.image_process),
+            record: AttemptsRecord::new(AttemptIntent::Desired, attempts),
+        }
     }
 
     pub(crate) fn ready_member(&self, endpoint: String) -> RecoveredReplica {
@@ -649,25 +733,144 @@ async fn observe_ready_member(
     }))
 }
 
-/// Encode publication of an already ready replacement using the same identity.
-pub(crate) fn publish_catalog_replacement(
-    objects: &mut BTreeMap<String, String>,
-    max_bytes: usize,
-) -> Result<(), LifecycleError> {
-    let mut record = catalog_record(objects, max_bytes)?;
-    if record.intent != AttemptIntent::Desired {
-        return Err(LifecycleError::PendingRecord);
+/// Verified readiness plus the optional batch whose identities must be saved
+/// before launch. The catalog remains the owner of the saved count and phases.
+pub(crate) struct StartupRestore {
+    members: BTreeMap<u32, RecoveredReplica>,
+    replacement: Option<PreparedDeployment>,
+    changed: bool,
+}
+
+impl StartupRestore {
+    pub(crate) fn must_save_before_launch(&self) -> bool {
+        self.replacement.is_some()
     }
-    {
-        let attempt = record
-            .single_attempt_mut()
-            .map_err(LifecycleError::Record)?;
-        if attempt.phase != AttemptPhase::Replacing {
-            return Err(LifecycleError::PendingRecord);
+
+    pub(crate) async fn finish(
+        mut self,
+        config: &ContainerdConfig,
+        spec: &FunctionSpec,
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<(Vec<RecoveredReplica>, bool), String> {
+        if let Some(batch) = self.replacement {
+            for index in batch.record.attempts.keys().copied() {
+                match batch.launch_ready_index(config, spec, index).await {
+                    Ok(member) => {
+                        self.members.insert(index, member);
+                    }
+                    Err(launch) => {
+                        return Err(match batch.cleanup_index(config, index).await {
+                            Ok(()) => launch.to_string(),
+                            Err(cleanup) => format!("{launch} (cleanup failed: {cleanup})"),
+                        });
+                    }
+                }
+            }
         }
-        attempt.phase = AttemptPhase::Published;
+        let promoted = promote_catalog_attempts(objects, self.members.keys().copied(), max_bytes)
+            .map_err(|error| error.to_string())?;
+        Ok((
+            self.members.into_values().collect(),
+            self.changed || promoted,
+        ))
     }
-    crate::containerd_recovery::store(objects, &record, max_bytes).map_err(LifecycleError::Record)
+}
+
+/// Observe each retained attempt before authorizing any cleanup. The caller
+/// preflights duplicate claims across functions before calling this function.
+/// Failed cleanup leaves the caller's original durable snapshot authoritative.
+pub(crate) async fn plan_startup_restore(
+    config: &ContainerdConfig,
+    spec: &FunctionSpec,
+    objects: &mut BTreeMap<String, String>,
+    desired: u32,
+    max_bytes: usize,
+) -> Result<StartupRestore, String> {
+    let mut record = catalog_record(objects, max_bytes).map_err(|error| error.to_string())?;
+    if record.intent != AttemptIntent::Desired {
+        return Err(LifecycleError::PendingRecord.to_string());
+    }
+    for attempt in record.attempts.values() {
+        if attempt.phase == AttemptPhase::Pending {
+            return Err(LifecycleError::PendingRecord.to_string());
+        }
+        attempt
+            .verify_location(&config.location)
+            .map_err(|error| error.to_string())?;
+    }
+
+    let mut members = BTreeMap::new();
+    for (&index, attempt) in &record.attempts {
+        if index <= desired
+            && let Some(member) = observe_ready_member(config, attempt)
+                .await
+                .map_err(|error| error.to_string())?
+        {
+            members.insert(index, member);
+        }
+    }
+
+    let replacement = if members.len() == desired as usize {
+        None
+    } else {
+        let image = spec
+            .image
+            .as_deref()
+            .filter(|image| !image.trim().is_empty())
+            .ok_or("containerd repair has no image")?;
+        let prepared = prepare(config, image)
+            .await
+            .map_err(|error| error.to_string())?;
+        if desired as usize
+            > prepared
+                .entry_budget(max_bytes)
+                .map_err(|error| error.to_string())?
+        {
+            return Err(LifecycleError::Record(RecordError::TooLarge).to_string());
+        }
+        Some(prepared.repair_attempts((1..=desired).filter(|index| !members.contains_key(index))))
+    };
+
+    let departing: Vec<_> = record
+        .attempts
+        .keys()
+        .copied()
+        .rev()
+        .filter(|index| !members.contains_key(index))
+        .collect();
+    let mut retired = Vec::with_capacity(departing.len());
+    for index in departing {
+        retired.push(
+            record
+                .attempts
+                .remove(&index)
+                .expect("known departing index"),
+        );
+    }
+    if let Some(batch) = &replacement {
+        for (&index, attempt) in &batch.record.attempts {
+            let mut reserved = attempt.clone();
+            reserved.phase = AttemptPhase::Replacing;
+            record.attempts.insert(index, reserved);
+        }
+    }
+    let changed = !retired.is_empty() || replacement.is_some();
+    if changed {
+        // Check the complete record before destroying old identities.
+        crate::containerd_recovery::store(objects, &record, max_bytes)
+            .map_err(|error| error.to_string())?;
+    }
+    for attempt in retired {
+        cleanup(config, &attempt)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(StartupRestore {
+        members,
+        replacement,
+        changed,
+    })
 }
 
 /// Remove the exact single attempt owned by a replacement record.
@@ -704,46 +907,6 @@ pub(crate) async fn cleanup_catalog_removal(
         }
     }
     Ok(remaining)
-}
-
-/// Resume the removal side of a saved shrink before rebuilding admission.
-/// Keep the original record if any cleanup fails so a restart can retry its
-/// exact identities, including already removed attempts.
-pub(crate) async fn prune_catalog_departures(
-    config: &ContainerdConfig,
-    objects: &mut BTreeMap<String, String>,
-    desired: u32,
-    max_bytes: usize,
-) -> Result<Option<StartupAttempt>, LifecycleError> {
-    let mut record = catalog_record(objects, max_bytes)?;
-    if record.intent != AttemptIntent::Desired
-        || !record
-            .attempts
-            .last_key_value()
-            .is_some_and(|(index, _)| *index > desired)
-    {
-        return Ok(None);
-    }
-    for attempt in record.attempts.values() {
-        attempt
-            .verify_location(&config.location)
-            .map_err(LifecycleError::Record)?;
-    }
-    while record
-        .attempts
-        .last_key_value()
-        .is_some_and(|(index, _)| *index > desired)
-    {
-        let (_, attempt) = record
-            .attempts
-            .pop_last()
-            .expect("a departing index was observed");
-        cleanup(config, &attempt).await?;
-    }
-    let phase = desired_startup_kind(&record);
-    crate::containerd_recovery::store(objects, &record, max_bytes)
-        .map_err(LifecycleError::Record)?;
-    Ok(Some(phase))
 }
 
 /// Startup classification for one recognized containerd catalog entry.
@@ -795,8 +958,17 @@ pub(crate) fn classify_startup<'a>(
                     StartupAttempt::Invalid
                 } else if record.intent == AttemptIntent::Cleanup {
                     StartupAttempt::Cleanup
+                } else if record.attempts.is_empty() {
+                    StartupAttempt::DesiredEmpty
                 } else {
-                    desired_startup_kind(&record)
+                    match record.single_attempt() {
+                        Ok(attempt) => match attempt.phase {
+                            AttemptPhase::Replacing => StartupAttempt::Replacing,
+                            AttemptPhase::Published => StartupAttempt::Published,
+                            AttemptPhase::Pending => StartupAttempt::Unsupported,
+                        },
+                        Err(_) => StartupAttempt::DesiredMulti,
+                    }
                 };
                 owned.extend(record.attempts.into_values());
                 state
@@ -811,20 +983,6 @@ pub(crate) fn classify_startup<'a>(
     }
     crate::containerd_recovery::validate_unique(&owned).map_err(LifecycleError::Record)?;
     Ok(classified)
-}
-
-fn desired_startup_kind(record: &AttemptsRecord) -> StartupAttempt {
-    if record.attempts.is_empty() {
-        return StartupAttempt::DesiredEmpty;
-    }
-    match record.single_attempt() {
-        Ok(attempt) => match attempt.phase {
-            AttemptPhase::Replacing => StartupAttempt::Replacing,
-            AttemptPhase::Published => StartupAttempt::Published,
-            AttemptPhase::Pending => StartupAttempt::Unsupported,
-        },
-        Err(_) => StartupAttempt::DesiredMulti,
-    }
 }
 
 /// Prepare the durable cleanup intent before retiring any live resources.

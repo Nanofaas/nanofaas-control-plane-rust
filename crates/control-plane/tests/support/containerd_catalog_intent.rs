@@ -19,7 +19,7 @@ use crate::{
     config::FunctionDefaults,
     containerd_lifecycle::{
         ContainerdConfig, LifecycleError, cleanup, cleanup_catalog_attempt, prepare,
-        recover_ready_endpoint,
+        recover_desired_membership, recover_ready_endpoint,
     },
     containerd_recovery::{
         AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, AttemptsRecord, RecordError,
@@ -1411,6 +1411,314 @@ pub(crate) async fn verify_multi_replica_startup(
     zero.begin_shutdown();
     zero.join_catalog_mutations().await.unwrap();
     zero.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
+}
+
+/// Startup reconciles a sparse v2 desired catalog. A ready higher index is
+/// kept, the missing in-range index is filled, and repeat startup replaces
+/// neither. A proven absent in-range attempt is cleaned and replaced at its
+/// exact index while the other replica keeps its token and PID.
+pub(crate) async fn verify_sparse_multi_startup(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let catalog_path = fixture.join("startup-sparse-multi.json");
+    let name = "startup-sparse-multi";
+    let catalog = Catalog::new(catalog_path.clone());
+    let settings = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let resolved = spec(json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": 30_000,
+        "concurrency": 1,
+    }));
+    let function_spec = resolved.to_function_spec();
+
+    // Seed only replica index 2. Index 1 is missing, so the durable desired
+    // count and the attempt map disagree until startup repairs the gap.
+    let prepared = prepare(&config, image).await.unwrap();
+    let seeded_endpoint = prepared
+        .launch_ready(&config, &function_spec)
+        .await
+        .unwrap();
+    let mut seeded = prepared.record().clone();
+    seeded.phase = AttemptPhase::Published;
+    let mut objects = BTreeMap::new();
+    store(
+        &mut objects,
+        &AttemptsRecord::new(
+            AttemptIntent::Desired,
+            BTreeMap::from([(2, seeded.clone())]),
+        ),
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    let metadata = DeploymentMetadata::new(
+        Some(ExecutionMode::Deployment),
+        Some(ExecutionMode::Deployment),
+        Some(CONTAINERD_BACKEND_ID.to_owned()),
+        None,
+        Some(seeded_endpoint.clone()),
+        Some(objects),
+        Some(2),
+    )
+    .unwrap();
+    let mut entry = CatalogEntry::new(function_spec, Some(metadata));
+    entry.spec.endpoint_url = Some(seeded_endpoint.clone());
+    catalog.save(&[entry], LIMITS).unwrap();
+
+    let seeded_task = Task::new(&namespace, &seeded.identity.container_id).unwrap();
+    let seeded_before = seeded_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seeded_before.status, TaskStatus::Running);
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(config.timeout)
+        .build()
+        .unwrap();
+    let assert_routes = async |state: &crate::AppState, seeds: [i32; 2]| {
+        let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+        let members = recover_desired_membership(
+            &config,
+            &entry.deployment_metadata.deployment_objects,
+            2,
+            LIMITS.max_bytes,
+        )
+        .await
+        .unwrap();
+        assert_eq!(members.len(), 2);
+        let endpoints: Vec<String> = members
+            .iter()
+            .map(|member| member.endpoint.clone())
+            .collect();
+        assert_eq!(
+            entry.spec.endpoint_url.as_deref(),
+            Some(endpoints[0].as_str()),
+            "the first fixed index owns the published endpoint"
+        );
+        assert_ne!(endpoints[0], endpoints[1]);
+        let router = crate::api::router(state.clone());
+        let mut served = BTreeSet::new();
+        for seed in seeds {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(format!("/v1/functions/{name}:invoke"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"input": {"iterations": 0, "working_set_bytes": 0, "seed": seed}})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+            let invoked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(invoked["status"], "success");
+            assert_eq!(invoked["output"], seed);
+            let execution_id = invoked["executionId"].as_str().unwrap();
+            let mut found = None;
+            for (index, endpoint) in endpoints.iter().enumerate() {
+                let base = endpoint.strip_suffix("/invoke").unwrap();
+                let receipt = http
+                    .get(format!("{base}/runtime/executions/{execution_id}"))
+                    .send()
+                    .await
+                    .unwrap();
+                if receipt.status().is_success() {
+                    let receipt: serde_json::Value =
+                        serde_json::from_slice(&receipt.bytes().await.unwrap()).unwrap();
+                    assert_eq!(receipt["executionId"], execution_id);
+                    assert_eq!(receipt["dispatchAttempt"], "1");
+                    assert_eq!(receipt["state"], "RELEASED");
+                    assert!(
+                        found.replace(index).is_none(),
+                        "one execution reached both replicas"
+                    );
+                } else {
+                    assert_eq!(receipt.status().as_u16(), 404);
+                }
+            }
+            served.insert(found.expect("one verified replica owns the execution receipt"));
+        }
+        assert_eq!(
+            served,
+            BTreeSet::from([0, 1]),
+            "repeat invocations must use both fixed slots"
+        );
+    };
+
+    let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        state.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let repaired = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(repaired.intent, AttemptIntent::Desired);
+    assert_eq!(repaired.attempts.len(), 2);
+    let filled = repaired.attempts.get(&1).expect("the gap is filled");
+    let kept = repaired
+        .attempts
+        .get(&2)
+        .expect("the higher ready index is kept");
+    assert_eq!(kept.identity, seeded.identity);
+    assert_eq!(kept.phase, AttemptPhase::Published);
+    assert_eq!(filled.phase, AttemptPhase::Published);
+    assert_ne!(filled.identity.token, seeded.identity.token);
+    let filled_task = Task::new(&namespace, &filled.identity.container_id).unwrap();
+    let filled_before = filled_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(filled_before.status, TaskStatus::Running);
+    assert_eq!(
+        seeded_task.observe(&client, config.timeout).await.unwrap(),
+        Some(seeded_before),
+        "startup must preserve the ready higher index token and PID"
+    );
+    assert_routes(&state, [71, 72]).await;
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+
+    // Repeat startup: both exact attempts are ready and must not be replaced.
+    let restarted = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        restarted.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let unchanged = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        unchanged.attempts.get(&1).unwrap().identity,
+        filled.identity
+    );
+    assert_eq!(
+        unchanged.attempts.get(&2).unwrap().identity,
+        seeded.identity
+    );
+    assert_eq!(
+        filled_task.observe(&client, config.timeout).await.unwrap(),
+        Some(filled_before),
+        "repeat startup must preserve the filled slot"
+    );
+    assert_eq!(
+        seeded_task.observe(&client, config.timeout).await.unwrap(),
+        Some(seeded_before),
+        "repeat startup must preserve the higher slot"
+    );
+    assert_routes(&restarted, [73, 74]).await;
+
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
+
+    // One proven absent in-range attempt: the stopped index-2 task is cleaned
+    // and replaced at its exact index; index 1 keeps its token and PID.
+    seeded_task
+        .stop_owned(&client, config.timeout)
+        .await
+        .unwrap();
+    seeded_task
+        .delete_exited(&client, config.timeout)
+        .await
+        .unwrap();
+    assert!(
+        seeded_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let absent = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        absent.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let replaced = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(replaced.attempts.get(&1).unwrap().identity, filled.identity);
+    let replacement = replaced.attempts.get(&2).expect("index 2 is replaced");
+    assert_eq!(replacement.phase, AttemptPhase::Published);
+    assert_ne!(
+        replacement.identity.container_id,
+        seeded.identity.container_id
+    );
+    assert_ne!(replacement.identity.token, seeded.identity.token);
+    assert_eq!(
+        filled_task.observe(&client, config.timeout).await.unwrap(),
+        Some(filled_before),
+        "replacing the absent slot must not disturb the ready slot"
+    );
+    let replacement_task = Task::new(&namespace, &replacement.identity.container_id).unwrap();
+    assert_eq!(
+        replacement_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    assert_routes(&absent, [75, 76]).await;
+
+    cleanup(&config, &replaced.attempts[&1]).await.unwrap();
+    cleanup(&config, &replaced.attempts[&2]).await.unwrap();
+    absent.begin_shutdown();
+    absent.join_catalog_mutations().await.unwrap();
+    absent.join_shutdown().await.unwrap();
     std::fs::remove_file(catalog_path).unwrap();
 }
 
