@@ -320,6 +320,17 @@ with a gap in the indices. The zero-replica case keeps the function
 registered and has no task to adopt. Delay one-shot admission until it
 can require physical release for every departing replica.
 
+Use a versioned collection under the existing containerd deployment
+object key. Map the original single attempt to replica index 1. Index
+replicas from 1, as Java does. Only the catalog's desired replica count
+specifies how many replicas should exist. Keep absent indices and
+indices pending removal distinguishable from the desired count.
+Reject duplicate encoded indices and ambiguous ownership before runtime
+calls. Reserve a function-level cleanup intent for interrupted
+registration and accepted deletion. A desired deployment can have an
+empty replica map. Cleanup and readiness retain exact per-attempt
+identity and phase.
+
 Resolve and unpack the image before saving the attempt. This populates
 containerd’s shared image cache and supplies the overlayfs parent chain ID.
 Persist that parent with the attempt before creating its lease, snapshot,
