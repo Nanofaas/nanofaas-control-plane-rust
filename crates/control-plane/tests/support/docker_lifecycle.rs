@@ -3,7 +3,7 @@ use crate::container_names::container_prefix;
 use crate::container_readiness::ReadinessProbe;
 use crate::docker_engine::DockerEngineClient;
 use crate::docker_lifecycle::DockerLifecycle;
-use crate::docker_provider::DockerProviderError;
+use crate::docker_provider::{DockerPlacement, DockerProviderError};
 use crate::kubernetes_http_fixture::{Fixture, Reply};
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ async fn manager(fake: &FakeDocker, runtime: &Fixture) -> DockerLifecycle {
     let readiness = ReadinessProbe::loopback(runtime.addr.port()).expect("readiness");
     DockerLifecycle::new(
         engine,
-        "nanofaas",
+        DockerPlacement::Network("nanofaas".to_owned()),
         None,
         readiness,
         Some("0-1".to_owned()),
@@ -208,7 +208,7 @@ async fn invalid_docker_startup_settings_are_rejected_before_engine_io() {
 }
 
 #[tokio::test]
-async fn two_functions_share_one_engine_and_keep_immutable_constraints() {
+async fn two_functions_share_one_engine_and_allocate_distinct_host_ports() {
     let fake = FakeDocker::start(vec![
         version_response(),
         pull_response(),
@@ -236,7 +236,18 @@ async fn two_functions_share_one_engine_and_keep_immutable_constraints() {
             }),
         ),
     );
-    let lifecycle = manager(&fake, &runtime).await;
+    let lifecycle = DockerLifecycle::new(
+        DockerEngineClient::connect(fake.socket()).await.unwrap(),
+        DockerPlacement::Host {
+            ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            ports: Default::default(),
+        },
+        None,
+        ReadinessProbe::loopback(runtime.addr.port()).unwrap(),
+        Some("0-1".to_owned()),
+        true,
+    )
+    .expect("host lifecycle manager");
     let ordinary = spec("echo-a", false);
     let one_shot = spec("echo-b", true);
     let prefix_b = lifecycle.prefix_for("echo-b");
@@ -276,10 +287,14 @@ async fn two_functions_share_one_engine_and_keep_immutable_constraints() {
     assert_eq!(creates.len(), 2);
     assert_eq!(creates[0]["Labels"]["io.nanofaas.function"], "echo-a");
     assert_eq!(creates[1]["Labels"]["io.nanofaas.function"], "echo-b");
-    for create in creates {
+    let mut ports = std::collections::HashSet::new();
+    for create in &creates {
         assert_eq!(create["HostConfig"]["CpusetCpus"], "0-1");
         assert_eq!(create["HostConfig"]["Memory"], 536_870_912i64);
         assert_eq!(create["HostConfig"]["MemorySwap"], 536_870_912i64);
+        let binding = &create["HostConfig"]["PortBindings"]["8080/tcp"][0];
+        assert_eq!(binding["HostIp"], "127.0.0.1");
+        assert!(ports.insert(binding["HostPort"].as_str().unwrap()));
     }
     assert_eq!(
         runtime

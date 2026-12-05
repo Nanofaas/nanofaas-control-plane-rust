@@ -19,12 +19,16 @@ use nanofaas_protocol::FunctionSpec;
 use crate::config::ContainerLocalConfig;
 use crate::container_names::{ContainerIdentity, container_prefix, validate_namespace};
 use crate::container_one_shot::{OneShotLease, enabled_for};
+#[cfg(feature = "container-deployment-provider")]
+use crate::container_ports::HostPortAllocator;
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 use crate::docker_engine::DockerEngineClient;
 #[cfg(test)]
 use crate::docker_provider::{AdmissionPause, ResumeAdmission};
-use crate::docker_provider::{BACKEND_ID, DockerProvider, DockerProviderError, OrdinaryLease};
+use crate::docker_provider::{
+    BACKEND_ID, DockerPlacement, DockerProvider, DockerProviderError, OrdinaryLease,
+};
 use crate::java_text::java_is_blank;
 
 /// Facade-owned durable keys and error type. Consumers of the lifecycle do not
@@ -55,7 +59,7 @@ impl DockerLease {
 
 pub(crate) struct DockerLifecycle {
     engine: DockerEngineClient,
-    network: String,
+    placement: DockerPlacement,
     namespace: Option<String>,
     readiness: ReadinessProbe,
     readiness_deadline: Duration,
@@ -68,14 +72,13 @@ pub(crate) struct DockerLifecycle {
 impl DockerLifecycle {
     pub(crate) fn new(
         engine: DockerEngineClient,
-        network: impl Into<String>,
+        placement: DockerPlacement,
         namespace: Option<&str>,
         readiness: ReadinessProbe,
         cpuset: Option<String>,
         strict_memory: bool,
     ) -> Result<Self, DockerProviderError> {
-        let network = network.into();
-        if java_is_blank(&network) {
+        if matches!(&placement, DockerPlacement::Network(name) if java_is_blank(name)) {
             return Err(DockerProviderError::InvalidSpec(
                 "named network must not be empty".to_owned(),
             ));
@@ -85,7 +88,7 @@ impl DockerLifecycle {
         }
         Ok(Self {
             engine,
-            network,
+            placement,
             namespace: namespace.map(str::to_owned),
             readiness,
             readiness_deadline: Duration::from_secs(20),
@@ -106,18 +109,37 @@ impl DockerLifecycle {
                 "container-local runtime adapter must be docker-java".to_owned(),
             ));
         }
-        let network = settings
-            .network_name
-            .as_deref()
-            .filter(|network| !java_is_blank(network))
-            .ok_or_else(|| {
-                DockerProviderError::InvalidSpec(
-                    "container-local named network must be configured".to_owned(),
-                )
-            })?;
         if let Some(namespace) = settings.namespace.as_deref() {
             validate_namespace(namespace).map_err(DockerProviderError::Identity)?;
         }
+        let placement = match settings
+            .network_name
+            .as_deref()
+            .filter(|name| !java_is_blank(name))
+        {
+            Some(name) => DockerPlacement::Network(name.to_owned()),
+            None => {
+                let host = settings.bind_host.as_str();
+                let host = host
+                    .strip_prefix('[')
+                    .and_then(|host| host.strip_suffix(']'))
+                    .unwrap_or(host);
+                let ip = tokio::net::lookup_host((host, 0))
+                    .await
+                    .ok()
+                    .and_then(|mut addresses| addresses.next())
+                    .ok_or_else(|| {
+                        DockerProviderError::InvalidSpec(
+                            "container-local bind-host must resolve to an IP address".to_owned(),
+                        )
+                    })?
+                    .ip();
+                DockerPlacement::Host {
+                    ip,
+                    ports: Arc::new(HostPortAllocator::default()),
+                }
+            }
+        };
         let now = std::time::Instant::now();
         for (property, value) in [
             ("readiness-timeout", settings.readiness_timeout),
@@ -134,7 +156,7 @@ impl DockerLifecycle {
         let engine = DockerEngineClient::connect(engine_socket_path(docker_host)?).await?;
         let mut lifecycle = Self::new(
             engine,
-            network,
+            placement,
             settings.namespace.as_deref(),
             readiness,
             settings.cpuset.clone(),
@@ -234,7 +256,7 @@ impl DockerLifecycle {
             function,
             self.namespace.as_deref(),
             saved_prefix,
-            self.network.clone(),
+            self.placement.clone(),
             self.readiness.clone(),
             one_shot,
         )?

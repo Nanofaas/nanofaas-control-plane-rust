@@ -317,6 +317,10 @@ const CONTAINER_INPUTS: &[(&str, &str)] = &[
         "NANOFAAS_CONTAINERLOCAL_NETWORKNAME",
     ),
     (
+        "nanofaas.container-local.bind-host",
+        "NANOFAAS_CONTAINERLOCAL_BINDHOST",
+    ),
+    (
         "nanofaas.container-local.namespace",
         "NANOFAAS_CONTAINERLOCAL_NAMESPACE",
     ),
@@ -1083,6 +1087,14 @@ fn apply_canonical_value(
         "nanofaas.container-local.network-name" => {
             state.config.container_local.network_name =
                 (!java_is_blank(value)).then(|| value.to_owned());
+        }
+        #[cfg(feature = "container-deployment-provider")]
+        "nanofaas.container-local.bind-host" => {
+            state.config.container_local.bind_host = if java_is_blank(value) {
+                "127.0.0.1".to_owned()
+            } else {
+                value.to_owned()
+            };
         }
         #[cfg(feature = "container-deployment-provider")]
         "nanofaas.container-local.namespace" => {
@@ -2572,6 +2584,7 @@ mod tests {
             &[
                 ("NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER", "docker-java"),
                 ("NANOFAAS_CONTAINERLOCAL_NETWORKNAME", "ignored"),
+                ("NANOFAAS_CONTAINERLOCAL_BINDHOST", "::1"),
                 ("NANOFAAS_CONTAINERLOCAL_NAMESPACE", "edge-1"),
                 ("NANOFAAS_CONTAINERLOCAL_CALLBACKURL", "http://ignored"),
                 ("NANOFAAS_CONTAINERLOCAL_CPUSET", "0-3"),
@@ -2585,6 +2598,7 @@ mod tests {
         let local = config.container_local;
         assert_eq!(local.runtime_adapter, "docker-java");
         assert_eq!(local.network_name.as_deref(), Some("probe"));
+        assert_eq!(local.bind_host, "::1");
         assert_eq!(local.namespace.as_deref(), Some("edge-1"));
         assert_eq!(local.callback_url, None);
         assert_eq!(local.cpuset.as_deref(), Some("0-3"));

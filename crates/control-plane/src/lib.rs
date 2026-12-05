@@ -223,7 +223,7 @@ mod container_one_shot;
 #[path = "../tests/support/container_one_shot.rs"]
 mod container_one_shot_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
 mod container_ports;
 
 #[cfg(any(

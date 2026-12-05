@@ -176,6 +176,23 @@ fn network_spec() -> RunContainerSpec {
     }
 }
 
+fn host_spec(bind_host: Option<&str>, host_port: u16) -> RunContainerSpec {
+    RunContainerSpec {
+        saved_prefix: "nanofaas-echo".to_string(),
+        name: "nanofaas-echo-r1".to_string(),
+        image: "example/echo:latest".to_string(),
+        command: Vec::new(),
+        env: BTreeMap::new(),
+        labels: BTreeMap::new(),
+        resources: None,
+        bind_host: bind_host.map(str::to_string),
+        host_port: Some(host_port),
+        network: None,
+        cpuset: None,
+        strict_memory: false,
+    }
+}
+
 #[tokio::test]
 async fn fixture_host_binding_create_and_start_are_exact() {
     let case = case("runContainer_createsAndStartsDockerContainer");
@@ -211,9 +228,11 @@ async fn fixture_host_binding_create_and_start_are_exact() {
     assert_eq!(body["Env"], expected["env"]);
     assert_eq!(body["Cmd"], input["command"]);
     assert_eq!(body["ExposedPorts"], json!({"8080/tcp": {}}));
+    // Java issue #309 correction: the configured bind address is written
+    // explicitly instead of docker-java's empty (all-interfaces) HostIp.
     assert_eq!(
         body["HostConfig"]["PortBindings"],
-        json!({"8080/tcp": [{"HostIp": "", "HostPort": "18080"}]})
+        json!({"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]})
     );
     assert_eq!(body["HostConfig"]["CpuShares"], expected["cpuShares"]);
     assert_eq!(body["HostConfig"]["NanoCpus"], expected["nanoCPUs"]);
@@ -231,6 +250,79 @@ async fn fixture_host_binding_create_and_start_are_exact() {
         format!("{API_PREFIX}/containers/container-1/start")
     );
     assert!(requests[2].body.is_empty());
+}
+
+#[tokio::test]
+async fn host_create_writes_the_configured_ipv6_binding_and_brackets_the_url() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(201, r#"{"Id":"container-v6"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let client = connect(&server).await;
+
+    let handle = client
+        .run_container(&host_spec(Some("::1"), 18080))
+        .await
+        .expect("create and start");
+    assert_eq!(handle.base_url, "http://[::1]:18080");
+
+    let body: Value = serde_json::from_slice(&server.requests()[1].body).expect("create JSON");
+    assert_eq!(
+        body["HostConfig"]["PortBindings"],
+        json!({"8080/tcp": [{"HostIp": "::1", "HostPort": "18080"}]})
+    );
+}
+
+#[tokio::test]
+async fn wildcard_binds_are_explicit_and_dispatch_through_loopback() {
+    for (bind_host, expected_host_ip, expected_url) in [
+        ("0.0.0.0", "0.0.0.0", "http://127.0.0.1:18080"),
+        ("::", "::", "http://[::1]:18080"),
+    ] {
+        let server = FakeDocker::start(vec![
+            version_response(),
+            ResponseSpec::json(201, format!(r#"{{"Id":"container-{bind_host}"}}"#)),
+            ResponseSpec::empty(204),
+        ])
+        .await;
+        let client = connect(&server).await;
+
+        let handle = client
+            .run_container(&host_spec(Some(bind_host), 18080))
+            .await
+            .expect("create and start");
+        assert_eq!(handle.base_url, expected_url);
+        let body: Value = serde_json::from_slice(&server.requests()[1].body).expect("create JSON");
+        assert_eq!(
+            body["HostConfig"]["PortBindings"],
+            json!({"8080/tcp": [{"HostIp": expected_host_ip, "HostPort": "18080"}]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_host_binding_is_rejected_before_create() {
+    let server = FakeDocker::start(vec![version_response()]).await;
+    let client = connect(&server).await;
+    for (bind_host, port, reason) in [
+        ("localhost", 18080, "not an IP address"),
+        ("127.0.0.1 ", 18080, "not an IP address"),
+        ("[::1]", 18080, "not an IP address"),
+        ("::1%lo", 18080, "not an IP address"),
+        ("127.0.0.1", 0, "nonzero host port"),
+    ] {
+        let error = client
+            .run_container(&host_spec(Some(bind_host), port))
+            .await
+            .expect_err("invalid host binding");
+        assert!(matches!(
+            error,
+            DockerEngineError::InvalidSpec(message) if message.contains(reason)
+        ));
+    }
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -291,6 +383,13 @@ async fn fixture_list_includes_stopped_owned_replicas_and_filters() {
     {
         if container.get("Id").is_none() {
             container["Id"] = json!(format!("engine-{}", index + 1));
+        }
+        // The pinned Java fixture predates the #309 IP match. Inject the
+        // corrected binding IP so the mock reflects what the Engine reports.
+        if let Some(ports) = container.get_mut("Ports").and_then(Value::as_array_mut) {
+            for port in ports {
+                port["IP"] = json!("127.0.0.1");
+            }
         }
     }
     let listed = serde_json::to_string(&containers).expect("list response");
@@ -359,6 +458,110 @@ async fn host_mode_without_published_port_has_no_url() {
     assert_eq!(replicas.len(), 1);
     assert!(replicas[0].running);
     assert_eq!(replicas[0].base_url, None);
+}
+
+#[tokio::test]
+async fn host_discovery_requires_the_configured_ip_and_reports_no_url() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(
+            200,
+            r#"[
+                {"Id":"engine-r1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[{"IP":"10.0.0.5","Type":"tcp","PrivatePort":8080,"PublicPort":31001}]},
+                {"Id":"engine-r2","Names":["/nanofaas-echo-r2"],"State":"running","Ports":[{"IP":null,"Type":"tcp","PrivatePort":8080,"PublicPort":31002}]},
+                {"Id":"engine-r3","Names":["/nanofaas-echo-r3"],"State":"running","Ports":[
+                    {"IP":"127.0.0.1","Type":"tcp","PrivatePort":8080,"PublicPort":31003},
+                    {"IP":"0.0.0.0","Type":"tcp","PrivatePort":8080,"PublicPort":31003}
+                ]}
+            ]"#,
+        ),
+    ])
+    .await;
+    let client = connect(&server).await;
+
+    let replicas = client
+        .list_owned("echo", "nanofaas-echo", &host_context())
+        .await
+        .expect("list owned replicas");
+
+    assert_eq!(replicas.len(), 3);
+    assert!(replicas.iter().all(|replica| replica.running));
+    assert!(replicas.iter().all(|replica| replica.base_url.is_none()));
+    assert_eq!(replicas[0].id, "engine-r1");
+    assert_eq!(replicas[1].id, "engine-r2");
+    assert_eq!(replicas[2].id, "engine-r3");
+}
+
+#[tokio::test]
+async fn ambiguous_distinct_exact_ports_yield_no_url_but_duplicate_ports_do_not() {
+    let server = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(
+            200,
+            r#"[
+                {"Id":"engine-r1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[
+                    {"IP":"127.0.0.1","Type":"tcp","PrivatePort":8080,"PublicPort":31001},
+                    {"IP":"127.0.0.1","Type":"tcp","PrivatePort":8080,"PublicPort":31002}
+                ]},
+                {"Id":"engine-r2","Names":["/nanofaas-echo-r2"],"State":"running","Ports":[
+                    {"IP":"127.0.0.1","Type":"tcp","PrivatePort":8080,"PublicPort":31003},
+                    {"IP":"127.0.0.1","Type":"tcp","PrivatePort":8080,"PublicPort":31003}
+                ]}
+            ]"#,
+        ),
+    ])
+    .await;
+    let client = connect(&server).await;
+
+    let replicas = client
+        .list_owned("echo", "nanofaas-echo", &host_context())
+        .await
+        .expect("list owned replicas");
+
+    assert_eq!(replicas[0].base_url, None);
+    assert_eq!(replicas[0].id, "engine-r1");
+    assert_eq!(
+        replicas[1].base_url.as_deref(),
+        Some("http://127.0.0.1:31003")
+    );
+    assert_eq!(replicas[1].id, "engine-r2");
+}
+
+#[tokio::test]
+async fn host_discovery_brackets_ipv6_and_uses_loopback_for_wildcards() {
+    for (bind_host, reported_ip, expected_url) in [
+        ("::1", "::1", "http://[::1]:31001"),
+        ("0.0.0.0", "0.0.0.0", "http://127.0.0.1:31001"),
+        ("::", "::", "http://[::1]:31001"),
+    ] {
+        let listed = json!([{
+            "Id": "engine-r1",
+            "Names": ["/nanofaas-echo-r1"],
+            "State": "running",
+            "Ports": [{"IP": reported_ip, "Type": "tcp", "PrivatePort": 8080, "PublicPort": 31001}]
+        }])
+        .to_string();
+        let server =
+            FakeDocker::start(vec![version_response(), ResponseSpec::json(200, listed)]).await;
+        let client = connect(&server).await;
+
+        let replicas = client
+            .list_owned(
+                "echo",
+                "nanofaas-echo",
+                &ReplicaAddressing::Host {
+                    bind_host: Some(bind_host.to_string()),
+                },
+            )
+            .await
+            .expect("list owned replicas");
+        assert_eq!(replicas.len(), 1);
+        assert_eq!(
+            replicas[0].base_url.as_deref(),
+            Some(expected_url),
+            "{bind_host}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -456,7 +659,7 @@ async fn start_failure_leaves_container_discoverable() {
         ResponseSpec::json(500, r#"{"message":"start failed"}"#),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"survivor","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[{"Type":"tcp","PrivatePort":8080,"PublicPort":31001}]}]"#,
+            r#"[{"Id":"survivor","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[{"IP":"127.0.0.1","Type":"tcp","PrivatePort":8080,"PublicPort":31001}]}]"#,
         ),
     ])
     .await;

@@ -2,7 +2,7 @@ use super::{FakeDocker, ResponseSpec, version_response};
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::ReplicaStatus;
 use crate::docker_engine::{DockerEngineClient, DockerEngineError};
-use crate::docker_provider::{DockerProvider, DockerProviderError};
+use crate::docker_provider::{DockerPlacement, DockerProvider, DockerProviderError};
 use crate::http_pool::{HttpPool, PoolConfig, PoolError};
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
 use axum::body::Bytes;
@@ -60,7 +60,7 @@ async fn provider_for(fake: &FakeDocker, runtime: &Fixture, one_shot: bool) -> D
         "echo",
         None,
         "nanofaas-echo",
-        "nanofaas",
+        DockerPlacement::Network("nanofaas".to_owned()),
         probe,
         one_shot,
     )
@@ -1470,7 +1470,7 @@ async fn namespace_mismatch_is_rejected_without_mutation() {
         "echo",
         Some("other"),
         "nanofaas-echo",
-        "nanofaas",
+        DockerPlacement::Network("nanofaas".to_owned()),
         probe,
         true,
     ) {

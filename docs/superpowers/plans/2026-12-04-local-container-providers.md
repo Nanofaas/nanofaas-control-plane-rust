@@ -45,10 +45,11 @@ target/debug/nanofaas-control-plane \
 Registration, PATCH, scaling and deletion share catalog transactions with
 Kubernetes. The transactions validate the requested operation before saving
 and preserve exact ownership for recovery and retries. One-shot functions on
-a named network use receipt-based physical release. Host-port publication and
-the Docker CLI adapter remain open. The preview's process checks use a simulated
-Engine and real local HTTP dispatch. Real Docker startup remains a separate
-acceptance case.
+a named network use receipt-based physical release. The Engine profile also
+accepts host publication when `network-name` is absent. `bind-host` selects
+the publication address and defaults to `127.0.0.1`. The process checks use a
+simulated Engine and real local HTTP dispatch. The Docker CLI adapter and real
+Docker startup remain separate acceptance cases.
 
 Docker startup recovery uses the same owned catalog timer as Kubernetes.
 The positive `nanofaas.registry.restore-retry-interval` defaults to 30 seconds.
@@ -61,9 +62,10 @@ The one-shot recipes select the Engine without setting a named network.
 Their direct runtime URLs use mapped host ports. The private allocator keeps
 the Java bounds of 1,024 recent ports and 100 attempts per allocation. It binds
 to the configured host with port zero to acquire a candidate, then releases
-the probe socket. Share one allocator across deployments when wiring host
-publication. The decision on the publication IP is separate from selecting
-the candidate port. [Pinned Java allocator](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/modules/container-deployment-provider/src/main/java/it/unimib/datai/nanofaas/modules/containerdeploymentprovider/EphemeralPortAllocator.java)
+the probe socket. One allocator is shared across deployments. Docker receives
+the resolved IP explicitly. Adoption requires a matching published address and
+port. A replica with a conflicting or unreported binding remains discoverable
+by its immutable ID for cleanup. [Java #309 and local reproduction](../../../tools/java-oracles/docker-host-binding/README.md)
 
 ```sh
 cargo test --locked --offline --no-default-features \

@@ -264,6 +264,7 @@ pub(crate) const DEFAULT_CONTAINER_READINESS_POLL_INTERVAL: Duration = Duration:
 pub struct ContainerLocalConfig {
     pub runtime_adapter: String,
     pub network_name: Option<String>,
+    pub bind_host: String,
     pub namespace: Option<String>,
     pub callback_url: Option<String>,
     pub cpuset: Option<String>,
@@ -278,6 +279,7 @@ impl Default for ContainerLocalConfig {
         Self {
             runtime_adapter: "docker".to_owned(),
             network_name: None,
+            bind_host: "127.0.0.1".to_owned(),
             namespace: None,
             callback_url: None,
             cpuset: None,

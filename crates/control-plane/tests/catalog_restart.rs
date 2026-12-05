@@ -490,6 +490,137 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
     second.shutdown().await;
 }
 
+#[cfg(all(target_os = "linux", feature = "container-deployment-provider"))]
+#[tokio::test]
+async fn binary_docker_publishes_and_restores_a_loopback_function() {
+    docker_loopback_publication(false).await;
+}
+
+#[cfg(all(target_os = "linux", feature = "container-deployment-provider"))]
+#[tokio::test]
+async fn binary_docker_publishes_and_restores_a_loopback_one_shot() {
+    docker_loopback_publication(true).await;
+}
+
+#[cfg(all(target_os = "linux", feature = "container-deployment-provider"))]
+async fn docker_loopback_publication(one_shot: bool) {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use one_shot_runtime::OneShotRuntime;
+
+    const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
+    const INVOKE: &str = "/v1/functions/echo:invoke";
+    let daemon = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+        ResponseSpec::json(201, r#"{"Id":"host-replica"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let catalog = TempCatalog::new("docker-host-publication");
+    let bind_ip = std::net::Ipv4Addr::new(127, 0, 0, if one_shot { 37 } else { 1 });
+    let spawn = |daemon: &FakeDocker| {
+        let host = format!("unix://{}", daemon.socket().display());
+        let (api, management) = free_addr_pair();
+        let mut args = persistent_args(api, management, &catalog.path);
+        args.push("--nanofaas.container-local.runtime-adapter=docker-java".to_owned());
+        if one_shot {
+            args.push(format!("--nanofaas.container-local.bind-host={bind_ip}"));
+        }
+        let process = ServerProcess::spawn_binary(
+            Path::new(common::process::BINARY),
+            &args,
+            &[("DOCKER_HOST", &host)],
+        );
+        (process, api, management)
+    };
+
+    let (process, api, management) = spawn(&daemon);
+    wait_until_ready(management).await;
+    let spec = json!({
+        "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT",
+        "maxRetries":0, "concurrency":1,
+        "env":{"NANOFAAS_ONE_SHOT_PROFILE":one_shot.to_string()}
+    });
+    let serve_runtime = async {
+        let port = tokio::time::timeout(WAIT, async {
+            loop {
+                if let Some(create) = daemon
+                    .requests()
+                    .into_iter()
+                    .find(|request| request.path.contains("/containers/create?"))
+                {
+                    let body: Value = serde_json::from_slice(&create.body).unwrap();
+                    let binding = &body["HostConfig"]["PortBindings"]["8080/tcp"][0];
+                    assert_eq!(binding["HostIp"], bind_ip.to_string());
+                    assert!(body["HostConfig"].get("NetworkMode").is_none());
+                    let port: u16 = binding["HostPort"].as_str().unwrap().parse().unwrap();
+                    assert_ne!(port, 0);
+                    break port;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Engine received container create");
+        let runtime = OneShotRuntime::start_at(SocketAddr::from((bind_ip, port))).await;
+        runtime.allow_response();
+        runtime.allow_release();
+        (runtime, port)
+    };
+    let (registered, (runtime, port)) = tokio::join!(post_function(api, &spec), serve_runtime);
+    assert_eq!(registered.status, 201, "{registered:?}");
+    let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
+    assert_eq!(invoked.status, 200, "{invoked:?}");
+    stop(process).await;
+
+    let running = json!([{
+        "Id":"host-replica", "Names":[format!("/{PREFIX}-r1")], "State":"running",
+        "Ports":[{"IP":bind_ip.to_string(), "PrivatePort":8080, "PublicPort":port, "Type":"tcp"}]
+    }]);
+    let daemon = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, running.to_string()),
+        ResponseSpec::inspected_timeout(30_000),
+        ResponseSpec::json(200, running.to_string()),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let (process, api, management) = spawn(&daemon);
+    wait_until_ready(management).await;
+    let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#).await;
+    assert_eq!(invoked.status, 200, "{invoked:?}");
+    assert_eq!(
+        request(api, "DELETE", "/v1/functions/echo", &[], &[])
+            .await
+            .status,
+        204
+    );
+    stop(process).await;
+    assert!(
+        daemon
+            .requests()
+            .iter()
+            .all(|request| !request.path.contains("/containers/create?"))
+    );
+    assert!(
+        daemon
+            .requests()
+            .iter()
+            .any(|request| request.method == "DELETE"
+                && request.path == "/v1.44/containers/host-replica?force=1")
+    );
+    assert_eq!(runtime.invoke_count(), 2);
+    if one_shot {
+        assert!(
+            runtime
+                .paths()
+                .iter()
+                .any(|path| path.starts_with("/runtime/executions/"))
+        );
+    }
+    runtime.shutdown().await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the Docker provider build and isolated named-network hosts entries"]

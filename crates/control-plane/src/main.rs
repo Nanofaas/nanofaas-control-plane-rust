@@ -235,6 +235,9 @@ fn print_usage() {
             "  --nanofaas.container-local.network-name NAME       Docker network (NANOFAAS_CONTAINERLOCAL_NETWORKNAME)."
         );
         println!(
+            "  --nanofaas.container-local.bind-host HOST          Host port binding without a named network (NANOFAAS_CONTAINERLOCAL_BINDHOST; default 127.0.0.1)."
+        );
+        println!(
             "  --nanofaas.container-local.namespace NAME          Ownership namespace (NANOFAAS_CONTAINERLOCAL_NAMESPACE)."
         );
         println!(

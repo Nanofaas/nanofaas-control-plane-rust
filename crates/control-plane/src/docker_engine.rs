@@ -1,7 +1,6 @@
-//! Private Docker Engine HTTP adapter foundation for the local container
-//! provider increment.
+//! Docker Engine HTTP adapter for the local container provider.
 //!
-//! This module is compiled only for tests. It uses the already locked Reqwest
+//! This module uses the already locked Reqwest
 //! Unix-socket transport and the Docker Engine HTTP API directly; it does not
 //! depend on a Docker crate, a CLI, containerd, or catalog state. The caller
 //! supplies the complete container name, addressing mode and ownership labels;
@@ -12,11 +11,11 @@
 //! Docker deprecates operation calls without a version prefix. The client
 //! negotiates the daemon's `ApiVersion` once from `/version` and uses that
 //! single prefix for every operation. The bootstrap endpoints `/_ping` and
-//! `/version` stay unversioned. This module is not a production feature claim;
-//! a future normal/build graph needs separate review.
+//! `/version` stay unversioned.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -189,7 +188,6 @@ pub(crate) struct RunContainerSpec {
 /// before producing a URL; named-network mode uses container DNS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplicaAddressing {
-    #[cfg(test)]
     Host { bind_host: Option<String> },
     Network { name: String },
 }
@@ -226,14 +224,16 @@ struct ContainerSummary {
     names: Vec<String>,
     #[serde(rename = "State")]
     state: String,
-    #[cfg(test)]
     #[serde(default, rename = "Ports")]
     ports: Vec<PublishedPort>,
 }
 
-#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct PublishedPort {
+    /// The host address the Engine actually bound. Missing or malformed values
+    /// never authorize a dispatch URL.
+    #[serde(rename = "IP")]
+    ip: Option<String>,
     #[serde(rename = "PrivatePort")]
     private_port: u16,
     #[serde(default, rename = "PublicPort")]
@@ -281,11 +281,10 @@ struct HostConfig {
     cpuset_cpus: Option<String>,
 }
 
-/// docker-java 3.7.1 `Ports.bindPort` leaves `HostIp` null and serializes it
-/// as an empty string, which Docker normally publishes on all interfaces. The
-/// configured bind host is used only for the returned base URL. Whether Rust
-/// should explicitly bind the configured address remains an open product
-/// decision, so this adapter preserves the Java wire shape.
+/// The lifecycle-supplied address is written explicitly as `HostIp`. Java issue
+/// #309: docker-java's empty `HostIp` publishes on all interfaces while the
+/// dispatch URL names one address. Wildcard addresses stay wildcard in the
+/// Engine binding and become the matching loopback only in the dispatch URL.
 #[derive(Debug, Serialize)]
 struct PortBinding {
     #[serde(rename = "HostIp")]
@@ -458,6 +457,13 @@ impl DockerEngineClient {
         let summaries: Vec<ContainerSummary> =
             serde_json::from_slice(&body).map_err(DockerEngineError::Json)?;
 
+        // Resolve once for the whole inventory. A malformed caller address is
+        // rejected before any replica is reported, never silently widened.
+        let host_ip = match addressing {
+            ReplicaAddressing::Host { bind_host } => Some(bind_ip(bind_host.as_deref())?),
+            ReplicaAddressing::Network { .. } => None,
+        };
+
         let mut replicas = Vec::new();
         for summary in summaries {
             let raw_name = summary
@@ -473,23 +479,9 @@ impl DockerEngineClient {
             let running = summary.state == "running";
             let base_url = if running {
                 match addressing {
-                    #[cfg(test)]
-                    ReplicaAddressing::Host { bind_host } => summary
-                        .ports
-                        .iter()
-                        .find(|port| {
-                            port.kind == "tcp"
-                                && port.private_port == FUNCTION_PORT
-                                && port.public_port.is_some()
-                        })
-                        .and_then(|port| port.public_port)
-                        .map(|port| {
-                            let host = bind_host
-                                .as_deref()
-                                .filter(|host| !host.is_empty())
-                                .unwrap_or("127.0.0.1");
-                            format!("http://{host}:{port}")
-                        }),
+                    ReplicaAddressing::Host { .. } => host_ip.and_then(|ip| {
+                        published_host_port(&summary.ports, ip).map(|port| host_url(ip, port))
+                    }),
                     ReplicaAddressing::Network { .. } => {
                         Some(format!("http://{name}:{FUNCTION_PORT}"))
                     }
@@ -816,6 +808,28 @@ fn split_image(image: &str) -> Result<(&str, &str), DockerEngineError> {
     Ok((repository, tag))
 }
 
+/// Resolves the lifecycle-supplied bind address. `None` and the empty string
+/// mean IPv4 loopback. Lifecycle passes canonical IP strings; any other
+/// nonempty value is rejected instead of being published on all interfaces.
+fn bind_ip(bind_host: Option<&str>) -> Result<IpAddr, DockerEngineError> {
+    let Some(bind_host) = bind_host.filter(|host| !host.is_empty()) else {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    };
+    bind_host.parse().map_err(|_| {
+        DockerEngineError::InvalidSpec(format!("bind host {bind_host} is not an IP address"))
+    })
+}
+
+/// Explicit wildcard binds use loopback for local dispatch.
+fn host_url(ip: IpAddr, port: u16) -> String {
+    let ip = match ip {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, port))
+}
+
 fn base_url(spec: &RunContainerSpec) -> Result<String, DockerEngineError> {
     if let Some(network) = &spec.network {
         if network.is_empty() {
@@ -825,17 +839,35 @@ fn base_url(spec: &RunContainerSpec) -> Result<String, DockerEngineError> {
         }
         return Ok(format!("http://{}:{FUNCTION_PORT}", spec.name));
     }
-    let Some(host_port) = spec.host_port else {
-        return Err(DockerEngineError::InvalidSpec(
-            "host binding requires a host port".to_string(),
-        ));
-    };
-    let host = spec
-        .bind_host
-        .as_deref()
-        .filter(|host| !host.is_empty())
-        .unwrap_or("127.0.0.1");
-    Ok(format!("http://{host}:{host_port}"))
+    let (ip, port) = host_binding(spec)?;
+    Ok(host_url(ip, port))
+}
+
+fn host_binding(spec: &RunContainerSpec) -> Result<(IpAddr, u16), DockerEngineError> {
+    let port = spec.host_port.filter(|port| *port != 0).ok_or_else(|| {
+        DockerEngineError::InvalidSpec("host binding requires a nonzero host port".to_string())
+    })?;
+    Ok((bind_ip(spec.bind_host.as_deref())?, port))
+}
+
+/// Authorize dispatch only when the function port has one distinct binding at
+/// the configured address. A second publication can broaden its exposure.
+fn published_host_port(ports: &[PublishedPort], bind_ip: IpAddr) -> Option<u16> {
+    let mut confirmed = None;
+    for port in ports
+        .iter()
+        .filter(|port| port.kind == "tcp" && port.private_port == FUNCTION_PORT)
+    {
+        let Some(public_port) = port.public_port.filter(|port| *port != 0) else {
+            continue;
+        };
+        let reported_ip = port.ip.as_deref()?.parse::<IpAddr>().ok()?;
+        if reported_ip != bind_ip || confirmed.is_some_and(|first| first != public_port) {
+            return None;
+        }
+        confirmed = Some(public_port);
+    }
+    confirmed
 }
 
 fn create_body(spec: &RunContainerSpec) -> Result<CreateContainerBody, DockerEngineError> {
@@ -845,13 +877,11 @@ fn create_body(spec: &RunContainerSpec) -> Result<CreateContainerBody, DockerEng
     let mut exposed_ports = BTreeMap::new();
     exposed_ports.insert(FUNCTION_PORT_KEY.to_string(), EmptyObject {});
     if spec.network.is_none() {
-        let host_port = spec.host_port.ok_or_else(|| {
-            DockerEngineError::InvalidSpec("host binding requires a host port".to_string())
-        })?;
+        let (host_ip, host_port) = host_binding(spec)?;
         port_bindings.insert(
             FUNCTION_PORT_KEY.to_string(),
             vec![PortBinding {
-                host_ip: String::new(),
+                host_ip: host_ip.to_string(),
                 host_port: host_port.to_string(),
             }],
         );

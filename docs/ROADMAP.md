@@ -47,9 +47,14 @@ dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https:
 La release misurata pesa 9,11 MiB. Il picco RSS del control plane è stato
 8,97 MiB nelle 20 invocazioni seriali della prova locale. [Misura e riproduzione](testing/m4-docker-release-preview.md)
 
-La pubblicazione delle porte host richiesta dalle ricette one-shot,
-l'adattatore CLI Docker e il provider containerd restano aperti. L'esecuzione
-con un daemon Docker richiede ancora verifica.
+Le funzioni senza rete nominata usano una porta pubblicata sull’indirizzo
+`nanofaas.container-local.bind-host`, con default `127.0.0.1`. Il binario
+usa lo stesso lifecycle per funzioni ordinarie e one-shot. Il ripristino
+verifica l’indirizzo riportato dall’Engine prima di adottare una replica.
+[Prova di regressione Java #309](../tools/java-oracles/docker-host-binding/README.md)
+
+L’adattatore CLI Docker, il provider containerd e la verifica con un daemon
+Docker reale restano aperti.
 
 ## Stato e responsabilità
 

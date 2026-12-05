@@ -1,4 +1,4 @@
-//! Concrete private Docker Engine named-network provider lifecycle.
+//! Docker Engine lifecycle for a single managed function.
 //!
 //! The provider owns observed replica identity, readiness and drain sequencing.
 //! The catalog coordinator remains the sole owner of durable desired state and
@@ -6,8 +6,8 @@
 //! from the caller. One observed-state owner holds one replica map and one
 //! lifecycle phase; there is no generic trait or global worker.
 //!
-//! Named-network addressing is the only mode here. Host publication remains
-//! undecided under Java issue #309. Provision is idempotent on published ready
+//! Named-network and host publication share the same replica ownership.
+//! Provision is idempotent on published ready
 //! state (including zero replicas) and refuses while removal is pending.
 //! Candidate state is published only after the whole create/readiness batch
 //! succeeds; failed cleanup leaves non-routable residual ownership and reports
@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ use crate::container_names::{
     ContainerHandle, ContainerIdentity, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica,
 };
 use crate::container_one_shot::{OneShotLease, OneShotReplica};
+use crate::container_ports::HostPortAllocator;
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 use crate::docker_engine::{
@@ -61,6 +63,7 @@ pub(crate) enum DockerProviderError {
     Engine(DockerEngineError),
     Identity(&'static str),
     InvalidSpec(String),
+    PortAllocation(std::io::Error),
     AdoptionProofMissing(String),
     ReadinessFailed(String),
     DrainPending(String),
@@ -77,6 +80,9 @@ impl fmt::Display for DockerProviderError {
             Self::Engine(error) => write!(formatter, "Docker Engine: {error}"),
             Self::Identity(reason) => write!(formatter, "container identity: {reason}"),
             Self::InvalidSpec(reason) => write!(formatter, "invalid specification: {reason}"),
+            Self::PortAllocation(error) => {
+                write!(formatter, "could not allocate a host port: {error}")
+            }
             Self::AdoptionProofMissing(name) => {
                 write!(
                     formatter,
@@ -123,6 +129,7 @@ impl std::error::Error for DockerProviderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Engine(error) => Some(error),
+            Self::PortAllocation(error) => Some(error),
             Self::Rollback { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
@@ -317,11 +324,20 @@ struct ReleaseObserver {
     handle: TokioMutex<Option<JoinHandle<()>>>,
 }
 
+#[derive(Clone)]
+pub(crate) enum DockerPlacement {
+    Network(String),
+    Host {
+        ip: IpAddr,
+        ports: Arc<HostPortAllocator>,
+    },
+}
+
 pub(crate) struct DockerProvider {
     engine: DockerEngineClient,
     function: String,
     identity: ContainerIdentity,
-    network: String,
+    placement: DockerPlacement,
     readiness: ReadinessProbe,
     one_shot: bool,
     cpuset: Option<String>,
@@ -341,14 +357,13 @@ impl DockerProvider {
         function: &str,
         namespace: Option<&str>,
         saved_prefix: &str,
-        network: impl Into<String>,
+        placement: DockerPlacement,
         readiness: ReadinessProbe,
         one_shot: bool,
     ) -> Result<Self, DockerProviderError> {
         let identity = ContainerIdentity::for_saved(function, namespace, saved_prefix)
             .map_err(DockerProviderError::Identity)?;
-        let network = network.into();
-        if network.is_empty() {
+        if matches!(&placement, DockerPlacement::Network(name) if name.is_empty()) {
             return Err(DockerProviderError::InvalidSpec(
                 "named network must not be empty".to_owned(),
             ));
@@ -357,7 +372,7 @@ impl DockerProvider {
             engine,
             function: function.to_owned(),
             identity,
-            network,
+            placement,
             readiness,
             one_shot,
             cpuset: None,
@@ -494,8 +509,11 @@ impl DockerProvider {
     }
 
     fn addressing(&self) -> ReplicaAddressing {
-        ReplicaAddressing::Network {
-            name: self.network.clone(),
+        match &self.placement {
+            DockerPlacement::Network(name) => ReplicaAddressing::Network { name: name.clone() },
+            DockerPlacement::Host { ip, .. } => ReplicaAddressing::Host {
+                bind_host: Some(ip.to_string()),
+            },
         }
     }
 
@@ -1066,7 +1084,7 @@ impl DockerProvider {
     ) -> Result<(), DockerProviderError> {
         let handle = self
             .engine
-            .create_container(&self.run_spec(spec, image, index, callback_url))
+            .create_container(&self.run_spec(spec, image, index, callback_url)?)
             .await?;
         // Hold the acknowledged ID from create through start and
         // readiness. Neither await can leave it outside observed state.
@@ -1454,11 +1472,11 @@ impl DockerProvider {
         self.engine.ensure_image(image).await?;
         let mut created = Vec::new();
         for index in indices {
-            match self
-                .engine
-                .run_container(&self.run_spec(spec, image, index, callback_url))
-                .await
-            {
+            let run_spec = match self.run_spec(spec, image, index, callback_url) {
+                Ok(run_spec) => run_spec,
+                Err(error) => return Err(self.rollback_error(error, &created, None).await),
+            };
+            match self.engine.run_container(&run_spec).await {
                 Ok(handle) => created.push(handle),
                 Err(error) => {
                     let failed = match &error {
@@ -1576,8 +1594,20 @@ impl DockerProvider {
         image: &str,
         index: i32,
         callback_url: Option<&str>,
-    ) -> RunContainerSpec {
-        RunContainerSpec {
+    ) -> Result<RunContainerSpec, DockerProviderError> {
+        let (bind_host, host_port, network) = match &self.placement {
+            DockerPlacement::Network(name) => (None, None, Some(name.clone())),
+            DockerPlacement::Host { ip, ports } => (
+                Some(ip.to_string()),
+                Some(
+                    ports
+                        .next_port(*ip)
+                        .map_err(DockerProviderError::PortAllocation)?,
+                ),
+                None,
+            ),
+        };
+        Ok(RunContainerSpec {
             saved_prefix: self.identity.prefix().to_owned(),
             name: format!("{}-r{index}", self.identity.prefix()),
             image: image.to_owned(),
@@ -1587,12 +1617,12 @@ impl DockerProvider {
                 .collect(),
             labels: labels(&self.identity, index),
             resources: spec.resources.clone(),
-            bind_host: None,
-            host_port: None,
-            network: Some(self.network.clone()),
+            bind_host,
+            host_port,
+            network,
             cpuset: self.cpuset.clone(),
             strict_memory: self.strict_memory,
-        }
+        })
     }
 
     fn result(&self, spec: &FunctionSpec, invocation_target: &str) -> ProvisionResult {

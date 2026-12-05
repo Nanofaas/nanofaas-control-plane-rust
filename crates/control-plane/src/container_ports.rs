@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
-use std::net::TcpListener;
+use std::net::{IpAddr, TcpListener};
 use std::sync::Mutex;
 
 const RECENT_PORTS: usize = 1024;
@@ -16,7 +16,7 @@ pub(crate) struct HostPortAllocator {
 }
 
 impl HostPortAllocator {
-    pub(crate) fn next_port(&self, bind_host: &str) -> io::Result<u16> {
+    pub(crate) fn next_port(&self, bind_host: IpAddr) -> io::Result<u16> {
         self.allocate(|| Ok(TcpListener::bind((bind_host, 0))?.local_addr()?.port()))
     }
 
@@ -78,7 +78,11 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         (0..8)
-                            .map(|_| ports.next_port("127.0.0.1").unwrap())
+                            .map(|_| {
+                                ports
+                                    .next_port(std::net::Ipv4Addr::LOCALHOST.into())
+                                    .unwrap()
+                            })
                             .collect::<Vec<_>>()
                     })
                 })
