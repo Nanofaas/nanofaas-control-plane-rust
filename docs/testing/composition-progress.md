@@ -405,3 +405,38 @@ All four archived recipes converted and passed Rust validation.
 `local-demo` is buildable. The three one-shot recipes retain their
 selected modules and report `offload` and `p2p-discovery` as unavailable
 for assembly. This conversion covers the control-plane recipe.
+
+### Combined Kubernetes, queues and forecasting release
+
+At `2debe3a6bcd052151b97a38b7cb5ea6644b256c6`, the exact
+nine-module Linux x86_64 GNU release occupied 20,599,160 bytes. Its
+SHA-256 was `c6beeb333461562d47730df35f82f3477592362e9f721e9fdb06abb43ef2f1dc`.
+The manifest lists the same requested and effective modules. The real
+release returned the same revision and modules from `/modules/build-metadata`.
+The forecast smoke switched `holt_wasm` to `ewma` and back, reached revision
+2 and exited cleanly. The startup and hot-switch smoke peaked at 13,520,896
+bytes of kernel-reported RSS for the control-plane process.
+
+Five process tests against that release passed with a simulated Kubernetes
+API on loopback. They cover readiness fencing and timeout, behavior without
+a valid readiness observation, autoscaler metrics and managed invocation
+with volatile and persistent catalogs. Each catalog mode completed 20
+invocations. Peak RSS under this short test was 15,116 KiB with the persistent
+catalog and 15,144 KiB with the volatile catalog. There was no Kubernetes
+cluster involved. The compiled composition also passed 14 OpenAPI tests,
+two forecasting tests and the build metadata field-shape test.
+
+Build from a checkout fixed at the intended commit. The builder checks
+source provenance before and after compilation and refuses to publish an
+artifact if HEAD changes during the build.
+
+```sh
+features=async-queue,autoscaler,build-metadata,concurrency-control,forecasting,forecasting-wasm,k8s-deployment-provider,runtime-config,sync-queue
+cargo run --locked --offline -p xtask -- build --modules "$features" \
+  --profile release --output "$artifact_dir"
+python3 scripts/test-forecasting-wasm-release.py "$artifact_dir" --modules "$features"
+NANOFAAS_MEASURE_K8S_BINARY="$artifact_dir/nanofaas-control-plane" \
+NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
+  cargo test --locked --offline --no-default-features --features "$features" \
+  -p nanofaas-control-plane --test catalog_restart binary_kube -- --nocapture
+```

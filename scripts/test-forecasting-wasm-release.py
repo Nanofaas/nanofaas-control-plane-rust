@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify a local forecasting WASM release and report its startup footprint."""
 
+import argparse
 import hashlib
 import http.client
 import json
@@ -11,14 +12,21 @@ import sys
 import tempfile
 import time
 
-if len(sys.argv) != 2:
-    raise SystemExit("usage: test-forecasting-wasm-release.py ARTIFACT_DIRECTORY")
-artifact = pathlib.Path(sys.argv[1]).resolve()
+required = {"forecasting", "forecasting-wasm", "runtime-config"}
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("artifact", type=pathlib.Path)
+parser.add_argument("--modules", default=",".join(sorted(required)),
+                    help="exact comma-separated module set expected in the artifact")
+args = parser.parse_args()
+expected = sorted(args.modules.split(","))
+if not required.issubset(expected):
+    parser.error("--modules must include forecasting, forecasting-wasm and runtime-config")
+artifact = args.artifact.resolve()
 binary = artifact / "nanofaas-control-plane"
 manifest = json.loads((artifact / "artifact-manifest.json").read_text())
 with binary.open("rb") as stream:
     assert hashlib.file_digest(stream, "sha256").hexdigest() == manifest["binarySha256"]
-assert manifest["effectiveModules"] == ["forecasting", "forecasting-wasm", "runtime-config"]
+assert manifest["requestedModules"] == manifest["effectiveModules"] == expected
 
 with socket.socket() as api, socket.socket() as management:
     api.bind(("127.0.0.1", 0))
@@ -57,6 +65,11 @@ with tempfile.TemporaryFile() as log:
             if child.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("release did not become ready")
             time.sleep(0.02)
+
+        if "build-metadata" in expected:
+            status, metadata = request(api_port, "GET", "/modules/build-metadata")
+            assert status == 200 and metadata["modules"] == expected
+            assert metadata["revision"] == manifest["sourceCommit"] and metadata["dirty"] is False
 
         root = "/v1/admin/runtime-config"
         status, snapshot = request(api_port, "GET", root)
