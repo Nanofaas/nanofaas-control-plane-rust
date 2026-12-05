@@ -202,11 +202,15 @@ from Docker's namespace handling. [Java issue #317](https://github.com/Nanofaas/
 
 ### Native runtime progress and remaining lifecycle
 
-The standalone test now exercises native Transfer, platform image config,
+The standalone test exercises native Transfer, platform image config,
 leased overlayfs preparation, task creation and exit with `crun`, and
 ordered removal. The optional CNI fixture attaches `bridge`, `firewall`
-and `loopback`, confirms task-to-gateway HTTP and verifies the IPAM lease
-is released. [Reproducible runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun)
+and `loopback`, checks both HTTP directions and verifies IPAM lease release.
+With a delegated cgroup, the fixture verifies the configured CPU and memory
+attributes, restarts containerd, and confirms the same owner, PID and
+reachable address. The Rust address selector follows the CNI interface
+index and sandbox. The same fixture reproduces Java choosing a host-side
+address. [Runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun) · [Java issue #338](https://github.com/Nanofaas/nanofaas/issues/338)
 
 Use the existing serialized catalog lifecycle for desired state and
 ownership. Before mutation or adoption, bind a replica attempt to its daemon
@@ -219,9 +223,10 @@ reverse-order `DEL`. Reuse the existing bounded CLI runner and direct-child
 owner for plugin execution when wiring the provider. Keep process protocol,
 OCI construction and durable catalog effects in their respective owners.
 
-Before exposing the provider, verify both HTTP directions, restart recovery,
-concurrent lifecycle fencing, ordinary and one-shot dispatch, and a
-failure after task or CNI creation. Keep the existing provider conflict
+Before exposing the provider, drive registration and both HTTP directions
+from the actual control-plane process. Test catalog recovery, concurrent
+lifecycle fencing, ordinary and one-shot dispatch, and a failure after
+task or CNI creation. Keep the existing provider conflict
 rules and add the containerd dependency graph to the architecture checks
 when it becomes a shipped feature.
 
