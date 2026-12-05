@@ -290,6 +290,230 @@ impl Default for ContainerLocalConfig {
     }
 }
 
+/// Java `nanofaas.containerd` defaults. These settings are compiled only for
+/// the private Linux `containerd-backend` feature; the public core, Docker and
+/// Kubernetes profiles continue to reject the inputs by name.
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_NAMESPACE: &str = "nanofaas";
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_RUNTIME_BINARY: &str = "crun";
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_NETWORK_NAME: &str = "nanofaas";
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_CNI_PLUGIN_DIRECTORY: &str = "/opt/cni/bin";
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_CGROUPS_PATH: &str = "user.slice";
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_CNI_PLUGIN_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_AVAILABILITY_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_READINESS_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub const DEFAULT_CONTAINERD_READINESS_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The resolved Java `nanofaas.containerd` settings. Paths are absolute and
+/// already include the rootless environment fallbacks, so the provider facade
+/// only maps them to its runtime ownership structures.
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ContainerdDeploymentConfig {
+    pub socket_path: PathBuf,
+    pub namespace: String,
+    pub runtime_binary: String,
+    pub network_name: String,
+    pub cni_plugin_directory: PathBuf,
+    pub cni_config_directory: PathBuf,
+    pub cni_cache_directory: PathBuf,
+    pub state_directory: PathBuf,
+    pub registry_hosts_directory: Option<PathBuf>,
+    pub cni_plugin_timeout: Duration,
+    pub stop_timeout: Duration,
+    pub availability_timeout: Duration,
+    pub systemd_cgroup: bool,
+    pub cgroups_path: String,
+    pub cpuset: Option<String>,
+    pub callback_url: Option<String>,
+    pub readiness_timeout: Duration,
+    pub readiness_poll_interval: Duration,
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+impl ContainerdDeploymentConfig {
+    /// Validates the provider boundary values before the facade constructs a
+    /// recovery location. Java requires every path to be absolute; this build
+    /// additionally requires the UTF-8 representation used by the durable
+    /// recovery record and rejects a blank namespace.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        for (name, path) in [
+            ("socket-path", &self.socket_path),
+            ("cni-plugin-directory", &self.cni_plugin_directory),
+            ("cni-config-directory", &self.cni_config_directory),
+            ("cni-cache-directory", &self.cni_cache_directory),
+            ("state-directory", &self.state_directory),
+        ] {
+            validate_containerd_path(name, path)?;
+        }
+        if let Some(path) = &self.registry_hosts_directory {
+            validate_containerd_path("registry-hosts-directory", path)?;
+        }
+        if crate::java_text::java_is_blank(&self.namespace) || self.namespace.contains('\0') {
+            return Err(ConfigError::InvalidContainerd(
+                "nanofaas.containerd.namespace must be non-empty and contain no NUL".to_owned(),
+            ));
+        }
+        for (name, value) in [
+            ("cni-plugin-timeout", self.cni_plugin_timeout),
+            ("stop-timeout", self.stop_timeout),
+            ("availability-timeout", self.availability_timeout),
+            ("readiness-timeout", self.readiness_timeout),
+            ("readiness-poll-interval", self.readiness_poll_interval),
+        ] {
+            if value.is_zero() {
+                return Err(ConfigError::InvalidContainerd(format!(
+                    "nanofaas.containerd.{name} must be positive"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+fn validate_containerd_path(name: &str, path: &Path) -> Result<(), ConfigError> {
+    if !path.is_absolute() {
+        return Err(ConfigError::InvalidContainerd(format!(
+            "nanofaas.containerd.{name} must be an absolute path"
+        )));
+    }
+    if !path.to_str().is_some_and(|text| !text.contains('\0')) {
+        return Err(ConfigError::InvalidContainerd(format!(
+            "nanofaas.containerd.{name} must be valid UTF-8 and contain no NUL"
+        )));
+    }
+    Ok(())
+}
+
+/// Raw canonical inputs before the Java `ContainerdProperties` constructor
+/// defaults and rootless environment fallbacks are applied. A missing path is
+/// distinct from an explicitly configured one, so `HOME` and
+/// `XDG_RUNTIME_DIR` are consulted only when their corresponding path is
+/// actually missing.
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerdDeploymentOverrides {
+    pub socket_path: Option<PathBuf>,
+    pub namespace: Option<String>,
+    pub runtime_binary: Option<String>,
+    pub network_name: Option<String>,
+    pub cni_plugin_directory: Option<PathBuf>,
+    pub cni_config_directory: Option<PathBuf>,
+    pub cni_cache_directory: Option<PathBuf>,
+    pub state_directory: Option<PathBuf>,
+    pub registry_hosts_directory: Option<PathBuf>,
+    pub cni_plugin_timeout: Option<Duration>,
+    pub stop_timeout: Option<Duration>,
+    pub availability_timeout: Option<Duration>,
+    pub systemd_cgroup: Option<bool>,
+    pub cgroups_path: Option<String>,
+    pub cpuset: Option<String>,
+    pub callback_url: Option<String>,
+    pub readiness_timeout: Option<Duration>,
+    pub readiness_poll_interval: Option<Duration>,
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+impl ContainerdDeploymentOverrides {
+    /// Applies the Java constructor defaults. `xdg_runtime_dir` is read only
+    /// for a missing socket path and `home` only for a missing rootless
+    /// directory, matching `ContainerdProperties` rather than requiring both
+    /// variables eagerly.
+    pub fn resolve(
+        self,
+        xdg_runtime_dir: Option<&str>,
+        home: Option<&str>,
+    ) -> Result<ContainerdDeploymentConfig, ConfigError> {
+        fn required<'a>(name: &str, value: Option<&'a str>) -> Result<&'a str, ConfigError> {
+            match value {
+                Some(value) if !crate::java_text::java_is_blank(value) => Ok(value),
+                _ => Err(ConfigError::InvalidContainerd(format!(
+                    "{name} is required for rootless containerd defaults; configure it or set explicit nanofaas.containerd paths"
+                ))),
+            }
+        }
+        let socket_path = self
+            .socket_path
+            .filter(|path| !path.to_str().is_some_and(crate::java_text::java_is_blank));
+        let socket_path = match socket_path {
+            Some(path) => path,
+            None => {
+                let runtime = required("XDG_RUNTIME_DIR", xdg_runtime_dir)?;
+                PathBuf::from(runtime).join("containerd/containerd.sock")
+            }
+        };
+        let needs_home = self.cni_config_directory.is_none()
+            || self.cni_cache_directory.is_none()
+            || self.state_directory.is_none();
+        let home = if needs_home {
+            Some(required("HOME", home)?)
+        } else {
+            None
+        };
+        let home = || home.expect("HOME is resolved whenever a rootless directory is missing");
+
+        let text = |value: Option<String>, fallback: &str| {
+            value
+                .filter(|value| !crate::java_text::java_is_blank(value))
+                .unwrap_or_else(|| fallback.to_owned())
+        };
+
+        let config = ContainerdDeploymentConfig {
+            socket_path,
+            namespace: text(self.namespace, DEFAULT_CONTAINERD_NAMESPACE),
+            runtime_binary: text(self.runtime_binary, DEFAULT_CONTAINERD_RUNTIME_BINARY),
+            network_name: text(self.network_name, DEFAULT_CONTAINERD_NETWORK_NAME),
+            cni_plugin_directory: self
+                .cni_plugin_directory
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_CONTAINERD_CNI_PLUGIN_DIRECTORY)),
+            cni_config_directory: self
+                .cni_config_directory
+                .unwrap_or_else(|| PathBuf::from(home()).join(".config/cni/net.d")),
+            cni_cache_directory: self
+                .cni_cache_directory
+                .unwrap_or_else(|| PathBuf::from(home()).join(".local/share/nanofaas/cni")),
+            state_directory: self
+                .state_directory
+                .unwrap_or_else(|| PathBuf::from(home()).join(".local/share/nanofaas/containerd")),
+            registry_hosts_directory: self.registry_hosts_directory,
+            cni_plugin_timeout: self
+                .cni_plugin_timeout
+                .unwrap_or(DEFAULT_CONTAINERD_CNI_PLUGIN_TIMEOUT),
+            stop_timeout: self.stop_timeout.unwrap_or(DEFAULT_CONTAINERD_STOP_TIMEOUT),
+            availability_timeout: self
+                .availability_timeout
+                .unwrap_or(DEFAULT_CONTAINERD_AVAILABILITY_TIMEOUT),
+            systemd_cgroup: self.systemd_cgroup.unwrap_or(true),
+            cgroups_path: text(self.cgroups_path, DEFAULT_CONTAINERD_CGROUPS_PATH),
+            cpuset: self
+                .cpuset
+                .filter(|value| !crate::java_text::java_is_blank(value)),
+            callback_url: self
+                .callback_url
+                .filter(|value| !crate::java_text::java_is_blank(value)),
+            readiness_timeout: self
+                .readiness_timeout
+                .unwrap_or(DEFAULT_CONTAINERD_READINESS_TIMEOUT),
+            readiness_poll_interval: self
+                .readiness_poll_interval
+                .unwrap_or(DEFAULT_CONTAINERD_READINESS_POLL_INTERVAL),
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
 /// Experimental control-plane configuration.
 ///
 /// The registry limits are internal provisional bounds for the M1 slice, not
@@ -530,6 +754,11 @@ pub struct Config {
     pub restore_retry_interval: Duration,
     #[cfg(feature = "container-deployment-provider")]
     pub container_local: ContainerLocalConfig,
+    /// The private Linux containerd provider settings. `Some` means the
+    /// canonical `nanofaas.deployment.default-backend=containerd` selected the
+    /// ordinary provider; `None` leaves the core startup composition unchanged.
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    pub containerd: Option<ContainerdDeploymentConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -635,6 +864,8 @@ impl Default for Config {
             restore_retry_interval: DEFAULT_RESTORE_RETRY_INTERVAL,
             #[cfg(feature = "container-deployment-provider")]
             container_local: ContainerLocalConfig::default(),
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            containerd: None,
         }
     }
 }
@@ -660,6 +891,8 @@ pub enum ConfigError {
         property: &'static str,
         minimum: i32,
     },
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    InvalidContainerd(String),
     ClientBuild,
 }
 
@@ -706,6 +939,8 @@ impl fmt::Display for ConfigError {
                 formatter,
                 "invalid {property}: must be greater than or equal to {minimum}"
             ),
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            Self::InvalidContainerd(message) => formatter.write_str(message),
             Self::ClientBuild => {
                 write!(formatter, "failed to build the upstream HTTP client")
             }
@@ -1011,5 +1246,94 @@ mod concurrency_control_poll_tests {
             controller_poll_duration(5_000),
             Duration::from_millis(5_000)
         );
+    }
+}
+
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+mod containerd_config_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_paths_need_neither_rootless_environment_variable() {
+        let config = ContainerdDeploymentOverrides {
+            socket_path: Some("/run/operator.sock".into()),
+            cni_config_directory: Some("/etc/fixture-cni".into()),
+            cni_cache_directory: Some("/var/cache/fixture".into()),
+            state_directory: Some("/var/lib/fixture".into()),
+            systemd_cgroup: Some(false),
+            ..Default::default()
+        }
+        .resolve(None, None)
+        .unwrap();
+        assert_eq!(config.socket_path, Path::new("/run/operator.sock"));
+        assert_eq!(config.cni_cache_directory, Path::new("/var/cache/fixture"));
+        assert!(!config.systemd_cgroup);
+    }
+
+    #[test]
+    fn blank_socket_uses_xdg_and_other_defaults_use_home() {
+        let config = ContainerdDeploymentOverrides {
+            socket_path: Some("\t ".into()),
+            ..Default::default()
+        }
+        .resolve(Some("/run/operator"), Some("/home/operator"))
+        .unwrap();
+        assert_eq!(
+            config.socket_path,
+            Path::new("/run/operator/containerd/containerd.sock")
+        );
+        assert_eq!(
+            config.cni_config_directory,
+            Path::new("/home/operator/.config/cni/net.d")
+        );
+        assert_eq!(
+            config.cni_cache_directory,
+            Path::new("/home/operator/.local/share/nanofaas/cni")
+        );
+        assert_eq!(
+            config.state_directory,
+            Path::new("/home/operator/.local/share/nanofaas/containerd")
+        );
+        assert_eq!(config.availability_timeout, Duration::from_secs(3));
+        assert_eq!(config.readiness_poll_interval, Duration::from_millis(250));
+        assert!(config.systemd_cgroup);
+    }
+
+    #[test]
+    fn fallback_errors_and_invalid_inputs_are_explicit() {
+        let message = |input: ContainerdDeploymentOverrides, xdg, home| {
+            input.resolve(xdg, home).unwrap_err().to_string()
+        };
+        assert!(
+            message(Default::default(), None, Some("/home/operator")).contains("XDG_RUNTIME_DIR")
+        );
+        assert!(message(Default::default(), Some("/run/operator"), None).contains("HOME"));
+        for (invalid, setting) in [
+            (
+                ContainerdDeploymentOverrides {
+                    socket_path: Some("relative.sock".into()),
+                    ..Default::default()
+                },
+                "socket-path",
+            ),
+            (
+                ContainerdDeploymentOverrides {
+                    state_directory: Some("/state/invalid\0".into()),
+                    ..Default::default()
+                },
+                "state-directory",
+            ),
+            (
+                ContainerdDeploymentOverrides {
+                    stop_timeout: Some(Duration::ZERO),
+                    ..Default::default()
+                },
+                "stop-timeout",
+            ),
+        ] {
+            assert!(
+                message(invalid, Some("/run/operator"), Some("/home/operator")).contains(setting)
+            );
+        }
     }
 }
