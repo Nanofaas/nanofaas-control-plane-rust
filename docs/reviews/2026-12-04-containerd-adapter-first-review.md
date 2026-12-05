@@ -162,3 +162,13 @@ o `Unknown`. L’attesa locale ora scade prima del limite gRPC e guida
 l’escalation. Il test locale con CNI e crun verifica uscita gestita e
 escalation, con segnali all’init nel wrapper senza cgroup. Il test sul
 socket verifica separatamente `all=true` per la richiesta Rust.
+
+## Specifica OCI usata dal task reale
+
+Il compositore consegnato da DeepSeek applica gli argomenti dell’immagine,
+gli override e le credenziali numeriche già risolte. Mantiene la precedenza
+ambiente di base, immagine e configurazione del chiamante. La revisione
+impedisce che un percorso di rete CNI vuoto o relativo faccia ricadere il
+task nella rete del processo chiamante. La fixture usa la stessa specifica
+Rust sia con CNI sia con UID e GID subordinati. Le prove non attestano
+ancora risorse cgroup, mount DNS o completamento del provider.

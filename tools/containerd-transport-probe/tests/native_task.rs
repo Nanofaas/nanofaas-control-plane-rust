@@ -9,11 +9,11 @@ use containerd_client::{
     types::Platform,
 };
 use nanofaas_containerd_transport_probe::{
-    ContainerRecord, MetadataError, Snapshot, Task, load_image, pull_overlayfs, resolve_rootfs_user,
+    ContainerRecord, MetadataError, OciProcessOverrides, Snapshot, Task, compose_oci_spec_any,
+    load_image, pull_overlayfs, resolve_rootfs_user,
 };
 use prost::Message;
 use prost_types::Any;
-use serde_json::json;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const NAMESPACE: &str = "nanofaas-test";
@@ -80,8 +80,6 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     let snapshot = Snapshot::new(NAMESPACE, ID, &image.snapshot_parent, [1; 16]).unwrap();
     let mounts = snapshot.prepare(&client, lease_id, TIMEOUT).await.unwrap();
 
-    let mut args = image.process.entrypoint;
-    args.extend(image.process.command);
     // Read the account files from this synthetic overlayfs before giving the
     // same snapshot to the task. This mount lives only in the test namespace.
     let rootfs = dir.join("inspect-rootfs");
@@ -124,31 +122,16 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         (1000, 1001, vec![1002])
     );
     let user = user.unwrap();
-    let mut namespaces = vec![
-        json!({"type":"mount"}),
-        json!({"type":"pid"}),
-        json!({"type":"ipc"}),
-        json!({"type":"uts"}),
-    ];
-    if let Ok(path) = env::var("NANOFAAS_NATIVE_NETNS") {
-        namespaces.push(json!({"type":"network", "path":path}));
-    }
-    let spec = json!({
-        "ociVersion": "1.0.0",
-        "root": {"path": "rootfs"},
-        "process": {
-            "args": args,
-            "env": image.process.environment,
-            "cwd": image.process.working_dir.unwrap(),
-            "user": {"uid": user.uid, "gid": user.gid, "additionalGids": user.additional_gids},
-            "noNewPrivileges": true
+    let namespace_path = env::var("NANOFAAS_NATIVE_NETNS").ok();
+    let spec = compose_oci_spec_any(
+        &image.process,
+        &user,
+        OciProcessOverrides {
+            network_namespace: namespace_path.as_deref(),
+            ..OciProcessOverrides::default()
         },
-        "mounts": [
-            {"destination": "/proc", "type": "proc", "source": "proc"},
-            {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"}
-        ],
-        "linux": {"namespaces": namespaces}
-    });
+    )
+    .unwrap();
     let runtime = RuntimeOptions {
         no_new_keyring: true,
         binary_name: crun,
@@ -161,10 +144,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         image: IMAGE.to_owned(),
         snapshotter: "overlayfs".to_owned(),
         snapshot_key: ID.to_owned(),
-        spec: Some(Any {
-            type_url: "types.containerd.io/opencontainers/runtime-spec/1/Spec".to_owned(),
-            value: serde_json::to_vec(&spec).unwrap(),
-        }),
+        spec: Some(spec),
         runtime: Some(Runtime {
             name: "io.containerd.runc.v2".to_owned(),
             options: Some(Any {

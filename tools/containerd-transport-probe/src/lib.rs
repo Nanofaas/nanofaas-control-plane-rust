@@ -9,6 +9,7 @@ mod image_config;
 mod image_transfer;
 mod image_user;
 mod metadata;
+mod oci_spec;
 mod snapshot;
 mod task;
 
@@ -19,6 +20,7 @@ pub use image_transfer::{TransferError, pull_overlayfs};
 pub use image_user::resolve_rootfs_user;
 pub use image_user::{ImageUser, ImageUserError, resolve_image_user};
 pub use metadata::{ContainerRecord, MetadataError};
+pub use oci_spec::{OciProcessOverrides, compose_oci_spec_any};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 pub use task::{Task, TaskError};
 
