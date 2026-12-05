@@ -234,6 +234,14 @@ for cleanup. Associate those files with the same attempt and daemon
 namespace, so recovery can use the original configuration after an
 operator edits the CNI directory.
 
+Store the provider's recovery identity in the existing deployment objects
+map. The registry's in-memory availability marker does not survive catalog
+serialization, so startup must determine the attempt's phase from the saved
+deployment record. Readiness can open admission only once the final catalog
+commit succeeds. If the preparatory commit is uncertain, make no runtime
+calls before reconciliation. If a rollback leaves resources, keep the same
+attempt and leave admission closed.
+
 Create the network namespace at an attempt-specific path in the private
 state directory. The native CNI fixture attaches and detaches real plugins
 using an `unshare --net=<path>` bind mount under a temporary directory.
