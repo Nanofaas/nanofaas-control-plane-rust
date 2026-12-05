@@ -1,6 +1,7 @@
 //! Single-hop destination selection over an installed one-shot plan.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::offload_auction_state::Assignment;
 use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
@@ -111,13 +112,17 @@ pub(crate) enum Route<'a> {
 }
 
 pub(crate) struct PlanRouter {
-    plan: RoutingPlan,
+    plan: Arc<RoutingPlan>,
     picks: BTreeMap<String, Picker>,
     local_fallback: bool,
 }
 
 impl PlanRouter {
-    pub(crate) fn new(plan: RoutingPlan, local_fallback: bool) -> Result<Self, RouteError> {
+    pub(crate) fn new(
+        plan: impl Into<Arc<RoutingPlan>>,
+        local_fallback: bool,
+    ) -> Result<Self, RouteError> {
+        let plan = plan.into();
         let count = plan
             .functions
             .values()

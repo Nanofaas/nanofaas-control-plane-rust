@@ -116,6 +116,9 @@ mod offload_routing_plan;
 #[cfg(test)]
 mod offload_router;
 
+#[cfg(all(test, unix))]
+mod offload_actuation;
+
 #[cfg(test)]
 mod p2p_neighbors;
 

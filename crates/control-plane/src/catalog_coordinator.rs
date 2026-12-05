@@ -188,6 +188,13 @@ pub(crate) struct PreparedOneShot {
 }
 
 #[cfg(all(test, unix))]
+impl PreparedOneShot {
+    pub(crate) fn target(&self) -> &FunctionGeneration {
+        &self.target
+    }
+}
+
+#[cfg(all(test, unix))]
 struct OneShotTransition {
     target: FunctionGeneration,
     plan_epoch: i64,
@@ -197,7 +204,7 @@ struct OneShotTransition {
 }
 
 #[cfg(all(test, unix))]
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum OneShotPhase {
     Applying,
     Ready(i32),
@@ -1191,11 +1198,13 @@ impl CatalogCoordinator {
         change: &PreparedOneShot,
     ) -> Result<MutationOutcome, MutationError> {
         let name = &change.target.function;
-        let current = self.lock_inner().one_shot.get(name).is_some_and(|phase| {
-            phase.target == change.target
-                && phase.epoch == change.epoch
-                && phase.phase == OneShotPhase::Ready(change.status.ready_replicas)
-        });
+        let phase = self
+            .lock_inner()
+            .one_shot
+            .get(name)
+            .filter(|phase| phase.target == change.target && phase.epoch == change.epoch)
+            .map(|phase| phase.phase)
+            .ok_or(MutationError::Provider)?;
         let registered = {
             let registry = self.lock_registry();
             let record = registry.replica_target(name)?;
@@ -1210,8 +1219,15 @@ impl CatalogCoordinator {
                     == change.status.desired_replicas
                 && (0..=record.response.concurrency).contains(&change.status.ready_replicas)
         };
-        if !current
-            || !registered
+        if !registered {
+            return Err(MutationError::Provider);
+        }
+        // The serialized mutation may have succeeded after its waiter was
+        // cancelled. Replaying the same capability must not reopen admission.
+        if phase == OneShotPhase::Published {
+            return Ok(MutationOutcome::PublishedOneShot);
+        }
+        if phase != OneShotPhase::Ready(change.status.ready_replicas)
             || !self
                 .capacity
                 .publish_replica_capacity(&change.target, change.status.ready_replicas)

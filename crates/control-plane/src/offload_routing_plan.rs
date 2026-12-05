@@ -1,6 +1,7 @@
 //! Build the immutable routing plan from the physically ready part of an auction.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::offload_auction_state::{Assignment, AuctionState, RoundEnvelope, RoundStatus};
 use crate::offload_bids::MAX_EXACT_UNITS;
@@ -12,6 +13,7 @@ pub(crate) struct ReplicaObservation {
     pub(crate) ready: i32,
 }
 
+#[derive(Clone)]
 pub(crate) struct FunctionPlan {
     pub(crate) version: String,
     pub(crate) generation: i64,
@@ -26,6 +28,7 @@ pub(crate) struct FunctionPlan {
     pub(crate) outbound: Vec<Assignment>,
 }
 
+#[derive(Clone)]
 pub(crate) struct RoutingPlan {
     pub(crate) local: RoundEnvelope,
     pub(crate) quantum: f64,
@@ -33,7 +36,7 @@ pub(crate) struct RoutingPlan {
 }
 
 pub(crate) struct PreparedRouting {
-    plan: RoutingPlan,
+    plan: Arc<RoutingPlan>,
     advertised: bool,
 }
 
@@ -46,7 +49,7 @@ pub(crate) enum RoutingError {
     Infeasible(String),
 }
 
-fn same_epoch(left: &RoundEnvelope, right: &RoundEnvelope) -> bool {
+pub(crate) fn same_epoch(left: &RoundEnvelope, right: &RoundEnvelope) -> bool {
     left.sender == right.sender
         && left.incarnation == right.incarnation
         && (left.epoch, left.round, left.revision, left.start, left.end)
@@ -154,14 +157,18 @@ pub(crate) fn prepare_local(
     };
     plan.recalculate()?;
     Ok(PreparedRouting {
-        plan,
+        plan: Arc::new(plan),
         advertised: false,
     })
 }
 
 impl PreparedRouting {
-    pub(crate) fn local_plan(&self) -> &RoutingPlan {
+    pub(crate) fn local_plan(&self) -> &Arc<RoutingPlan> {
         &self.plan
+    }
+
+    pub(crate) fn advertised(&self) -> bool {
+        self.advertised
     }
 
     /// The caller first installs the seller plan and its admission fences.
@@ -185,14 +192,14 @@ impl PreparedRouting {
     }
 
     pub(crate) fn publish(
-        self,
+        &self,
         readiness: &Readiness,
         generation_is_current: impl Fn(&str, i64) -> bool,
     ) -> Result<RoutingPlan, RoutingError> {
         if !self.advertised {
             return Err(RoutingError::InvalidGrant);
         }
-        let mut plan = self.plan;
+        let mut plan = self.plan.as_ref().clone();
         let (local, quantum) = readiness.context();
         if !same_epoch(&plan.local, local) || plan.quantum != quantum {
             return Err(RoutingError::WrongEpoch);

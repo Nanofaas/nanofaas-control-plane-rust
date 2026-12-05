@@ -864,6 +864,27 @@ impl AppState {
     }
 
     #[cfg(all(test, unix))]
+    pub(crate) fn one_shot_desired_replicas(
+        &self,
+        target: &FunctionGeneration,
+    ) -> Result<i32, MutationError> {
+        self.with_registry(|registry| {
+            let record = registry.replica_target(&target.function)?;
+            if record.generation != target.id
+                || record.pending_update
+                || !DockerLifecycle::has_one_shot_profile(&record.entry.spec)
+            {
+                return Err(MutationError::Provider);
+            }
+            Ok(record
+                .entry
+                .deployment_metadata
+                .desired_replicas
+                .unwrap_or(1))
+        })
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) async fn prepare_one_shot_replicas(
         &self,
         target: FunctionGeneration,

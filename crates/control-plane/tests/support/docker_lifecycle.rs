@@ -716,21 +716,26 @@ fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::Func
     crate::generation::FunctionGeneration::new(name, generation).unwrap()
 }
 
-fn routes_from_observation(generation: u64, replicas: i32) -> (f64, f64) {
+fn finalized_echo_auction(
+    generation: u64,
+    replicas: i32,
+) -> (
+    crate::offload_auction_state::AuctionState,
+    crate::offload_readiness::Readiness,
+) {
     use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion};
     use crate::offload_readiness::Readiness;
     use crate::offload_round_inbox::RoundEpoch;
-    use crate::offload_routing_plan::{ReplicaObservation, prepare_local};
     use crate::offload_solver::{Function, LocalProblem, LocalReplicaSolver, Model, SolveLimits};
     use std::{collections::BTreeMap, sync::Arc};
 
     let generation = i64::try_from(generation).unwrap();
     let problem = LocalProblem {
         model: Model::Lsp,
-        memory_capacity_mib: 1,
+        memory_capacity_mib: i64::from(replicas),
         functions: vec![Function {
             id: "echo".into(),
-            load: 1.0,
+            load: f64::from(replicas),
             demand_seconds: 1.0,
             utilization: 1.0,
             memory_mib: 1,
@@ -780,17 +785,112 @@ fn routes_from_observation(generation: u64, replicas: i32) -> (f64, f64) {
         peers,
         Vec::new(),
     );
+    (auction, readiness)
+}
+
+fn routes_from_observation(generation: u64, replicas: i32) -> (f64, f64) {
+    use crate::offload_routing_plan::{ReplicaObservation, prepare_local};
+    use std::collections::BTreeMap;
+
+    let (auction, readiness) = finalized_echo_auction(generation, 1);
     let observed = BTreeMap::from([(
         "echo",
         ReplicaObservation {
             ready: replicas,
-            generation,
+            generation: i64::try_from(generation).unwrap(),
         },
     )]);
     let forecast = BTreeMap::from([("echo", 1.0)]);
     let plan = prepare_local(&auction, &readiness, &observed, &forecast).unwrap();
     let route = &plan.local_plan().functions["echo"];
     (route.local_rate, route.cloud_rate)
+}
+
+#[tokio::test]
+async fn docker_one_shot_installs_the_plan_before_opening_admission() {
+    use crate::offload_actuation::EpochActuation;
+    use crate::offload_router::{Origin, Route};
+    use crate::{AppState, Config};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"image unavailable"}"#),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for id in ["a", "b", "a", "b"] {
+        installed_runtime(&runtime, &format!("process-{id}"));
+    }
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let mut function = spec("echo", true);
+    function.concurrency = Some(2);
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_container_provider(
+        config,
+        Arc::new(manager(&fake, &runtime).await),
+        None,
+    )
+    .await
+    .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let generation = i64::try_from(target.id).unwrap();
+    let capacity = state.invocation().capacity();
+    let (auction, readiness) = finalized_echo_auction(target.id, 2);
+    let mut epoch = EpochActuation::new(readiness);
+
+    assert!(epoch.router().is_none());
+    assert!(epoch.readiness().is_none());
+    assert!(capacity.can_dispatch(&target));
+    let forecasts = BTreeMap::from([("echo", 4.0)]);
+    assert!(
+        epoch
+            .stage_local(&state, &auction, &forecasts, false)
+            .await
+            .is_err()
+    );
+    assert!(epoch.router().is_none());
+    assert!(epoch.readiness().is_none());
+    assert!(!capacity.can_dispatch(&target));
+
+    epoch
+        .stage_local(&state, &auction, &forecasts, false)
+        .await
+        .unwrap();
+    assert_eq!(fake.requests().len(), 8);
+    let router = epoch.router().unwrap();
+    let route = |draw| router.route("echo", generation, 0, Origin::Original, draw, |_, _| false);
+    assert_eq!(route(0.25), Ok(Route::Local));
+    assert_eq!(route(0.75), Ok(Route::Cloud));
+    assert!(!capacity.can_dispatch(&target));
+    assert!(epoch.readiness().is_none());
+    assert!(epoch.finish(&state).is_err());
+    assert!(!capacity.can_dispatch(&target));
+
+    epoch.open_local(&state).await.unwrap();
+    assert!(capacity.can_dispatch(&target));
+    assert!(epoch.readiness().is_some());
+    epoch.finish(&state).unwrap();
+    assert_eq!(
+        epoch
+            .router()
+            .unwrap()
+            .route("echo", generation, 0, Origin::Original, 0.75, |_, _| false),
+        Ok(Route::Cloud),
+    );
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -1281,12 +1381,12 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
         .await
         .unwrap();
     assert!(capacity.can_dispatch(&initial));
-    assert!(
-        state
-            .publish_one_shot_replicas(latest.clone())
-            .await
-            .is_err()
-    );
+    capacity.set_effective_concurrency("echo", 1);
+    state
+        .publish_one_shot_replicas(latest.clone())
+        .await
+        .unwrap();
+    assert_eq!(capacity.effective_concurrency("echo"), 1);
     assert!(
         state
             .prepare_one_shot_replicas(initial.clone(), 8, 2)
