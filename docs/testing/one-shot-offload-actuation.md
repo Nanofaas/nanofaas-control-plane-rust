@@ -109,3 +109,14 @@ una generazione diversa e un hop della nuova epoca ancora inattiva.
 Lo shutdown ritira la rotta prima del rilascio del catalogo. La prova
 con profilo e Oracle legge il piano locale mentre READY è sospeso
 e verifica che la selezione cessi al termine della finestra di grazia.
+
+La prova `offload_cloud_dispatch_bypasses_local_capacity_and_keeps_origin_id`
+invia HTTP al cloud simulato con l’unico slot locale occupato.
+Verifica che il proprio identificativo rimanga nella risposta
+pubblica e che l’identificativo del destinatario sia riportato a
+parte. La ripetizione con la stessa chiave legge il risultato
+archiviato. Un 503 del cloud mantiene la risposta di saturazione
+senza ritentare, anche se la funzione locale ha retry configurati.
+Il test del parser del gateway distingue un 404 marcato come risposta della
+funzione da un 404 di registrazione e conserva `Retry-After` per
+un 503 senza envelope.

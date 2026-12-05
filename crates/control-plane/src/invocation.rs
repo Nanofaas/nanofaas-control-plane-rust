@@ -3200,7 +3200,12 @@ impl InvocationShared {
         let generation = context.generation;
         let started_at = context.started_at;
         let concurrency = context.dispatch.concurrency;
-        let max_retries = context.dispatch.max_retries;
+        let bypasses_local_capacity = context.input.bypasses_local_capacity();
+        let max_retries = if bypasses_local_capacity {
+            0
+        } else {
+            context.dispatch.max_retries
+        };
         let name = ownership.name.clone();
         let idempotency_key = claim.as_ref().map(|claim| claim.key.clone());
         let claim_token = claim.as_ref().map(|claim| claim.token.clone());
@@ -3210,7 +3215,11 @@ impl InvocationShared {
         // action preceding publishAdmission. A refusal therefore leaves the
         // claim pending for the RAII guard to abandon, never a published
         // binding with no live record.
-        let first_slot = self.try_concurrency_direct(&name, concurrency)?;
+        let first_slot = if bypasses_local_capacity {
+            None
+        } else {
+            Some(self.try_concurrency_direct(&name, concurrency)?)
+        };
         if let Err(error) = self.insert_live(
             &execution_id,
             &name,
@@ -3421,8 +3430,23 @@ impl Drop for KeyedClaimGuard {
 pub enum DispatchInput {
     External(Bytes),
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-    PlannedLocal(Bytes, crate::offload_invocation::LocalFence),
+    PlannedLocal(Bytes, crate::offload_invocation::RouteFence),
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    PlannedCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
     Local(Arc<RawValue>),
+}
+
+impl DispatchInput {
+    pub(crate) fn bypasses_local_capacity(&self) -> bool {
+        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        {
+            matches!(self, Self::PlannedCloud(..))
+        }
+        #[cfg(not(all(test, unix, feature = "forecasting", feature = "offload-profile-api")))]
+        {
+            false
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -3650,12 +3674,12 @@ async fn run_execution(
     shared: Arc<InvocationShared>,
     context: ExecutionContext,
     ownership: Arc<ExecutionOwnership>,
-    first_slot: DispatchLease,
+    first_slot: Option<DispatchLease>,
     wake: Arc<Notify>,
 ) {
     let execution_id = context.execution_id.clone();
     let mut in_flight: JoinSet<AttemptOutcome> = JoinSet::new();
-    let mut first_slot = Some(first_slot);
+    let mut first_attempt = Some(first_slot);
 
     loop {
         if shared.is_closed() {
@@ -3663,13 +3687,13 @@ async fn run_execution(
             // every owned attempt so its lease/driver, input reference and
             // concurrency slot are actually dropped before the join returns.
             in_flight.shutdown().await;
-            drop(first_slot.take());
+            drop(first_attempt.take());
             break;
         }
         // The first attempt's lease was acquired at admission. A callback may
         // already have settled or advanced the record, in which case the
         // transport task suppresses the dispatch and releases the lease.
-        if let Some(slot) = first_slot.take() {
+        if let Some(slot) = first_attempt.take() {
             spawn_attempt(
                 &mut in_flight,
                 &shared,
@@ -3712,7 +3736,7 @@ async fn run_execution(
                             &shared,
                             &context,
                             attempt,
-                            slot,
+                            Some(slot),
                             Arc::clone(&ownership),
                         ),
                         RetryStart::Refused => {
@@ -3818,7 +3842,7 @@ pub(crate) async fn run_queued_execution(
             &shared,
             &context,
             1,
-            lease,
+            Some(lease),
             Arc::clone(&ownership),
         );
     }
@@ -3937,7 +3961,7 @@ fn spawn_attempt(
     shared: &Arc<InvocationShared>,
     context: &ExecutionContext,
     attempt: i32,
-    slot: DispatchLease,
+    slot: Option<DispatchLease>,
     ownership: Arc<ExecutionOwnership>,
 ) {
     let attempt_context = AttemptContext {
@@ -3949,6 +3973,8 @@ fn spawn_attempt(
         trace_id: context.trace_id.clone(),
     };
     let shared = Arc::clone(shared);
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    let generation = context.generation;
     in_flight.spawn(async move {
         // This transport keeps the canonical input charged until its future is
         // dropped, even if the coordinator has already been cancelled.
@@ -3985,7 +4011,28 @@ fn spawn_attempt(
                 // The guard stays alive across the whole transport future:
                 // timeout, cancellation and a failed submission all drop the
                 // request before this guard is released.
-                let answer = dispatch(&shared, attempt_context, slot.generation()).await;
+                let answer = if let Some(slot) = &slot {
+                    dispatch(&shared, attempt_context, slot.generation()).await
+                } else {
+                    #[cfg(all(
+                        test,
+                        unix,
+                        feature = "forecasting",
+                        feature = "offload-profile-api"
+                    ))]
+                    {
+                        let target = FunctionGeneration::new(&attempt_ownership.name, generation)
+                            .expect("admitted function generation");
+                        dispatch_cloud(&shared, attempt_context, &target).await
+                    }
+                    #[cfg(not(all(
+                        test,
+                        unix,
+                        feature = "forecasting",
+                        feature = "offload-profile-api"
+                    )))]
+                    unreachable!("only a cloud attempt bypasses the local lease")
+                };
                 drop(input_reference);
                 drop(slot);
                 answer
@@ -4515,6 +4562,39 @@ async fn dispatch_http(
     }
 }
 
+#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+async fn dispatch_cloud(
+    shared: &Arc<InvocationShared>,
+    mut context: AttemptContext,
+    target: &FunctionGeneration,
+) -> TerminalAnswer {
+    let DispatchInput::PlannedCloud(_, cloud) = &context.input else {
+        unreachable!("only a cloud attempt bypasses the local lease");
+    };
+    let fence = cloud.fence.clone();
+    context.spec.endpoint_url = Some(cloud.endpoint.clone());
+    // Match the Java offload gateway's 50 ms caller-side margin.
+    let timeout_ms = context.spec.timeout_ms.saturating_sub(50).max(1);
+    context.spec.timeout_ms = timeout_ms;
+    let exchange = dispatch_attempt(shared, context, || {
+        fence
+            .admit(target, || {
+                shared.generation_is_current(&target.function, target.id)
+            })
+            .then_some(())
+            .ok_or(PoolError::AdmissionRefused)
+    });
+    match tokio::time::timeout(Duration::from_millis(timeout_ms as u64), exchange).await {
+        Err(_) => TerminalAnswer::error(
+            "OFFLOAD_TIMEOUT",
+            "Cloud invocation timed out".into(),
+            Some(504),
+        ),
+        Ok(Err(message)) => TerminalAnswer::error("OFFLOAD_FAILED", message, Some(502)),
+        Ok(Ok(answer)) => answer,
+    }
+}
+
 struct WireResponse {
     status: u16,
     headers: HeaderMap,
@@ -4536,10 +4616,18 @@ async fn dispatch_attempt(
         idempotency_header,
         trace_id,
     } = context;
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    let mut cloud_headers = None;
     let body = match input {
         DispatchInput::External(body) => body,
         #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
         DispatchInput::PlannedLocal(body, _) => body,
+        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        DispatchInput::PlannedCloud(body, cloud) => {
+            cloud_headers = Some(cloud.headers);
+            body
+        }
+
         DispatchInput::Local(_) => {
             return Ok(TerminalAnswer::error(
                 "EXTERNAL_INPUT_MISSING",
@@ -4563,7 +4651,13 @@ async fn dispatch_attempt(
 
     let mut lease = match shared.pool.acquire(endpoint).await {
         Ok(lease) => lease,
-        Err(error) => return pool_failure(error, shared, timeout_ms),
+        Err(error) => {
+            #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+            if cloud_headers.is_some() {
+                return Err(error.to_string());
+            }
+            return pool_failure(error, shared, timeout_ms);
+        }
     };
     let mut builder = Request::builder()
         .method("POST")
@@ -4572,6 +4666,19 @@ async fn dispatch_attempt(
         .header("x-execution-id", execution_id.as_str())
         .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    let cloud = cloud_headers.is_some();
+    // The local execution owns idempotency. Cloud receives a single invocation,
+    // with an independent remote execution ID.
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    let idempotency_header = if cloud { None } else { idempotency_header };
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    if let Some(headers) = cloud_headers {
+        builder
+            .headers_mut()
+            .expect("valid outbound headers")
+            .extend(headers);
+    }
     // Java clears the client key when constructing an internal retry task.
     if attempt == 1
         && let Some(key) = idempotency_header
@@ -4614,6 +4721,10 @@ async fn dispatch_attempt(
         Ok(response) => response,
         Err(error) => {
             let _ = lease.release();
+            #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+            if cloud {
+                return Err(error.to_string());
+            }
             return pool_failure(error, shared, timeout_ms);
         }
     };
@@ -4630,6 +4741,12 @@ async fn dispatch_attempt(
         received_wall,
         received_mono,
     } = response;
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    if cloud {
+        return Ok(crate::offload_invocation::cloud_response(
+            status, &headers, &body,
+        ));
+    }
     let cold_start = header_first(&headers, "x-cold-start")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let init_duration_ms =

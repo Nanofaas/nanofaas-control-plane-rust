@@ -841,11 +841,20 @@ gli stessi digest dell’oracolo Java. Il chiamante sincrono locale
 usa il normale dispatch Docker dopo i controlli di calibrazione
 e il tentativo fisico ricontrolla generazione, revisione ed epoca.
 Il collegamento è esercitato tramite HTTP e Docker simulato nei
-test. Le rotte remote e la composizione di produzione restano
-aperte. I confronti generali tra Jackson e serde sono fuori dalla
+test. La composizione di produzione resta aperta. I confronti generali tra Jackson e serde sono fuori dalla
 verifica dei payload delle ricette, inclusi decimali, Unicode e
 casi limite dei parser.
 [Payload e riproduzione](../tools/java-oracles/one-shot-workload-hash/README.md)
+
+La rotta esplicita cloud del piano attivo usa lo stesso pool HTTP
+delle invocazioni. Conserva l’identificativo pubblico e il risultato
+idempotente all’origine, inoltra un solo hop e accetta l’envelope
+pubblico del destinatario. Non acquisisce uno slot locale e non
+ritenta un errore cloud. In loopback una funzione con tutti gli slot
+locali occupati esegue il carico remoto. Un replay usa il risultato
+archiviato e un 503 produce una sola richiesta. Restano il fallback
+`LOCAL_THEN_CLOUD`, l’invio ai peer, l’uso in assenza di piano pronto
+e il collegamento al servizio di produzione.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

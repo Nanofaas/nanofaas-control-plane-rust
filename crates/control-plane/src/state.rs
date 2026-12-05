@@ -238,7 +238,7 @@ struct AppStateInner {
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
     offload_inputs: crate::offload_settings::OneShotConfigurationStore,
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-    offload_invocation: std::sync::OnceLock<crate::offload_invocation::LocalIngress>,
+    offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
 
 impl AppState {
@@ -615,7 +615,10 @@ impl AppState {
     }
 
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-    pub(crate) fn attach_offload_ingress(&self, ingress: crate::offload_invocation::LocalIngress) {
+    pub(crate) fn attach_offload_ingress(
+        &self,
+        ingress: crate::offload_invocation::OffloadIngress,
+    ) {
         assert!(
             self.inner.offload_invocation.set(ingress).is_ok(),
             "one offload ingress per application"
@@ -623,7 +626,7 @@ impl AppState {
     }
 
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-    pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::LocalIngress> {
+    pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::OffloadIngress> {
         self.inner.offload_invocation.get()
     }
 

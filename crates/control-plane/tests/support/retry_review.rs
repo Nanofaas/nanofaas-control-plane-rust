@@ -179,7 +179,7 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
         &shared,
         &context,
         1,
-        slot,
+        Some(slot),
         Arc::clone(&ownership),
     );
     let (_socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())

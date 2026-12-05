@@ -669,7 +669,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         feature = "forecasting",
                         feature = "offload-profile-api"
                     ))]
-                    let dispatch_input = match local_offload_input(
+                    let dispatch_input = match planned_offload_input(
                         &state,
                         &name,
                         generation,
@@ -684,7 +684,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     drop(body);
 
                     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-                    if routes_fresh_through_queued_admission(config.admission_profile) {
+                    if routes_fresh_through_queued_admission(config.admission_profile)
+                        && !dispatch_input.bypasses_local_capacity()
+                    {
                         let waiter_guard = match state.invocation().reserve_waiter(&name) {
                             Ok(guard) => guard,
                             Err(error) => return admission_response(error),
@@ -806,7 +808,21 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     // Java `refuseEarlyIfQueueFull`: advisory, unkeyed, FUNCTION_QUEUE only,
     // before input estimation and quota reservation.
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-    if config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
+    let offload_managed = {
+        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        {
+            state
+                .offload_ingress()
+                .is_some_and(|ingress| ingress.manages(&name))
+        }
+        #[cfg(not(all(test, unix, feature = "forecasting", feature = "offload-profile-api")))]
+        {
+            false
+        }
+    };
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    if !offload_managed
+        && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
         && state.queue().is_queue_full(&name)
     {
         state.invocation().record_queue_metric(
@@ -834,7 +850,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     };
     #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
     let dispatch_input =
-        match local_offload_input(&state, &name, generation, input, &headers, dispatch_input) {
+        match planned_offload_input(&state, &name, generation, input, &headers, dispatch_input) {
             Ok(input) => input,
             Err(response) => return *response,
         };
@@ -848,7 +864,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-    if routes_fresh_through_queued_admission(config.admission_profile) {
+    if routes_fresh_through_queued_admission(config.admission_profile)
+        && !dispatch_input.bypasses_local_capacity()
+    {
         let waiter_guard = match state.invocation().reserve_waiter(&name) {
             Ok(guard) => guard,
             Err(error) => return admission_response(error),
@@ -1021,7 +1039,7 @@ fn dispatch_input(
 }
 
 #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
-fn local_offload_input(
+fn planned_offload_input(
     state: &AppState,
     name: &str,
     generation: u64,
@@ -1029,14 +1047,19 @@ fn local_offload_input(
     headers: &HeaderMap,
     dispatch_input: DispatchInput,
 ) -> Result<DispatchInput, Box<Response>> {
-    use crate::offload_invocation::RouteRefusal;
+    use crate::offload_invocation::{IngressRoute, RouteRefusal};
     let Some(ingress) = state.offload_ingress() else {
         return Ok(dispatch_input);
     };
     match ingress.select(name, generation, input, headers) {
         Ok(None) => Ok(dispatch_input),
-        Ok(Some(fence)) => match dispatch_input {
-            DispatchInput::External(body) => Ok(DispatchInput::PlannedLocal(body, fence)),
+        Ok(Some(route)) => match (dispatch_input, route) {
+            (DispatchInput::External(body), IngressRoute::Local(fence)) => {
+                Ok(DispatchInput::PlannedLocal(body, fence))
+            }
+            (DispatchInput::External(body), IngressRoute::Cloud(cloud)) => {
+                Ok(DispatchInput::PlannedCloud(body, Box::new(cloud)))
+            }
             _ => Err(Box::new(service_unavailable())),
         },
         Err(RouteRefusal::Calibration) => Err(Box::new(api_error(

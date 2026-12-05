@@ -1792,11 +1792,11 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(report.status, ActivationStatus::Degraded);
     assert_eq!(report.desired_replicas, report.ready_replicas);
     assert_eq!(report.ready_replicas["f"], 1);
-    state.attach_offload_ingress(crate::offload_invocation::LocalIngress::new(
+    state.attach_offload_ingress(crate::offload_invocation::OffloadIngress::new(
         Arc::clone(&selected),
         lifecycle.route_view(),
     ));
-    let fence = state
+    let crate::offload_invocation::IngressRoute::Local(fence) = state
         .offload_ingress()
         .unwrap()
         .select(
@@ -1806,7 +1806,10 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             &axum::http::HeaderMap::new(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected a local route")
+    };
     runtime.push(
         "POST",
         "/invoke",
