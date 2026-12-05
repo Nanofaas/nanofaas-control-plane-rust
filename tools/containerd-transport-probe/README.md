@@ -140,3 +140,14 @@ collegare il mount al lifecycle del provider. Il lettore usa `openat2`
 per confinare la risoluzione dei link e legge solo file regolari entro
 il limite fornito dal chiamante.
 [Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337)
+
+## Prova locale della catena CNI in Rust
+
+Con i plugin `bridge`, `host-local`, `firewall` e `loopback` disponibili
+nella directory indicata e `iptables` nel `PATH`, il comando avvia il test
+del control plane in un namespace Linux privato. Verifica l’IP ottenuto
+e il rilascio del lease `host-local`.
+
+```sh
+sh tools/containerd-transport-probe/tests/native-cni.sh /percorso/plugin-cni
+```

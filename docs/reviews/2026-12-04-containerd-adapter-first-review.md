@@ -135,3 +135,19 @@ dimensione prevista dal chiamante. Il lifecycle del provider dovrà
 preparare e smontare lo snapshot prima di inviare la specifica OCI.
 [Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337) ·
 [Oracolo Java](../../tools/java-oracles/containerd-oci-user/README.md)
+
+## Catena CNI in Rust
+
+Il control plane ha ora un esecutore CNI privato usato dai test. La consegna
+DeepSeek è stata rivista per condividere l’invocazione dei plugin tra `ADD`
+e `DEL`, validare il nome eseguibile e verificare che `ADD` restituisca un
+oggetto JSON. L’esecutore riusa il runner con stdin, ambiente del figlio,
+letture limitate e scadenza. Conserva l’ultimo risultato valido dopo un
+`ADD` parziale e prova tutti i plugin in ordine inverso per `DEL`. Il chiamante
+decide le compensazioni e conserva identità e risultato per i retry.
+
+La prova reale avvia `bridge`, `firewall` e `loopback` e verifica il rilascio
+del lease `host-local`. Il test con il task e gateway resta una prova
+separata. La produzione richiede ancora l’innesto di questo esecutore
+nel lifecycle e il recupero del collegamento di rete dopo riavvio.
+[Comandi locali riproducibili](../../tools/containerd-transport-probe/README.md#prova-locale-della-catena-cni-in-rust)

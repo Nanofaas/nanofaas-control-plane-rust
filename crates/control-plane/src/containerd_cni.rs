@@ -1,0 +1,829 @@
+//! Private CNI chain runner for the NanoFaaS containerd provider.
+//!
+//! A `CniNetwork` is parsed from the caller-supplied, size-checked conflist.
+//! `add` invokes the plugin executables in list order and feeds each successful
+//! result to the next plugin as `prevResult`; `del` invokes them in reverse
+//! order with the caller's saved result and attempts every plugin even when one
+//! fails.
+//!
+//! The runner owns no identity, cache or retry state. The serialized caller
+//! persists the returned result, schedules retries and issues a compensating
+//! `DEL` after an ambiguous error. Diagnostics are never part of `Display`, and
+//! no shell is involved: argv, environment and bounded stdin go directly to
+//! `crate::cli_command`.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+
+use crate::cli_command::{CommandError, CommandSpec, run};
+
+/// A parsed CNI network list. Plugin-specific configuration is retained
+/// verbatim apart from the list-level `name`, `cniVersion` and `prevResult`.
+pub(crate) struct CniNetwork {
+    name: String,
+    cni_version: String,
+    plugins: Vec<Plugin>,
+}
+
+struct Plugin {
+    kind: String,
+    config: Map<String, Value>,
+}
+
+/// Caller-owned inputs for one attachment or release.
+pub(crate) struct CniTarget {
+    plugin_dir: PathBuf,
+    netns: Option<PathBuf>,
+    container_id: String,
+    ifname: String,
+    timeout: Duration,
+}
+
+#[derive(Debug)]
+pub(crate) enum CniError {
+    InvalidNetwork(&'static str),
+    InvalidTarget(&'static str),
+    MissingNamespace,
+    AddFailed {
+        failure: PluginFailure,
+        last_result: Option<Value>,
+    },
+    AddInvalidOutput {
+        plugin: String,
+        last_result: Option<Value>,
+    },
+    DelFailed {
+        failures: Vec<PluginFailure>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct PluginFailure {
+    pub(crate) plugin: String,
+    pub(crate) command: Option<CommandError>,
+    pub(crate) exit_code: Option<i32>,
+}
+
+impl CniNetwork {
+    /// Parses a conflist. The caller bounds the input size and plugin count.
+    pub(crate) fn from_json(input: &[u8]) -> Result<Self, CniError> {
+        let document: Value =
+            serde_json::from_slice(input).map_err(|_| CniError::InvalidNetwork("invalid JSON"))?;
+        let object = document
+            .as_object()
+            .ok_or(CniError::InvalidNetwork("network must be an object"))?;
+        let name = object
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(CniError::InvalidNetwork("network name is required"))?
+            .to_owned();
+        let cni_version = object
+            .get("cniVersion")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(CniError::InvalidNetwork("network version is required"))?
+            .to_owned();
+        let plugins = object
+            .get("plugins")
+            .and_then(Value::as_array)
+            .ok_or(CniError::InvalidNetwork("plugins must be an array"))?;
+        if plugins.is_empty() {
+            return Err(CniError::InvalidNetwork("at least one plugin is required"));
+        }
+
+        let mut parsed = Vec::with_capacity(plugins.len());
+        for plugin in plugins {
+            let config = plugin
+                .as_object()
+                .ok_or(CniError::InvalidNetwork("plugin must be an object"))?;
+            let kind = config
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or(CniError::InvalidNetwork("plugin type is required"))?;
+            if !is_safe_executable_name(kind) {
+                return Err(CniError::InvalidNetwork(
+                    "plugin type must be a safe executable name",
+                ));
+            }
+            parsed.push(Plugin {
+                kind: kind.to_owned(),
+                config: config.clone(),
+            });
+        }
+
+        Ok(Self {
+            name,
+            cni_version,
+            plugins: parsed,
+        })
+    }
+
+    /// Runs the chain in list order and returns the final plugin result.
+    ///
+    /// On failure the error retains the last successful result when one exists,
+    /// so the caller can persist it before issuing a compensating `DEL`. No
+    /// rollback happens here.
+    pub(crate) async fn add(&self, target: &CniTarget) -> Result<Value, CniError> {
+        if target.netns.is_none() {
+            return Err(CniError::MissingNamespace);
+        }
+
+        let mut previous: Option<Value> = None;
+        for plugin in &self.plugins {
+            let input = self.plugin_input(plugin, previous.as_ref());
+            let output = match run_plugin(target, plugin, "ADD", input).await {
+                Ok(stdout) => stdout,
+                Err(failure) => {
+                    return Err(CniError::AddFailed {
+                        failure,
+                        last_result: previous,
+                    });
+                }
+            };
+            let result = match serde_json::from_slice::<Value>(&output) {
+                Ok(result) if result.is_object() => result,
+                _ => {
+                    return Err(CniError::AddInvalidOutput {
+                        plugin: plugin.kind.clone(),
+                        last_result: previous,
+                    });
+                }
+            };
+            previous = Some(result);
+        }
+
+        Ok(previous.expect("the conflist has at least one plugin"))
+    }
+
+    /// Runs the chain in reverse order with the caller's saved result.
+    ///
+    /// Every plugin is attempted. The call fails if any plugin fails, so the
+    /// caller never infers a global release from a partial chain.
+    pub(crate) async fn del(
+        &self,
+        target: &CniTarget,
+        previous: Option<&Value>,
+    ) -> Result<(), CniError> {
+        let mut failures = Vec::new();
+        for plugin in self.plugins.iter().rev() {
+            let input = self.plugin_input(plugin, previous);
+            if let Err(failure) = run_plugin(target, plugin, "DEL", input).await {
+                failures.push(failure);
+            }
+        }
+
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(CniError::DelFailed { failures })
+        }
+    }
+
+    fn plugin_input(&self, plugin: &Plugin, previous: Option<&Value>) -> Vec<u8> {
+        let mut config = plugin.config.clone();
+        config.insert("name".to_owned(), Value::String(self.name.clone()));
+        config.insert(
+            "cniVersion".to_owned(),
+            Value::String(self.cni_version.clone()),
+        );
+        config.remove("prevResult");
+        if let Some(previous) = previous {
+            config.insert("prevResult".to_owned(), previous.clone());
+        }
+        serde_json::to_vec(&Value::Object(config)).expect("JSON configuration serializes")
+    }
+}
+
+impl CniTarget {
+    pub(crate) fn new(
+        plugin_dir: PathBuf,
+        netns: Option<PathBuf>,
+        container_id: String,
+        ifname: String,
+        timeout: Duration,
+    ) -> Result<Self, CniError> {
+        if !plugin_dir.is_absolute() {
+            return Err(CniError::InvalidTarget(
+                "plugin directory must be an absolute path",
+            ));
+        }
+        if netns.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(CniError::InvalidTarget(
+                "namespace path must be an absolute path",
+            ));
+        }
+        if container_id.trim().is_empty() {
+            return Err(CniError::InvalidTarget("container ID is required"));
+        }
+        if ifname.trim().is_empty() {
+            return Err(CniError::InvalidTarget("interface name is required"));
+        }
+        if timeout.is_zero() {
+            return Err(CniError::InvalidTarget("timeout must be positive"));
+        }
+
+        Ok(Self {
+            plugin_dir,
+            netns,
+            container_id,
+            ifname,
+            timeout,
+        })
+    }
+}
+
+impl CniError {
+    /// The last successful ADD result, when the chain reached one.
+    pub(crate) fn last_result(&self) -> Option<&Value> {
+        match self {
+            Self::AddFailed { last_result, .. } | Self::AddInvalidOutput { last_result, .. } => {
+                last_result.as_ref()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for PluginFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.command {
+            Some(error) => write!(formatter, "{error}"),
+            None => match self.exit_code {
+                Some(code) => write!(formatter, "exited with status {code}"),
+                None => formatter.write_str("terminated by a signal"),
+            },
+        }
+    }
+}
+
+impl fmt::Display for CniError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidNetwork(reason) => write!(formatter, "invalid CNI network: {reason}"),
+            Self::InvalidTarget(reason) => write!(formatter, "invalid CNI target: {reason}"),
+            Self::MissingNamespace => formatter.write_str("ADD requires an attachment namespace"),
+            Self::AddFailed { failure, .. } => {
+                write!(formatter, "plugin {} ADD failed: {failure}", failure.plugin)
+            }
+            Self::AddInvalidOutput { plugin, .. } => {
+                write!(formatter, "plugin {plugin} ADD returned invalid JSON")
+            }
+            Self::DelFailed { failures } => {
+                write!(formatter, "DEL failed for {} plugin(s): ", failures.len())?;
+                for (index, failure) in failures.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str("; ")?;
+                    }
+                    write!(formatter, "{}: {failure}", failure.plugin)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for CniError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AddFailed { failure, .. } => failure
+                .command
+                .as_ref()
+                .map(|error| error as &(dyn std::error::Error + 'static)),
+            Self::DelFailed { failures } => failures
+                .iter()
+                .find_map(|failure| failure.command.as_ref())
+                .map(|error| error as &(dyn std::error::Error + 'static)),
+            _ => None,
+        }
+    }
+}
+
+fn is_safe_executable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn environment(target: &CniTarget, command: &str) -> Vec<(OsString, OsString)> {
+    let netns = target
+        .netns
+        .as_ref()
+        .map(|path| path.as_os_str().to_owned())
+        .unwrap_or_default();
+    vec![
+        (OsString::from("CNI_COMMAND"), OsString::from(command)),
+        (OsString::from("CNI_ARGS"), OsString::new()),
+        (
+            OsString::from("CNI_CONTAINERID"),
+            OsString::from(target.container_id.as_str()),
+        ),
+        (OsString::from("CNI_NETNS"), netns),
+        (
+            OsString::from("CNI_IFNAME"),
+            OsString::from(target.ifname.as_str()),
+        ),
+        (
+            OsString::from("CNI_PATH"),
+            target.plugin_dir.as_os_str().to_owned(),
+        ),
+    ]
+}
+
+async fn run_plugin(
+    target: &CniTarget,
+    plugin: &Plugin,
+    command: &str,
+    input: Vec<u8>,
+) -> Result<Vec<u8>, PluginFailure> {
+    let mut spec = CommandSpec::new(target.plugin_dir.join(&plugin.kind), Vec::new());
+    spec.env = environment(target, command);
+    spec.stdin = Some(input);
+    spec.timeout = target.timeout;
+    match run(&spec).await {
+        Ok(output) if output.status.success() => Ok(output.stdout),
+        Ok(output) => Err(PluginFailure {
+            plugin: plugin.kind.clone(),
+            command: None,
+            exit_code: output.status.code(),
+        }),
+        Err(error) => Err(PluginFailure {
+            plugin: plugin.kind.clone(),
+            command: Some(error),
+            exit_code: None,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let base = std::env::temp_dir();
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock after the epoch")
+                .as_nanos();
+            let pid = std::process::id();
+            for attempt in 0..1024 {
+                let path = base.join(format!("nanofaas-cni-{label}-{pid}-{stamp}-{attempt}"));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("create fixture directory: {error}"),
+                }
+            }
+            panic!("could not create a unique fixture directory");
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_plugin(dir: &Path, name: &str, script: &str) {
+        let path = dir.join(name);
+        fs::write(&path, script).expect("write fake plugin");
+        let mut permissions = fs::metadata(&path).expect("stat fake plugin").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).expect("make fake plugin executable");
+    }
+
+    fn fake_plugin(dir: &Path, name: &str, stdout: &str, stderr: &str, exit: u8) -> String {
+        format!(
+            "#!/bin/sh\n\
+printf '%s\\n' '{name}' >> '{dir}/sequence'\n\
+cat > '{dir}/{name}.stdin'\n\
+printf 'CNI_COMMAND=%s\\n' \"$CNI_COMMAND\" > '{dir}/{name}.env'\n\
+printf 'CNI_CONTAINERID=%s\\n' \"$CNI_CONTAINERID\" >> '{dir}/{name}.env'\n\
+printf 'CNI_NETNS=%s\\n' \"$CNI_NETNS\" >> '{dir}/{name}.env'\n\
+printf 'CNI_IFNAME=%s\\n' \"$CNI_IFNAME\" >> '{dir}/{name}.env'\n\
+printf 'CNI_PATH=%s\\n' \"$CNI_PATH\" >> '{dir}/{name}.env'\n\
+printf '%s' '{stdout}'\n\
+printf '%s' '{stderr}' >&2\n\
+exit {exit}\n",
+            name = name,
+            dir = dir.display(),
+            stdout = stdout,
+            stderr = stderr,
+            exit = exit,
+        )
+    }
+
+    fn env_map(path: &Path) -> BTreeMap<String, String> {
+        fs::read_to_string(path)
+            .expect("read fake plugin environment")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path).expect("read fake plugin input"))
+            .expect("fake plugin input is JSON")
+    }
+
+    fn network(plugins: Value) -> CniNetwork {
+        let document = json!({
+            "cniVersion": "1.0.0",
+            "name": "nanofaas-test",
+            "plugins": plugins,
+        });
+        CniNetwork::from_json(&serde_json::to_vec(&document).expect("encode fixture network"))
+            .expect("fixture network is valid")
+    }
+
+    fn target(plugin_dir: PathBuf, netns: Option<PathBuf>) -> CniTarget {
+        CniTarget::new(
+            plugin_dir,
+            netns,
+            "container-1".to_owned(),
+            "eth0".to_owned(),
+            Duration::from_secs(5),
+        )
+        .expect("fixture target is valid")
+    }
+
+    #[tokio::test]
+    async fn add_runs_in_order_with_name_version_and_previous_result() {
+        let fixture = TempDir::new("add-chain");
+        let plugins = fixture.path().join("plugins");
+        fs::create_dir(&plugins).expect("plugin directory");
+        let first = r#"{"cniVersion":"1.0.0","ips":[{"address":"10.90.10.2/24"}]}"#;
+        let second = r#"{"cniVersion":"1.0.0","ips":[{"address":"10.90.10.2/24"}],"dns":{}}"#;
+        let third = r#"{"cniVersion":"1.0.0","ips":[{"address":"10.90.10.2/24"}],"routes":[]}"#;
+        write_plugin(
+            &plugins,
+            "bridge",
+            &fake_plugin(fixture.path(), "bridge", first, "", 0),
+        );
+        write_plugin(
+            &plugins,
+            "firewall",
+            &fake_plugin(fixture.path(), "firewall", second, "", 0),
+        );
+        write_plugin(
+            &plugins,
+            "loopback",
+            &fake_plugin(fixture.path(), "loopback", third, "", 0),
+        );
+
+        let network = network(json!([
+            {"type": "bridge", "bridge": "nanofaas0", "prevResult": {"stale": true}},
+            {"type": "firewall", "backend": "nftables"},
+            {"type": "loopback"}
+        ]));
+        let netns = fixture.path().join("netns");
+        let target = target(plugins.clone(), Some(netns.clone()));
+
+        let result = network.add(&target).await.expect("ADD chain succeeds");
+        assert_eq!(result, serde_json::from_str::<Value>(third).unwrap());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("sequence")).unwrap(),
+            "bridge\nfirewall\nloopback\n"
+        );
+
+        let bridge_input = read_json(&fixture.path().join("bridge.stdin"));
+        assert_eq!(bridge_input["name"], "nanofaas-test");
+        assert_eq!(bridge_input["cniVersion"], "1.0.0");
+        assert_eq!(bridge_input["bridge"], "nanofaas0");
+        assert!(
+            bridge_input.get("prevResult").is_none(),
+            "stale prevResult was replaced"
+        );
+
+        let firewall_input = read_json(&fixture.path().join("firewall.stdin"));
+        assert_eq!(
+            firewall_input["prevResult"],
+            serde_json::from_str::<Value>(first).unwrap()
+        );
+        assert_eq!(firewall_input["backend"], "nftables");
+
+        let loopback_input = read_json(&fixture.path().join("loopback.stdin"));
+        assert_eq!(
+            loopback_input["prevResult"],
+            serde_json::from_str::<Value>(second).unwrap()
+        );
+
+        for name in ["bridge", "firewall", "loopback"] {
+            let env = env_map(&fixture.path().join(format!("{name}.env")));
+            assert_eq!(env["CNI_COMMAND"], "ADD");
+            assert_eq!(env["CNI_CONTAINERID"], "container-1");
+            assert_eq!(env["CNI_NETNS"], netns.display().to_string());
+            assert_eq!(env["CNI_IFNAME"], "eth0");
+            assert_eq!(env["CNI_PATH"], plugins.display().to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn add_failure_keeps_the_last_successful_result_without_leaking_diagnostics() {
+        let fixture = TempDir::new("add-failure");
+        let plugins = fixture.path().join("plugins");
+        fs::create_dir(&plugins).expect("plugin directory");
+        let first = r#"{"cniVersion":"1.0.0","ips":[{"address":"10.90.10.2/24"}]}"#;
+        write_plugin(
+            &plugins,
+            "bridge",
+            &fake_plugin(fixture.path(), "bridge", first, "", 0),
+        );
+        write_plugin(
+            &plugins,
+            "firewall",
+            &fake_plugin(fixture.path(), "firewall", "", "diagnostic-bytes", 9),
+        );
+        write_plugin(
+            &plugins,
+            "loopback",
+            &fake_plugin(fixture.path(), "loopback", "", "", 0),
+        );
+
+        let network = network(json!([
+            {"type": "bridge"},
+            {"type": "firewall"},
+            {"type": "loopback"}
+        ]));
+        let target = target(plugins, Some(fixture.path().join("netns")));
+
+        let error = network
+            .add(&target)
+            .await
+            .expect_err("ADD fails at firewall");
+        let first_value: Value = serde_json::from_str(first).unwrap();
+        assert_eq!(error.last_result(), Some(&first_value));
+        match &error {
+            CniError::AddFailed { failure, .. } => {
+                assert_eq!(failure.plugin, "firewall");
+                assert_eq!(failure.exit_code, Some(9));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        let message = error.to_string();
+        assert!(!message.contains("diagnostic-bytes"));
+        assert!(!message.contains("10.90.10.2"));
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("sequence")).unwrap(),
+            "bridge\nfirewall\n"
+        );
+        assert!(!fixture.path().join("loopback.stdin").exists());
+        write_plugin(
+            &target.plugin_dir,
+            "firewall",
+            &fake_plugin(fixture.path(), "firewall", "null", "", 0),
+        );
+        let malformed = network
+            .add(&target)
+            .await
+            .expect_err("ADD requires a result object");
+        assert!(matches!(malformed, CniError::AddInvalidOutput { .. }));
+        assert_eq!(malformed.last_result(), Some(&first_value));
+    }
+
+    #[tokio::test]
+    async fn del_runs_in_reverse_and_attempts_every_plugin_despite_a_failure() {
+        let fixture = TempDir::new("del-reverse");
+        let plugins = fixture.path().join("plugins");
+        fs::create_dir(&plugins).expect("plugin directory");
+        write_plugin(
+            &plugins,
+            "alpha",
+            &fake_plugin(fixture.path(), "alpha", "", "", 0),
+        );
+        write_plugin(
+            &plugins,
+            "beta",
+            &fake_plugin(fixture.path(), "beta", "", "diagnostic-bytes", 7),
+        );
+        write_plugin(
+            &plugins,
+            "gamma",
+            &fake_plugin(fixture.path(), "gamma", "", "", 0),
+        );
+
+        let network = network(json!([
+            {"type": "alpha", "value": 1},
+            {"type": "beta", "value": 2},
+            {"type": "gamma", "value": 3}
+        ]));
+        let saved = json!({"cniVersion": "1.0.0", "ips": [{"address": "10.90.10.2/24"}]});
+        let target = target(plugins.clone(), None);
+
+        let error = network
+            .del(&target, Some(&saved))
+            .await
+            .expect_err("DEL reports the beta failure");
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("sequence")).unwrap(),
+            "gamma\nbeta\nalpha\n"
+        );
+        for name in ["gamma", "beta", "alpha"] {
+            let input = read_json(&fixture.path().join(format!("{name}.stdin")));
+            assert_eq!(input["prevResult"], saved);
+            assert_eq!(input["name"], "nanofaas-test");
+            assert_eq!(input["cniVersion"], "1.0.0");
+            let env = env_map(&fixture.path().join(format!("{name}.env")));
+            assert_eq!(env["CNI_COMMAND"], "DEL");
+            assert_eq!(env["CNI_NETNS"], "");
+            assert_eq!(env["CNI_PATH"], plugins.display().to_string());
+        }
+        match &error {
+            CniError::DelFailed { failures } => {
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].plugin, "beta");
+                assert_eq!(failures[0].exit_code, Some(7));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(!error.to_string().contains("diagnostic-bytes"));
+    }
+
+    #[test]
+    fn network_documents_are_validated_before_any_spawn() {
+        for kind in ["", ".", "..", "a/b", "/bin/sh", "\u{0}evil"] {
+            let conflist = json!({
+                "cniVersion": "1.0.0",
+                "name": "nanofaas-test",
+                "plugins": [{"type": kind}]
+            });
+            assert!(
+                matches!(
+                    CniNetwork::from_json(&serde_json::to_vec(&conflist).unwrap()),
+                    Err(CniError::InvalidNetwork(_))
+                ),
+                "unsafe plugin type {kind:?} was accepted"
+            );
+        }
+
+        for conflist in [
+            json!({"cniVersion": "1.0.0", "name": "", "plugins": [{"type": "bridge"}]}),
+            json!({"cniVersion": " ", "name": "nanofaas-test", "plugins": [{"type": "bridge"}]}),
+            json!({"cniVersion": "1.0.0", "name": "nanofaas-test", "plugins": []}),
+            json!({"cniVersion": "1.0.0", "name": "nanofaas-test"}),
+            json!({"cniVersion": "1.0.0", "name": "nanofaas-test", "plugins": [{"type": "bridge"}, 7]}),
+            json!({"cniVersion": "1.0.0", "name": "nanofaas-test", "plugins": [{"type": 7}]}),
+        ] {
+            assert!(CniNetwork::from_json(&serde_json::to_vec(&conflist).unwrap()).is_err());
+        }
+        assert!(CniNetwork::from_json(b"not json").is_err());
+
+        let valid = json!({
+            "cniVersion": "1.0.0",
+            "name": "nanofaas-test",
+            "plugins": [{"type": "bridge"}]
+        });
+        assert!(CniNetwork::from_json(&serde_json::to_vec(&valid).unwrap()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn add_requires_a_namespace_but_del_accepts_a_removed_one() {
+        let fixture = TempDir::new("target");
+        let plugins = fixture.path().join("plugins");
+        fs::create_dir(&plugins).expect("plugin directory");
+
+        assert!(
+            CniTarget::new(
+                PathBuf::from("relative"),
+                None,
+                "container-1".to_owned(),
+                "eth0".to_owned(),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+        assert!(
+            CniTarget::new(
+                plugins.clone(),
+                Some(PathBuf::from("relative")),
+                "container-1".to_owned(),
+                "eth0".to_owned(),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+        assert!(
+            CniTarget::new(
+                plugins.clone(),
+                None,
+                " ".to_owned(),
+                "eth0".to_owned(),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+        assert!(
+            CniTarget::new(
+                plugins.clone(),
+                None,
+                "container-1".to_owned(),
+                " ".to_owned(),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+        assert!(
+            CniTarget::new(
+                plugins.clone(),
+                None,
+                "container-1".to_owned(),
+                "eth0".to_owned(),
+                Duration::ZERO,
+            )
+            .is_err()
+        );
+
+        let network = network(json!([{"type": "bridge"}]));
+        let target = target(plugins, None);
+        let error = network
+            .add(&target)
+            .await
+            .expect_err("ADD requires an attachment namespace");
+        assert!(matches!(error, CniError::MissingNamespace));
+    }
+
+    /// Runs the same bridge/firewall/loopback chain as the isolated Python
+    /// fixture. The caller supplies an absolute plugin directory and a private
+    /// namespace that already exists.
+    #[tokio::test]
+    #[ignore = "requires the isolated Linux CNI fixture (NANOFAAS_NATIVE_CNI and NANOFAAS_NATIVE_NETNS)"]
+    async fn native_cni_chain() {
+        let plugin_dir = PathBuf::from(
+            std::env::var_os("NANOFAAS_NATIVE_CNI")
+                .expect("NANOFAAS_NATIVE_CNI must name the CNI plugin directory"),
+        );
+        let netns = PathBuf::from(
+            std::env::var_os("NANOFAAS_NATIVE_NETNS")
+                .expect("NANOFAAS_NATIVE_NETNS must name an existing private namespace"),
+        );
+        let fixture = TempDir::new("native");
+        let data_dir = fixture.path().join("ipam");
+        let conflist = json!({
+            "cniVersion": "1.0.0",
+            "name": "nanofaas-test",
+            "plugins": [
+                {
+                    "type": "bridge",
+                    "bridge": "nanofaas0",
+                    "isGateway": true,
+                    "ipMasq": true,
+                    "ipam": {
+                        "type": "host-local",
+                        "dataDir": data_dir.display().to_string(),
+                        "ranges": [[{"subnet": "10.90.10.0/24"}]]
+                    }
+                },
+                {"type": "firewall"},
+                {"type": "loopback"}
+            ]
+        });
+        let network =
+            CniNetwork::from_json(&serde_json::to_vec(&conflist).expect("encode fixture conflist"))
+                .expect("fixture conflist is valid");
+        let target = CniTarget::new(
+            plugin_dir,
+            Some(netns),
+            "native-task-example-r1".to_owned(),
+            "eth0".to_owned(),
+            Duration::from_secs(5),
+        )
+        .expect("fixture target is valid");
+
+        let result = network
+            .add(&target)
+            .await
+            .expect("native ADD chain succeeds");
+        assert_eq!(result["ips"][0]["address"], "10.90.10.2/24");
+        network
+            .del(&target, Some(&result))
+            .await
+            .expect("native DEL chain succeeds");
+        assert!(
+            !data_dir.join("nanofaas-test").join("10.90.10.2").exists(),
+            "host-local lease was not released"
+        );
+    }
+}

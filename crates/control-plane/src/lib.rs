@@ -25,6 +25,8 @@ mod cli_container;
 #[path = "../tests/support/cli_container.rs"]
 mod cli_container_tests;
 pub mod config;
+#[cfg(all(test, unix))]
+mod containerd_cni;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
