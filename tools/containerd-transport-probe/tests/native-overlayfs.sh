@@ -7,7 +7,7 @@ if [ "$#" -ne 1 ]; then
 fi
 daemon=$(realpath "$1")
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-set -- --user --map-root-user --mount --propagation private --net
+set -- --user --map-root-user --mount --propagation private --net --pid --mount-proc --kill-child
 if [ "${NANOFAAS_NATIVE_SUBUIDS-}" = 1 ]; then
     set -- "$@" --map-auto
 fi
@@ -23,6 +23,11 @@ if [ -n "${NANOFAAS_NATIVE_CRUN-}" ]; then
     command -v containerd-shim-runc-v2 >/dev/null
     test_target=native_task
 fi
+case ${NANOFAAS_NATIVE_STOP-} in
+    '') ;;
+    term|kill) test "$test_target" = native_task ;;
+    *) printf '%s\n' 'NANOFAAS_NATIVE_STOP must be term or kill' >&2; exit 2 ;;
+esac
 if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
     test "$test_target" = native_task
 fi
@@ -48,9 +53,17 @@ cleanup() {
         if mountpoint -q /run/netns; then
             umount /run/netns || status=1
         fi
-        umount /run
+        if [ "$status" -eq 0 ]; then
+            umount /run || status=1
+        else
+            umount --lazy /run
+        fi
     fi
-    umount "$fixture"
+    if [ "$status" -eq 0 ]; then
+        umount "$fixture" || status=1
+    else
+        umount --lazy "$fixture"
+    fi
     rmdir "$fixture"
     exit "$status"
 }

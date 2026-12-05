@@ -151,3 +151,14 @@ del lease `host-local`. Il test con il task e gateway resta una prova
 separata. La produzione richiede ancora l’innesto di questo esecutore
 nel lifecycle e il recupero del collegamento di rete dopo riavvio.
 [Comandi locali riproducibili](../../tools/containerd-transport-probe/README.md#prova-locale-della-catena-cni-in-rust)
+
+## Arresto del task
+
+Il client invia TERM e attende l’uscita. Solo la scadenza dell’attesa
+autorizza KILL. Una cancellazione del trasporto o un errore ambiguo
+lasciano al lifecycle la responsabilità del recupero. Nel fixture una
+scadenza di rete identica a quella locale poteva arrivare come `Cancelled`
+o `Unknown`. L’attesa locale ora scade prima del limite gRPC e guida
+l’escalation. Il test locale con CNI e crun verifica uscita gestita e
+escalation, con segnali all’init nel wrapper senza cgroup. Il test sul
+socket verifica separatamente `all=true` per la richiesta Rust.

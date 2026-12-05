@@ -90,6 +90,11 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         panic!("expected one overlayfs mount")
     };
     assert_eq!(overlay.r#type, "overlay");
+    let task_ready = overlay
+        .options
+        .iter()
+        .find_map(|option| option.strip_prefix("upperdir="))
+        .map(|upper| PathBuf::from(upper).join("app/task-ready"));
     assert!(
         Command::new("mount")
             .args([
@@ -197,7 +202,25 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     let created = task.create(&client, mounts, TIMEOUT).await.unwrap();
     assert_ne!(created, 0);
     assert_eq!(task.start(&client, TIMEOUT).await.unwrap(), created);
-    assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
+    if let Ok(mode) = env::var("NANOFAAS_NATIVE_STOP") {
+        let task_ready = task_ready.expect("overlayfs must have a writable upper directory");
+        tokio::time::timeout(TIMEOUT, async {
+            while !task_ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("task installs its signal handler before the test stops it");
+        let grace = if mode == "kill" {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(2)
+        };
+        let exit = task.stop_owned(&client, grace).await.unwrap();
+        assert_eq!(exit, Some(if mode == "kill" { 137 } else { 43 }));
+    } else {
+        assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
+    }
     task.delete_exited(&client, TIMEOUT).await.unwrap();
     task.delete_exited(&client, TIMEOUT).await.unwrap();
     record.remove_checked(&client, TIMEOUT).await.unwrap();

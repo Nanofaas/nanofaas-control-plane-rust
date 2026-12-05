@@ -101,9 +101,18 @@ if busybox:
         command += ' && case " $(/bin/busybox id -G) " in *" 1002 "*) true;; *) false;; esac'
     if netns:
         command += ' && /bin/busybox wget -q -O /dev/null http://10.90.10.1:5284/v2/'
+    stop_mode = os.environ.get("NANOFAAS_NATIVE_STOP")
+    if stop_mode:
+        on_term = "" if stop_mode == "kill" else "exit 43"
+        command = (
+            f"{command} || exit 1; trap '{on_term}' TERM; "
+            "/bin/busybox touch /app/task-ready; while :; do /bin/busybox sleep 1; done"
+        )
+    else:
+        command += " && exit 42"
     task, _ = image(architecture, {
         "Entrypoint": ["/bin/busybox"],
-        "Cmd": ["sh", "-c", command + " && exit 42"],
+        "Cmd": ["sh", "-c", command],
         "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": user,
     })
     objects[base + "/manifests/task"] = objects[base + "/manifests/" + task["digest"]]

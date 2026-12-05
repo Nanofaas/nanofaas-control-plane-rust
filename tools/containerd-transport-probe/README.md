@@ -104,11 +104,11 @@ ripristino dopo riavvio restano da verificare.
 Lo stesso script può avviare un task OCI tramite `containerd-shim-runc-v2`.
 Metti lo shim della stessa release del daemon nel `PATH` e fornisci un
 BusyBox statico per l’architettura locale. Per la prova senza cgroup delegati
-fornisci come `NANOFAAS_NATIVE_CRUN` un wrapper eseguibile che chiami
-`crun --cgroup-manager=disabled "$@"`.
+usa il wrapper eseguibile del repository e indica il percorso di `crun`.
 
 ```sh
-NANOFAAS_NATIVE_CRUN=/percorso/crun-di-prova \
+NANOFAAS_NATIVE_CRUN="$PWD/tools/containerd-transport-probe/tests/crun-no-cgroup.sh" \
+  NANOFAAS_NATIVE_CRUN_BINARY=/percorso/crun \
   NANOFAAS_NATIVE_BUSYBOX=/percorso/busybox-static \
   sh tools/containerd-transport-probe/tests/native-overlayfs.sh /percorso/containerd
 ```
@@ -120,6 +120,11 @@ lavoro attesi. La prova rimuove il task terminato, i metadati e lo snapshot.
 Verificata su Linux x86_64 con containerd e shim 2.2.2 e crun 1.8.1. Usa
 namespace utente, mount e rete privati. Il test copre l’avvio e la pulizia
 nominali, con la configurazione OCI costruita nel fixture.
+
+Imposta `NANOFAAS_NATIVE_STOP=term` per verificare l’uscita gestita dal
+processo o `NANOFAAS_NATIVE_STOP=kill` per verificare l’escalation dopo la
+scadenza. Il wrapper senza cgroup inoltra il segnale all’init del task.
+Il test gRPC separato verifica la richiesta `all=true` inviata dal client.
 
 Aggiungi `NANOFAAS_NATIVE_CNI=/percorso/plugin-cni` con `bridge`,
 `host-local`, `firewall` e `loopback` e rendi `iptables` disponibile nel

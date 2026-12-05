@@ -4,7 +4,7 @@ use std::{fmt, time::Duration};
 
 use containerd_client::{
     Client,
-    services::v1::{CreateTaskRequest, DeleteTaskRequest, StartRequest, WaitRequest},
+    services::v1::{CreateTaskRequest, DeleteTaskRequest, KillRequest, StartRequest, WaitRequest},
     tonic::{Code, metadata::AsciiMetadataValue},
     types::Mount,
 };
@@ -115,19 +115,78 @@ impl<'a> Task<'a> {
 
     /// An empty exec id selects the container's main task.
     pub async fn wait(&self, client: &Client, timeout: Duration) -> Result<u32, TaskError> {
+        if timeout.is_zero() {
+            return Err(TaskError::InvalidTimeout);
+        }
         let request = crate::request(
             self.namespace,
             WaitRequest {
                 container_id: self.container_id.to_owned(),
                 exec_id: String::new(),
             },
-            timeout,
+            // Let the local timer classify expiry before the wire deadline.
+            // Tonic or the shim can otherwise surface this same boundary as
+            // CANCELLED or UNKNOWN while a disconnected task is still live.
+            timeout.saturating_add(Duration::from_secs(1)),
         )
         .ok_or(TaskError::InvalidTimeout)?;
         let response = crate::receive(client.tasks().wait(request), timeout)
             .await
             .map_err(|status| TaskError::Rpc(status.code()))?;
         Ok(response.exit_status)
+    }
+
+    /// Stop a task whose identity the caller has verified. Containerd delivers
+    /// signals to the entire task. The caller retains cleanup ownership until
+    /// an exit or task absence is confirmed and handles any ambiguous error.
+    pub async fn stop_owned(
+        &self,
+        client: &Client,
+        timeout: Duration,
+    ) -> Result<Option<u32>, TaskError> {
+        const SIGTERM: u32 = 15;
+        const SIGKILL: u32 = 9;
+        match self.signal_owned(client, SIGTERM, timeout).await {
+            Ok(()) => {}
+            Err(TaskError::Rpc(Code::NotFound)) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let exit = match self.wait(client, timeout).await {
+            Err(TaskError::Rpc(Code::DeadlineExceeded)) => {
+                match self.signal_owned(client, SIGKILL, timeout).await {
+                    Ok(()) => self.wait(client, timeout).await,
+                    Err(error) => Err(error),
+                }
+            }
+            result => result,
+        };
+        match exit {
+            Ok(status) => Ok(Some(status)),
+            Err(TaskError::Rpc(Code::NotFound)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn signal_owned(
+        &self,
+        client: &Client,
+        signal: u32,
+        timeout: Duration,
+    ) -> Result<(), TaskError> {
+        let request = crate::request(
+            self.namespace,
+            KillRequest {
+                container_id: self.container_id.to_owned(),
+                exec_id: String::new(),
+                signal,
+                all: true,
+            },
+            timeout,
+        )
+        .ok_or(TaskError::InvalidTimeout)?;
+        crate::receive(client.tasks().kill(request), timeout)
+            .await
+            .map_err(|status| TaskError::Rpc(status.code()))
     }
 
     /// The daemon rejects deletion of a live task. NotFound is the only
@@ -178,8 +237,8 @@ mod tests {
     use containerd_client::{
         Client,
         services::v1::{
-            CreateTaskRequest, CreateTaskResponse, DeleteResponse, DeleteTaskRequest, StartRequest,
-            StartResponse, WaitRequest, WaitResponse,
+            CreateTaskRequest, CreateTaskResponse, DeleteResponse, DeleteTaskRequest, KillRequest,
+            StartRequest, StartResponse, WaitRequest, WaitResponse,
         },
         tonic::{Code, metadata::AsciiMetadataValue},
         types::Mount,
@@ -412,5 +471,68 @@ mod tests {
             Err(TaskError::Rpc(Code::Unavailable))
         ));
         stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn stop_escalates_only_after_the_graceful_wait_expires() {
+        use std::sync::Mutex;
+
+        const KILL: &str = "/containerd.services.tasks.v1.Tasks/Kill";
+        for (code, expected) in [
+            (Code::Ok, &[15, 0][..]),
+            (Code::DeadlineExceeded, &[15, 0, 9, 0][..]),
+            (Code::NotFound, &[15, 0][..]),
+            (Code::Unavailable, &[15, 0][..]),
+            (Code::Cancelled, &[15, 0][..]),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let app = Router::new()
+                .route(
+                    KILL,
+                    post({
+                        let calls = calls.clone();
+                        move |headers: HeaderMap, body: Bytes| async move {
+                            assert_scope(&headers);
+                            let request = KillRequest::decode(&body[5..]).unwrap();
+                            assert_eq!(request.container_id, "replica-r1");
+                            assert!(request.exec_id.is_empty() && request.all);
+                            calls.lock().unwrap().push(request.signal);
+                            response(Code::Ok, ())
+                        }
+                    }),
+                )
+                .route(
+                    WAIT,
+                    post({
+                        let calls = calls.clone();
+                        move |headers: HeaderMap| async move {
+                            assert_scope(&headers);
+                            let mut calls = calls.lock().unwrap();
+                            let status = if calls.contains(&9) { Code::Ok } else { code };
+                            calls.push(0);
+                            response(
+                                status,
+                                WaitResponse {
+                                    exit_status: 42,
+                                    exited_at: None,
+                                },
+                            )
+                        }
+                    }),
+                );
+            let (client, path, server) = serve(app, "stop").await;
+            let namespace = "edge".parse().unwrap();
+            let task = Task::new(&namespace, "replica-r1").unwrap();
+            let outcome = task.stop_owned(&client, Duration::from_secs(2)).await;
+            match code {
+                Code::NotFound => assert_eq!(outcome.unwrap(), None),
+                Code::Unavailable | Code::Cancelled => {
+                    assert!(matches!(outcome, Err(TaskError::Rpc(actual)) if actual == code));
+                }
+                _ => assert_eq!(outcome.unwrap(), Some(42)),
+            }
+            assert_eq!(calls.lock().unwrap().as_slice(), expected);
+            stop(server, path).await;
+        }
     }
 }
