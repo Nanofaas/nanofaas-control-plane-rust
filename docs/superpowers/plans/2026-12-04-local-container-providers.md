@@ -274,6 +274,12 @@ catalog fault hooks before exposing containerd as a provider:
 | Final save outcome uncertain | Keep admission closed and allow startup to resolve the saved phase before mutating runtime resources. |
 | Restart with a published attempt | Validate ownership and readiness before admitting dispatch. |
 
+Published recovery must also exercise a stopped or missing owned replica.
+Match Java's restoration of desired capacity by completing the old
+attempt's cleanup, saving a new identity, then starting its replacement.
+An observation or ownership error leaves the function unavailable and
+preserves the recovery record.
+
 Resolve and unpack the image before saving the attempt. This populates
 containerd’s shared image cache and supplies the overlayfs parent chain ID.
 Persist that parent with the attempt before creating its lease, snapshot,
@@ -294,6 +300,13 @@ lifecycle fencing, ordinary and one-shot dispatch, and a failure after
 task or CNI creation. Keep the existing provider conflict
 rules and add the containerd dependency graph to the architecture checks
 when it becomes a shipped feature.
+
+Reuse the local SDK readiness and one-shot observation probe when wiring
+containerd. A locked Cargo normal-dependency comparison between
+`containerd-backend` and `containerd-backend,container-deployment-provider`
+adds three packages to the containerd preview graph on Linux:
+`reqwest`, `tower-http` and `ipnet`. Keep the probe feature-gated and
+measure the release binary and RSS when the provider uses it.
 
 ### Local named-network process fixture
 
