@@ -125,6 +125,13 @@ impl OneShotReplica {
         self.0.engine_id == engine_id && self.0.incarnation == incarnation
     }
 
+    /// Exact Engine identity of this physical slot. Used by the private
+    /// containerd admission fixture to key one-shot membership.
+    #[cfg(test)]
+    pub(crate) fn engine_id(&self) -> &str {
+        &self.0.engine_id
+    }
+
     pub(crate) fn acquire(&self, execution_id: &str, attempt: i32) -> Option<OneShotLease> {
         if attempt <= 0 || matches!(execution_id, "" | "." | "..") {
             return None;

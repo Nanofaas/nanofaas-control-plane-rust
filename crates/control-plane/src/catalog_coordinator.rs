@@ -76,6 +76,7 @@ use crate::containerd_lifecycle::{
     ContainerdConfig, LifecycleError, PreparedAttempt, PreparedDeployment, ScaleAttempts,
     classify_startup, cleanup_catalog_removal, empty_desired_objects, load_scale_attempts,
     observe_tracked_replicas, prepare, prepare_catalog_cleanup, prepare_growth, prepare_many,
+    supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -1858,6 +1859,11 @@ impl CatalogCoordinator {
                 "containerd registration requires DEPLOYMENT execution mode".to_owned(),
             ));
         }
+        if !supports_ordinary_dispatch(&spec.to_function_spec()) {
+            return Err(MutationError::Unsupported(
+                "containerd one-shot registration is not supported".to_owned(),
+            ));
+        }
         self.lock_registry()
             .validate_register(&spec.name, self.limits.max_functions)?;
         Ok(())
@@ -2056,6 +2062,11 @@ impl CatalogCoordinator {
         let Some(mut entry) = candidate.recovery_entry(name) else {
             return Ok(MutationOutcome::NotFound);
         };
+        if !supports_ordinary_dispatch(&entry.spec) {
+            return Err(MutationError::Unsupported(
+                "containerd one-shot deletion is not supported".to_owned(),
+            ));
+        }
         let ownership_objects: Vec<_> = candidate
             .recovery_names_for(CONTAINERD_BACKEND_ID)
             .into_iter()
@@ -2185,6 +2196,11 @@ impl CatalogCoordinator {
                 record.entry.deployment_metadata.desired_replicas,
             )
         };
+        if !supports_ordinary_dispatch(&spec) {
+            return Err(MutationError::Unsupported(
+                "containerd one-shot scaling is not supported".to_owned(),
+            ));
+        }
         let image_reference = spec.image.clone().ok_or(MutationError::Provider)?;
 
         // Ambiguous ownership anywhere in the containerd catalog fences the

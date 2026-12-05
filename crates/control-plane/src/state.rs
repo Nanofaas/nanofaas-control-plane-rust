@@ -12,7 +12,7 @@ use crate::containerd_lifecycle::{
     StartupAttempt::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
-    classify_startup, cleanup_catalog_removal, plan_startup_restore,
+    classify_startup, cleanup_catalog_removal, plan_startup_restore, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -2889,6 +2889,11 @@ async fn reconcile_containerd_desired(
     name: &str,
     mut entry: CatalogEntry,
 ) -> Result<Result<(Vec<RecoveredReplica>, Option<i32>, bool), String>, AppStateError> {
+    if !supports_ordinary_dispatch(&entry.spec) {
+        return Ok(Err(
+            "containerd one-shot recovery is not supported".to_owned()
+        ));
+    }
     let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
     let Ok(desired) = u32::try_from(desired) else {
         return Ok(Err("invalid containerd desired replica count".to_owned()));

@@ -380,8 +380,8 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
     // Hold a physical lease on index 2 while PUT lowers the saved target.
     // Index 1 must serve while the retiring slot still owns its task.
     let admission = state.invocation().containerd_admission.as_ref().unwrap();
-    let first_lease = admission.acquire(name).unwrap();
-    let second_lease = admission.acquire(name).unwrap();
+    let first_lease = admission.acquire(name, "scale-lease-1", 1).unwrap();
+    let second_lease = admission.acquire(name, "scale-lease-2", 1).unwrap();
     let (mut departing, kept) = if first_lease.endpoint_url() == endpoints[1] {
         (first_lease, second_lease)
     } else {

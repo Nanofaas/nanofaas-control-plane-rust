@@ -15,6 +15,7 @@ use nanofaas_containerd_transport_probe::{
 use nanofaas_protocol::{FunctionSpec, ResourceSpec};
 
 use crate::container_env::runtime_environment;
+use crate::container_one_shot::{OneShotLease, OneShotReplica};
 use crate::container_ports::{FUNCTION_PORT, host_url};
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, ReplicaStatus};
@@ -31,6 +32,12 @@ use crate::containerd_replica::{
 use crate::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
+
+/// The private composition publishes ordinary deployments until the one-shot
+/// observer and durable lifecycle are connected.
+pub(crate) fn supports_ordinary_dispatch(spec: &FunctionSpec) -> bool {
+    !crate::container_one_shot::enabled_for(spec)
+}
 
 pub(crate) struct ContainerdConfig {
     pub(crate) location: RecoveryLocation,
@@ -838,20 +845,42 @@ pub(crate) struct ContainerdAdmission {
     functions: Mutex<BTreeMap<String, FunctionMembership>>,
 }
 
-struct FunctionMembership {
+enum FunctionMembership {
+    Ordinary(OrdinaryMembership),
+    OneShot(Vec<Arc<OneShotReplica>>),
+}
+
+struct OrdinaryMembership {
     pool: Arc<ManagedReplicaPool>,
     endpoints: BTreeMap<String, String>,
+}
+
+impl FunctionMembership {
+    fn ordinary() -> Self {
+        Self::Ordinary(OrdinaryMembership {
+            pool: Arc::new(ManagedReplicaPool::new()),
+            endpoints: BTreeMap::new(),
+        })
+    }
 }
 
 impl ContainerdAdmission {
     /// Close admission and move this function's membership outside the lock
     /// so the caller can wait for already dispatched leases.
     pub(crate) fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
-        let membership = self
+        let mut functions = self
             .functions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(function)?;
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !matches!(
+            functions.get(function),
+            Some(FunctionMembership::Ordinary(_))
+        ) {
+            return None;
+        }
+        let Some(FunctionMembership::Ordinary(membership)) = functions.remove(function) else {
+            unreachable!("ordinary membership was checked under the same lock");
+        };
         membership.pool.close();
         Some(ContainerdDrain(membership))
     }
@@ -868,13 +897,12 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let membership =
-            functions
-                .entry(function.to_owned())
-                .or_insert_with(|| FunctionMembership {
-                    pool: Arc::new(ManagedReplicaPool::new()),
-                    endpoints: BTreeMap::new(),
-                });
+        let FunctionMembership::Ordinary(membership) = functions
+            .entry(function.to_owned())
+            .or_insert_with(FunctionMembership::ordinary)
+        else {
+            return;
+        };
         let ids = members
             .iter()
             .map(|member| member.attempt_id.clone())
@@ -907,13 +935,12 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let membership =
-            functions
-                .entry(function.to_owned())
-                .or_insert_with(|| FunctionMembership {
-                    pool: Arc::new(ManagedReplicaPool::new()),
-                    endpoints: BTreeMap::new(),
-                });
+        let FunctionMembership::Ordinary(membership) = functions
+            .entry(function.to_owned())
+            .or_insert_with(FunctionMembership::ordinary)
+        else {
+            return;
+        };
         for member in members {
             membership
                 .endpoints
@@ -943,7 +970,7 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(membership) = functions.get_mut(function) else {
+        let Some(FunctionMembership::Ordinary(membership)) = functions.get_mut(function) else {
             return;
         };
         for attempt_id in attempt_ids {
@@ -969,8 +996,10 @@ impl ContainerdAdmission {
                 .functions
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let Some(membership) = functions.get(function) else {
-                return true;
+            let membership = match functions.get(function) {
+                Some(FunctionMembership::Ordinary(membership)) => membership,
+                Some(FunctionMembership::OneShot(_)) => return false,
+                None => return true,
             };
             membership.pool.begin_drain(attempt_id);
             Arc::clone(&membership.pool)
@@ -991,7 +1020,10 @@ impl ContainerdAdmission {
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        functions.get(function)?.endpoints.get(attempt_id).cloned()
+        let FunctionMembership::Ordinary(membership) = functions.get(function)? else {
+            return None;
+        };
+        membership.endpoints.get(attempt_id).cloned()
     }
 
     pub(crate) fn tracked_attempts(&self, function: &str) -> Vec<String> {
@@ -999,24 +1031,142 @@ impl ContainerdAdmission {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(function)
-            .map(|membership| membership.endpoints.keys().cloned().collect())
+            .map(|membership| match membership {
+                FunctionMembership::Ordinary(membership) => {
+                    membership.endpoints.keys().cloned().collect()
+                }
+                FunctionMembership::OneShot(slots) => {
+                    let mut attempts: Vec<_> = slots
+                        .iter()
+                        .map(|slot| slot.engine_id().to_owned())
+                        .collect();
+                    attempts.sort_unstable();
+                    attempts
+                }
+            })
             .unwrap_or_default()
     }
 
-    pub(crate) fn acquire(&self, function: &str) -> Option<ContainerdLease> {
+    /// Reserve one exact physical slot. The admission mutex serializes the
+    /// function-wide duplicate-execution check with the reservation, so an
+    /// execution that already owns a slot cannot claim another attempt or
+    /// replica before its receipt releases the original slot.
+    pub(crate) fn acquire(
+        &self,
+        function: &str,
+        execution_id: &str,
+        attempt: i32,
+    ) -> Option<ContainerdLease> {
         let functions = self
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let membership = functions.get(function)?;
-        let lease = membership.pool.acquire()?;
-        let endpoint = membership.endpoints.get(lease.backend()).cloned()?;
-        Some(ContainerdLease { lease, endpoint })
+        match functions.get(function)? {
+            FunctionMembership::Ordinary(membership) => {
+                let lease = membership.pool.acquire()?;
+                let endpoint = membership.endpoints.get(lease.backend()).cloned()?;
+                Some(ContainerdLease::Ordinary { lease, endpoint })
+            }
+            FunctionMembership::OneShot(slots) => {
+                if slots.iter().any(|slot| slot.owns_execution(execution_id)) {
+                    return None;
+                }
+                slots
+                    .iter()
+                    .find_map(|slot| slot.acquire(execution_id, attempt))
+                    .map(ContainerdLease::OneShot)
+            }
+        }
+    }
+
+    /// Private native fixture entry: install exact one-shot slots after the
+    /// caller obtained an idle incarnation for each. No public registration,
+    /// scaling, deletion or recovery path selects this membership yet.
+    #[cfg(test)]
+    pub(crate) fn install_one_shot(&self, function: &str, slots: Vec<Arc<OneShotReplica>>) {
+        let mut functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let vacant = match functions.get(function) {
+            None => true,
+            Some(FunctionMembership::Ordinary(membership)) => membership.endpoints.is_empty(),
+            Some(FunctionMembership::OneShot(_)) => false,
+        };
+        assert!(vacant, "one-shot fixture requires a vacant function");
+        functions.insert(function.to_owned(), FunctionMembership::OneShot(slots));
+    }
+
+    /// One receipt probe for the slot that owns this execution. The caller
+    /// schedules retries; the exact execution and attempt fence the release.
+    #[cfg(test)]
+    pub(crate) async fn observe_release(
+        &self,
+        function: &str,
+        execution_id: &str,
+        attempt: i32,
+        probe: &ReadinessProbe,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        let slot = {
+            let functions = self
+                .functions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(FunctionMembership::OneShot(slots)) = functions.get(function) else {
+                return false;
+            };
+            slots
+                .iter()
+                .find(|slot| slot.owns_execution(execution_id))
+                .cloned()
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        tokio::time::timeout_at(
+            deadline,
+            slot.observe_release_for(probe, execution_id, attempt),
+        )
+        .await
+        .unwrap_or(false)
     }
 }
 
+#[cfg(test)]
+#[test]
+fn one_shot_execution_cannot_reserve_a_second_replica() {
+    let admission = ContainerdAdmission::default();
+    let function = "one-shot";
+    admission.replace(function, Vec::new(), None);
+    let slot = |id: &str| {
+        Arc::new(
+            OneShotReplica::adopt_with_incarnation(
+                id.to_owned(),
+                "http://127.0.0.1:8080".to_owned(),
+                format!("incarnation-{id}"),
+            )
+            .unwrap(),
+        )
+    };
+    admission.install_one_shot(function, vec![slot("attempt-a"), slot("attempt-b")]);
+
+    let reserved = admission.acquire(function, "execution-a", 1).unwrap();
+    assert!(admission.acquire(function, "execution-a", 2).is_none());
+    drop(reserved);
+
+    let mut dispatched = admission.acquire(function, "execution-a", 2).unwrap();
+    assert!(dispatched.mark_dispatched());
+    drop(dispatched);
+    assert!(admission.acquire(function, "execution-a", 3).is_none());
+    assert!(admission.acquire(function, "execution-b", 1).is_some());
+}
+
 /// Membership detached from the admission lock for an explicit drain.
-pub(crate) struct ContainerdDrain(FunctionMembership);
+pub(crate) struct ContainerdDrain(OrdinaryMembership);
 
 impl ContainerdDrain {
     /// A timeout ends draining and leaves the caller free to remove resources.
@@ -1029,18 +1179,27 @@ impl ContainerdDrain {
     }
 }
 
-pub(crate) struct ContainerdLease {
-    lease: ManagedReplicaLease,
-    endpoint: String,
+pub(crate) enum ContainerdLease {
+    Ordinary {
+        lease: ManagedReplicaLease,
+        endpoint: String,
+    },
+    OneShot(OneShotLease),
 }
 
 impl ContainerdLease {
     pub(crate) fn endpoint_url(&self) -> String {
-        self.endpoint.clone()
+        match self {
+            Self::Ordinary { endpoint, .. } => endpoint.clone(),
+            Self::OneShot(lease) => lease.endpoint_url(),
+        }
     }
 
     pub(crate) fn mark_dispatched(&mut self) -> bool {
-        self.lease.mark_dispatched()
+        match self {
+            Self::Ordinary { lease, .. } => lease.mark_dispatched(),
+            Self::OneShot(lease) => lease.mark_dispatched(),
+        }
     }
 }
 

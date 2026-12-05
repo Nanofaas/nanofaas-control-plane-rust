@@ -708,3 +708,26 @@ PYTHON
   esac
 done
 ```
+
+### Private one-shot dispatch
+
+The native fixture starts the unchanged SDK, registers a zero-replica
+function, and installs the exact runtime slot in the private composition.
+It invokes through the public HTTP router. A completed result leaves its
+physical slot occupied. A successor is refused until observation of the
+matching RELEASED receipt, and an observation for a different attempt
+cannot free the slot. The next invocation succeeds after release. A
+separate test uses two slots to verify that the same execution cannot
+reserve the other replica while it has a reservation or a sent dispatch.
+
+The reviewed admission type keeps ordinary pools and one-shot slots in
+distinct variants. Only the provider facade may import the shared slot
+primitive. The architecture fixture demonstrates that re-exporting it
+fails. Public one-shot lifecycle and automatic receipt observation
+remain separate increments. Reuse the delegated daemon and SDK rootfs
+procedure above to reproduce the native fixture.
+
+The native suite passed in 73.47 seconds. The library suite passed 1,213
+tests with three ignored. All nine source rules and 470 dependency
+profiles passed. The source analyzer reported 7,384 unresolved references
+outside its verified scope.

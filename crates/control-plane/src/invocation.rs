@@ -4423,7 +4423,7 @@ async fn dispatch(
                         .is_active_id(&generation.function, generation.id)
                 };
                 let mut replica = match reserve_managed(shared, generation, || {
-                    admission.acquire(&generation.function)
+                    admission.acquire(&generation.function, &context.execution_id, context.attempt)
                 })
                 .await
                 {

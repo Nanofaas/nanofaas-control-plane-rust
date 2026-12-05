@@ -338,7 +338,10 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
         return source != target && file_stem(target) != dependency;
     }
     if file_stem(source) == "containerd_lifecycle"
-        && matches!(file_stem(target), "container_ports" | "container_readiness")
+        && matches!(
+            file_stem(target),
+            "container_ports" | "container_readiness" | "container_one_shot"
+        )
         && matches!(kind, ImportKind::Use | ImportKind::PathReference)
     {
         return false;

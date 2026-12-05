@@ -120,6 +120,7 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/containerd_cni.rs", "src/docker_engine.rs"),
             ("src/containerd_cni.rs", "src/state.rs"),
             ("src/containerd_cni_attachment.rs", "src/containerd_cni.rs"),
+            ("src/containerd_lifecycle.rs", "src/container_one_shot.rs"),
             ("src/containerd_recovery.rs", "src/catalog.rs"),
             ("src/containerd_recovery.rs", "src/containerd_cni.rs"),
             ("src/docker_engine.rs", "src/containerd_cni.rs"),
@@ -139,6 +140,16 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/state.rs", "src/docker_runtime.rs"),
         ])
     );
+    let slot_violations: Vec<_> = result.rules[0]
+        .violations
+        .iter()
+        .filter(|edge| {
+            edge.source == "src/containerd_lifecycle.rs"
+                && edge.target == "src/container_one_shot.rs"
+        })
+        .map(|edge| edge.kind)
+        .collect();
+    assert_eq!(slot_violations, [ImportKind::PubUse]);
     let facade_violations: Vec<_> = result.rules[0]
         .violations
         .iter()
@@ -185,7 +196,8 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
         .violations
         .iter()
         .filter(|violation| {
-            violation.source == "src/invocation.rs" && violation.target.starts_with("src/containerd_")
+            violation.source == "src/invocation.rs"
+                && violation.target.starts_with("src/containerd_")
         })
         .map(|violation| (violation.target.as_str(), violation.kind))
         .collect();
