@@ -548,6 +548,31 @@ concurrency limit. The benchmark now records these separately as
 `lateArrivals` and `concurrencySkipped` and applies the same nominal rule.
 The measurements refer to the core process on this host.
 
+#### Repeat with generator diagnostics
+
+The same 7,576,376-byte artifact was measured again in a loopback-only
+Linux namespace with the nominal protocol and the two generator counters.
+The kernel high-water marks of the control-plane processes were
+8,454,144, 8,380,416 and 8,421,376 bytes across the three trials. The
+median was **8,421,376 bytes (8.03 MiB)**. The five-cycle process peaked
+at 8,450,048 bytes. All eight drains returned all five gauges to zero in
+30.42–30.54 seconds with 30-second retention.
+
+| Phase | Scheduled | Sent and completed | Late arrivals | Concurrency skips |
+| --- | ---: | ---: | ---: | ---: |
+| Trial 1 | 60,000 | 60,000 | 0 | 0 |
+| Trial 2 | 60,000 | 59,989 | 11 | 0 |
+| Trial 3 | 60,000 | 60,000 | 0 | 0 |
+| Five cycles | 30,000 | 30,000 | 0 | 0 |
+
+All 209,989 workload requests sent completed with zero rejections,
+transport errors or unexpected responses. The upstream counted those
+requests and four preflight invocations. The two raw artifacts matched
+the hashes recorded in the report. The strict nominal result remains
+**inconclusive** because trial 2 missed eleven scheduler deadlines on the
+generator. The concurrency cap caused no skipped slot. The measurements
+cover the core on the local development host, under the stated workload.
+
 ```sh
 python3 scripts/measure_local.py \
   --binary "$artifact_dir/nanofaas-control-plane" \
