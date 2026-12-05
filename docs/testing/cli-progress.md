@@ -272,7 +272,7 @@ that building the CLI alone does not rely on server feature unification. Evidenc
 `.local/task3-tests.txt`, `.local/task3-independent-checks.txt` (isolated branch),
 and `.local/cli-merge-checks.txt` (integrated workspace), all uncommitted logs.
 
-## Known gaps (explicit)
+## M1 gaps recorded at the initial checkpoint
 
 - Callback/retry lifecycle and saturation acceptance is recorded in
   [server retry evidence](retry-progress.md); idempotency is recorded in
@@ -300,3 +300,22 @@ and `.local/cli-merge-checks.txt` (integrated workspace), all uncommitted logs.
   was run locally.
 - The registry is still volatile; durable catalog and full execution lifecycle
   parity remain later server work.
+
+## CLI verification after the M5 increments
+
+The CLI now includes asynchronous enqueue, execution watch, function updates
+and replica management, control-plane inspection and runtime configuration,
+Docker Buildx and Podman deployment, and function contract payloads. Function
+apply maps the three image errors recorded in the M1 checkpoint above.
+
+The current CLI suite passed 86 tests using its loopback fixtures. The two
+separately enabled tests also passed against the real Rust control plane.
+Those processes exercised registry operations and synchronous invocation
+through a loopback upstream. Deployment command coverage uses fixture
+executables for Docker and Podman.
+
+```sh
+cargo test --locked --offline -p nanofaas-cli
+cargo build --locked --offline -p nanofaas-control-plane
+cargo test --locked --offline -p nanofaas-cli --test cli_contract real_ -- --ignored
+```
