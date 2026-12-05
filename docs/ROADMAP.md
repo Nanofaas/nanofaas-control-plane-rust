@@ -61,16 +61,23 @@ identificare l’adattatore proprietario. Il test locale copre anche il
 rifiuto con catalogo privo di adattatore o con adattatore diverso.
 [Configurazione e prova sul binario](superpowers/plans/2026-12-04-local-container-providers.md#docker-cli-process-fixture)
 
-Il probe containerd verifica in locale avvio, stop, risoluzione dell’utente
-dell’immagine e traffico CNI bidirezionale. La prova con cgroup delegato
-riavvia il daemon e verifica che la replica conservi PID, proprietà e
-raggiungibilità HTTP. Il prossimo incremento collega il trasporto al
-lifecycle del control plane e verifica le compensazioni con il catalogo.
 Il riavvio e il riuso della stessa replica per una funzione ordinaria sono
 verificati con Docker Engine su rete nominata e con le CLI Docker e Podman
 su loopback. Restano aperte le prove one-shot su runtime reale.
-[Probe containerd](../tools/containerd-transport-probe/README.md) ·
 [Prove Engine, Docker CLI e Podman](testing/m4-docker-release-preview.md#prova-locale-con-docker-engine-reale)
+
+## Candidato containerd
+
+Il worktree di revisione verifica con containerd e crun reali l’avvio
+dall’immagine, l’utente OCI, la verifica della proprietà e il rilascio
+del task e degli artefatti. La prova con cgroup delegato riavvia il daemon
+e conferma che la replica conserva PID e raggiungibilità HTTP. Il
+lifecycle CNI del control plane recupera dal record durevole la
+configurazione di ADD e libera l’indirizzo anche dopo una modifica dei
+file CNI. La prova integrata di task e rete e il recupero dal catalogo
+nelle normali registrazioni restano condizioni per esporre il provider.
+[Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
+[Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
 
 ## Stato e responsabilità
 
