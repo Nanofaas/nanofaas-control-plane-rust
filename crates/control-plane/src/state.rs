@@ -408,6 +408,10 @@ impl AppState {
                             registry
                                 .replace_entry(&name, entry, config.max_registry_bytes)
                                 .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                            #[cfg(any(
+                                feature = "k8s-deployment-provider",
+                                all(test, feature = "autoscaler")
+                            ))]
                             registry.await_initial_readiness(&name);
                         }
                         Err(error) => {
