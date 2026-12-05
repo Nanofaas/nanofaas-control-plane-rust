@@ -103,6 +103,24 @@ fn kubernetes_autoscaler_recipe_is_buildable() {
 }
 
 #[test]
+fn forecasting_wasm_recipe_selects_the_guest_and_runtime_config() {
+    let output = xtask(&[
+        "recipe",
+        "validate",
+        "--recipe",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../recipes/forecasting-wasm.yaml"
+        ),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "recipe: forecasting-wasm\nprofile: release\narchitecturally valid: forecasting,forecasting-wasm,runtime-config\nbuildable now: yes\n"
+    );
+}
+
+#[test]
 fn invalid_recipe_never_creates_artifact_output() {
     let dir = temp_output("invalid-recipes");
     std::fs::create_dir(&dir).unwrap();
