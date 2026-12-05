@@ -1,7 +1,8 @@
 use crate::CliError;
+use crate::input::normalize_path;
 use crate::spec::{Spec, decode_spec, read_spec_document};
 use serde_json::Value;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub(crate) fn build(file: &Path, runtime: &str) -> Result<Spec, CliError> {
@@ -30,15 +31,15 @@ pub(crate) fn build(file: &Path, runtime: &str) -> Result<Spec, CliError> {
     })?;
 
     let manifest =
-        normalize(std::path::absolute(file).map_err(|error| {
+        normalize_path(std::path::absolute(file).map_err(|error| {
             CliError::Runtime(format!("Failed to resolve recipe path: {error}"))
         })?);
     let directory = manifest.parent().ok_or_else(|| {
         CliError::Runtime(format!("Missing recipe directory: {}", file.display()))
     })?;
-    let context = normalize(directory.join(context));
+    let context = normalize_path(directory.join(context));
     let dockerfile =
-        normalize(context.join(text(build, "dockerfile").as_deref().unwrap_or("Dockerfile")));
+        normalize_path(context.join(text(build, "dockerfile").as_deref().unwrap_or("Dockerfile")));
     let push = build.get("push").and_then(boolean).unwrap_or(true);
 
     let mut command = Command::new(runtime);
@@ -117,20 +118,4 @@ fn boolean(value: &Value) -> Option<bool> {
         Value::String(value) => value.trim().parse().ok(),
         _ => None,
     }
-}
-
-// Normalize lexically, as Java Path.normalize does. Docker owns validation
-// of these paths, which can include symlinks or be absent at this point.
-fn normalize(path: PathBuf) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::CurDir => {}
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-    normalized
 }

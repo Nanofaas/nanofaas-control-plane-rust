@@ -1,7 +1,7 @@
 use crate::CliError;
 use std::fmt::Write as _;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// Declared M1 bound for a control-plane response body.
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -70,6 +70,22 @@ pub fn read_json_input(data: &str) -> Result<serde_json::Value, CliError> {
 
 fn input_cap_message() -> String {
     format!("Input exceeds {MAX_INPUT_BYTES}-byte limit")
+}
+
+/// Apply Java Path.normalize's lexical rules without following symlinks.
+pub(crate) fn normalize_path(path: PathBuf) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir if normalized.file_name().is_some() => {
+                normalized.pop();
+            }
+            Component::ParentDir if normalized.has_root() => {}
+            Component::CurDir => {}
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
 }
 
 /// Percent-encodes one path segment exactly like Java's `URLEncoder.encode`
