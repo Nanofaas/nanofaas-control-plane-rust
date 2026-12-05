@@ -1087,3 +1087,10 @@ isteresi e precedenza delle modalità. Un ping tardivo non può
 attribuire la latenza del vecchio indirizzo al peer sostitutivo.
 La scelta del trasporto e la compatibilità dei cluster misti restano
 aperte. [Prova locale e issue Java #326](../tools/java-oracles/p2p-late-ping/README.md)
+
+Le impostazioni P2P nei test applicano gli override come patch atomiche.
+Il valore `null` rimuove un limite e viene conservato quando si
+serializzano gli override. Una latenza positiva ma non finita viene
+rifiutata prima che la patch tocchi altri campi. Restano il
+collegamento all’API amministrativa e la persistenza del modulo Rust.
+[Riproduzione Java #334](../tools/java-oracles/p2p-finite-latency/README.md)
