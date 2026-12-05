@@ -66,6 +66,8 @@ pub const DEFAULT_SHUTDOWN_DRAIN_MS: u64 = 5_000;
 /// every invocation without failing startup.
 pub const DEFAULT_RATE_MAX_PER_SECOND: i32 = 1_000_000;
 
+#[cfg(feature = "autoscaler")]
+pub(crate) const DEFAULT_AUTOSCALER_POLL_INTERVAL_MS: u64 = 5_000;
 #[cfg(feature = "concurrency-control")]
 pub const DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS: u64 = 5_000;
 #[cfg(feature = "concurrency-control")]
@@ -84,11 +86,11 @@ pub fn default_concurrency_control_total_budget() -> i32 {
 }
 
 /// Java `TimeUnit.MILLISECONDS.toNanos` saturation, applied before the
-/// governor builds its Tokio interval. Long.MAX_VALUE milliseconds therefore
+/// controller builds its Tokio interval. Long.MAX_VALUE milliseconds therefore
 /// becomes Long.MAX_VALUE nanoseconds, not an unrepresentable millisecond
 /// deadline and not an arbitrary shorter period.
-#[cfg(feature = "concurrency-control")]
-pub(crate) fn concurrency_control_poll_duration(millis: u64) -> Duration {
+#[cfg(any(feature = "autoscaler", feature = "concurrency-control"))]
+pub(crate) fn controller_poll_duration(millis: u64) -> Duration {
     let nanos = u128::from(millis)
         .saturating_mul(1_000_000)
         .min(i64::MAX as u128);
@@ -403,6 +405,8 @@ pub struct Config {
     /// positive value (default 5000).
     #[cfg(feature = "concurrency-control")]
     pub concurrency_control_poll_interval_ms: u64,
+    #[cfg(feature = "autoscaler")]
+    pub autoscaler_poll_interval: Duration,
     /// `nanofaas.concurrency-control.default-target-in-flight-per-pod`,
     /// normalized to a positive value (default 2). This is the coordinator's
     /// adaptive fallback, not an initialization override.
@@ -549,6 +553,8 @@ impl Default for Config {
             forecasting: ForecastingConfig::default(),
             #[cfg(feature = "concurrency-control")]
             concurrency_control_poll_interval_ms: DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
+            #[cfg(feature = "autoscaler")]
+            autoscaler_poll_interval: Duration::from_millis(DEFAULT_AUTOSCALER_POLL_INTERVAL_MS),
             #[cfg(feature = "concurrency-control")]
             concurrency_control_default_target_in_flight_per_pod:
                 DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET,
@@ -746,6 +752,10 @@ impl Config {
                 return Err(ConfigError::InvalidFunctionDefault { property, minimum });
             }
         }
+        #[cfg(feature = "autoscaler")]
+        if self.autoscaler_poll_interval.is_zero() {
+            return Err(ConfigError::InvalidLimit("autoscaler_poll_interval"));
+        }
         #[cfg(feature = "concurrency-control")]
         {
             if self.concurrency_control_poll_interval_ms == 0 {
@@ -941,19 +951,19 @@ mod concurrency_control_poll_tests {
     #[test]
     fn poll_millis_saturate_to_java_long_nanos() {
         assert_eq!(
-            concurrency_control_poll_duration(9_223_372_036_854),
+            controller_poll_duration(9_223_372_036_854),
             Duration::from_nanos(9_223_372_036_854_000_000)
         );
         assert_eq!(
-            concurrency_control_poll_duration(9_223_372_036_855),
+            controller_poll_duration(9_223_372_036_855),
             Duration::from_nanos(i64::MAX as u64)
         );
         assert_eq!(
-            concurrency_control_poll_duration(i64::MAX as u64),
+            controller_poll_duration(i64::MAX as u64),
             Duration::from_nanos(i64::MAX as u64)
         );
         assert_eq!(
-            concurrency_control_poll_duration(5_000),
+            controller_poll_duration(5_000),
             Duration::from_millis(5_000)
         );
     }

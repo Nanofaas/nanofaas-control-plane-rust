@@ -140,7 +140,7 @@ enum Mutation {
     Scale {
         name: String,
         replicas: i32,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "autoscaler"))]
         observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
     #[cfg(any(
@@ -572,14 +572,23 @@ impl CatalogCoordinator {
         self.submit(Mutation::Scale {
             name: name.into(),
             replicas,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "autoscaler"))]
             observed: None,
         })
         .await?;
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(
+            feature = "autoscaler",
+            any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        )
+    ))]
     pub(crate) async fn autoscale(
         self: &Arc<Self>,
         observed: crate::registry::AutoscaleTarget,
@@ -876,7 +885,7 @@ impl CatalogCoordinator {
         if let Mutation::Scale {
             name,
             replicas,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "autoscaler"))]
             observed,
         } = &mutation
         {
@@ -889,7 +898,7 @@ impl CatalogCoordinator {
             {
                 return Err(MutationError::Provider);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "autoscaler"))]
             if let Some(observed) = observed
                 && !observed.matches(self.lock_registry().replica_target(name)?)
             {

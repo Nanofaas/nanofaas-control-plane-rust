@@ -20,6 +20,7 @@ default = []
 # composition tooling but intentionally have no Cargo feature yet.
 build-metadata = []
 async-queue = []
+autoscaler = []
 sync-queue = []
 concurrency-control = []
 runtime-config = []

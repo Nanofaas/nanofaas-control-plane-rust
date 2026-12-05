@@ -154,17 +154,35 @@ impl RegisteredFunction {
 
 /// Detached inputs for a scaler decision. The catalog remains their owner.
 /// A PATCH can change these inputs while preserving invocation generation.
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
 pub(crate) struct AutoscaleTarget {
     pub(crate) generation: crate::generation::FunctionGeneration,
-    scaling: nanofaas_protocol::ScalingConfig,
+    pub(crate) scaling: nanofaas_protocol::ScalingConfig,
     desired_replicas: Option<i32>,
     concurrency: Option<i32>,
     timeout_ms: Option<i32>,
     max_retries: Option<i32>,
 }
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
 impl AutoscaleTarget {
     pub(crate) fn read(record: &RegisteredFunction) -> Option<Self> {
         let spec = &record.entry.spec;
@@ -389,6 +407,24 @@ pub struct Registry {
 }
 
 impl Registry {
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn autoscale_targets(&self) -> Vec<AutoscaleTarget> {
+        self.functions
+            .values()
+            .filter(|record| {
+                record.is_available()
+                    && record.response.effective_execution_mode == ExecutionMode::Deployment
+            })
+            .filter_map(AutoscaleTarget::read)
+            .collect()
+    }
     pub fn new() -> Self {
         Self::default()
     }

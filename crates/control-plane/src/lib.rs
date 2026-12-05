@@ -138,10 +138,28 @@ mod java_json;
 #[cfg(test)]
 mod offload_settings;
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
 mod scaling_decision;
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
 mod scaling_observation;
 
 #[cfg(any(test, feature = "concurrency-control", feature = "forecasting"))]

@@ -32,6 +32,17 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+#[path = "autoscaler.rs"]
+mod autoscaler;
+
 /// Startup failure. A catalog load/validation failure is reported before any
 /// listener is bound.
 #[derive(Debug)]
@@ -995,7 +1006,16 @@ impl AppState {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(
+            feature = "autoscaler",
+            any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        )
+    ))]
     pub(crate) async fn autoscale(
         &self,
         observed: crate::registry::AutoscaleTarget,
@@ -1114,6 +1134,27 @@ impl AppState {
             .pool()
             .maintenance(maintenance_policy)
             .expect("the accepted maintenance policy is positive");
+        #[cfg(all(
+            feature = "autoscaler",
+            any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        ))]
+        let autoscaling = autoscaler::run(
+            Arc::downgrade(&self.inner),
+            self.inner.config.autoscaler_poll_interval,
+        );
+        #[cfg(not(all(
+            feature = "autoscaler",
+            any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        )))]
+        let autoscaling = std::future::pending::<()>();
         let task = tokio::spawn(async move {
             let retention = async move {
                 let mut interval = tokio::time::interval(Duration::from_millis(500));
@@ -1145,6 +1186,7 @@ impl AppState {
             tokio::select! {
                 _ = retention => {},
                 _ = maintenance => {},
+                _ = autoscaling => {},
             }
         });
         *background = Some(task);
@@ -1165,7 +1207,7 @@ impl AppState {
                     Arc::clone(&self.inner.registry),
                     Arc::clone(self.inner.invocation.capacity()),
                     Arc::clone(&self.inner.queue),
-                    crate::config::concurrency_control_poll_duration(
+                    crate::config::controller_poll_duration(
                         self.inner.config.concurrency_control_poll_interval_ms,
                     ),
                     self.inner

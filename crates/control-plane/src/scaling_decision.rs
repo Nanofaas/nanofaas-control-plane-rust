@@ -5,8 +5,6 @@
 //! the pure ratio -> recommendation -> clamp calculation. It has no timer,
 //! state, registry, queue, provider or metrics-reader interface: the caller
 //! supplies one observation per supported metric type.
-//!
-//! Compiled only in tests until the autoscaler module is wired.
 
 use crate::java_text::java_is_blank;
 use nanofaas_protocol::{ScalingConfig, ScalingMetric};
@@ -26,6 +24,7 @@ pub(crate) struct ScalingDecision {
     pub(crate) downscale_signal: bool,
 }
 
+#[cfg(test)]
 impl ScalingDecision {
     /// Java `ScalingDecision.limited()`.
     pub(crate) fn limited(&self) -> bool {

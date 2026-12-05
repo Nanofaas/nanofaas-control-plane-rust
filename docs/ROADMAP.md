@@ -573,9 +573,8 @@ condivisi con i modelli nativi.
 
 Il calcolo delle repliche usa le osservazioni delle metriche e il numero
 di repliche pronte. Conserva sia la raccomandazione sia il valore entro
-i limiti configurati. Per ora il calcolo è compilato nei test. Il prossimo
-incremento collega lettura delle metriche, repliche desiderate e pronte
-dello stesso snapshot e protezioni su rollout, cooldown e risveglio.
+i limiti configurati. La decisione usa le repliche desiderate e pronte
+dello stesso campione, con protezioni su rollout e cooldown.
 [Oracolo Java per i target](../tools/java-oracles/autoscaler-metric-targets/README.md)
 
 Il calcolo riusa un solo campione per tipo di metrica a ogni decisione.
@@ -588,11 +587,10 @@ con il resolver e il calcolatore Java originali.
 Il campionatore usa i conteggi della capacità e della coda. Conserva
 un solo valore cumulativo per funzione con target RPS, scarta il confronto
 tra generazioni e produce una sola osservazione per il calcolo. La prova
-locale esercita la capacità reale e il cambio di generazione. Il ciclo
-periodico e l’applicazione delle modifiche al provider restano da integrare.
+locale esercita la capacità reale e il cambio di generazione.
 
-Il coordinatore del catalogo ha una scrittura condizionale, esercitata
-nel profilo di test. Ricontrolla sotto il lock seriale la generazione,
+Il coordinatore del catalogo ha una scrittura condizionale. Ricontrolla
+sotto il lock seriale la generazione,
 gli input della decisione e il target desiderato del campione prima di
 salvare o contattare il provider. Il PATCH conserva la generazione di
 invocazione. La prova copre DELETE seguito da ricreazione, PATCH, una
@@ -605,12 +603,22 @@ cargo test --locked --offline -p nanofaas-control-plane --lib \
   autoscaler_rejects_stale_catalog_observations_before_writing
 ```
 
-Il worker periodico possiederà campioni, cooldown e stato di avanzamento
-del rollout. Catalogo e provider conserveranno le rispettive responsabilità
-per il target e le osservazioni. La discesa a zero richiede anche il
-risveglio attraverso l'ammissione reale, con una prova locale di lavoro
-arrivato prima, durante e dopo la riduzione. La feature deve restare fuori
-dal core e passare i profili con ciascuna coda supportata.
+La feature Cargo `autoscaler` con una delle code abilita il worker
+`INTERNAL` sui provider gestiti Docker e Kubernetes. Il worker possiede
+campioni, cooldown e stato di avanzamento del rollout. Il catalogo conserva
+il target e i provider forniscono lo stato delle repliche. Il periodo legge
+`nanofaas.scaling.poll-interval-ms` e ha default di 5000 ms. Le letture
+contemporanee sono al massimo otto, con un secondo per lettura.
+
+La prova del binario con Engine simulato porta manualmente una funzione a
+due repliche e osserva la riduzione automatica a una. Verifica sia il
+catalogo persistente sia la richiesta di rimozione dell'ID della seconda
+replica. Riutilizza la [fixture Docker su namespace locale](superpowers/plans/2026-12-04-local-container-providers.md),
+con `--features autoscaler,async-queue,container-deployment-provider` e il
+filtro `binary_docker_autoscaler_persists_a_positive_replica_target`.
+
+La composizione `xtask`, la decisione a zero con risveglio, il recupero
+delle scritture fallite e le metriche del controller restano aperti.
 
 ### Offload one-shot
 

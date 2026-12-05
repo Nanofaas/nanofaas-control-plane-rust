@@ -24,6 +24,7 @@ mod openapi_composition;
 
 const IMPLEMENTED_MODULES: &[&str] = &[
     "async-queue",
+    "autoscaler",
     "build-metadata",
     "concurrency-control",
     "container-deployment-provider",

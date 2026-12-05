@@ -716,6 +716,70 @@ fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::Func
     crate::generation::FunctionGeneration::new(name, generation).unwrap()
 }
 
+#[cfg(feature = "autoscaler")]
+#[tokio::test]
+async fn autoscaler_background_applies_a_positive_replica_target() {
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("first"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("second"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for _ in 0..2 {
+        runtime.push("GET", "/health", Reply::Status(200));
+    }
+    let config = Config {
+        experimental_in_memory: true,
+        autoscaler_poll_interval: Duration::from_millis(10),
+        ..Config::default()
+    };
+    let mut function = spec("echo", false);
+    function.scaling_config = Some(
+        serde_json::from_value(json!({
+            "strategy": "INTERNAL", "minReplicas": 1, "maxReplicas": 3
+        }))
+        .unwrap(),
+    );
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_container_provider(
+        config,
+        Arc::new(manager(&fake, &runtime).await),
+        None,
+    )
+    .await
+    .unwrap();
+    state.register_function(function).await.unwrap();
+    state.scale_function("echo", 2).await.unwrap();
+    assert_eq!(state.replica_counts("echo").await.unwrap(), (2, 2));
+    state.start_background();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if state.replica_counts("echo").await.unwrap() == (1, 1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("periodic autoscaler should apply positive replica target");
+    assert_eq!(fake.requests().len(), 8);
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
     use crate::catalog_coordinator::{MAX_PENDING_MUTATIONS, MutationError, TestPause};

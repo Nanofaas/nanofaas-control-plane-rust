@@ -1,0 +1,226 @@
+//! Periodic INTERNAL scaling. The worker owns observations and timing only.
+//! Replica writes go through the catalog, and the providers own readiness.
+
+use super::{AppState, AppStateInner};
+use crate::scaling_decision::{ScalingDecision, calculate};
+use crate::scaling_observation::ScalingObservation;
+use std::collections::HashMap;
+use std::sync::Weak;
+use std::time::Duration;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
+
+const MAX_REPLICA_OBSERVATIONS: usize = 8;
+const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
+const SCALE_UP_COOLDOWN: Duration = Duration::from_secs(30);
+const SCALE_DOWN_COOLDOWN: Duration = Duration::from_secs(60);
+const ROLLOUT_PROGRESS_WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct FunctionScaling {
+    observation: ScalingObservation,
+    last_up: Option<Instant>,
+    last_down: Option<Instant>,
+    rollout: Option<Rollout>,
+}
+
+struct Rollout {
+    desired: i32,
+    ready: i32,
+    since: Instant,
+}
+
+impl FunctionScaling {
+    fn should_apply(
+        &mut self,
+        now: Instant,
+        desired: i32,
+        ready: i32,
+        decision: ScalingDecision,
+    ) -> bool {
+        let next = decision.desired_replicas;
+        if next > desired {
+            return self
+                .last_up
+                .is_none_or(|last| now - last >= SCALE_UP_COOLDOWN);
+        }
+        // Wake-up and the admission fence must be integrated before the
+        // controller can initiate scale-to-zero.
+        if next == 0 || next == desired {
+            return false;
+        }
+        (decision.downscale_signal || self.rollout_stuck(now, desired, ready))
+            && self
+                .last_down
+                .is_none_or(|last| now - last >= SCALE_DOWN_COOLDOWN)
+    }
+
+    fn rollout_stuck(&mut self, now: Instant, desired: i32, ready: i32) -> bool {
+        if ready >= desired {
+            self.rollout = None;
+            return false;
+        }
+        if let Some(rollout) = self.rollout.as_ref()
+            && rollout.desired == desired
+            && ready <= rollout.ready
+        {
+            return now - rollout.since >= ROLLOUT_PROGRESS_WINDOW;
+        }
+        self.rollout = Some(Rollout {
+            desired,
+            ready,
+            since: now,
+        });
+        false
+    }
+
+    fn applied(&mut self, now: Instant, up: bool) {
+        if up {
+            self.last_up = Some(now);
+        } else {
+            self.last_down = Some(now);
+            self.rollout = None;
+        }
+    }
+}
+
+pub(super) async fn run(owner: Weak<AppStateInner>, period: Duration) {
+    let started = Instant::now();
+    let mut timer = interval_at(started + period, period);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut functions = HashMap::<u64, FunctionScaling>::new();
+    loop {
+        timer.tick().await;
+        let Some(inner) = owner.upgrade() else { break };
+        if inner.invocation.is_closed() {
+            break;
+        }
+        evaluate(&AppState { inner }, &mut functions, started).await;
+    }
+}
+
+async fn evaluate(
+    state: &AppState,
+    functions: &mut HashMap<u64, FunctionScaling>,
+    started: Instant,
+) {
+    let targets = state.with_registry(|registry| registry.autoscale_targets());
+    let mut active = HashMap::with_capacity(targets.len());
+    let mut targets = targets.into_iter();
+    let mut probes = JoinSet::new();
+    let reserved = state.inner.queue.reserved_counts();
+    loop {
+        for target in targets
+            .by_ref()
+            .take(MAX_REPLICA_OBSERVATIONS - probes.len())
+        {
+            let state = state.clone();
+            probes.spawn(async move {
+                let status = timeout(
+                    OBSERVATION_TIMEOUT,
+                    state.replica_counts(&target.generation.function),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok);
+                (target, status)
+            });
+        }
+        let Some(result) = probes.join_next().await else {
+            break;
+        };
+        let (target, status) = match result {
+            Ok(observation) => observation,
+            Err(error) => {
+                eprintln!("autoscaler replica observation failed: {error}");
+                continue;
+            }
+        };
+        let generation = &target.generation;
+        let history = active
+            .entry(generation.id)
+            .or_insert_with(|| functions.remove(&generation.id).unwrap_or_default());
+        let Some((desired, ready)) = status else {
+            continue;
+        };
+        let counts = state
+            .inner
+            .invocation
+            .capacity()
+            .metric_snapshot(&generation.function, generation.id);
+        let queue_depth = reserved
+            .get(&generation.function)
+            .copied()
+            .unwrap_or_default();
+        let wants_rps = target
+            .scaling
+            .metrics
+            .iter()
+            .flatten()
+            .any(|metric| metric.r#type.as_deref() == Some("rps"));
+        let now = Instant::now();
+        let elapsed_ms = i64::try_from((now - started).as_millis()).unwrap_or(i64::MAX);
+        let Some(observations) =
+            history
+                .observation
+                .read(counts.as_ref(), queue_depth, wants_rps, elapsed_ms)
+        else {
+            continue;
+        };
+        let decision = calculate(&target.scaling, ready, observations);
+        if history.should_apply(now, desired, ready, decision)
+            && state
+                .autoscale(target, decision.desired_replicas)
+                .await
+                .is_ok()
+        {
+            history.applied(now, decision.desired_replicas > desired);
+        }
+    }
+    *functions = active;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recommendation(replicas: i32, downscale_signal: bool) -> ScalingDecision {
+        ScalingDecision {
+            current_replicas: 2,
+            recommended_replicas: replicas,
+            desired_replicas: replicas,
+            effective_replicas: 2,
+            max_ratio: 1.0,
+            downscale_signal,
+        }
+    }
+
+    #[test]
+    fn autoscaler_respects_progress_and_success_cooldowns() {
+        let start = Instant::now();
+        let mut history = FunctionScaling::default();
+        let reconcile = recommendation(2, false);
+        assert!(!history.should_apply(start, 4, 1, reconcile));
+        let progressed = start + Duration::from_secs(30);
+        assert!(!history.should_apply(progressed, 4, 2, reconcile));
+        assert!(!history.should_apply(progressed + Duration::from_secs(59), 4, 2, reconcile));
+        let stalled = progressed + Duration::from_secs(60);
+        assert!(history.should_apply(stalled, 4, 2, reconcile));
+
+        history.applied(stalled, false);
+        let drain = recommendation(1, true);
+        assert!(!history.should_apply(stalled + Duration::from_secs(59), 2, 2, drain));
+        assert!(history.should_apply(stalled + Duration::from_secs(60), 2, 2, drain));
+
+        history.applied(stalled, true);
+        let grow = recommendation(3, false);
+        assert!(!history.should_apply(stalled + Duration::from_secs(29), 2, 2, grow));
+        assert!(history.should_apply(stalled + Duration::from_secs(30), 2, 2, grow));
+        assert!(!history.should_apply(
+            stalled + Duration::from_secs(90),
+            2,
+            2,
+            recommendation(0, true)
+        ));
+    }
+}

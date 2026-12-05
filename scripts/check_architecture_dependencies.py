@@ -177,6 +177,17 @@ class ViolationFixtures(unittest.TestCase):
         self.assertEqual(forbidden(packages, policy, (forecasting,)), packages)
         self.assertEqual(forbidden(packages, policy, (forecasting, wasm)), [])
 
+    def test_autoscaler_requires_a_queue_and_does_not_authorize_provider_dependencies(self):
+        policy = json.loads(POLICY.read_text())
+        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertIn(("async-queue", "autoscaler"), profiles)
+        self.assertIn(("autoscaler", "sync-queue"), profiles)
+        self.assertFalse(any(
+            "autoscaler" in profile and not {"async-queue", "sync-queue"}.intersection(profile)
+            for profile in profiles
+        ))
+        self.assertEqual(forbidden(["kube", "reqwest"], policy, ("async-queue", "autoscaler")), ["kube", "reqwest"])
+
     def test_inventory_and_default_module_violations(self):
         policy = json.loads(POLICY.read_text())
         baseline = metadata(ROOT)

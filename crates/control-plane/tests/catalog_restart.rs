@@ -32,6 +32,86 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
 
+#[cfg(all(
+    target_os = "linux",
+    feature = "autoscaler",
+    feature = "container-deployment-provider"
+))]
+#[tokio::test]
+#[ignore = "requires isolated named-network hosts entries"]
+async fn binary_docker_autoscaler_persists_a_positive_replica_target() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+
+    const REPLICAS: &str = "/v1/functions/echo/replicas";
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+        ResponseSpec::json(201, r#"{"Id":"engine-one"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+        ResponseSpec::json(201, r#"{"Id":"engine-two"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let _first = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 37], 8080))).await;
+    let _second = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 38], 8080))).await;
+    let catalog = TempCatalog::new("autoscaling-docker");
+    let docker_host = format!("unix://{}", fake.socket().display());
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.extend([
+        "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+        "--nanofaas.container-local.network-name=probe-network".to_owned(),
+        "--nanofaas.scaling.poll-interval-ms=50".to_owned(),
+    ]);
+    let process = ServerProcess::spawn_binary(
+        Path::new(common::process::BINARY),
+        &args,
+        &[("DOCKER_HOST", &docker_host)],
+    );
+    wait_until_ready(management).await;
+    let registered = post_function(
+        api,
+        &json!({
+            "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT",
+            "scalingConfig":{"strategy":"INTERNAL","minReplicas":1,"maxReplicas":3}
+        }),
+    )
+    .await;
+    assert_eq!(registered.status, 201, "{registered:?}");
+    let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":2}"#).await;
+    assert_eq!(scaled.status, 200, "{scaled:?}");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let status = request(api, "GET", REPLICAS, &[], &[]).await;
+            if status.json() == json!({"name":"echo","desiredReplicas":1,"readyReplicas":1})
+                && fake.requests().len() == 8
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("periodic autoscaler should restore one ready replica");
+    let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+        1
+    );
+    assert_eq!(fake.requests().len(), 8);
+    assert!(
+        fake.requests()
+            .last()
+            .unwrap()
+            .path
+            .contains("/containers/engine-two")
+    );
+    stop(process).await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the Docker provider build and isolated named-network hosts entries"]

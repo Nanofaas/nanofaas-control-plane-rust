@@ -268,6 +268,15 @@ const CONTROLLER_INPUTS: &[(&str, &str)] = &[
 #[cfg(not(feature = "concurrency-control"))]
 const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
 
+#[cfg(feature = "autoscaler")]
+const AUTOSCALER_INPUTS: &[(&str, &str)] = &[(
+    "nanofaas.scaling.poll-interval-ms",
+    "NANOFAAS_SCALING_POLLINTERVALMS",
+)];
+
+#[cfg(not(feature = "autoscaler"))]
+const AUTOSCALER_INPUTS: &[(&str, &str)] = &[];
+
 /// Provider inputs accepted only when the managed Kubernetes provider is
 /// compiled. The core-only binary keeps rejecting them by name.
 #[cfg(feature = "k8s-deployment-provider")]
@@ -378,6 +387,7 @@ fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain(QUEUE_INPUTS.iter().copied())
         .chain(SYNC_INPUTS.iter().copied())
         .chain(CONTROLLER_INPUTS.iter().copied())
+        .chain(AUTOSCALER_INPUTS.iter().copied())
         .chain(PROVIDER_INPUTS.iter().copied())
         .chain(CONTAINER_INPUTS.iter().copied())
         .chain(FORECAST_INPUTS.iter().copied())
@@ -493,6 +503,7 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_CONCURRENCYCONTROL_TOTALBUDGET",
         area: "the concurrency-control module (not built in this binary)",
     },
+    #[cfg(not(feature = "autoscaler"))]
     UnsupportedInput {
         property: "nanofaas.scaling.poll-interval-ms",
         env: "NANOFAAS_SCALING_POLLINTERVALMS",
@@ -1091,8 +1102,20 @@ fn apply_canonical_value(
         }
         #[cfg(feature = "concurrency-control")]
         "nanofaas.concurrency-control.poll-interval-ms" => {
-            state.config.concurrency_control_poll_interval_ms =
-                parse_controller_poll_interval(source, value)?;
+            state.config.concurrency_control_poll_interval_ms = parse_controller_poll_interval(
+                source,
+                value,
+                DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
+            )?;
+        }
+        #[cfg(feature = "autoscaler")]
+        "nanofaas.scaling.poll-interval-ms" => {
+            let millis = parse_controller_poll_interval(
+                source,
+                value,
+                crate::config::DEFAULT_AUTOSCALER_POLL_INTERVAL_MS,
+            )?;
+            state.config.autoscaler_poll_interval = crate::config::controller_poll_duration(millis);
         }
         #[cfg(feature = "concurrency-control")]
         "nanofaas.concurrency-control.default-target-in-flight-per-pod" => {
@@ -1315,11 +1338,11 @@ fn parse_initial_strategy(value: &str) -> Option<String> {
 /// Spring `Long` binding for the nullable `pollIntervalMs`: empty binds null;
 /// whitespace-only fails; a positive value is used, otherwise 5000. Full
 /// Long.MAX_VALUE remains valid and is not narrowed here.
-#[cfg(feature = "concurrency-control")]
-fn parse_controller_poll_interval(source: &str, value: &str) -> Result<u64, String> {
+#[cfg(any(feature = "autoscaler", feature = "concurrency-control"))]
+fn parse_controller_poll_interval(source: &str, value: &str, default: u64) -> Result<u64, String> {
     match spring_long(value) {
         Ok(Some(parsed)) if parsed > 0 => Ok(parsed as u64),
-        Ok(_) => Ok(DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS),
+        Ok(_) => Ok(default),
         Err(()) => Err(format!("{source} is not a valid integer value")),
     }
 }
