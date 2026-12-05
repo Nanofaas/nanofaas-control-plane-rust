@@ -1243,6 +1243,7 @@ async fn product_launch_on_native_daemon() {
         callback_url: None,
         cpuset: None,
         timeout,
+        availability_timeout: None,
         stop_timeout: Duration::from_secs(10),
         cni_plugin_timeout: Duration::from_secs(30),
         readiness_timeout: Duration::from_secs(20),

@@ -398,6 +398,86 @@ const FORECAST_INPUTS: &[(&str, &str)] = &[
 #[cfg(not(feature = "forecasting"))]
 const FORECAST_INPUTS: &[(&str, &str)] = &[];
 
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+const CONTAINERD_INPUTS: &[(&str, &str)] = &[
+    (
+        "nanofaas.deployment.default-backend",
+        "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
+    ),
+    (
+        "nanofaas.containerd.socket-path",
+        "NANOFAAS_CONTAINERD_SOCKETPATH",
+    ),
+    (
+        "nanofaas.containerd.namespace",
+        "NANOFAAS_CONTAINERD_NAMESPACE",
+    ),
+    (
+        "nanofaas.containerd.runtime-binary",
+        "NANOFAAS_CONTAINERD_RUNTIMEBINARY",
+    ),
+    (
+        "nanofaas.containerd.network-name",
+        "NANOFAAS_CONTAINERD_NETWORKNAME",
+    ),
+    (
+        "nanofaas.containerd.cni-plugin-directory",
+        "NANOFAAS_CONTAINERD_CNIPLUGINDIRECTORY",
+    ),
+    (
+        "nanofaas.containerd.cni-config-directory",
+        "NANOFAAS_CONTAINERD_CNICONFIGDIRECTORY",
+    ),
+    (
+        "nanofaas.containerd.cni-cache-directory",
+        "NANOFAAS_CONTAINERD_CNICACHEDIRECTORY",
+    ),
+    (
+        "nanofaas.containerd.state-directory",
+        "NANOFAAS_CONTAINERD_STATEDIRECTORY",
+    ),
+    (
+        "nanofaas.containerd.registry-hosts-directory",
+        "NANOFAAS_CONTAINERD_REGISTRYHOSTSDIRECTORY",
+    ),
+    (
+        "nanofaas.containerd.cni-plugin-timeout",
+        "NANOFAAS_CONTAINERD_CNIPLUGINTIMEOUT",
+    ),
+    (
+        "nanofaas.containerd.stop-timeout",
+        "NANOFAAS_CONTAINERD_STOPTIMEOUT",
+    ),
+    (
+        "nanofaas.containerd.availability-timeout",
+        "NANOFAAS_CONTAINERD_AVAILABILITYTIMEOUT",
+    ),
+    (
+        "nanofaas.containerd.readiness-timeout",
+        "NANOFAAS_CONTAINERD_READINESSTIMEOUT",
+    ),
+    (
+        "nanofaas.containerd.readiness-poll-interval",
+        "NANOFAAS_CONTAINERD_READINESSPOLLINTERVAL",
+    ),
+    (
+        "nanofaas.containerd.systemd-cgroup",
+        "NANOFAAS_CONTAINERD_SYSTEMDCGROUP",
+    ),
+    (
+        "nanofaas.containerd.cgroups-path",
+        "NANOFAAS_CONTAINERD_CGROUPSPATH",
+    ),
+    ("nanofaas.containerd.cpuset", "NANOFAAS_CONTAINERD_CPUSET"),
+    (
+        "nanofaas.containerd.callback-url",
+        "NANOFAAS_CONTAINERD_CALLBACKURL",
+    ),
+];
+
+#[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
+const CONTAINERD_INPUTS: &[(&str, &str)] = &[];
+
 fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
     SUPPORTED_INPUTS
         .iter()
@@ -408,6 +488,7 @@ fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
         .chain(SCALING_INPUTS.iter().copied())
         .chain(PROVIDER_INPUTS.iter().copied())
         .chain(CONTAINER_INPUTS.iter().copied())
+        .chain(CONTAINERD_INPUTS.iter().copied())
         .chain(FORECAST_INPUTS.iter().copied())
 }
 
@@ -450,6 +531,7 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_INVOCATION_ASYNC_ENABLED",
         area: "the async-queue module (not built in this binary)",
     },
+    #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
     UnsupportedInput {
         property: "nanofaas.deployment.default-backend",
         env: "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
@@ -715,6 +797,10 @@ struct ParseState {
     async_enabled: Option<bool>,
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     initial_strategy: Option<String>,
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    containerd_selected: bool,
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    containerd: crate::config::ContainerdDeploymentOverrides,
 }
 
 impl ParseState {
@@ -743,6 +829,10 @@ impl ParseState {
             async_enabled: None,
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             initial_strategy: None,
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            containerd_selected: false,
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            containerd: crate::config::ContainerdDeploymentOverrides::default(),
         }
     }
 }
@@ -856,6 +946,8 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
 
     reject_unsupported_environment(environment)?;
     apply_environment(&mut state, environment)?;
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    finalize_containerd(&mut state, environment)?;
     finalize(&mut state)?;
     Ok(StartupInputs {
         config: state.config,
@@ -904,6 +996,17 @@ fn apply_canonical_value(
     state: &mut ParseState,
 ) -> Result<(), String> {
     match property {
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        "nanofaas.deployment.default-backend" => {
+            if !value.eq_ignore_ascii_case("containerd") {
+                return Err(format!("{source} requires containerd in this profile"));
+            }
+            state.containerd_selected = true;
+        }
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        property if property.starts_with("nanofaas.containerd.") => {
+            apply_containerd(property, value, source, &mut state.containerd)?;
+        }
         "server.port" => {
             state.config.api_listen.set_port(parse_port(source, value)?);
         }
@@ -1310,7 +1413,11 @@ fn apply_forecasting(
 /// Spring Boot `StringToBooleanConverter` grammar used by the sync Binder:
 /// `trim()` (Java chars <= U+0020), then a case-insensitive `true/on/yes/1` or
 /// `false/off/no/0`. Empty and unknown text fail binding.
-#[cfg(any(feature = "sync-queue", feature = "container-deployment-provider"))]
+#[cfg(any(
+    feature = "sync-queue",
+    feature = "container-deployment-provider",
+    all(feature = "containerd-backend", target_os = "linux")
+))]
 fn parse_spring_bool(source: &str, value: &str) -> Result<bool, String> {
     let trimmed = value.trim_matches(|character: char| character <= '\u{0020}');
     let lowered = trimmed.to_ascii_lowercase();
@@ -1467,6 +1574,105 @@ fn apply_catalog_path(state: &mut ParseState, environment: &Environment) -> Resu
     {
         state.config.catalog_path = PathBuf::from(path);
         state.explicit.insert("nanofaas.registry.path");
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+fn apply_containerd(
+    property: &str,
+    value: &str,
+    source: &str,
+    config: &mut crate::config::ContainerdDeploymentOverrides,
+) -> Result<(), String> {
+    use crate::config::{
+        DEFAULT_CONTAINERD_AVAILABILITY_TIMEOUT, DEFAULT_CONTAINERD_CNI_PLUGIN_TIMEOUT,
+        DEFAULT_CONTAINERD_READINESS_POLL_INTERVAL, DEFAULT_CONTAINERD_READINESS_TIMEOUT,
+        DEFAULT_CONTAINERD_STOP_TIMEOUT,
+    };
+    let text = (!crate::java_text::java_is_blank(value)).then_some(value);
+    match property {
+        "nanofaas.containerd.socket-path" => config.socket_path = text.map(PathBuf::from),
+        "nanofaas.containerd.namespace" => config.namespace = text.map(str::to_owned),
+        "nanofaas.containerd.runtime-binary" => config.runtime_binary = text.map(str::to_owned),
+        "nanofaas.containerd.network-name" => config.network_name = text.map(str::to_owned),
+        "nanofaas.containerd.cni-plugin-directory" => {
+            config.cni_plugin_directory = text.map(PathBuf::from)
+        }
+        "nanofaas.containerd.cni-config-directory" => {
+            config.cni_config_directory = text.map(PathBuf::from)
+        }
+        "nanofaas.containerd.cni-cache-directory" => {
+            config.cni_cache_directory = text.map(PathBuf::from)
+        }
+        "nanofaas.containerd.state-directory" => config.state_directory = text.map(PathBuf::from),
+        "nanofaas.containerd.registry-hosts-directory" => {
+            config.registry_hosts_directory = text.map(PathBuf::from)
+        }
+        "nanofaas.containerd.cni-plugin-timeout" => {
+            config.cni_plugin_timeout = Some(parse_positive_duration(
+                source,
+                value,
+                DEFAULT_CONTAINERD_CNI_PLUGIN_TIMEOUT,
+            )?)
+        }
+        "nanofaas.containerd.stop-timeout" => {
+            config.stop_timeout = Some(parse_positive_duration(
+                source,
+                value,
+                DEFAULT_CONTAINERD_STOP_TIMEOUT,
+            )?)
+        }
+        "nanofaas.containerd.availability-timeout" => {
+            config.availability_timeout = Some(parse_positive_duration(
+                source,
+                value,
+                DEFAULT_CONTAINERD_AVAILABILITY_TIMEOUT,
+            )?)
+        }
+        "nanofaas.containerd.readiness-timeout" => {
+            config.readiness_timeout = Some(parse_positive_duration(
+                source,
+                value,
+                DEFAULT_CONTAINERD_READINESS_TIMEOUT,
+            )?)
+        }
+        "nanofaas.containerd.readiness-poll-interval" => {
+            config.readiness_poll_interval = Some(parse_positive_duration(
+                source,
+                value,
+                DEFAULT_CONTAINERD_READINESS_POLL_INTERVAL,
+            )?)
+        }
+        "nanofaas.containerd.systemd-cgroup" => {
+            config.systemd_cgroup = text
+                .map(|value| parse_spring_bool(source, value))
+                .transpose()?
+        }
+        "nanofaas.containerd.cgroups-path" => config.cgroups_path = text.map(str::to_owned),
+        "nanofaas.containerd.cpuset" => config.cpuset = text.map(str::to_owned),
+        "nanofaas.containerd.callback-url" => config.callback_url = text.map(str::to_owned),
+        _ => return Err(format!("unrecognized containerd property {property}")),
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+fn finalize_containerd(state: &mut ParseState, environment: &Environment) -> Result<(), String> {
+    if state.containerd_selected {
+        state.config.containerd = Some(
+            std::mem::take(&mut state.containerd)
+                .resolve(environment.get("XDG_RUNTIME_DIR"), environment.get("HOME"))
+                .map_err(|error| error.to_string())?,
+        );
+    } else if let Some(property) = state
+        .explicit
+        .iter()
+        .find(|property| property.starts_with("nanofaas.containerd."))
+    {
+        return Err(format!(
+            "{property} requires nanofaas.deployment.default-backend=containerd"
+        ));
     }
     Ok(())
 }
@@ -1834,6 +2040,87 @@ mod tests {
                 .to_string(),
             Err(error) => error,
         }
+    }
+
+    #[cfg(all(
+        feature = "containerd-backend",
+        target_os = "linux",
+        not(any(
+            feature = "container-deployment-provider",
+            feature = "k8s-deployment-provider"
+        ))
+    ))]
+    #[test]
+    fn containerd_selector_uses_cli_precedence_without_implicit_activation() {
+        assert!(parse_ok(&[], &[]).containerd.is_none());
+        let config = parse_ok(
+            &[
+                "--nanofaas.deployment.default-backend=containerd",
+                "--nanofaas.containerd.stop-timeout",
+                "12s",
+                "--nanofaas.containerd.systemd-cgroup=false",
+            ],
+            &[
+                ("NANOFAAS_DEPLOYMENT_DEFAULTBACKEND", "invalid"),
+                ("NANOFAAS_CONTAINERD_STOPTIMEOUT", "invalid"),
+                ("NANOFAAS_CONTAINERD_SYSTEMDCGROUP", "invalid"),
+                ("HOME", "/home/operator"),
+                ("XDG_RUNTIME_DIR", "/run/operator"),
+            ],
+        )
+        .containerd
+        .unwrap();
+        assert_eq!(config.stop_timeout, Duration::from_secs(12));
+        assert_eq!(
+            config.socket_path,
+            PathBuf::from("/run/operator/containerd/containerd.sock")
+        );
+        assert!(!config.systemd_cgroup);
+    }
+
+    #[cfg(all(
+        feature = "containerd-backend",
+        target_os = "linux",
+        not(any(
+            feature = "container-deployment-provider",
+            feature = "k8s-deployment-provider"
+        ))
+    ))]
+    #[test]
+    fn containerd_settings_require_selection_and_a_durable_catalog() {
+        assert!(
+            parse_err(
+                &[],
+                &[("NANOFAAS_CONTAINERD_SOCKETPATH", "/run/containerd.sock")]
+            )
+            .contains("requires nanofaas.deployment.default-backend=containerd")
+        );
+        assert!(
+            parse_err(
+                &[
+                    "--experimental-in-memory",
+                    "--nanofaas.deployment.default-backend=containerd",
+                ],
+                &[
+                    ("HOME", "/home/operator"),
+                    ("XDG_RUNTIME_DIR", "/run/operator")
+                ]
+            )
+            .contains("requires a durable function catalog")
+        );
+        assert!(
+            parse_err(&["--nanofaas.containerd.bind-host=127.0.0.1"], &[])
+                .contains("unsupported option")
+        );
+    }
+
+    #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
+    #[test]
+    fn containerd_selector_is_unavailable_without_the_private_feature() {
+        assert!(
+            parse_err(&["--nanofaas.deployment.default-backend=containerd"], &[])
+                .contains("not implemented in this build")
+        );
     }
 
     #[test]

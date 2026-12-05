@@ -857,6 +857,7 @@ cargo build --locked --offline -p nanofaas-control-plane \
   --no-default-features --features containerd-backend --bin nanofaas-control-plane
 NANOFAAS_NATIVE_CONTROL_PLANE=1 NANOFAAS_NATIVE_RESTART=0 \
   NANOFAAS_NATIVE_CONTROL_PLANE_BINARY="$binary" \
+  NANOFAAS_NATIVE_CONTAINERD_INSPECTOR="$inspector" \
   NANOFAAS_NATIVE_ONE_SHOT_ROOTFS="$rootfs" \
   sh tools/containerd-transport-probe/tests/native-delegated.sh "$containerd"
 ```
@@ -870,8 +871,22 @@ la riduzione e l'assenza di container dopo il DELETE. Il probe è stato
 verificato separatamente su un task SDK reale, anche dopo aver riavviato
 il daemon, e resta esterno al binario del control plane.
 
-Il binario di `c53cfd0` fallisce prima di servire `/actuator/health`
-perché rifiuta `NANOFAAS_DEPLOYMENT_DEFAULTBACKEND=containerd`.
-La variante del router esistente passa in 74,09 secondi con lo stesso
-SDK. La verifica end-to-end del binario resta da completare con il
-collegamento del provider all’avvio.
+Il binario iniziale `c53cfd0` rifiutava il selettore prima di servire
+`/actuator/health`. La configurazione revisionata ora permette
+`nanofaas.deployment.default-backend=containerd` nel profilo privato
+Linux. La prova nativa con containerd 2.2.2, crun e lo SDK Rust
+originale ha verificato `0 → 2 → 1`, invocazioni con risposta HTTP
+200, conservazione dei PID dopo il riavvio del control plane e
+inventario vuoto dopo `DELETE` con risposta HTTP 204.
+
+La decisione di composizione avviene prima di aprire i listener. La
+selezione richiede un catalogo durevole e una build priva di altri
+provider deployment. La verifica di disponibilità del daemon avviene
+al momento della registrazione gestita, con un timeout distinto da
+quello usato dalle altre RPC. Con socket assente, una prova di
+processo ha osservato health 200, registrazione EXTERNAL 201 e rifiuto
+della registrazione gestita senza una voce residua nel catalogo.
+
+La modalità one-shot e l’esposizione tramite le ricette pubbliche
+restano in lavorazione. La prova con socket assente non esercita il
+fallback Java di una richiesta DEPLOYMENT con un endpoint di riserva.

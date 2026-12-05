@@ -1974,7 +1974,6 @@ impl CatalogCoordinator {
         ),
         MutationError,
     > {
-        self.validate_containerd_registration(spec)?;
         let prepared = prepare_many(config, &spec.image, desired, self.limits.max_bytes)
             .await
             .map_err(map_containerd_prepare_error)?;
@@ -1990,8 +1989,8 @@ impl CatalogCoordinator {
         Ok((prepared, published))
     }
 
-    /// The owned registration mutation. A zero desired count publishes the
-    /// empty Desired state without daemon, image or replica admission work.
+    /// The owned registration mutation. After the optional provider probe,
+    /// zero desired replicas publish an empty state without image or task work.
     /// Otherwise: pending Cleanup save, one launch per exact attempt, bounded
     /// readiness, one Desired save, then admission and generation. On a known
     /// precommit failure every persisted attempt is compensated; an uncertain
@@ -2002,6 +2001,11 @@ impl CatalogCoordinator {
         spec: &ResolvedFunctionSpec,
         config: &ContainerdConfig,
     ) -> Result<MutationOutcome, MutationError> {
+        self.validate_containerd_registration(spec)?;
+        config
+            .probe_availability()
+            .await
+            .map_err(map_containerd_prepare_error)?;
         let desired = containerd_desired_replicas(spec);
         if desired == 0 {
             return self.run_containerd_empty_register(spec).await;
@@ -2060,7 +2064,6 @@ impl CatalogCoordinator {
         &self,
         spec: &ResolvedFunctionSpec,
     ) -> Result<MutationOutcome, MutationError> {
-        self.validate_containerd_registration(spec)?;
         let objects = empty_desired_objects(self.limits.max_bytes)
             .map_err(|error| MutationError::SaveFailed(error.to_string()))?;
         let entry = managed_entry(

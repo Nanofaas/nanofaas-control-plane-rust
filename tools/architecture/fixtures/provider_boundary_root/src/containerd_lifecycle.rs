@@ -14,3 +14,7 @@ fn probe() {
 fn slot() -> Option<LocalSlot> {
     None
 }
+
+pub fn from_settings() -> ContainerdConfig {
+    ContainerdConfig
+}

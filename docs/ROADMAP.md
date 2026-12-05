@@ -97,8 +97,9 @@ anche mentre lo scaling attende una lease. Una fixture privata invoca
 l’SDK originale tramite il dispatch one-shot e verifica il rilascio
 dello slot con la ricevuta esatta. Il singolo osservatore del provider
 verifica le ricevute degli slot inviati e viene chiuso con il control plane.
-Restano la registrazione e il lifecycle one-shot durevoli e l’attivazione
-del provider nel binario.
+L’avvio del provider ordinario nel binario privato è stato verificato
+su containerd reale. Restano la registrazione e il lifecycle one-shot
+durevoli e l’esposizione nelle ricette pubbliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

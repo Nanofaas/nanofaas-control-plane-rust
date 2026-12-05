@@ -85,6 +85,15 @@ fn print_usage() {
     );
     println!();
     println!("Canonical Java property flags (the environment spelling is shown):");
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    {
+        println!(
+            "  --nanofaas.deployment.default-backend containerd   Select the private containerd provider (NANOFAAS_DEPLOYMENT_DEFAULTBACKEND)."
+        );
+        println!(
+            "  --nanofaas.containerd.socket-path PATH             Unix socket (NANOFAAS_CONTAINERD_SOCKETPATH; default $XDG_RUNTIME_DIR/containerd/containerd.sock)."
+        );
+    }
     println!(
         "  --server.port PORT                 API port on the loopback default address (SERVER_PORT; 0 = ephemeral)."
     );

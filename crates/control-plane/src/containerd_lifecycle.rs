@@ -57,6 +57,8 @@ pub(crate) struct ContainerdConfig {
     pub(crate) cpuset: Option<String>,
     /// Bounded RPC and management observation timeout.
     pub(crate) timeout: Duration,
+    /// Java provider selection probes availability before registration.
+    pub(crate) availability_timeout: Option<Duration>,
     pub(crate) stop_timeout: Duration,
     pub(crate) cni_plugin_timeout: Duration,
     pub(crate) readiness_timeout: Duration,
@@ -72,7 +74,97 @@ pub(crate) struct ContainerdConfig {
     pub(crate) cgroups_path: Option<String>,
 }
 
+pub(crate) fn from_settings(
+    settings: crate::config::ContainerdDeploymentConfig,
+) -> Result<ContainerdConfig, String> {
+    settings.validate().map_err(|error| error.to_string())?;
+    let namespace = settings.namespace;
+    if !namespace.bytes().all(|byte| matches!(byte, 0x20..=0x7e)) {
+        return Err("nanofaas.containerd.namespace requires an ASCII metadata value".to_owned());
+    }
+    let (architecture, variant) = match std::env::consts::ARCH {
+        "x86_64" => ("amd64", ""),
+        "aarch64" => ("arm64", "v8"),
+        architecture => {
+            return Err(format!(
+                "unsupported containerd target architecture {architecture}"
+            ));
+        }
+    };
+    for (setting, path) in [
+        ("cni-plugin-directory", &settings.cni_plugin_directory),
+        ("cni-config-directory", &settings.cni_config_directory),
+    ] {
+        if !path.is_dir() {
+            return Err(format!(
+                "nanofaas.containerd.{setting} must point to an existing directory"
+            ));
+        }
+    }
+    for path in [&settings.state_directory, &settings.cni_cache_directory] {
+        std::fs::create_dir_all(path)
+            .map_err(|error| format!("containerd cannot create {}: {error}", path.display()))?;
+    }
+    let path_text = |path: &Path| path.to_str().expect("validated UTF-8 path").to_owned();
+    let location = RecoveryLocation {
+        socket_path: path_text(&settings.socket_path),
+        namespace,
+        state_directory: path_text(&settings.state_directory),
+        receipt_directory: path_text(&settings.cni_cache_directory),
+    };
+    location.validate().map_err(|error| error.to_string())?;
+    let runtime = RuntimeOptions {
+        no_new_keyring: true,
+        binary_name: settings.runtime_binary,
+        root: path_text(&settings.state_directory.join("crun")),
+        systemd_cgroup: settings.systemd_cgroup,
+        ..RuntimeOptions::default()
+    };
+    Ok(ContainerdConfig {
+        location,
+        plugin_directory: settings.cni_plugin_directory,
+        config_directory: settings.cni_config_directory,
+        network_name: settings.network_name,
+        callback_url: settings.callback_url,
+        cpuset: settings.cpuset,
+        timeout: Duration::from_secs(8),
+        availability_timeout: Some(settings.availability_timeout),
+        stop_timeout: settings.stop_timeout,
+        cni_plugin_timeout: settings.cni_plugin_timeout,
+        readiness_timeout: settings.readiness_timeout,
+        readiness_poll_interval: settings.readiness_poll_interval,
+        max_conflist_bytes: 4096,
+        max_receipt_bytes: 4096,
+        max_account_bytes: 65_536,
+        max_blob_bytes: 1_048_576,
+        registry_hosts: settings.registry_hosts_directory,
+        platform: Platform {
+            os: "linux".to_owned(),
+            architecture: architecture.to_owned(),
+            variant: variant.to_owned(),
+            ..Platform::default()
+        },
+        runtime,
+        cgroups_path: Some(settings.cgroups_path),
+    })
+}
+
 impl ContainerdConfig {
+    pub(crate) async fn probe_availability(&self) -> Result<(), LifecycleError> {
+        let Some(timeout) = self.availability_timeout else {
+            return Ok(());
+        };
+        let namespace = self
+            .location
+            .namespace
+            .parse()
+            .map_err(|_| LifecycleError::Namespace)?;
+        connect_version(Path::new(&self.location.socket_path), &namespace, timeout)
+            .await
+            .map(|_| ())
+            .map_err(|error| LifecycleError::Connect(error.to_string()))
+    }
+
     fn attempt_request<'a>(&self, record: &'a AttemptRecord) -> CleanupRequest<'a> {
         CleanupRequest {
             namespace: &record.location.namespace,

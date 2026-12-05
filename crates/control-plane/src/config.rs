@@ -962,6 +962,23 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        if let Some(settings) = &self.containerd {
+            if cfg!(any(
+                feature = "container-deployment-provider",
+                feature = "k8s-deployment-provider"
+            )) {
+                return Err(ConfigError::InvalidContainerd(
+                    "the private containerd selection requires a build without another deployment provider".to_owned(),
+                ));
+            }
+            if self.experimental_in_memory {
+                return Err(ConfigError::InvalidContainerd(
+                    "containerd requires a durable function catalog".to_owned(),
+                ));
+            }
+            settings.validate()?;
+        }
         #[cfg(feature = "forecasting")]
         self.forecasting.validate()?;
         // Volatile mode must not name a catalog file: an explicit path would be

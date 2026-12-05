@@ -18,6 +18,8 @@ cargo test --locked --offline -p nanofaas-control-plane \
   --no-default-features --features containerd-backend --lib containerd_config_tests
 ```
 
-This review covers resolution of the typed configuration. Startup input
-selection, construction of the provider facade, and the full process test
-with the native daemon are pending.
+The startup integration binds the canonical Java properties to the
+reviewed resolver and lets `AppState` construct the existing ordinary
+provider. The [native process verification](2026-12-04-containerd-adapter-first-review.md#avvio-dal-binario-reale)
+checks the same container IDs and PIDs independently of the catalog.
+The private feature remains outside the public recipe set.

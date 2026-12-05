@@ -12,7 +12,8 @@ use crate::containerd_lifecycle::{
     StartupAttempt::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
-    classify_startup, cleanup_catalog_removal, plan_startup_restore, supports_ordinary_dispatch,
+    classify_startup, cleanup_catalog_removal, from_settings as configure_containerd,
+    plan_startup_restore, supports_ordinary_dispatch,
 };
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -70,7 +71,8 @@ pub enum AppStateError {
     /// reported before any listener is bound.
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        all(feature = "containerd-backend", target_os = "linux")
     ))]
     Provider(String),
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -90,7 +92,8 @@ impl fmt::Display for AppStateError {
             }
             #[cfg(any(
                 feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
+                feature = "container-deployment-provider",
+                all(feature = "containerd-backend", target_os = "linux")
             ))]
             Self::Provider(message) => write!(formatter, "{message}"),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -258,6 +261,15 @@ impl AppState {
     /// bound. The blocking load runs on `spawn_blocking`; the async reactor is
     /// never used for filesystem I/O.
     pub async fn new(config: Config) -> Result<Self, AppStateError> {
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        if let Some(settings) = config.containerd.clone() {
+            config.validate()?;
+            let provider = tokio::task::spawn_blocking(move || configure_containerd(settings))
+                .await
+                .map_err(|error| AppStateError::Provider(error.to_string()))?
+                .map_err(AppStateError::Provider)?;
+            return Self::new_with_containerd_provider(config, Arc::new(provider)).await;
+        }
         // The production binary composes the provider from the documented
         // environment inputs before any listener is bound. Test builds keep the
         // explicit private constructor below so existing core tests never read
@@ -367,7 +379,7 @@ impl AppState {
 
     /// Private composition for the ordinary containerd path. The same
     /// coordinator owns registration and the same invocation owner dispatches
-    /// the published endpoint. No production flag or recipe selects it yet.
+    /// the published endpoint. The private startup profile can select it.
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) async fn new_with_containerd_provider(
         config: Config,
