@@ -2032,6 +2032,121 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
 }
 
 #[tokio::test]
+async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disconnects() {
+    use crate::catalog_coordinator::TestPause;
+    use crate::offload_actuation::ActivationStatus;
+    use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs};
+    use crate::{AppState, Config};
+    use std::{collections::BTreeMap, sync::Arc, time::Duration};
+    use tokio::time::Instant;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for replica in ["process-a", "process-b", "process-a", "process-b"] {
+        installed_runtime(&runtime, replica);
+    }
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let mut function = spec("echo", true);
+    function.concurrency = Some(2);
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    let duration = Duration::from_secs(5);
+    let lifecycle = LogicalEpochs::new("session".into(), duration, duration, duration);
+    let (_, inbox) = tokio::sync::mpsc::channel(1);
+    let mut service = LogicalEpochService::start(
+        lifecycle,
+        state.clone(),
+        inbox,
+        |_, _| std::future::ready(None),
+        || true,
+    );
+    let forecasts = BTreeMap::from([("echo".to_owned(), 4.0)]);
+    let negotiate = |epoch| {
+        negotiate_echo(
+            target.id,
+            2,
+            epoch,
+            "session",
+            Instant::now(),
+            Duration::from_secs(60),
+        )
+    };
+    service
+        .stage(negotiate(1), forecasts.clone(), false)
+        .await
+        .unwrap();
+    assert!(service.activate("wrong-session", 1).await.is_err());
+
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    {
+        let activate = service.activate("session", 1);
+        tokio::pin!(activate);
+        tokio::select! {
+            result = &mut activate => panic!("activation ended before catalog save: {}", result.is_ok()),
+            () = async {
+                while !pause.has_entered() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+    let was_paused = !capacity.can_dispatch(&target);
+    pause.release();
+    assert!(was_paused);
+    // The catalog and the activation owner finish while no API caller is waiting.
+    tokio::time::timeout(duration, async {
+        while !capacity.can_dispatch(&target) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let (a, b) = tokio::join!(
+        service.activate("session", 1),
+        service.activate("session", 1)
+    );
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert_eq!(a.status, ActivationStatus::Prepared);
+    assert_eq!(a.ready_replicas["echo"], 2);
+    assert!(Arc::ptr_eq(&a, &b));
+    assert_eq!(fake.requests().len(), 7);
+
+    service.stage(negotiate(2), forecasts, false).await.unwrap();
+    assert!(service.activate("session", 1).await.is_err());
+    let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
+    assert!(service.shutdown().await.is_err());
+    assert!(service.activate("session", 2).await.is_err());
+    drop(occupied);
+    service.shutdown().await.unwrap();
+    assert_eq!(fake.requests().len(), 9);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_prepare() {
     use crate::catalog_coordinator::TestPause;
     use crate::offload_actuation::ActuationError;

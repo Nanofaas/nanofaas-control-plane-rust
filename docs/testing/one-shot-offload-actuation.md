@@ -91,3 +91,12 @@ con tutte le repliche locali pronte. Una ripetizione restituisce
 lo stesso piano dopo la scadenza delle ricevute, senza rete o nuove
 mutazioni. La prova di rollover senza peer verifica `PREPARED` e
 i conteggi delle repliche.
+
+La prova `docker_one_shot_service_completes_after_the_last_activation_waiter_disconnects`
+usa il task proprietario del lifecycle. Interrompe l’unico attendente
+durante il salvataggio del catalogo e osserva le ammissioni riaperte
+prima di chiedere il risultato. Due chiamanti ricevono lo stesso
+oggetto risultato e una sola espansione fisica. La prova verifica
+anche che una nuova epoca sostituisca l’esito interrogabile e che
+uno shutdown con invocazione in corso possa essere ritentato.
+Il servizio è compilato nei test locali.

@@ -5,6 +5,10 @@ use std::{collections::BTreeMap, time::Duration};
 #[path = "offload_readiness_exchange.rs"]
 mod exchange;
 
+#[path = "offload_epoch_service.rs"]
+mod service;
+pub(crate) use service::LogicalEpochService;
+
 use crate::AppState;
 use crate::offload_actuation::{ActuationError, EpochActuation};
 use crate::offload_auction_state::AuctionState;

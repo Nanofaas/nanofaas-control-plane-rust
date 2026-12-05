@@ -1,0 +1,258 @@
+//! Own the activation command across caller cancellation and share one result per epoch.
+
+use std::{collections::BTreeMap, future::Future, sync::Arc};
+
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
+
+use super::LogicalEpochs;
+use crate::AppState;
+use crate::offload_actuation::{ActivationOutcome, ActuationError};
+use crate::offload_coordinator::EpochCoordinator;
+use crate::offload_round_inbox::{InboundPeer, Receipt};
+
+type Outcome = Result<Arc<ActivationOutcome>, Arc<ActuationError>>;
+
+#[derive(Clone)]
+struct ActivationTicket {
+    epoch: i64,
+    request: watch::Sender<bool>,
+    outcome: watch::Receiver<Option<Outcome>>,
+}
+
+struct ActivationSlot {
+    epoch: i64,
+    request: watch::Receiver<bool>,
+    outcome: watch::Sender<Option<Outcome>>,
+}
+
+struct Stage {
+    coordinator: EpochCoordinator,
+    forecasts: BTreeMap<String, f64>,
+    local_fallback: bool,
+    reply: oneshot::Sender<Result<(), ActuationError>>,
+}
+
+enum Command {
+    Stage(Box<Stage>),
+    Shutdown(oneshot::Sender<Result<(), ActuationError>>),
+}
+
+pub(crate) struct LogicalEpochService {
+    session: String,
+    current: watch::Receiver<Option<ActivationTicket>>,
+    commands: mpsc::Sender<Command>,
+    owner: Option<JoinHandle<Result<(), ActuationError>>>,
+}
+
+impl LogicalEpochService {
+    pub(crate) fn start<S, F, P>(
+        lifecycle: LogicalEpochs,
+        state: AppState,
+        inbound: mpsc::Receiver<InboundPeer>,
+        send: S,
+        peers_current: P,
+    ) -> Self
+    where
+        S: Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
+        F: Future<Output = Option<Vec<u8>>> + Send + 'static,
+        P: Fn() -> bool + Send + Sync + 'static,
+    {
+        let session = lifecycle.session.clone();
+        let (commands, inbox) = mpsc::channel(1);
+        let (published, current) = watch::channel(None);
+        let owner = Owner {
+            session: session.clone(),
+            lifecycle,
+            state,
+            inbound,
+            inbox,
+            published,
+            slot: None,
+        };
+        Self {
+            session,
+            current,
+            commands,
+            owner: Some(tokio::spawn(owner.run(send, peers_current))),
+        }
+    }
+
+    pub(crate) async fn stage(
+        &self,
+        coordinator: EpochCoordinator,
+        forecasts: BTreeMap<String, f64>,
+        local_fallback: bool,
+    ) -> Result<(), ActuationError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .send(Command::Stage(Box::new(Stage {
+                coordinator,
+                forecasts,
+                local_fallback,
+                reply,
+            })))
+            .await
+            .map_err(|_| ActuationError::Phase)?;
+        result.await.map_err(|_| ActuationError::Phase)?
+    }
+
+    /// One start signal and one value serve all callers of the current epoch.
+    pub(crate) async fn activate(&self, session: &str, epoch: i64) -> Outcome {
+        let mut ticket = self
+            .current
+            .borrow()
+            .as_ref()
+            .filter(|ticket| session == self.session && ticket.epoch == epoch)
+            .cloned()
+            .ok_or_else(|| Arc::new(ActuationError::Phase))?;
+        ticket.request.send_if_modified(|requested| {
+            let first = !*requested;
+            *requested = true;
+            first
+        });
+        let result = ticket
+            .outcome
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| Arc::new(ActuationError::Phase))?;
+        result.as_ref().expect("published outcome").clone()
+    }
+
+    /// Join the owner only after completing cleanup. Failed drains can be retried.
+    pub(crate) async fn shutdown(&mut self) -> Result<(), ActuationError> {
+        let Some(owner) = self.owner.as_mut() else {
+            return Ok(());
+        };
+        let (reply, result) = oneshot::channel();
+        if self.commands.send(Command::Shutdown(reply)).await.is_ok()
+            && let Ok(result) = result.await
+        {
+            result?;
+        }
+        let result = owner.await;
+        self.owner = None;
+        result.map_err(|_| ActuationError::Phase)?
+    }
+}
+
+struct Owner {
+    session: String,
+    lifecycle: LogicalEpochs,
+    state: AppState,
+    inbound: mpsc::Receiver<InboundPeer>,
+    inbox: mpsc::Receiver<Command>,
+    published: watch::Sender<Option<ActivationTicket>>,
+    slot: Option<ActivationSlot>,
+}
+
+impl Owner {
+    async fn run<S, F, P>(mut self, send: S, peers_current: P) -> Result<(), ActuationError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+        P: Fn() -> bool,
+    {
+        loop {
+            tokio::select! {
+                biased;
+                Some(epoch) = requested(&mut self.slot) => {
+                    let result = self.activate(epoch, &send, &peers_current).await;
+                    let slot = self.slot.as_ref().expect("requested staged epoch");
+                    slot.outcome.send_replace(Some(result.map(Arc::new).map_err(Arc::new)));
+                }
+                command = self.inbox.recv() => match command {
+                    Some(Command::Stage(stage)) => self.stage(*stage).await,
+                    Some(Command::Shutdown(reply)) => {
+                        self.published.send_replace(None);
+                        self.slot = None;
+                        let result = self.lifecycle.drain(&self.state).await;
+                        let finished = result.is_ok();
+                        let _ = reply.send(result);
+                        if finished { return Ok(()); }
+                    }
+                    None => {
+                        self.published.send_replace(None);
+                        self.slot = None;
+                        return self.lifecycle.drain(&self.state).await;
+                    }
+                },
+                Some(incoming) = self.inbound.recv() => {
+                    if let Some((epoch, _)) = self.lifecycle.active.as_ref() {
+                        self.lifecycle.receive_readiness(
+                            &self.state, &self.session, *epoch, incoming, peers_current(),
+                        );
+                    } else {
+                        let _ = incoming.reply.send(Receipt::Rejected);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stage(&mut self, stage: Stage) {
+        let Stage {
+            coordinator,
+            forecasts,
+            local_fallback,
+            reply,
+        } = stage;
+        let epoch = coordinator.logical_identity().map(|(_, epoch)| epoch);
+        let result = self
+            .lifecycle
+            .stage(&self.state, coordinator, forecasts, local_fallback)
+            .await;
+        if result.is_ok() {
+            let epoch = epoch.expect("staged a logical epoch");
+            let (request, request_rx) = watch::channel(false);
+            let (outcome, outcome_rx) = watch::channel(None);
+            self.slot = Some(ActivationSlot {
+                epoch,
+                request: request_rx,
+                outcome,
+            });
+            self.published.send_replace(Some(ActivationTicket {
+                epoch,
+                request,
+                outcome: outcome_rx,
+            }));
+        }
+        let _ = reply.send(result);
+    }
+
+    async fn activate<S, F, P>(
+        &mut self,
+        epoch: i64,
+        send: &S,
+        peers_current: &P,
+    ) -> Result<ActivationOutcome, ActuationError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+        P: Fn() -> bool,
+    {
+        if self.lifecycle.active.is_some() && self.lifecycle.previous.is_some() {
+            self.lifecycle.retire_previous(&self.state).await?;
+        }
+        self.lifecycle
+            .activate(
+                &self.state,
+                &self.session,
+                epoch,
+                &mut self.inbound,
+                send,
+                peers_current,
+            )
+            .await
+    }
+}
+
+async fn requested(slot: &mut Option<ActivationSlot>) -> Option<i64> {
+    let Some(slot) = slot.as_mut().filter(|slot| slot.outcome.borrow().is_none()) else {
+        return std::future::pending().await;
+    };
+    slot.request.wait_for(|requested| *requested).await.ok()?;
+    Some(slot.epoch)
+}

@@ -814,9 +814,14 @@ installato, le repliche richieste e pronte e l’esito `PREPARED` oppure
 piano restituisce lo stesso piano, anche se la relativa finestra di
 routing è terminata. La prova interrompe l’attesa durante READY,
 riprende entro il budget originale e ripete l’attivazione senza
-nuovi scambi o mutazioni. L’attivazione è ancora collegata tramite
-il driver locale di prova. Restano il comando HTTP operativo e il
-lavoro posseduto dal servizio per le richieste concorrenti disconnesse.
+nuovi scambi o mutazioni. Un task del servizio possiede il lifecycle
+e mantiene una richiesta e un esito condivisi per l’ultima epoca
+predisposta. Il test locale cancella l’unico chiamante durante un
+salvataggio, poi osserva le ammissioni riaperte prima di inviare due
+nuove richieste, che ricevono lo stesso esito. Lo shutdown attende
+il rilascio del catalogo e può essere ritentato se una funzione ha
+ancora lavoro in corso. Restano il comando HTTP operativo e la
+composizione con il servizio P2P di produzione.
 
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
