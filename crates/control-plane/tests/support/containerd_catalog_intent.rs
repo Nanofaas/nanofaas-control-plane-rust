@@ -1,22 +1,28 @@
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use nanofaas_containerd_transport_probe::{ContainerRecord, Task, TaskStatus, connect_version};
+use nanofaas_containerd_transport_probe::{
+    ContainerRecord, OciProcessOverrides, Task, TaskStatus, connect_version,
+};
+use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use serde_json::json;
 
 use crate::{
     Config,
     capacity::CapacityRegistry,
-    catalog::{Catalog, CatalogLimits, test_hooks::FaultPoint},
+    catalog::{Catalog, CatalogEntry, CatalogLimits, DeploymentMetadata, test_hooks::FaultPoint},
     catalog_coordinator::{CatalogCoordinator, MutationError, TestPause},
     config::FunctionDefaults,
     containerd_lifecycle::{
         ContainerdConfig, LifecycleError, cleanup_catalog_attempt, recover_ready_endpoint,
     },
-    containerd_recovery::{AttemptPhase, RecordError, read},
+    containerd_recovery::{
+        AttemptIdentity, AttemptPhase, AttemptRecord, RecordError, RecoveryLocation, read, store,
+    },
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
     registry::{DispatchLookup, Registry, RegistryError},
@@ -619,4 +625,353 @@ pub(crate) async fn verify_registration(
         );
         std::fs::remove_file(&catalog_path).unwrap();
     }
+}
+
+fn deployment_entry(name: &str, objects: BTreeMap<String, String>) -> CatalogEntry {
+    let spec: FunctionSpec = serde_json::from_value(json!({
+        "name": name,
+        "image": "example:latest",
+        "executionMode": "DEPLOYMENT",
+        "scalingConfig": {"minReplicas": 1}
+    }))
+    .expect("valid function spec");
+    let metadata = DeploymentMetadata::new(
+        Some(ExecutionMode::Deployment),
+        Some(ExecutionMode::Deployment),
+        Some(CONTAINERD_BACKEND_ID.to_owned()),
+        None,
+        None,
+        Some(objects),
+        Some(1),
+    )
+    .expect("valid deployment metadata");
+    CatalogEntry::new(spec, Some(metadata))
+}
+
+/// Restart the control plane against a published attempt. Startup must adopt
+/// the existing task, keep its durable identity and resume dispatch without
+/// replacing the PID or incarnation.
+pub(crate) async fn verify_published_startup(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let catalog_path = fixture.join("startup-published.json");
+    let name = "startup-published";
+    let settings = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+
+    let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    let router = crate::api::router(state.clone());
+    let registration = serde_json::to_vec(&json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": 30_000,
+        "concurrency": 1,
+    }))
+    .unwrap();
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/v1/functions")
+                .header("content-type", "application/json")
+                .body(Body::from(registration))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 201, "{}", String::from_utf8_lossy(&body));
+    let registered: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let endpoint = registered["endpointUrl"].as_str().unwrap().to_owned();
+
+    let catalog = Catalog::new(catalog_path.clone());
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let published = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(published.phase, AttemptPhase::Published);
+    let identity = published.identity.clone();
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let task = Task::new(&namespace, &identity.container_id).unwrap();
+    let before = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.status, TaskStatus::Running);
+
+    // A control-plane restart leaves the owned daemon task in place.
+    drop(router);
+    drop(state);
+
+    let restarted = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    let recovered = restarted
+        .get_function(name)
+        .expect("the published attempt is recovered");
+    assert_eq!(recovered.endpoint_url.as_deref(), Some(endpoint.as_str()));
+    assert!(matches!(
+        restarted.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let record = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(record.phase, AttemptPhase::Published);
+    assert_eq!(
+        record.identity, identity,
+        "startup must preserve the durable attempt identity"
+    );
+    let after = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after, before, "startup must adopt the same task and PID");
+
+    let router = crate::api::router(restarted.clone());
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/functions/{name}:invoke"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"input":{"iterations":0,"working_set_bytes":0,"seed":37}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+    let invoked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(invoked["status"], "success");
+    assert_eq!(invoked["output"], 37);
+
+    cleanup_catalog_attempt(
+        &config,
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .await
+    .unwrap();
+    assert!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
+}
+
+/// Startup resolves ownership before any runtime call. A valid pending attempt
+/// is cleaned by its exact durable identity and its entry is removed only after
+/// the catalog save commits. A live duplicate prevents startup before any
+/// cleanup can be attempted through startup or the API.
+pub(crate) async fn verify_pending_startup(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    let catalog_path = fixture.join("startup-pending.json");
+    let catalog = Catalog::new(catalog_path.clone());
+    let settings = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+    let registry = Arc::new(Mutex::new(Registry::new()));
+    let owner = coordinator(Some(catalog.clone()), registry, Some(Arc::clone(&config)));
+
+    let pending_spec = spec(json!({
+        "name": "startup-pending",
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+    }));
+    let prepared = owner
+        .save_containerd_intent(&pending_spec, &config)
+        .await
+        .unwrap();
+    prepared
+        .launch(
+            &config,
+            OciProcessOverrides {
+                cgroups_path: config.cgroups_path.as_deref(),
+                ..OciProcessOverrides::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    owner.join().await.unwrap();
+
+    let [pending_entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let pending = read(
+        &pending_entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.phase, AttemptPhase::Pending);
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let task = Task::new(&namespace, &pending.identity.container_id).unwrap();
+    assert_eq!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+
+    let mut entries = catalog.load(LIMITS).unwrap();
+    entries.push(deployment_entry("startup-legacy", BTreeMap::new()));
+
+    let mut mismatched_objects = BTreeMap::new();
+    let mismatched = AttemptRecord::pending(
+        RecoveryLocation {
+            socket_path: "/other/containerd.sock".to_owned(),
+            namespace: "other-namespace".to_owned(),
+            state_directory: "/other/state".to_owned(),
+            receipt_directory: "/other/receipts".to_owned(),
+        },
+        AttemptIdentity {
+            container_id: "startup-mismatched".to_owned(),
+            snapshot_key: "startup-mismatched-snapshot".to_owned(),
+            parent_chain_id: format!("sha256:{}", "b".repeat(64)),
+            lease_id: "startup-mismatched-lease".to_owned(),
+            token: [0x11; 16],
+        },
+    );
+    store(&mut mismatched_objects, &mismatched, LIMITS.max_bytes).unwrap();
+    entries.push(deployment_entry("startup-mismatched", mismatched_objects));
+
+    entries.push(deployment_entry(
+        "startup-malformed",
+        BTreeMap::from([(CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(), "{".to_owned())]),
+    ));
+    let mut duplicate = pending_entry;
+    duplicate.spec.name = Some("startup-duplicate".to_owned());
+    entries.push(duplicate);
+    catalog.save(&entries, LIMITS).unwrap();
+
+    let ambiguous =
+        crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config)).await;
+    assert!(matches!(
+        ambiguous,
+        Err(crate::state::AppStateError::Catalog(message))
+            if message.contains("duplicate containerd attempt token")
+    ));
+    assert_eq!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    assert_eq!(catalog.load(LIMITS).unwrap().len(), entries.len());
+
+    entries.pop();
+    catalog.save(&entries, LIMITS).unwrap();
+    let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+
+    // The pending attempt is cleaned and its entry is removed by the startup
+    // save. Its task and receipt are gone.
+    assert!(state.get_function("startup-pending").is_none());
+    assert!(matches!(
+        state.dispatch_lookup("startup-pending"),
+        DispatchLookup::Missing
+    ));
+    assert!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let token = u128::from_be_bytes(pending.identity.token);
+    let receipt_path =
+        Path::new(&config.location.receipt_directory).join(format!("{token:032x}.json"));
+    assert!(!receipt_path.exists());
+
+    // Invalid ownership remains hidden, reserves its name and is not cleaned.
+    let entries = catalog.load(LIMITS).unwrap();
+    assert_eq!(entries.len(), 3);
+    for name in ["startup-legacy", "startup-mismatched", "startup-malformed"] {
+        assert!(state.get_function(name).is_none());
+        assert!(matches!(
+            state.dispatch_lookup(name),
+            DispatchLookup::Unavailable { .. }
+        ));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.spec.name.as_deref() == Some(name)),
+            "invalid ownership must remain durable for the migration decision"
+        );
+    }
+    let reserved = state
+        .register_function(spec(json!({
+            "name": "startup-legacy",
+            "image": "unused",
+            "executionMode": "EXTERNAL",
+            "endpointUrl": "http://127.0.0.1:1/",
+            "maxRetries": 0
+        })))
+        .await
+        .expect_err("an unavailable recovery record reserves its name");
+    assert!(matches!(
+        reserved,
+        MutationError::Registry(RegistryError::Pending { .. })
+    ));
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
 }

@@ -303,8 +303,7 @@ ricevuta `RELEASED` associata allo stesso identificatore di esecuzione.
 
 Il dispatch ordinario richiede la selezione di containerd, una
 registrazione pubblicata per quel backend e una generazione attiva.
-Restano da collegare il recupero automatico all’avvio e l’ammissione
-one-shot del provider.
+Resta da collegare l’ammissione one-shot del provider.
 
 ### Cancellazione ordinaria dalle API
 
@@ -322,6 +321,24 @@ Con la ricevuta CNI temporaneamente indisponibile, DELETE restituisce
 catalogo conserva la stessa identità. Ripristinata la ricevuta, un
 nuovo DELETE restituisce 204 e rimuove task, ricevuta e record.
 
+### Ripristino del control plane
+
+L’avvio controlla le identità containerd nell’intero catalogo prima di
+accedere al runtime. Se due record validi rivendicano lo stesso token o
+handle, il control plane rifiuta l’avvio. Anche una DELETE successiva
+richiede quindi un catalogo senza quel conflitto. I record legacy, quelli
+malformati e quelli di una posizione diversa restano indisponibili e
+conservati.
+
+La fixture ricrea `AppState` dal catalogo con lo stesso daemon. Un task
+pubblicato e pronto conserva PID e identità, e il router ottiene 200 e
+output 37 dall’SDK Rust originale. La fixture presenta anche due record
+per lo stesso task pendente effettivamente in esecuzione. Verifica che il
+conflitto lasci intatti task e catalogo. Rimosso il duplicato, il nuovo
+avvio pulisce l’intento pendente e salva il catalogo senza quella funzione.
+Un task pubblicato assente o fermo resta indisponibile in attesa della
+sostituzione.
+
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
 salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione
@@ -332,7 +349,8 @@ La fixture CNI riapre il record a file operativo rimosso e usa il conflist
 originale per DEL. Ripete la pulizia dopo un ADD con risultato perso e
 verifica, in entrambi i casi, il rilascio dell’indirizzo IP. Questo prova
 il recupero dell’attachment con i plugin reali nella stessa namespace
-di mount. Il riavvio del processo con il catalogo resta da provare.
+di mount. Il riavvio del binario completo resta da provare quando il
+provider sarà selezionabile fuori dalla composizione di test.
 
 Con le dipendenze Java fissate, cambiare la directory IPAM nel conflist
 prima di DEL lascia l’indirizzo originale allocato anche quando detach

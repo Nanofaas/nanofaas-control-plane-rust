@@ -322,6 +322,54 @@ pub(crate) async fn cleanup_catalog_attempt(
     cleanup(config, &record).await
 }
 
+/// Startup classification for one recognized containerd catalog entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupAttempt {
+    /// No owned attempt record. Legacy records remain unavailable pending the
+    /// migration decision and never authorize cleanup.
+    Unowned,
+    /// A structurally valid PENDING attempt may be cleaned by its exact
+    /// durable identity.
+    Pending,
+    /// A structurally valid PUBLISHED attempt may be resumed after runtime
+    /// readiness.
+    Published,
+    /// Malformed or locator-mismatched ownership cannot authorize cleanup or adoption.
+    Invalid,
+}
+
+/// Classify recognized records before runtime calls. A duplicated owned handle
+/// fences startup so no later DELETE can act on its ambiguous identity.
+pub(crate) fn classify_startup<'a>(
+    config: &ContainerdConfig,
+    entries: impl IntoIterator<Item = &'a BTreeMap<String, String>>,
+    max_bytes: usize,
+) -> Result<Vec<StartupAttempt>, LifecycleError> {
+    let mut classified = Vec::new();
+    let mut owned = Vec::new();
+    for objects in entries {
+        let state = match crate::containerd_recovery::read(objects, max_bytes) {
+            Ok(Some(record)) => {
+                let state = if record.verify_location(&config.location).is_err() {
+                    StartupAttempt::Invalid
+                } else {
+                    match record.phase {
+                        AttemptPhase::Pending => StartupAttempt::Pending,
+                        AttemptPhase::Published => StartupAttempt::Published,
+                    }
+                };
+                owned.push(record);
+                state
+            }
+            Ok(None) => StartupAttempt::Unowned,
+            Err(_) => StartupAttempt::Invalid,
+        };
+        classified.push(state);
+    }
+    crate::containerd_recovery::validate_unique(&owned).map_err(LifecycleError::Record)?;
+    Ok(classified)
+}
+
 /// Prepare the durable cleanup intent before retiring any live resources.
 /// A pending record is reserved for cleanup at startup, even if its task is healthy.
 pub(crate) fn prepare_catalog_cleanup(

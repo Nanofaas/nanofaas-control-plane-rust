@@ -5,7 +5,13 @@ use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::ContainerdConfig;
+use crate::containerd_lifecycle::{
+    ContainerdConfig,
+    StartupAttempt::{Invalid, Pending, Published, Unowned},
+    classify_startup, cleanup_catalog_attempt, recover_ready_endpoint,
+};
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
 #[cfg(test)]
@@ -505,6 +511,17 @@ impl AppState {
                     .map_err(|error| AppStateError::Catalog(error.to_string()))?
                     .map_err(|error| AppStateError::Catalog(error.to_string()))?;
             }
+        }
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if let (Some(provider), Some(storage)) = (&containerd, &catalog) {
+            reconcile_containerd_catalog(
+                &mut registry,
+                provider,
+                storage,
+                catalog_limits,
+                config.max_registry_bytes,
+            )
+            .await?;
         }
         // Only AVAILABLE restored specs own capacity and address references.
         // Hidden unavailable recovery records stay hidden and get no dispatch
@@ -2743,4 +2760,75 @@ mod governor_shutdown_review {
         assert!(state.inner.governor.lock().unwrap().is_none());
         state.join_shutdown().await.unwrap();
     }
+}
+
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+async fn reconcile_containerd_catalog(
+    registry: &mut Registry,
+    provider: &ContainerdConfig,
+    storage: &Catalog,
+    limits: CatalogLimits,
+    max_registry_bytes: usize,
+) -> Result<(), AppStateError> {
+    let entries: Vec<_> = registry
+        .recovery_names_for(CONTAINERD_BACKEND_ID)
+        .into_iter()
+        .map(|name| {
+            let entry = registry
+                .recovery_entry(&name)
+                .expect("known recovery record");
+            (name, entry)
+        })
+        .collect();
+    let classified = classify_startup(
+        provider,
+        entries
+            .iter()
+            .map(|(_, entry)| &entry.deployment_metadata.deployment_objects),
+        limits.max_bytes,
+    )
+    .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+
+    let mut changed = false;
+    for ((name, mut entry), phase) in entries.into_iter().zip(classified) {
+        let objects = &entry.deployment_metadata.deployment_objects;
+        let unavailable = match phase {
+            Unowned => "legacy containerd record has no owned attempt".to_owned(),
+            Invalid => "invalid containerd attempt or recovery location".to_owned(),
+            Pending => match cleanup_catalog_attempt(provider, objects, limits.max_bytes).await {
+                Ok(()) => {
+                    registry.detach(&name);
+                    changed = true;
+                    continue;
+                }
+                Err(error) => error.to_string(),
+            },
+            Published => match recover_ready_endpoint(provider, objects, limits.max_bytes).await {
+                Ok(Some(endpoint)) => {
+                    changed |= entry.spec.endpoint_url.as_deref() != Some(endpoint.as_str())
+                        || entry.deployment_metadata.effective_endpoint_url.as_deref()
+                            != Some(endpoint.as_str());
+                    entry.spec.endpoint_url = Some(endpoint.clone());
+                    entry.deployment_metadata.effective_endpoint_url = Some(endpoint);
+                    registry
+                        .replace_entry(&name, entry, max_registry_bytes)
+                        .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                    continue;
+                }
+                Ok(None) => "containerd task is absent or stopped".to_owned(),
+                Err(error) => error.to_string(),
+            },
+        };
+        registry.mark_restore_failed(&name, unavailable);
+    }
+
+    if changed {
+        let storage = storage.clone();
+        let entries = registry.catalog_entries();
+        tokio::task::spawn_blocking(move || storage.save(&entries, limits))
+            .await
+            .map_err(|error| AppStateError::Catalog(error.to_string()))?
+            .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+    }
+    Ok(())
 }

@@ -1268,10 +1268,23 @@ async fn product_launch_on_native_daemon() {
             if std::env::var_os("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS")
                 .is_some_and(|path| !path.is_empty())
             {
+                let sdk = "registry.invalid/nanofaas/probe:sdk";
                 crate::containerd_catalog_intent_tests::verify_http_dispatch(
                     &fixture,
+                    registration_config.clone(),
+                    sdk,
+                )
+                .await;
+                crate::containerd_catalog_intent_tests::verify_published_startup(
+                    &fixture,
+                    registration_config.clone(),
+                    sdk,
+                )
+                .await;
+                crate::containerd_catalog_intent_tests::verify_pending_startup(
+                    &fixture,
                     registration_config,
-                    "registry.invalid/nanofaas/probe:sdk",
+                    sdk,
                 )
                 .await;
             }
