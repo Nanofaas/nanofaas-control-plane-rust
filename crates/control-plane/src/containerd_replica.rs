@@ -320,8 +320,10 @@ pub(crate) struct CleanupRequest<'a> {
     pub snapshot_id: &'a str,
     /// The same random token used by the launch attempt.
     pub owner: [u8; 16],
-    /// Bound applied to every observation and mutation RPC.
+    /// Bound for ordinary RPCs, including sending the stop signals.
     pub timeout: Duration,
+    /// Wait for task exit after sending each stop signal.
+    pub stop_timeout: Duration,
 }
 
 #[derive(Debug)]
@@ -412,7 +414,7 @@ async fn quiesce_owned_task(
     let delete = match observation.status {
         TaskStatus::Created | TaskStatus::Stopped => true,
         TaskStatus::Running => task
-            .stop_owned(client, request.timeout)
+            .stop_owned(client, request.timeout, request.stop_timeout)
             .await
             .map_err(CleanupFailure::Task)?
             .is_some(),
@@ -864,6 +866,7 @@ async fn product_launch_on_native_daemon() {
         snapshot_id: id,
         owner,
         timeout,
+        stop_timeout: timeout,
     };
 
     let started = begin_attempt(&client, &request, launch_request([1; 16], &image.process))
@@ -1238,6 +1241,7 @@ async fn product_launch_on_native_daemon() {
         config_directory,
         network_name: "nanofaas-test".to_owned(),
         timeout,
+        stop_timeout: Duration::from_secs(10),
         cni_plugin_timeout: Duration::from_secs(30),
         readiness_timeout: Duration::from_secs(20),
         readiness_poll_interval: Duration::from_millis(250),

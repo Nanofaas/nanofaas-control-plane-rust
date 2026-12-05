@@ -731,3 +731,34 @@ The native suite passed in 73.47 seconds. The library suite passed 1,213
 tests with three ignored. All nine source rules and 470 dependency
 profiles passed. The source analyzer reported 7,384 unresolved references
 outside its verified scope.
+
+### Independent task stop deadline
+
+In the pinned `containerd-java` 0.25.0, `ContainersServiceImpl.terminate`
+passes `stopTimeout` to each task exit wait, after SIGTERM and after
+SIGKILL. This can be inspected with
+`javap -p -c -cp containerd-java-0.25.0.jar io.nanofaas.containerd.internal.ContainersServiceImpl`.
+Rust now takes separate exit and RPC budgets. The ordinary RPC budget
+still bounds metadata reads, signal RPCs and resource deletion. The
+private native fixture uses the Java default of 10 seconds for task
+exit and keeps its existing 8-second RPC budget.
+
+The transport fixture checks distinct gRPC deadlines for both signals
+and waits. It also checks that only wait expiry escalates to SIGKILL and
+that an ambiguous RPC result leaves the caller responsible for cleanup.
+All 38 transport tests passed with two native cases ignored by default.
+The control-plane native suite passed in 75.38 seconds with the original
+SDK. All nine source rules and 470 dependency profiles passed. The
+source analyzer reported 7,384 unresolved references outside its
+verified scope.
+
+
+### Listener configuration
+
+The Java deployment guide advertises `NANOFAAS_CONTAINERD_BINDHOST`.
+The pinned provider binds this property into its configuration record
+and has no production consumer for it. In Rust, `--listen ADDR`
+configures the control-plane API listener. The containerd deployment
+uses the observed CNI address for each function endpoint. This keeps
+listener ownership with the server and replica addressing with the
+provider. [Java issue #344](https://github.com/Nanofaas/nanofaas/issues/344)

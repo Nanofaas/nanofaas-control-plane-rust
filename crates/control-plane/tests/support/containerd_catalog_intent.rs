@@ -936,7 +936,10 @@ pub(crate) async fn verify_replacement_startup(
         .unwrap()
         .unwrap()
         .pid;
-    old_task.stop_owned(&client, config.timeout).await.unwrap();
+    old_task
+        .stop_owned(&client, config.timeout, config.stop_timeout)
+        .await
+        .unwrap();
     assert_eq!(
         old_task
             .observe(&client, config.timeout)
@@ -1069,7 +1072,7 @@ pub(crate) async fn verify_replacement_startup(
     .unwrap();
     catalog.save(&[entry], LIMITS).unwrap();
     replacement_task
-        .stop_owned(&client, config.timeout)
+        .stop_owned(&client, config.timeout, config.stop_timeout)
         .await
         .unwrap();
     replacement_task
@@ -1661,7 +1664,7 @@ pub(crate) async fn verify_sparse_multi_startup(
     // One proven absent in-range attempt: the stopped index-2 task is cleaned
     // and replaced at its exact index; index 1 keeps its token and PID.
     seeded_task
-        .stop_owned(&client, config.timeout)
+        .stop_owned(&client, config.timeout, config.stop_timeout)
         .await
         .unwrap();
     seeded_task

@@ -199,19 +199,23 @@ impl<'a> Task<'a> {
     pub async fn stop_owned(
         &self,
         client: &Client,
-        timeout: Duration,
+        rpc_timeout: Duration,
+        stop_timeout: Duration,
     ) -> Result<Option<u32>, TaskError> {
+        if stop_timeout.is_zero() {
+            return Err(TaskError::InvalidTimeout);
+        }
         const SIGTERM: u32 = 15;
         const SIGKILL: u32 = 9;
-        match self.signal_owned(client, SIGTERM, timeout).await {
+        match self.signal_owned(client, SIGTERM, rpc_timeout).await {
             Ok(()) => {}
             Err(TaskError::Rpc(Code::NotFound)) => return Ok(None),
             Err(error) => return Err(error),
         }
-        let exit = match self.wait(client, timeout).await {
+        let exit = match self.wait(client, stop_timeout).await {
             Err(TaskError::Rpc(Code::DeadlineExceeded)) => {
-                match self.signal_owned(client, SIGKILL, timeout).await {
-                    Ok(()) => self.wait(client, timeout).await,
+                match self.signal_owned(client, SIGKILL, rpc_timeout).await {
+                    Ok(()) => self.wait(client, stop_timeout).await,
                     Err(error) => Err(error),
                 }
             }
@@ -758,6 +762,7 @@ mod tests {
                         let calls = calls.clone();
                         move |headers: HeaderMap, body: Bytes| async move {
                             assert_scope(&headers);
+                            assert_eq!(headers["grpc-timeout"], "2000000u");
                             let request = KillRequest::decode(&body[5..]).unwrap();
                             assert_eq!(request.container_id, "replica-r1");
                             assert!(request.exec_id.is_empty() && request.all);
@@ -772,6 +777,8 @@ mod tests {
                         let calls = calls.clone();
                         move |headers: HeaderMap| async move {
                             assert_scope(&headers);
+                            // The wire wait gives the local 5 s deadline a 1 s margin.
+                            assert_eq!(headers["grpc-timeout"], "6000000u");
                             let mut calls = calls.lock().unwrap();
                             let status = if calls.contains(&9) { Code::Ok } else { code };
                             calls.push(0);
@@ -788,7 +795,15 @@ mod tests {
             let (client, path, server) = serve(app, "stop").await;
             let namespace = "edge".parse().unwrap();
             let task = Task::new(&namespace, "replica-r1").unwrap();
-            let outcome = task.stop_owned(&client, Duration::from_secs(2)).await;
+            assert!(matches!(
+                task.stop_owned(&client, Duration::from_secs(2), Duration::ZERO)
+                    .await,
+                Err(TaskError::InvalidTimeout)
+            ));
+            assert!(calls.lock().unwrap().is_empty());
+            let outcome = task
+                .stop_owned(&client, Duration::from_secs(2), Duration::from_secs(5))
+                .await;
             match code {
                 Code::NotFound => assert_eq!(outcome.unwrap(), None),
                 Code::Unavailable | Code::Cancelled => {

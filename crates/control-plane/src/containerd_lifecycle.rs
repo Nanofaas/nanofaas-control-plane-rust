@@ -46,6 +46,7 @@ pub(crate) struct ContainerdConfig {
     pub(crate) network_name: String,
     /// Bounded RPC and management observation timeout.
     pub(crate) timeout: Duration,
+    pub(crate) stop_timeout: Duration,
     pub(crate) cni_plugin_timeout: Duration,
     pub(crate) readiness_timeout: Duration,
     pub(crate) readiness_poll_interval: Duration,
@@ -68,6 +69,7 @@ impl ContainerdConfig {
             snapshot_id: &record.identity.snapshot_key,
             owner: record.identity.token,
             timeout: self.timeout,
+            stop_timeout: self.stop_timeout,
         }
     }
 

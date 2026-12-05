@@ -113,7 +113,7 @@ pub(crate) async fn verify_startup_save_faults(
         let old_task = Task::new(&namespace, &old.identity.container_id).unwrap();
         shutdown(state).await;
         old_task
-            .stop_owned(&client, provider.timeout)
+            .stop_owned(&client, provider.timeout, provider.stop_timeout)
             .await
             .unwrap();
 

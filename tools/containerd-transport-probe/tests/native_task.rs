@@ -255,7 +255,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         } else {
             Duration::from_secs(2)
         };
-        let exit = task.stop_owned(&client, grace).await.unwrap();
+        let exit = task.stop_owned(&client, TIMEOUT, grace).await.unwrap();
         assert_eq!(exit, Some(if mode == "kill" { 137 } else { 43 }));
     } else {
         if env::var("NANOFAAS_NATIVE_CNI_INGRESS").as_deref() == Ok("1") {
@@ -296,7 +296,12 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
             );
             if let Some(before) = sdk_status {
                 assert_sdk_invocation(address, &before["incarnation"]).await;
-                assert!(task.stop_owned(&client, TIMEOUT).await.unwrap().is_some());
+                assert!(
+                    task.stop_owned(&client, TIMEOUT, TIMEOUT)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
             } else {
                 assert_task_http(address, "/health", "ready\n").await;
                 assert_task_http(address, "/cgi-bin/echo", "nanofaas-task-http\n").await;
