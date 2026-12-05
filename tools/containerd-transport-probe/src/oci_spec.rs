@@ -23,6 +23,8 @@ pub struct RuntimeOptions {
     pub binary_name: String,
     #[prost(string, tag = "7")]
     pub root: String,
+    #[prost(bool, tag = "9")]
+    pub systemd_cgroup: bool,
 }
 
 impl RuntimeOptions {
@@ -63,6 +65,8 @@ pub struct OciProcessOverrides<'a> {
     /// An existing network namespace path. When absent, the mount, pid, ipc
     /// and uts namespaces are left unchanged.
     pub network_namespace: Option<&'a str>,
+    pub cgroups_path: Option<&'a str>,
+    pub cpuset_cpus: Option<&'a str>,
     pub resources: OciResourceSettings,
 }
 
@@ -91,8 +95,11 @@ fn compose_oci_spec(
         namespaces.push(json!({"type": "network", "path": path}));
     }
     let mut linux = json!({"namespaces": namespaces});
-    if overrides.resources != OciResourceSettings::default() {
-        linux["resources"] = resource_settings(overrides.resources);
+    if let Some(path) = overrides.cgroups_path {
+        linux["cgroupsPath"] = path.into();
+    }
+    if overrides.resources != OciResourceSettings::default() || overrides.cpuset_cpus.is_some() {
+        linux["resources"] = resource_settings(overrides.resources, overrides.cpuset_cpus);
     }
     json!({
         "ociVersion": "1.0.0",
@@ -117,7 +124,7 @@ fn compose_oci_spec(
     })
 }
 
-fn resource_settings(settings: OciResourceSettings) -> Value {
+fn resource_settings(settings: OciResourceSettings, cpuset_cpus: Option<&str>) -> Value {
     let mut resources = serde_json::Map::new();
     let mut cpu = serde_json::Map::new();
     if let Some(shares) = settings.cpu_shares {
@@ -126,6 +133,9 @@ fn resource_settings(settings: OciResourceSettings) -> Value {
     if let Some(quota) = settings.cpu_quota {
         cpu.insert("quota".into(), quota.into());
         cpu.insert("period".into(), 100_000.into());
+    }
+    if let Some(cpus) = cpuset_cpus {
+        cpu.insert("cpus".into(), cpus.into());
     }
     if !cpu.is_empty() {
         resources.insert("cpu".into(), cpu.into());
@@ -406,6 +416,30 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn encodes_cgroup_placement_and_cpu_affinity() {
+        let spec = compose_oci_spec(
+            &ImageProcess::default(),
+            &ImageUser::default(),
+            OciProcessOverrides {
+                cgroups_path: Some("user.slice:nanofaas:replica"),
+                cpuset_cpus: Some("1,3-4"),
+                ..OciProcessOverrides::default()
+            },
+        );
+        assert_eq!(spec["linux"]["cgroupsPath"], "user.slice:nanofaas:replica");
+        assert_eq!(spec["linux"]["resources"], json!({"cpu": {"cpus": "1,3-4"}}));
+        assert_eq!(
+            RuntimeOptions {
+                systemd_cgroup: true,
+                ..RuntimeOptions::default()
+            }
+            .to_any()
+            .value,
+            [0x48, 0x01]
+        );
     }
 
     #[test]

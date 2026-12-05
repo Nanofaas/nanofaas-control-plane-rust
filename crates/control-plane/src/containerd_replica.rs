@@ -49,8 +49,8 @@ pub(crate) struct LaunchRequest<'a> {
     pub user_mountpoint: &'a Path,
     /// Bound applied to each image account file read from the scratch mount.
     pub max_account_bytes: usize,
-    /// An existing CNI network namespace. `None` leaves it unset.
-    pub network_namespace: Option<&'a str>,
+    /// Function process, namespace and placement settings. Resources are normalized below.
+    pub overrides: OciProcessOverrides<'a>,
     pub resources: Option<&'a ResourceSpec>,
     /// runc options supplied by the caller's deployment configuration.
     pub runtime: RuntimeOptions,
@@ -235,9 +235,8 @@ pub(crate) async fn launch(
         request.image_process,
         &image_user,
         OciProcessOverrides {
-            network_namespace: request.network_namespace,
             resources,
-            ..OciProcessOverrides::default()
+            ..request.overrides
         },
     )
     .map_err(|error| LaunchError::new(owned, LaunchFailure::Spec(error)))?;
@@ -401,12 +400,16 @@ async fn product_launch_on_native_daemon() {
         snapshot_parent: &image.snapshot_parent,
         user_mountpoint,
         max_account_bytes: 65_536,
-        network_namespace: Some(&network),
+        overrides: OciProcessOverrides {
+            network_namespace: Some(&network),
+            ..OciProcessOverrides::default()
+        },
         resources: None,
         runtime: RuntimeOptions {
             no_new_keyring: true,
             binary_name: runtime.clone(),
             root: dir.join("crun").to_str().unwrap().into(),
+            ..RuntimeOptions::default()
         },
         timeout,
     };

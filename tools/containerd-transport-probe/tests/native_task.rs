@@ -129,25 +129,22 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     } else {
         OciResourceSettings::default()
     };
-    let mut spec = compose_oci_spec_any(
+    let spec = compose_oci_spec_any(
         &image.process,
         &user,
         OciProcessOverrides {
             network_namespace: namespace_path.as_deref(),
+            cgroups_path: cgroup.as_deref(),
             resources,
             ..OciProcessOverrides::default()
         },
     )
     .unwrap();
-    if let Some(path) = &cgroup {
-        let mut document: serde_json::Value = serde_json::from_slice(&spec.value).unwrap();
-        document["linux"]["cgroupsPath"] = serde_json::Value::String(path.clone());
-        spec.value = serde_json::to_vec(&document).unwrap();
-    }
     let runtime = RuntimeOptions {
         no_new_keyring: true,
         binary_name: crun,
         root: dir.join("crun").to_str().unwrap().to_owned(),
+        ..RuntimeOptions::default()
     };
     let record = ContainerRecord::new(&namespace, ID, ID, [1; 16]).unwrap();
     let foreign = ContainerRecord::new(&namespace, ID, ID, [2; 16]).unwrap();
