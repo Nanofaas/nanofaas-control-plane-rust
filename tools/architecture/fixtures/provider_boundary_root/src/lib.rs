@@ -23,3 +23,5 @@ mod container_readiness;
 mod containerd_cni;
 mod atomic_file;
 mod containerd_cni_attachment;
+mod containerd_recovery;
+mod deployment_result;

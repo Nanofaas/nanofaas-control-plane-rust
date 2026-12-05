@@ -116,6 +116,8 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/containerd_cni.rs", "src/docker_engine.rs"),
             ("src/containerd_cni.rs", "src/state.rs"),
             ("src/containerd_cni_attachment.rs", "src/containerd_cni.rs"),
+            ("src/containerd_recovery.rs", "src/catalog.rs"),
+            ("src/containerd_recovery.rs", "src/containerd_cni.rs"),
             ("src/docker_engine.rs", "src/containerd_cni.rs"),
             ("src/docker_engine.rs", "src/registry.rs"),
             ("src/docker_lifecycle.rs", "src/catalog.rs"),
@@ -123,6 +125,7 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/docker_runtime.rs", "src/state.rs"),
             ("src/invocation.rs", "src/docker_lifecycle.rs"),
             ("src/invocation.rs", "src/docker_provider.rs"),
+            ("src/registry.rs", "src/containerd_recovery.rs"),
             ("src/state.rs", "src/docker_engine.rs"),
             ("src/state.rs", "src/docker_runtime.rs"),
         ])

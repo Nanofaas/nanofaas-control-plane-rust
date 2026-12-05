@@ -323,8 +323,13 @@ fn is_containerd_impl(path: &str) -> bool {
 }
 
 fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -> bool {
-    if file_stem(source) == "containerd_cni_attachment" {
-        return source != target && file_stem(target) != "atomic_file";
+    let leaf_dependency = match file_stem(source) {
+        "containerd_cni_attachment" => Some("atomic_file"),
+        "containerd_recovery" => Some("deployment_result"),
+        _ => None,
+    };
+    if let Some(dependency) = leaf_dependency {
+        return source != target && file_stem(target) != dependency;
     }
     let source_docker = is_docker_impl(source);
     let source_containerd = is_containerd_impl(source);
