@@ -129,6 +129,35 @@ con i limiti e le prove riportati sotto. Concurrency-control è ora accettato; a
 resta da integrare con i provider in M4. Il pool HTTP è ora accettato; residui di
 configurazione, valutazione dei limiti edge e misura completa del core restano in M2.
 
+## Composizione pubblica e lavoro residuo
+
+L’inventario `xtask` contiene i tredici moduli della baseline Java.
+Dieci sono disponibili nelle ricette Rust, rispettando i requisiti e
+l’esclusione reciproca dei provider. Questa tabella indica la possibilità
+di assemblare un artefatto e il limite delle prove associate.
+
+| Moduli | Disponibilità nelle ricette | Evidenza e limite |
+|---|---|---|
+| `async-queue`, `sync-queue`, `concurrency-control` | Sì | [Code, scheduler e controllo del carico](#accettazione-sync-queue-e-composizione-asyncsync) |
+| `autoscaler` | Sì, con almeno una coda | [Ciclo Kubernetes e scale-to-zero su API simulata locale](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona) |
+| `build-metadata`, `runtime-config` | Sì | [Metadati della build](testing/composition-progress.md) e [runtime-config e cambio a caldo](#configurazione-a-caldo) |
+| `forecasting`, `forecasting-wasm` | Sì, WASM richiede `forecasting` | [Release locale e cambio provider a caldo](testing/forecasting-wasm-release.md) |
+| `container-deployment-provider` | Sì, alternativo a Kubernetes | [Engine, Docker CLI e Podman reali](testing/m4-docker-release-preview.md) |
+| `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
+| `containerd-deployment-provider` | Integrazione privata | [Lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md). Avvio dal binario e registrazione one-shot in lavorazione. |
+| `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md). Restano decodifica envelope in ingresso, lifecycle e membership. |
+
+Il preset `core` resta assemblabile senza moduli opzionali. Il preset
+`java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
+Il controllo di selezione rifiuta l’accoppiata Docker e Kubernetes.
+
+```sh
+cargo run --locked --offline -p xtask -- modules validate --preset core
+cargo run --locked --offline -p xtask -- modules validate --preset java-default
+cargo run --locked --offline -p xtask -- modules validate --modules container-deployment-provider,k8s-deployment-provider
+```
+
 ## Matrice iniziale di copertura
 
 Tutte le righe sono **da implementare/verificare**. Le fonti sono percorsi nel repository Java al commit fissato nel design.
