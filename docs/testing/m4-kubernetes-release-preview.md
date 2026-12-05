@@ -70,3 +70,40 @@ Lo scenario di distribuzione ha completato 20 invocazioni per profilo
 e il ciclo di vita della funzione su loopback. La suite HTTP precedente ha
 verificato espressamente la conservazione del catalogo per un namespace
 incoerente. [Regressione DELETE](../reviews/2026-12-04-kubernetes-delete-resource-identity.md)
+
+## Release con autoscaler e coda sincrona
+
+La [ricetta Kubernetes con autoscaler](../../recipes/kubernetes-autoscaler.yaml)
+del commit `972760939c7b7a06115e5c76f96d7a1b26601eef` produce un binario di
+**18.608.632 byte (17,75 MiB)** su Linux x86_64 GNU con Rust 1.100.1 e rustls.
+Il manifest riporta gli stessi tre moduli richiesti ed effettivi. Sono stati
+verificati commit, hash del lockfile e SHA-256 del binario
+`a876b6829b4f86960f770039a16d5b16e97cbeba3550a8b6ccd3d1f26e748f01`.
+
+| Catalogo | Picco RSS a riposo | Picco RSS sotto carico | VmHWM al termine |
+|---|---:|---:|---:|
+| Persistente | 13.960 KiB | 13.968 KiB | 13.968 KiB |
+| In memoria | 13.840 KiB | 13.852 KiB | 13.852 KiB |
+
+La prova del binario ha completato il ciclo di vita e 20 invocazioni per
+profilo con l'API Kubernetes simulata su loopback. Le prove del risveglio
+hanno esercitato readiness concorrente, scadenze individuali e un'unica
+scrittura di scala. La prova separata di scale-to-zero ha verificato la sequenza
+`1 → 0 → 1` in 62,40 s, finestra di inattività inclusa. Le misure di memoria
+descrivono il carico breve. Il limite di età delle osservazioni riutilizzabili e
+le metriche specifiche dell'autoscaler restano aperti.
+
+```sh
+artifact_dir="$PWD/artifacts/kubernetes-autoscaler"
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/kubernetes-autoscaler.yaml --output "$artifact_dir"
+NANOFAAS_MEASURE_K8S_BINARY="$artifact_dir/nanofaas-control-plane" \
+NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
+  cargo test --locked --offline --no-default-features \
+  --features autoscaler,sync-queue,k8s-deployment-provider -p nanofaas-control-plane \
+  --test catalog_restart binary_kube -- --nocapture
+NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
+  cargo test --locked --offline --no-default-features \
+  --features autoscaler,sync-queue,k8s-deployment-provider -p nanofaas-control-plane \
+  --test catalog_restart binary_kubernetes_scale_zero_round_trip -- --ignored
+```
