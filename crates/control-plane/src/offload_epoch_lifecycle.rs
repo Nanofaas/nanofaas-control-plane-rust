@@ -9,6 +9,8 @@ mod exchange;
 
 #[path = "offload_epoch_service.rs"]
 mod service;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) use service::ClockHealth;
 pub(crate) use service::LogicalEpochService;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 pub(crate) use service::PeerContact;

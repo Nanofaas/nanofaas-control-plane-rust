@@ -18,6 +18,12 @@ use crate::offload_round_inbox::{InboundPeer, Receipt};
 mod configuration_http;
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_clock_health.rs"]
+mod clock_health;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) use clock_health::ClockHealth;
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_prepare_service.rs"]
 mod prepare_service;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
@@ -127,6 +133,8 @@ pub(crate) struct LogicalEpochService {
     administration: watch::Receiver<Administration>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     state: AppState,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    clock: Arc<ClockHealth>,
 }
 
 impl LogicalEpochService {
@@ -136,6 +144,7 @@ impl LogicalEpochService {
         inbound: mpsc::Receiver<InboundPeer>,
         send: S,
         peers_current: P,
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))] clock: ClockHealth,
     ) -> Self
     where
         S: Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
@@ -176,6 +185,8 @@ impl LogicalEpochService {
             administration,
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             state: status_state,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            clock: Arc::new(clock),
         }
     }
 

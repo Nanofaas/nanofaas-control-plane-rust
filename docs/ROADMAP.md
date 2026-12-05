@@ -891,8 +891,11 @@ Un Oracle incompleto resta un errore.
 la vista pubblicata senza accodarsi al task della sessione.
 Mostra separatamente la revisione corrente e quella del piano
 finché questo è valido. Mostra gli endpoint che l’adattatore
-ha effettivamente fornito. Nel servizio manuale V2,
-`clockHealthy` resta falso in assenza del monitor.
+ha effettivamente fornito. `PUT .../clock-health` acquisisce
+il campione UTC esterno usato da `clockHealthy`. Un campione
+con lo stesso timestamp può correggere l’offset e mantiene
+l’età originale. La diagnostica è indipendente dai timer
+monotoni di V2.
 Restano il trasporto operativo, la diagnostica per assegnazione
 e le modalità V1 e pianificata.
 

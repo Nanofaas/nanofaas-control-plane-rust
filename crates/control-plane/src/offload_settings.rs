@@ -325,22 +325,26 @@ fn serialize_text<S: serde::Serializer>(
 }
 
 fn duration<'de, D: Deserializer<'de>>(decoder: D) -> Result<SignedDuration, D::Error> {
+    i64::try_from(duration_nanos(decoder)?)
+        .map(SignedDuration::from_nanos)
+        .map_err(|_| D::Error::custom("invalid duration"))
+}
+
+pub(crate) fn duration_nanos<'de, D: Deserializer<'de>>(decoder: D) -> Result<i128, D::Error> {
     let raw = <&RawValue>::deserialize(decoder)?.get();
     let result = if raw.starts_with('"') {
         serde_json::from_str::<String>(raw)
             .ok()
             .and_then(|text| parse_nanos(text.trim_matches(|c| c <= '\u{20}')))
-            .and_then(|nanos| i64::try_from(nanos).ok())
-            .map(SignedDuration::from_nanos)
     } else {
         decimal_seconds_nanos(raw)
-            .and_then(|nanos| i64::try_from(nanos).ok())
-            .map(SignedDuration::from_nanos)
     };
-    result.ok_or_else(|| D::Error::custom("invalid duration"))
+    result
+        .filter(|nanos| i64::try_from(nanos.div_euclid(1_000_000_000)).is_ok())
+        .ok_or_else(|| D::Error::custom("invalid duration"))
 }
 
-fn instant<'de, D: Deserializer<'de>>(decoder: D) -> Result<Timestamp, D::Error> {
+pub(crate) fn instant<'de, D: Deserializer<'de>>(decoder: D) -> Result<Timestamp, D::Error> {
     let raw = <&RawValue>::deserialize(decoder)?.get();
     let result = if raw.starts_with('"') {
         serde_json::from_str::<String>(raw)

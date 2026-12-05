@@ -145,6 +145,16 @@ anche durante l’attivazione. Gli indirizzi nel JSON provengono
 dalla vista dell’adattatore; un’identità senza URI non diventa
 un endpoint pubblicato.
 
+`PUT /v1/admin/offload/one-shot/clock-health` aggiorna
+`clockHealthy` senza attendere il task della sessione. Le prove
+HTTP esercitano offset anche negativi, timestamp futuri o fuori
+ordine e scrittura durante il salvataggio del catalogo sospeso.
+La prova deterministica confronta i bordi con il monitor Java
+della baseline `8a681ff4`: ±100 ms e cinque minuti sono inclusi,
+e un timestamp ripetuto perde comunque freschezza. Soglia e
+durata massima sono fornite all’avvio del servizio. Nei test
+corrispondono a quelle delle ricette locali Java.
+
 La prova `docker_one_shot_driver_keeps_routes_until_successor_activation`
 legge il vecchio piano dopo la preparazione del successore. Durante
 il salvataggio del nuovo piano osserva la rotta di coda locale per

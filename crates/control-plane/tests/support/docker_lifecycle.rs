@@ -1373,6 +1373,15 @@ async fn docker_one_shot_prepares_and_activates_from_http() {
 }
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+fn one_shot_recipe_clock() -> crate::offload_epoch_lifecycle::ClockHealth {
+    crate::offload_epoch_lifecycle::ClockHealth::new(
+        jiff::SignedDuration::from_millis(100),
+        jiff::SignedDuration::from_secs(300),
+    )
+    .unwrap()
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[tokio::test]
 async fn docker_one_shot_uses_local_fallback_when_ewma_has_no_samples() {
     exercise_one_shot_http(crate::config::ForecastProvider::Ewma).await;
@@ -1500,6 +1509,7 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         inbox,
         |_, _| std::future::ready(None),
         || true,
+        one_shot_recipe_clock(),
     );
     let peer_scope = Arc::clone(&scope);
     let admin = service.administrative_routes(
@@ -1574,6 +1584,49 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     assert!(initial.get("sessionId").is_none());
     assert_eq!(initial["catalogGenerations"]["f"], generation);
     assert_eq!(initial["clockHealthy"], false);
+    let report_clock = |offset, measured_at: jiff::Timestamp| {
+        admin.clone().oneshot(
+            Request::put("/v1/admin/offload/one-shot/clock-health")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"offset": offset, "measuredAt": measured_at.to_string()}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let measured_at = jiff::Timestamp::now();
+    assert_eq!(
+        data(report_clock("PT0.1S", measured_at).await.unwrap()).await,
+        json!({"healthy": true})
+    );
+    assert_eq!(
+        data(get_status().await.unwrap()).await["clockHealthy"],
+        true
+    );
+    let older = measured_at
+        .checked_sub(jiff::SignedDuration::from_secs(1))
+        .unwrap();
+    let future = measured_at
+        .checked_add(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    for rejected in [older, future] {
+        assert_eq!(
+            report_clock("PT0S", rejected).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            data(get_status().await.unwrap()).await["clockHealthy"],
+            true
+        );
+    }
+    assert_eq!(
+        data(report_clock("-PT0.100000001S", measured_at).await.unwrap()).await,
+        json!({"healthy": false})
+    );
+    assert_eq!(
+        data(get_status().await.unwrap()).await["clockHealthy"],
+        false
+    );
     assert_eq!(initial["automaticArmed"], false);
     assert_eq!(
         initial["localEndpoint"]["invocationUri"],
@@ -1853,6 +1906,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         peer_inbox,
         |_, _| async { None },
         || true,
+        one_shot_recipe_clock(),
     );
     let admin = administration.administrative_routes(
         crate::offload_epoch_lifecycle::PeerContact {
@@ -2573,6 +2627,8 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         inbox,
         |_, _| std::future::ready(None),
         || true,
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        one_shot_recipe_clock(),
     );
     let routes = service.route_view();
     let generation = i64::try_from(target.id).unwrap();
@@ -2668,6 +2724,25 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status["activePlan"], json!({}));
         assert_eq!(status["localEndpoint"], json!({}));
+        let report = tokio::time::timeout(
+            duration,
+            admin.clone().oneshot(
+                axum::http::Request::put("/v1/admin/offload/one-shot/clock-health")
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({
+                            "offset": "PT0S",
+                            "measuredAt": jiff::Timestamp::now().to_string(),
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(report.status(), axum::http::StatusCode::OK);
     }
     pause.release();
     assert!(was_paused);

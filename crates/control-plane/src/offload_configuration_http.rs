@@ -12,10 +12,11 @@ use axum::{
 use serde::Serialize;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
+use super::clock_health::ClockSample;
 use super::prepare_service::{Members, Membership, PeerContact, Prepare, PrepareError};
 use super::{
-    ActivationFailure, ActivationTicket, Administration, Command, Configure, ConfigureError,
-    LogicalEpochService,
+    ActivationFailure, ActivationTicket, Administration, ClockHealth, Command, Configure,
+    ConfigureError, LogicalEpochService,
 };
 use crate::AppState;
 use crate::offload_actuation::ActivationOutcome;
@@ -35,6 +36,7 @@ struct Admin {
     administration: watch::Receiver<Administration>,
     routes: RouteView,
     state: AppState,
+    clock: Arc<ClockHealth>,
 }
 
 impl LogicalEpochService {
@@ -46,6 +48,7 @@ impl LogicalEpochService {
         Router::new()
             .route("/v1/admin/offload/one-shot/config", put(replace))
             .route("/v1/admin/offload/one-shot/status", get(status))
+            .route("/v1/admin/offload/one-shot/clock-health", put(clock_health))
             .route(
                 "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/prepare",
                 post(prepare),
@@ -64,6 +67,7 @@ impl LogicalEpochService {
                 administration: self.administration.clone(),
                 routes: self.route_view(),
                 state: self.state.clone(),
+                clock: Arc::clone(&self.clock),
             })
     }
 }
@@ -209,7 +213,7 @@ async fn status(State(admin): State<Admin>) -> Response {
         session_id: settings.and_then(|settings| settings.session_id.as_deref()),
         state: administration.state,
         busy: administration.busy,
-        clock_healthy: false,
+        clock_healthy: admin.clock.healthy(jiff::Timestamp::now),
         catalog_generations: admin.state.offload_catalog_generations(),
         peer_endpoints: members
             .iter()
@@ -224,6 +228,28 @@ async fn status(State(admin): State<Admin>) -> Response {
         automatic_armed: false,
     })
     .into_response()
+}
+
+async fn clock_health(State(admin): State<Admin>, request: Request) -> Response {
+    if let Err(status) = require_json(request.headers()) {
+        return status.into_response();
+    }
+    let body = match document(request, MAX_BYTES).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
+    };
+    let sample =
+        match tokio::task::spawn_blocking(move || serde_json::from_slice::<ClockSample>(&body))
+            .await
+        {
+            Ok(Ok(sample)) => sample,
+            Ok(Err(_)) => return invalid("invalid clock measurement"),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    match admin.clock.record(sample, jiff::Timestamp::now) {
+        Some(healthy) => Json(serde_json::json!({"healthy": healthy})).into_response(),
+        None => invalid("clock measurement must advance without future dating"),
+    }
 }
 
 async fn replace(State(admin): State<Admin>, request: Request) -> Response {
