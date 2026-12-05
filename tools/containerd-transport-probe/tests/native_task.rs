@@ -12,7 +12,7 @@ use containerd_client::{
     Client,
     services::v1::{Container, ListResourcesRequest, container::Runtime},
     tonic::{Code, Request, metadata::AsciiMetadataValue},
-    types::Platform,
+    types::{Platform, v1::Status},
 };
 use nanofaas_containerd_transport_probe::{
     ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides, Snapshot, Task,
@@ -47,7 +47,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         .map(PathBuf::from)
         .expect("missing disposable containerd fixture directory");
     let crun = env::var("NANOFAAS_NATIVE_CRUN").expect("missing fixture crun path");
-    let client = Client::from_path(dir.join("containerd.sock"))
+    let mut client = Client::from_path(dir.join("containerd.sock"))
         .await
         .unwrap();
     let namespace = NAMESPACE.parse::<AsciiMetadataValue>().unwrap();
@@ -207,6 +207,26 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         if env::var("NANOFAAS_NATIVE_CNI_INGRESS").as_deref() == Ok("1") {
             let marker = task_ready.as_ref().unwrap();
             wait_task_ready(marker).await;
+            drop(client);
+            client = Client::from_path(dir.join("containerd.sock"))
+                .await
+                .unwrap();
+            assert!(
+                record
+                    .observe_owned(&client, TIMEOUT)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(matches!(
+                foreign.observe_owned(&client, TIMEOUT).await,
+                Err(MetadataError::OwnershipMismatch)
+            ));
+            let observed = task.observe(&client, TIMEOUT).await.unwrap();
+            assert_eq!(
+                observed.map(|process| (process.status, process.pid)),
+                Some((Status::Running, created))
+            );
             let netns = Path::new(namespace_path.as_ref().unwrap());
             let result = std::fs::read(env::var_os("NANOFAAS_NATIVE_CNI_RESULT").unwrap()).unwrap();
             let result = serde_json::from_slice(&result).unwrap();

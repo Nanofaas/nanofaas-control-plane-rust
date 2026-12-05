@@ -140,7 +140,18 @@ Aggiungi `NANOFAAS_NATIVE_CNI_INGRESS=1` per verificare anche la direzione
 dal namespace chiamante al task. Il test raggiunge l’IP CNI su porta 8080,
 verifica HTTP 200 e il corpo dell’endpoint sintetico. Il task conclude
 solo dopo aver servito quella richiesta. Il traffico inverso continua a
-essere verificato con la richiesta al gateway.
+essere verificato con la richiesta al gateway. Il client apre una nuova
+connessione, verifica i metadati con il token di proprietà, rifiuta un
+token estraneo e conferma lo stesso PID in stato Running prima dell’HTTP.
+
+Questa prova conserva il daemon. In una prova separata con containerd
+2.2.2 e crun 1.8.1 senza cgroup, `Tasks/ListPids` falliva già prima del
+riavvio del daemon con «the container is not using cgroups». Al riavvio
+i metadati sono rimasti leggibili, ma il daemon ha escluso lo shim dal
+proprio inventario e `Tasks/Get` ha restituito NotFound. Il recupero dopo
+il riavvio del daemon richiede ancora una prova locale con cgroup delegato.
+Il lifecycle deve tenere distinti un task assente dall’inventario e una
+replica di cui sia stata verificata la terminazione.
 
 Imposta anche `NANOFAAS_NATIVE_SUBUIDS=1` per verificare l’avvio come
 utente nominato non root. Questa modalità usa le mappe subordinate già

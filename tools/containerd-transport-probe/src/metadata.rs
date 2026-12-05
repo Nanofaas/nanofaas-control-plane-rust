@@ -121,22 +121,8 @@ impl<'a> ContainerRecord<'a> {
         client: &Client,
         timeout: Duration,
     ) -> Result<(), MetadataError> {
-        let request = crate::request(
-            self.namespace,
-            GetContainerRequest {
-                id: self.id.to_owned(),
-            },
-            timeout,
-        )
-        .ok_or(MetadataError::InvalidTimeout)?;
-        let mut containers = client.containers();
-        let container = match crate::receive(containers.get(request), timeout).await {
-            Ok(response) => response.container.ok_or(MetadataError::MissingContainer)?,
-            Err(status) if status.code() == Code::NotFound => return Ok(()),
-            Err(status) => return Err(MetadataError::Rpc(status.code())),
-        };
-        if !self.matches_identity(&container) {
-            return Err(MetadataError::OwnershipMismatch);
+        if self.observe_owned(client, timeout).await?.is_none() {
+            return Ok(());
         }
         let request = crate::request(
             self.namespace,
@@ -146,11 +132,37 @@ impl<'a> ContainerRecord<'a> {
             timeout,
         )
         .ok_or(MetadataError::InvalidTimeout)?;
-        match crate::receive(containers.delete(request), timeout).await {
+        match crate::receive(client.containers().delete(request), timeout).await {
             Ok(_) => Ok(()),
             Err(status) if status.code() == Code::NotFound => Ok(()),
             Err(status) => Err(MetadataError::Rpc(status.code())),
         }
+    }
+
+    /// Reads the record only if its id, snapshot and owner label still match.
+    /// A missing record is distinct from a foreign or malformed one.
+    pub async fn observe_owned(
+        &self,
+        client: &Client,
+        timeout: Duration,
+    ) -> Result<Option<Container>, MetadataError> {
+        let request = crate::request(
+            self.namespace,
+            GetContainerRequest {
+                id: self.id.to_owned(),
+            },
+            timeout,
+        )
+        .ok_or(MetadataError::InvalidTimeout)?;
+        let container = match crate::receive(client.containers().get(request), timeout).await {
+            Ok(response) => response.container.ok_or(MetadataError::MissingContainer)?,
+            Err(status) if status.code() == Code::NotFound => return Ok(None),
+            Err(status) => return Err(MetadataError::Rpc(status.code())),
+        };
+        if !self.matches_identity(&container) {
+            return Err(MetadataError::OwnershipMismatch);
+        }
+        Ok(Some(container))
     }
 
     fn matches_identity(&self, container: &Container) -> bool {
@@ -457,6 +469,73 @@ mod tests {
                 .await,
             Err(MetadataError::Rpc(Code::AlreadyExists))
         ));
+        stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn observe_reports_absence_and_rejects_malformed_or_foreign_metadata() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let get_calls = calls.clone();
+        let app = Router::new().route(
+            GET,
+            post(move |headers: HeaderMap, body: Bytes| {
+                let calls = get_calls.clone();
+                async move {
+                    assert_scope(&headers);
+                    let request = GetContainerRequest::decode(&body[5..]).unwrap();
+                    assert_eq!(request.id, "replica-r1");
+                    match calls.fetch_add(1, Ordering::SeqCst) {
+                        0 => response(Code::NotFound, ()),
+                        1 => response(Code::Ok, GetContainerResponse { container: None }),
+                        2 => response(
+                            Code::Ok,
+                            GetContainerResponse {
+                                container: Some(container("replica-r1", "other-owner")),
+                            },
+                        ),
+                        _ => response(
+                            Code::Ok,
+                            GetContainerResponse {
+                                container: Some(container("replica-r1", OWNER)),
+                            },
+                        ),
+                    }
+                }
+            }),
+        );
+        let (client, path, server) = serve(app, "observe").await;
+        let namespace = "edge".parse().unwrap();
+        let record = record(&namespace, "replica-r1");
+        let timeout = Duration::from_secs(2);
+        assert!(
+            record
+                .observe_owned(&client, timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            record.observe_owned(&client, timeout).await,
+            Err(MetadataError::MissingContainer)
+        ));
+        assert!(matches!(
+            record.observe_owned(&client, timeout).await,
+            Err(MetadataError::OwnershipMismatch)
+        ));
+        let observed = record
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                observed.id.as_str(),
+                observed.snapshot_key.as_str(),
+                observed.snapshotter.as_str(),
+                observed.labels[OWNER_LABEL].as_str(),
+            ),
+            ("replica-r1", "replica-r1", "overlayfs", OWNER)
+        );
         stop(server, path).await;
     }
 

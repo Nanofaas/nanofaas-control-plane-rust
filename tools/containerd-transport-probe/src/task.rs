@@ -4,10 +4,20 @@ use std::{fmt, time::Duration};
 
 use containerd_client::{
     Client,
-    services::v1::{CreateTaskRequest, DeleteTaskRequest, KillRequest, StartRequest, WaitRequest},
+    services::v1::{
+        CreateTaskRequest, DeleteTaskRequest, GetRequest, KillRequest, StartRequest, WaitRequest,
+    },
     tonic::{Code, metadata::AsciiMetadataValue},
-    types::Mount,
+    types::{Mount, v1::Status},
 };
+
+/// Read-only view of the container's main task. `status` is reported exactly
+/// as containerd returned it; paused states are never relabelled as running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskObservation {
+    pub status: Status,
+    pub pid: u32,
+}
 
 /// The caller owns the namespace, container metadata and snapshot, serializes
 /// lifecycle operations and decides any compensation. Containerd owns task
@@ -24,6 +34,8 @@ pub enum TaskError {
     InvalidTimeout,
     AmbiguousIdentity,
     AmbiguousPid,
+    MissingProcess,
+    UnknownStatus,
     Rpc(Code),
 }
 
@@ -41,6 +53,8 @@ impl fmt::Display for TaskError {
                 out.write_str("containerd task returned an unexpected container identity")
             }
             Self::AmbiguousPid => out.write_str("containerd task reported an ambiguous process id"),
+            Self::MissingProcess => out.write_str("containerd task Get returned no process"),
+            Self::UnknownStatus => out.write_str("containerd task reported an unknown status"),
             Self::Rpc(code) => write!(out, "containerd task RPC failed ({code})"),
         }
     }
@@ -64,6 +78,49 @@ impl<'a> Task<'a> {
             namespace,
             container_id,
         })
+    }
+
+    /// Read-only observation of the main task. Container ownership is the
+    /// caller's prior check, so this never authorizes mutation by name alone.
+    /// Absence is `None`; unavailable or ambiguous responses remain distinct
+    /// errors for the recovery gate. Actual containerd sets `Process.id` to the
+    /// task id and leaves `Process.container_id` empty, so both the task id and
+    /// any nonempty container id must match this record.
+    pub async fn observe(
+        &self,
+        client: &Client,
+        timeout: Duration,
+    ) -> Result<Option<TaskObservation>, TaskError> {
+        let request = crate::request(
+            self.namespace,
+            GetRequest {
+                container_id: self.container_id.to_owned(),
+                exec_id: String::new(),
+            },
+            timeout,
+        )
+        .ok_or(TaskError::InvalidTimeout)?;
+        let process = match crate::receive(client.tasks().get(request), timeout).await {
+            Ok(response) => response.process.ok_or(TaskError::MissingProcess)?,
+            Err(status) if status.code() == Code::NotFound => return Ok(None),
+            Err(status) => return Err(TaskError::Rpc(status.code())),
+        };
+        if process.id != self.container_id
+            || (!process.container_id.is_empty() && process.container_id != self.container_id)
+        {
+            return Err(TaskError::AmbiguousIdentity);
+        }
+        let status = Status::try_from(process.status).map_err(|_| TaskError::UnknownStatus)?;
+        if status == Status::Unknown {
+            return Err(TaskError::UnknownStatus);
+        }
+        if status == Status::Running && process.pid == 0 {
+            return Err(TaskError::AmbiguousPid);
+        }
+        Ok(Some(TaskObservation {
+            status,
+            pid: process.pid,
+        }))
     }
 
     /// The caller supplies mounts from its owned overlayfs snapshot. A rejected,
@@ -237,18 +294,22 @@ mod tests {
     use containerd_client::{
         Client,
         services::v1::{
-            CreateTaskRequest, CreateTaskResponse, DeleteResponse, DeleteTaskRequest, KillRequest,
-            StartRequest, StartResponse, WaitRequest, WaitResponse,
+            CreateTaskRequest, CreateTaskResponse, DeleteResponse, DeleteTaskRequest, GetRequest,
+            GetResponse, KillRequest, StartRequest, StartResponse, WaitRequest, WaitResponse,
         },
         tonic::{Code, metadata::AsciiMetadataValue},
-        types::Mount,
+        types::{
+            Mount,
+            v1::{Process, Status},
+        },
     };
     use prost::Message;
     use tokio::net::UnixListener;
 
-    use super::{Task, TaskError};
+    use super::{Task, TaskError, TaskObservation};
 
     const CREATE: &str = "/containerd.services.tasks.v1.Tasks/Create";
+    const GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
     const START: &str = "/containerd.services.tasks.v1.Tasks/Start";
     const WAIT: &str = "/containerd.services.tasks.v1.Tasks/Wait";
     const DELETE: &str = "/containerd.services.tasks.v1.Tasks/Delete";
@@ -429,6 +490,210 @@ mod tests {
             Err(TaskError::AmbiguousPid)
         ));
         task.delete_exited(&client, timeout).await.unwrap();
+        stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn observe_reports_status_and_pid_without_relabelling_paused_or_absence() {
+        let app = Router::new().route(
+            GET,
+            post(|headers: HeaderMap, body: Bytes| async move {
+                assert_scope(&headers);
+                let request = GetRequest::decode(&body[5..]).unwrap();
+                assert!(request.exec_id.is_empty());
+                match request.container_id.as_str() {
+                    "running" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "running".into(),
+                                status: Status::Running as i32,
+                                pid: 41,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "paused" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "paused".into(),
+                                status: Status::Paused as i32,
+                                pid: 41,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "stopped" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "stopped".into(),
+                                container_id: "stopped".into(),
+                                status: Status::Stopped as i32,
+                                pid: 0,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "missing-task" => response(Code::NotFound, ()),
+                    "missing-process" => response(Code::Ok, GetResponse { process: None }),
+                    other => panic!("unexpected task {other}"),
+                }
+            }),
+        );
+        let (client, path, server) = serve(app, "observe").await;
+        let namespace = "edge".parse().unwrap();
+        let timeout = Duration::from_secs(2);
+
+        let running = Task::new(&namespace, "running").unwrap();
+        assert_eq!(
+            running.observe(&client, timeout).await.unwrap(),
+            Some(TaskObservation {
+                status: Status::Running,
+                pid: 41,
+            })
+        );
+        let paused = Task::new(&namespace, "paused").unwrap();
+        assert_eq!(
+            paused.observe(&client, timeout).await.unwrap(),
+            Some(TaskObservation {
+                status: Status::Paused,
+                pid: 41,
+            })
+        );
+        let stopped = Task::new(&namespace, "stopped").unwrap();
+        assert_eq!(
+            stopped.observe(&client, timeout).await.unwrap(),
+            Some(TaskObservation {
+                status: Status::Stopped,
+                pid: 0,
+            })
+        );
+        let missing_task = Task::new(&namespace, "missing-task").unwrap();
+        assert!(
+            missing_task
+                .observe(&client, timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let missing_process = Task::new(&namespace, "missing-process").unwrap();
+        assert!(matches!(
+            missing_process.observe(&client, timeout).await,
+            Err(TaskError::MissingProcess)
+        ));
+        stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn observe_rejects_foreign_or_unknown_process_identity_and_status() {
+        let app = Router::new().route(
+            GET,
+            post(|headers: HeaderMap, body: Bytes| async move {
+                assert_scope(&headers);
+                let request = GetRequest::decode(&body[5..]).unwrap();
+                assert!(request.exec_id.is_empty());
+                match request.container_id.as_str() {
+                    "wrong-id" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "other".into(),
+                                status: Status::Running as i32,
+                                pid: 41,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "foreign-container" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "foreign-container".into(),
+                                container_id: "other".into(),
+                                status: Status::Running as i32,
+                                pid: 41,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "unknown-status" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "unknown-status".into(),
+                                status: 99,
+                                pid: 41,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "unset-status" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "unset-status".into(),
+                                status: Status::Unknown as i32,
+                                pid: 41,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "zero-pid" => response(
+                        Code::Ok,
+                        GetResponse {
+                            process: Some(Process {
+                                id: "zero-pid".into(),
+                                status: Status::Running as i32,
+                                pid: 0,
+                                ..Process::default()
+                            }),
+                        },
+                    ),
+                    "unavailable" => response(Code::Unavailable, ()),
+                    other => panic!("unexpected task {other}"),
+                }
+            }),
+        );
+        let (client, path, server) = serve(app, "reject-observe").await;
+        let namespace = "edge".parse().unwrap();
+        let timeout = Duration::from_secs(2);
+
+        let wrong_id = Task::new(&namespace, "wrong-id").unwrap();
+        assert!(matches!(
+            wrong_id.observe(&client, timeout).await,
+            Err(TaskError::AmbiguousIdentity)
+        ));
+        let foreign = Task::new(&namespace, "foreign-container").unwrap();
+        assert!(matches!(
+            foreign.observe(&client, timeout).await,
+            Err(TaskError::AmbiguousIdentity)
+        ));
+        let unknown = Task::new(&namespace, "unknown-status").unwrap();
+        assert!(matches!(
+            unknown.observe(&client, timeout).await,
+            Err(TaskError::UnknownStatus)
+        ));
+        let unset = Task::new(&namespace, "unset-status").unwrap();
+        assert!(matches!(
+            unset.observe(&client, timeout).await,
+            Err(TaskError::UnknownStatus)
+        ));
+        let zero_pid = Task::new(&namespace, "zero-pid").unwrap();
+        assert!(matches!(
+            zero_pid.observe(&client, timeout).await,
+            Err(TaskError::AmbiguousPid)
+        ));
+        let unavailable = Task::new(&namespace, "unavailable").unwrap();
+        assert!(matches!(
+            unavailable.observe(&client, timeout).await,
+            Err(TaskError::Rpc(Code::Unavailable))
+        ));
+        assert!(matches!(
+            wrong_id.observe(&client, Duration::ZERO).await,
+            Err(TaskError::InvalidTimeout)
+        ));
         stop(server, path).await;
     }
 

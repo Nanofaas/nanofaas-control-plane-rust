@@ -26,7 +26,7 @@ pub use metadata::{ContainerRecord, MetadataError};
 pub use network_attachment::first_task_address;
 pub use oci_spec::{OciProcessOverrides, compose_oci_spec_any};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
-pub use task::{Task, TaskError};
+pub use task::{Task, TaskError, TaskObservation};
 
 const SNAPSHOTTER: &str = "overlayfs";
 
