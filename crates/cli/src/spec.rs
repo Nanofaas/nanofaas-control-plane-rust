@@ -206,14 +206,22 @@ fn patch_integer<'de, D: Deserializer<'de>>(decoder: D) -> Result<Option<i32>, D
 }
 
 pub fn parse_spec(path: &Path) -> Result<Spec, CliError> {
+    decode_spec(path, read_spec_document(path)?)
+}
+
+pub(crate) fn read_spec_document(path: &Path) -> Result<Value, CliError> {
     let io_message = format!("Failed to read YAML: {}", path.display());
     let cap_message = format!("Spec file exceeds {MAX_SPEC_BYTES}-byte limit");
     let bytes = read_file_capped(path, MAX_SPEC_BYTES, io_message.clone(), cap_message)?;
-    let value: Value = serde_json::from_slice(&bytes)
+    serde_json::from_slice(&bytes)
         .map_err(|_| ())
         .or_else(|_| parse_yaml_spec(&bytes))
-        .map_err(|_| CliError::Runtime(io_message.clone()))?;
-    serde_json::from_value(value).map_err(|_| CliError::Runtime(io_message))
+        .map_err(|_| CliError::Runtime(io_message))
+}
+
+pub(crate) fn decode_spec(path: &Path, document: Value) -> Result<Spec, CliError> {
+    serde_json::from_value(document)
+        .map_err(|_| CliError::Runtime(format!("Failed to read YAML: {}", path.display())))
 }
 
 // CPU quantities have Java BigDecimal semantics, including scale. serde_yaml's
