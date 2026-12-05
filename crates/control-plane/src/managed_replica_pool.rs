@@ -42,6 +42,8 @@ impl std::error::Error for PoolLimitError {}
 struct Slot {
     in_flight: usize,
     draining: bool,
+    #[cfg(any(test, feature = "container-deployment-provider"))]
+    drained_at: Option<tokio::sync::watch::Sender<Option<tokio::time::Instant>>>,
 }
 
 #[derive(Debug)]
@@ -150,19 +152,27 @@ impl ManagedReplicaPool {
     /// deadline lets a provider drain multiple replicas within one budget.
     #[cfg(any(test, feature = "container-deployment-provider"))]
     pub(crate) async fn wait_drained(&self, backend: &str, deadline: tokio::time::Instant) -> bool {
-        use std::time::Duration;
-        use tokio::time::{Instant, sleep, timeout_at};
-
-        if Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             return false;
         }
-        let drained = timeout_at(deadline, async {
-            while self.slot_in_flight(backend).unwrap_or_default() != 0 {
-                sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await;
-        drained.is_ok() && Instant::now() < deadline
+        let mut released = {
+            let mut state = self.lock();
+            let Some(slot) = state
+                .slots
+                .get_mut(backend)
+                .filter(|slot| slot.in_flight != 0)
+            else {
+                return tokio::time::Instant::now() < deadline;
+            };
+            slot.drained_at
+                .get_or_insert_with(|| tokio::sync::watch::channel(None).0)
+                .subscribe()
+        };
+        let _ = tokio::time::timeout_at(deadline, released.changed()).await;
+        // A waiter may resume after its deadline. The final lease records when
+        // it actually released under the same lock as the in-flight count.
+        let drained_at = *released.borrow();
+        drained_at.is_some_and(|at| at < deadline)
     }
 
     pub(crate) fn close(&self) {
@@ -219,7 +229,7 @@ impl ManagedReplicaPool {
         self.lock().slots.len()
     }
 
-    #[cfg(any(test, feature = "container-deployment-provider"))]
+    #[cfg(test)]
     pub(crate) fn slot_in_flight(&self, backend: &str) -> Option<usize> {
         self.lock().slots.get(backend).map(|slot| slot.in_flight)
     }
@@ -339,6 +349,12 @@ impl ManagedReplicaLease {
             .expect("active lease slot remains retained");
         debug_assert!(slot.in_flight > 0, "lease per-Pod count is positive");
         slot.in_flight -= 1;
+        #[cfg(any(test, feature = "container-deployment-provider"))]
+        if slot.in_flight == 0
+            && let Some(drained_at) = slot.drained_at.take()
+        {
+            drained_at.send_replace(Some(tokio::time::Instant::now()));
+        }
         let removed_empty = slot.in_flight == 0 && !is_member;
         if removed_empty {
             state.slots.remove(&self.backend);

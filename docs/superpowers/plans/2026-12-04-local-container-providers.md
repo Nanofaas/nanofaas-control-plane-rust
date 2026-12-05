@@ -676,7 +676,10 @@ The pinned Java provider uses a single function-timeout budget to drain
 ordinary invocations before explicit DELETE and then attempts removal even
 when they have not finished. Its scale-down uses the readiness timeout and
 leaves containers in place if the drain fails. As with the one-shot wait, the
-shared Rust drain helper bounds polling by the caller's absolute deadline.
+shared Rust drain helper uses the caller's absolute deadline. An ordinary
+lease wakes drain waiters when it releases the last in-flight slot. The
+recorded release time decides whether it met the deadline, including when
+the waiter resumes later. [Java issue #343](https://github.com/Nanofaas/nanofaas/issues/343)
 [Original Java admission and removal probe](../../../tools/java-oracles/container-ordinary-lifecycle/README.md) ·
 [Pinned Java removal](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
 

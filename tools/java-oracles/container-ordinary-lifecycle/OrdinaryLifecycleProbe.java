@@ -8,23 +8,56 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import tools.jackson.databind.json.JsonMapper;
 
 public final class OrdinaryLifecycleProbe {
     private static final String PREFIX = "nanofaas-echo";
     private static final Duration READINESS_TIMEOUT = Duration.ofMillis(30);
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws InterruptedException {
         var spec = JsonMapper.shared().readValue("""
                 {"name":"echo","image":"echo:latest","executionMode":"DEPLOYMENT",
                  "timeoutMs":20,"concurrency":2}
                 """, FunctionSpec.class);
         runAdmission(spec);
         runRemoval(spec);
+        runShortDrain();
         runScaleDown(spec);
         runPartialScaleUp(spec);
         runUpdateGap(spec);
         runOverflow();
+    }
+
+    private static void runShortDrain() throws InterruptedException {
+        String backend = "http://replica-1:8080";
+        var budget = Duration.ofMillis(40);
+        try (var factory = new ManagedReplicaPoolFactory();
+             var pool = (ManagedReplicaPool) factory.create("short-drain")) {
+            pool.updateBackends(List.of(backend));
+            var reservation = pool.acquire("short-drain", "1");
+            require(reservation != null && reservation.markDispatched(), "fixture could not send");
+            pool.beginDrain(backend);
+
+            var started = new AtomicLong();
+            var drained = new AtomicBoolean();
+            Thread waiter = Thread.ofPlatform().start(() -> {
+                started.set(System.nanoTime());
+                drained.set(pool.awaitDrained(backend, budget));
+            });
+            while (waiter.getState() != Thread.State.TIMED_WAITING && waiter.isAlive()) {
+                Thread.yield();
+            }
+            require(waiter.getState() == Thread.State.TIMED_WAITING, "drain did not begin polling");
+            reservation.close();
+            long releaseNanos = System.nanoTime() - started.get();
+            waiter.join();
+            require(releaseNanos < budget.toNanos(), "fixture did not release before the deadline");
+            require(!drained.get(), "Java observed the release before the deadline");
+            require(pool.awaitDrained(backend, Duration.ofMillis(1)), "lease remained held");
+            System.out.printf("shortDrain releaseWithinBudget=true first=false immediateRetry=true%n");
+        }
     }
 
     private static void runAdmission(FunctionSpec spec) {

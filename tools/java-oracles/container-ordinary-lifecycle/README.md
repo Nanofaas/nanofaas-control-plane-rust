@@ -12,6 +12,13 @@ cannot send even when the addresses are unchanged. For a busy replica,
 scale-down reports drain failure and leaves the container intact. Explicit
 DELETE waits for the function timeout and then removes it.
 
+With a 40 ms ordinary drain budget, the Java pool can report timeout even
+when the last lease releases within the budget. The fixture closes the
+lease after the drain thread enters its 50 ms sleep and checks that the
+release is before the deadline. The first wait returns false and an
+immediate retry returns true. The Rust pool wakes on the last release and
+compares its timestamp with the deadline. [Java issue #343](https://github.com/Nanofaas/nanofaas/issues/343)
+
 Shrinking three replicas to one removes replica 3 before replica 2. Replica 1
 can still admit work while an existing dispatch is active. When scaling from
 one to four and replica 3 fails readiness, the provider keeps ready replica 2
@@ -63,6 +70,7 @@ Observed on Linux x86_64 with Temurin 25.0.5.1.
 ```text
 order=[http://replica-1:8080, http://replica-2:8080, http://replica-1:8080, http://replica-2:8080] extra=refused oldGeneration=refused newGeneration=admitted
 busyScaleDown=refusedWithoutRemoval busyDelete=removedAfterDrainBudget
+shortDrain releaseWithinBudget=true first=false immediateRetry=true
 scaleDown=removed3Then2 retainedBusyReplica=admitted sameGeneration=true
 partialScaleUp=retained1And2 removed3And4 sameGeneration=true
 identicalTimeoutPatchRetry=returnedSuccess noNewLaunches ready=2 oldReplica1Unchanged=true

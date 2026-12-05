@@ -296,6 +296,39 @@ fn immutable_backend_key_separates_replacement_leases_and_counts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ordinary_drain_observes_release_before_short_deadline() {
+    use std::time::Duration;
+    use tokio::time::{Instant, sleep};
+
+    let pool = ManagedReplicaPool::new();
+    pool.update_backends(vec!["departing".into(), "retained".into()]);
+    let mut lease = acquire(&pool);
+    assert_eq!(lease.backend(), "departing");
+    assert!(lease.mark_dispatched());
+    pool.begin_drain("departing");
+
+    let deadline = Instant::now() + Duration::from_millis(40);
+    let (first, second, ()) = tokio::join!(
+        pool.wait_drained("departing", deadline),
+        pool.wait_drained("departing", deadline),
+        async {
+            sleep(Duration::from_millis(20)).await;
+            let mut retained = acquire(&pool);
+            assert_eq!(retained.backend(), "retained");
+            assert!(retained.mark_dispatched());
+            drop(lease);
+        }
+    );
+    assert!(
+        first && second,
+        "the departing lease ended before the deadline"
+    );
+    let mut retained = acquire(&pool);
+    assert_eq!(retained.backend(), "retained");
+    assert!(retained.mark_dispatched());
+}
+
+#[tokio::test(start_paused = true)]
 async fn ordinary_drain_uses_one_deadline_for_multiple_leases() {
     use std::time::Duration;
     use tokio::time::{Instant, sleep};
