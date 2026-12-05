@@ -31,7 +31,7 @@ rilascio e la pulizia tardiva della vecchia epoca lascia attivo il successore.
 
 Questo percorso è compilato nei test. Il margine di drenaggio è
 passato esplicitamente dall’orchestratore della prova. Restano aperti
-il collegamento alla configurazione e alle API, la conduzione
-automatica del cambio di epoca e il recupero dopo la scadenza della
-proprietà. Java richiede il drenaggio prima di recuperare una
-proprietà scaduta.
+il collegamento alla configurazione e alle API e la conduzione
+automatica del cambio di epoca. Dopo la scadenza della proprietà
+il catalogo Rust drena prima di trasferire il controllo, come
+Java. [Prova di recupero](../../../docs/testing/one-shot-docker-epoch-resize.md)

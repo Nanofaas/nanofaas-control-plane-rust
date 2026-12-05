@@ -1428,23 +1428,20 @@ impl CatalogCoordinator {
         {
             return Err(MutationError::Provider);
         }
-        let retired_through = {
+        let (retired_through, recover) = {
             let inner = self.lock_inner();
             if let Some(phase) = inner.one_shot.get(name) {
+                let published = phase.phase == OneShotPhase::Published;
                 if phase.plan_epoch > plan_epoch
                     || (phase.plan_epoch < plan_epoch
                         && phase
                             .retired_through
                             .is_some_and(|epoch| plan_epoch <= epoch))
                     || phase.phase == OneShotPhase::Releasing
-                    || phase.window.is_some_and(|previous| {
-                        let deadline = if phase.phase == OneShotPhase::Published {
-                            previous.hold_until
-                        } else {
-                            previous.prepare_until
-                        };
-                        deadline <= now
-                    })
+                    || (!published
+                        && phase
+                            .window
+                            .is_some_and(|previous| previous.prepare_until <= now))
                     || (phase.plan_epoch == plan_epoch
                         && (phase.replicas != replicas
                             || matches!(
@@ -1459,11 +1456,26 @@ impl CatalogCoordinator {
                     window.route_until = window.route_until.min(previous.route_until);
                     window.hold_until = window.hold_until.min(previous.hold_until);
                 }
-                phase.retired_through
+                (
+                    phase.retired_through,
+                    published
+                        && phase
+                            .window
+                            .is_some_and(|previous| previous.hold_until <= now),
+                )
             } else {
-                None
+                (None, false)
             }
         };
+        if recover {
+            // While recovery is incomplete the previous, expired owner still
+            // fences ordinary scaling and can be drained again on retry.
+            self.drain_one_shot(target, provider, Some(window.prepare_until))
+                .await?;
+            if window.prepare_until <= Instant::now() {
+                return Err(MutationError::Provider);
+            }
+        }
         let epoch = crate::generation::allocate().ok_or(MutationError::Provider)?;
         if !self.capacity.set_replica_dispatch_paused(target, true) {
             return Err(MutationError::Provider);
@@ -1610,7 +1622,7 @@ impl CatalogCoordinator {
         if plan_epoch < 0 {
             return Err(MutationError::Provider);
         }
-        let (configured, pending_update) = {
+        let configured = {
             let registry = self.lock_registry();
             if registry.generation(name) != Some(target.id) {
                 return Ok(MutationOutcome::ReleasedOneShot);
@@ -1619,7 +1631,7 @@ impl CatalogCoordinator {
             if !DockerLifecycle::has_one_shot_profile(&record.entry.spec) {
                 return Err(MutationError::Provider);
             }
-            (record.response.concurrency, record.pending_update)
+            record.response.concurrency
         };
         {
             let mut inner = self.lock_inner();
@@ -1648,25 +1660,10 @@ impl CatalogCoordinator {
             .managed_container
             .as_ref()
             .ok_or(MutationError::Provider)?;
-        if !self.capacity.set_replica_dispatch_paused(target, true) {
-            return Err(MutationError::Provider);
-        }
-        provider
-            .pause_one_shot_admission(name)
-            .ok_or(MutationError::Provider)?;
-        if pending_update
-            || self
-                .capacity
-                .generation_state(target)
-                .is_none_or(|state| state.in_flight != 0)
-        {
-            return Err(MutationError::Provider);
-        }
-        let status = self.apply_physical_scale(provider, name, 0, None).await?;
-        if status.ready_replicas != 0
-            || !self
-                .capacity
-                .publish_replica_capacity(target, configured, None)
+        self.drain_one_shot(target, provider, None).await?;
+        if !self
+            .capacity
+            .publish_replica_capacity(target, configured, None)
         {
             return Err(MutationError::Provider);
         }
@@ -1677,6 +1674,38 @@ impl CatalogCoordinator {
         transition.phase = OneShotPhase::Released;
         transition.window = None;
         Ok(MutationOutcome::ReleasedOneShot)
+    }
+
+    #[cfg(all(test, unix))]
+    async fn drain_one_shot(
+        &self,
+        target: &FunctionGeneration,
+        provider: &DockerLifecycle,
+        expires_at: Option<Instant>,
+    ) -> Result<(), MutationError> {
+        let name = &target.function;
+        if !self.capacity.set_replica_dispatch_paused(target, true) {
+            return Err(MutationError::Provider);
+        }
+        provider
+            .pause_one_shot_admission(name)
+            .ok_or(MutationError::Provider)?;
+        let pending_update = self.lock_registry().replica_target(name)?.pending_update;
+        if pending_update
+            || self
+                .capacity
+                .generation_state(target)
+                .is_none_or(|state| state.in_flight != 0)
+        {
+            return Err(MutationError::Provider);
+        }
+        let status = self
+            .apply_physical_scale(provider, name, 0, expires_at)
+            .await?;
+        if status.desired_replicas != 0 || status.ready_replicas != 0 {
+            return Err(MutationError::Provider);
+        }
+        Ok(())
     }
 
     #[cfg(any(

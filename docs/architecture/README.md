@@ -13,7 +13,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `cli` | Client commands → protocol | Client configuration; no dependency on server implementation |
 | `xtask` | Build composition and artifact validation | Build descriptors; no runtime dependency on server |
 | `api`, `state` | HTTP mapping and application composition → orchestration | `AppState` wires shared handles; it must not become a second authority |
-| `catalog_coordinator` | Serialize durable lifecycle mutations → catalog, registry and derived effects | One mutation serialization boundary; cancellation of a caller does not cancel an accepted mutation |
+| `catalog_coordinator` | Serialize durable lifecycle mutations → catalog, registry and derived effects | One mutation serialization boundary. Cancellation of a caller does not cancel an accepted mutation. Expired published one-shot ownership stays fenced during recovery. The successor drains to zero and publishes before dispatch reopens |
 | `catalog` | Bounded durable storage and recovery | File snapshot; no API/provider/invocation orchestration |
 | `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns the shared admission-kind value, generation counters and leases; generation allocator owns identity |
 | `invocation`, `queue`, scheduler | Attempt execution, logical completion, waiting and selection → admission, transport and policy | Logical result and physical attempt are distinct lifetimes; queued work retains its generation contract |

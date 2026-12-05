@@ -1356,6 +1356,137 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 }
 
 #[tokio::test]
+async fn docker_one_shot_recovers_an_expired_published_epoch_after_drain() {
+    use crate::catalog_coordinator::TestPause;
+    use crate::{AppState, Config};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"cannot remove the old replica"}"#),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for replica in ["process-a", "process-a", "process-b", "process-b"] {
+        installed_runtime(&runtime, replica);
+    }
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let function = crate::resolve::resolve(
+        spec("echo", true),
+        config.function_defaults,
+        config.max_lifetime,
+    )
+    .unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    let expiry = lease_deadline();
+    let first = state
+        .prepare_one_shot_replicas(target.clone(), 1, 1, expiry)
+        .await
+        .unwrap();
+    state
+        .publish_one_shot_replicas(first.clone())
+        .await
+        .unwrap();
+    let in_flight = capacity.try_acquire_direct("echo", 1).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(expiry - tokio::time::Instant::now()).await;
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 2, 1, lease_deadline())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fake.requests().len(),
+        4,
+        "running dispatch prevents removal"
+    );
+    assert!(!capacity.can_dispatch(&target));
+    drop(in_flight);
+
+    let notifications = Arc::new(AtomicUsize::new(0));
+    capacity.add_capacity_listener({
+        let notifications = Arc::clone(&notifications);
+        move |_| {
+            notifications.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    let budget = std::time::Duration::from_secs(1);
+    let expires_during_save = {
+        let (state, target) = (state.clone(), target.clone());
+        let deadline = tokio::time::Instant::now() + budget;
+        tokio::spawn(async move {
+            state
+                .prepare_one_shot_replicas(target, 2, 1, deadline)
+                .await
+        })
+    };
+    while !pause.has_entered() {
+        assert!(!expires_during_save.is_finished());
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(budget).await;
+    pause.release();
+    assert!(expires_during_save.await.unwrap().is_err());
+    assert_eq!(fake.requests().len(), 4, "expired recovery skipped Docker");
+
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 2, 1, lease_deadline())
+            .await
+            .is_err()
+    );
+    assert_eq!(fake.requests().len(), 5);
+    assert!(!capacity.can_dispatch(&target));
+    assert!(provider.acquire("echo", "failed-drain", 1).is_none());
+    assert!(state.scale_function("echo", 1).await.is_err());
+
+    let second = state
+        .prepare_one_shot_replicas(target.clone(), 2, 1, lease_deadline())
+        .await
+        .unwrap();
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 9);
+    assert!(requests[4..6].iter().all(|request| {
+        request.method == "DELETE" && request.path.contains("/containers/id-a")
+    }));
+    assert_eq!(second.status.ready_replicas, 1);
+    assert!(state.publish_one_shot_replicas(first).await.is_err());
+    state
+        .release_one_shot_replicas(target.clone(), 1)
+        .await
+        .unwrap();
+    assert!(!capacity.can_dispatch(&target));
+    assert_eq!(notifications.load(Ordering::Relaxed), 0);
+    state.publish_one_shot_replicas(second).await.unwrap();
+    assert!(capacity.can_dispatch(&target));
+    assert_eq!(notifications.load(Ordering::Relaxed), 1);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn docker_one_shot_expiry_during_catalog_save_keeps_admission_closed() {
     use crate::catalog_coordinator::TestPause;
     use crate::{AppState, Config};

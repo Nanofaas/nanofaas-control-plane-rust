@@ -852,8 +852,10 @@ Nella prova Docker locale, l’attuatore V2 riceve l’asta conclusa e mantiene
 il piano pubblicato per il margine di rollover. Il router e le ammissioni
 si chiudono dopo al più mezzo periodo o alla fine del margine di drenaggio.
 Finché il catalogo possiede le repliche, il successore può riusarle con
-gli slot occupati ancora conteggiati. Restano aperti il recupero automatico
-dopo la scadenza della proprietà e l’integrazione eseguibile.
+gli slot occupati ancora conteggiati. Dopo la scadenza della proprietà
+drena e passa per zero repliche prima di pubblicare la nuova capacità.
+Resta aperta l’integrazione eseguibile.
+[Recupero verificato in locale](testing/one-shot-docker-epoch-resize.md)
 
 
 Le assegnazioni dell’asta passano in consegna alla fase READY/READY_ACK.
