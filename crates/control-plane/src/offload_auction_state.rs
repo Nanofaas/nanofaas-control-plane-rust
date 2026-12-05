@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
+use std::sync::Arc;
 
 use aws_lc_rs::digest::{Context, SHA256};
 
@@ -110,7 +111,7 @@ struct FunctionState {
 
 pub(crate) struct AuctionState {
     epoch: AuctionEpoch,
-    peers: BTreeMap<String, String>,
+    peers: Arc<BTreeMap<String, String>>,
     problem: LocalProblem,
     functions: Vec<FunctionState>,
     round: i32,
@@ -124,7 +125,7 @@ pub(crate) struct AuctionState {
 impl AuctionState {
     pub(crate) fn open(
         epoch: AuctionEpoch,
-        peers: BTreeMap<String, String>,
+        peers: Arc<BTreeMap<String, String>>,
         mut problem: LocalProblem,
         identities: Vec<FunctionVersion>,
         initial: &LocalSolution,
@@ -715,7 +716,7 @@ mod tests {
             version: "v1".into(),
             generation: 7,
         }];
-        AuctionState::open(epoch, peers, problem, identities, &initial).unwrap()
+        AuctionState::open(epoch, peers.into(), problem, identities, &initial).unwrap()
     }
 
     const SELLER_JAVA: &str =
@@ -917,12 +918,12 @@ mod tests {
                 .into_iter()
                 .filter(|peer| *peer != node)
                 .map(|peer| (peer.into(), format!("{peer}-run")))
-                .collect();
+                .collect::<BTreeMap<_, _>>();
             nodes.insert(
                 node,
                 AuctionState::open(
                     epoch,
-                    peers,
+                    peers.into(),
                     problem,
                     vec![FunctionVersion {
                         version: "v1".into(),

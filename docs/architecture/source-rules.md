@@ -31,6 +31,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
 | `numeric-leaf-boundary` | `src/{flow_units,forecast_model,holt,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `forecast_model → holt`, `offload_solver → java_text` and `scaling_decision → java_text`. External Cargo edges are outside this source rule. |
 | `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
+| `auction-inbox-boundary` | `src/offload_round_inbox.rs` | All other flat internal modules except `offload_auction_codec`. Inline `cfg(test)` references count. The end-to-end auction test under `tests/support` is outside the named source selector. |
 
 Review the rule table when adding a module. The numeric leaf rule allows only the
 named resolved internal edges. The other rules use the

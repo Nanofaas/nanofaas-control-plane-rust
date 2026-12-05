@@ -669,3 +669,12 @@ logiche V2 con limiti di 1 MiB e 1.000 messaggi. Nei test un bid
 decodificato raggiunge il motore dell’asta e il duplicato non cambia la
 prenotazione. Restano da collegare trasporto, ricevute e attuazione del
 piano. [Fixture e comando locale](../tools/java-oracles/one-shot-auction-codec/README.md)
+
+
+Il buffer dell’asta Rust conserva una ricevuta sul contenuto esatto dei
+batch accettati. Una ritrasmissione identica riceve conferma anche dopo
+la consegna, finché la finestra e le identità correnti lo consentono.
+Le prove locali verificano saturazione, conflitti, sessioni V2 e il
+percorso dai byte fino al solutore. La ricezione è ancora chiamata dai
+test e richiede il collegamento al coordinatore e al trasporto P2P.
+[Prove di ricezione](../tools/java-oracles/one-shot-auction-codec/README.md#ricezione-dei-round)

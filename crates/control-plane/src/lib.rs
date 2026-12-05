@@ -101,6 +101,13 @@ mod offload_auction_state;
 #[cfg(test)]
 mod offload_auction_codec;
 
+#[cfg(test)]
+mod offload_round_inbox;
+
+#[cfg(test)]
+#[path = "../tests/support/offload_round_ingress.rs"]
+mod offload_round_ingress_tests;
+
 #[cfg(all(test, feature = "forecasting"))]
 mod offload_epoch_input;
 

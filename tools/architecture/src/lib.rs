@@ -43,11 +43,13 @@ pub enum RuleId {
     NumericLeafBoundary,
     /// The local auction owner is independent of runtime services.
     AuctionStateBoundary,
+    /// A round inbox decodes wire batches without calling state or transport services.
+    AuctionInboxBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
@@ -56,6 +58,7 @@ impl RuleId {
         Self::ConcurrencyPolicyBoundary,
         Self::NumericLeafBoundary,
         Self::AuctionStateBoundary,
+        Self::AuctionInboxBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -70,6 +73,7 @@ impl RuleId {
             Self::ConcurrencyPolicyBoundary => "concurrency-policy-boundary",
             Self::NumericLeafBoundary => "numeric-leaf-boundary",
             Self::AuctionStateBoundary => "auction-state-boundary",
+            Self::AuctionInboxBoundary => "auction-inbox-boundary",
         }
     }
 }
@@ -114,6 +118,10 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: RuleId::AuctionStateBoundary,
         summary: "auction state may only reference auction calculations, the solver and Java text helpers",
+    },
+    Rule {
+        id: RuleId::AuctionInboxBoundary,
+        summary: "the round inbox may use the wire codec and has no access to the auction state or runtime",
     },
 ];
 
@@ -211,6 +219,7 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::AuctionStateBoundary => {
             is_named_application_module(path, &["offload_auction_state"])
         }
+        RuleId::AuctionInboxBoundary => is_named_application_module(path, &["offload_round_inbox"]),
         RuleId::NumericLeafBoundary => is_named_application_module(
             path,
             &[
@@ -249,6 +258,13 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
                     ],
                 )
         }
+        RuleId::AuctionInboxBoundary => {
+            is_flat_src_module(path)
+                && !is_named_application_module(
+                    path,
+                    &["offload_auction_codec", "offload_round_inbox"],
+                )
+        }
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, ORCHESTRATION_AND_API)
         }
@@ -267,7 +283,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         | RuleId::LocalProviderBoundary
         | RuleId::ConcurrencyPolicyBoundary
         | RuleId::NumericLeafBoundary
-        | RuleId::AuctionStateBoundary => false,
+        | RuleId::AuctionStateBoundary
+        | RuleId::AuctionInboxBoundary => false,
     }
 }
 

@@ -362,3 +362,14 @@ fn seller_auction_has_no_dependency_on_invocation_or_runtime() {
     assert_eq!(violations[0].source, "src/offload_auction_state.rs");
     assert_eq!(violations[0].target, "src/invocation.rs");
 }
+
+#[test]
+fn round_inbox_cannot_call_the_auction_state() {
+    let rule = RuleId::AuctionInboxBoundary;
+    let evaluation = evaluate_fixture("application_violations", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let violations = &report(&evaluation, rule).violations;
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].source, "src/offload_round_inbox.rs");
+    assert_eq!(violations[0].target, "src/offload_auction_state.rs");
+}

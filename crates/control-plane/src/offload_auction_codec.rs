@@ -23,9 +23,9 @@ pub(crate) enum CodecError {
     InvalidBatch,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum Phase {
+pub(crate) enum Phase {
     Hello,
     Offers,
     Bids,
@@ -373,6 +373,27 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, CodecError> {
 }
 
 impl Batch {
+    pub(crate) fn sender(&self) -> (&str, &str) {
+        (&self.sender_id, &self.incarnation)
+    }
+
+    pub(crate) fn position(&self) -> (i32, Phase) {
+        (self.round, self.phase)
+    }
+
+    pub(crate) fn matches_epoch(
+        &self,
+        epoch: i64,
+        starts_at: i128,
+        ends_at: i128,
+        quantum: f64,
+    ) -> bool {
+        self.epoch == epoch
+            && self.starts_at.as_nanosecond() == starts_at
+            && self.ends_at.as_nanosecond() == ends_at
+            && self.flow_quantum == quantum
+    }
+
     fn valid(&self) -> bool {
         self.schema_version == 1
             && texts(&[&self.sender_id, &self.incarnation])
@@ -411,6 +432,10 @@ impl Batch {
 }
 
 impl LogicalBatch {
+    pub(crate) fn for_session(self, session: &str, max_rounds: i32) -> Option<Batch> {
+        (self.session_id == session && self.max_rounds == max_rounds).then_some(self.batch)
+    }
+
     fn valid(&self) -> bool {
         self.schema_version == 2
             && texts(&[&self.session_id])
@@ -449,13 +474,9 @@ impl std::error::Error for CodecError {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use serde_json::Value;
 
     use super::*;
-    use crate::offload_auction_state::{AuctionEpoch, FunctionVersion, SellerPrices};
-    use crate::offload_solver::{Function, LocalProblem, LocalReplicaSolver, Model, SolveLimits};
 
     const JAVA: &str =
         include_str!("../../../tools/java-oracles/one-shot-auction-codec/results.tsv");
@@ -575,64 +596,5 @@ mod tests {
             encode(&"a".repeat(MAX_BYTES)),
             Err(CodecError::Size)
         ));
-    }
-
-    #[test]
-    fn delivers_validated_bids_to_auction_and_leaves_deduplication_there() {
-        let mut input = json(fixture("bid").as_bytes());
-        input["round"] = 0.into();
-        input["messages"][0]["envelope"]["round"] = 0.into();
-        input["messages"][0]["bid"]["quantity"] = 0.into();
-        input["messages"][0]["bid"]["memoryOnly"] = true.into();
-        let data = serde_json::to_vec(&input).unwrap();
-        let batch = Batch::decode(&data).unwrap();
-        let problem = LocalProblem {
-            model: Model::Lsp,
-            memory_capacity_mib: 256,
-            functions: vec![Function {
-                id: "f".into(),
-                load: 0.0,
-                demand_seconds: 1.0,
-                utilization: 1.0,
-                memory_mib: 128,
-                alpha: 1.0,
-                delta: 0.9,
-                gamma: 0.1,
-                price: 0.0,
-                fixed_local: 0.0,
-                fixed_offload: 0.0,
-                inbound: 0.0,
-            }],
-        };
-        let solver = LocalReplicaSolver::new(|| 0);
-        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
-        let initial = solver.solve(&problem, &limits);
-        let mut auction = AuctionState::open(
-            AuctionEpoch {
-                node: "edge-b".into(),
-                incarnation: "b-run".into(),
-                epoch: batch.epoch,
-                start: batch.starts_at.as_nanosecond(),
-                end: batch.ends_at.as_nanosecond(),
-                revision: 1,
-            },
-            BTreeMap::from([("edge-a".into(), "a-run".into())]),
-            problem,
-            vec![FunctionVersion {
-                version: "image-v1".into(),
-                generation: 9,
-            }],
-            &initial,
-        )
-        .unwrap();
-        assert_eq!(batch.apply_round(&mut auction), 1);
-        assert_eq!(Batch::decode(&data).unwrap().apply_round(&mut auction), 0);
-        assert!(
-            auction
-                .close_round(&solver, &limits, SellerPrices::new(0.0, 0.0).unwrap())
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(auction.local_offers()[0].quantity, 2);
     }
 }

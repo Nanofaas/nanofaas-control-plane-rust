@@ -12,3 +12,5 @@ mod holt;
 mod scaling_decision;
 #[cfg(test)]
 mod offload_auction_state;
+mod offload_auction_codec;
+mod offload_round_inbox;
