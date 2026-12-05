@@ -1,20 +1,28 @@
 pub mod api;
+mod atomic_file;
 mod body_buffer;
 pub(crate) mod boot_duration;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;
-mod atomic_file;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    all(unix, feature = "container-deployment-provider")
+    all(unix, feature = "container-deployment-provider"),
+    all(unix, feature = "containerd-backend")
 ))]
 mod child_process;
-#[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+#[cfg(all(
+    unix,
+    any(
+        test,
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    )
+))]
 mod cli_command;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_command.rs"]
@@ -25,10 +33,12 @@ mod cli_container;
 #[path = "../tests/support/cli_container.rs"]
 mod cli_container_tests;
 pub mod config;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "containerd-backend")))]
 mod containerd_cni;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "containerd-backend")))]
 mod containerd_cni_attachment;
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+mod containerd_cni_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
@@ -224,10 +234,7 @@ compile_error!("managed deployment providers are mutually exclusive");
 #[cfg(all(feature = "container-deployment-provider", not(unix)))]
 compile_error!("container-deployment-provider requires a Unix Engine socket");
 
-#[cfg(any(
-    all(test, unix),
-    all(feature = "container-deployment-provider", unix)
-))]
+#[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod container_names;
 
 #[cfg(any(test, all(feature = "container-deployment-provider", unix)))]
@@ -240,10 +247,7 @@ mod container_one_shot_tests;
 #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
 mod container_ports;
 
-#[cfg(any(
-    all(test, unix),
-    all(feature = "container-deployment-provider", unix)
-))]
+#[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod container_cleanup;
 
 #[cfg(any(
@@ -264,26 +268,17 @@ mod container_readiness;
 ))]
 mod cpu_quantity;
 
-#[cfg(any(
-    all(test, unix),
-    all(feature = "container-deployment-provider", unix)
-))]
+#[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod docker_engine;
 
-#[cfg(any(
-    all(test, unix),
-    all(feature = "container-deployment-provider", unix)
-))]
+#[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod docker_lifecycle;
 
 #[cfg(all(test, unix))]
 #[path = "../tests/support/docker_engine.rs"]
 mod docker_engine_tests;
 
-#[cfg(any(
-    all(test, unix),
-    all(feature = "container-deployment-provider", unix)
-))]
+#[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod docker_provider;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]

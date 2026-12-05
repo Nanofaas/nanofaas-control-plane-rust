@@ -43,10 +43,10 @@ k8s-deployment-provider = [
 # Optional local Docker Engine named-network provider. Reqwest is already
 # locked; it becomes a normal dependency only for this feature.
 container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest", "tokio/process"]
-# Internal Linux-only containerd transport and resource-conversion boundary.
+# Internal Linux-only containerd runtime and CNI lifecycle.
 # This is not a deployment-provider module and must never be advertised or
 # selected by a recipe, preset or the module composition tooling.
-containerd-backend = ["dep:nanofaas-containerd-transport-probe"]
+containerd-backend = ["dep:nanofaas-containerd-transport-probe", "tokio/process"]
 
 [build-dependencies]
 serde_json.workspace = true

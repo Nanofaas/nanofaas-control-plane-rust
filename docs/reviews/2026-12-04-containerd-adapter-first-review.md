@@ -247,3 +247,19 @@ rimuove un task già fermo e arresta un task in esecuzione con cgroup v2
 delegati. Verifica anche la seconda richiesta di pulizia a metadati rimossi.
 Una prova separata sullo stesso daemon conferma che il client può eliminare
 un task nello stato `Created` e poi ricrearlo dallo stesso snapshot.
+
+## Ciclo di vita della rete per un tentativo
+
+Il collegamento rivisto applica l’ordine record, namespace e ADD. Salva
+il risultato prima di restituire l’indirizzo al chiamante. Il recupero
+verifica l’identità e usa la configurazione originale per DEL, poi
+smonta il namespace ed elimina il record. Con il namespace già assente
+o con il solo file riservato passa ai plugin un namespace vuoto. Un
+percorso esistente senza il record corrispondente resta intatto.
+
+La prova nativa chiama direttamente il nuovo lifecycle. Copre il
+riutilizzo della ricetta CNI dopo la rimozione del conflist, il record
+assente con namespace presente, il rifiuto di un namespace containerd
+diverso e la pulizia dopo la perdita del risultato ADD e del mount.
+Il collegamento tra questo lifecycle, la registrazione e il ripristino
+del catalogo è ancora in lavorazione.

@@ -53,6 +53,7 @@ pub(crate) enum CniError {
     NamespaceIo(io::Error),
     NamespaceBind(PluginFailure),
     NamespaceUnmount(PluginFailure),
+    NamespaceMountCheck(PluginFailure),
     InvalidTarget(&'static str),
     MissingNamespace,
     AddFailed {
@@ -340,6 +341,37 @@ impl CniTarget {
             .map_err(CniError::NamespaceBind)
     }
 
+    /// Checks the owned path without treating a reserved file as a namespace.
+    pub(crate) async fn namespace_mounted(&self) -> Result<bool, CniError> {
+        let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
+        let metadata = tokio::task::spawn_blocking({
+            let path = path.clone();
+            move || fs::symlink_metadata(path)
+        })
+        .await
+        .map_err(|error| CniError::NamespaceIo(io::Error::other(error)))?;
+        match metadata {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(CniError::NamespaceIo(error)),
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(CniError::InvalidTarget(
+                    "namespace path is not a regular file",
+                ));
+            }
+            Ok(_) => {}
+        }
+        let mut spec = CommandSpec::new(
+            "mountpoint",
+            vec!["--quiet".into(), "--".into(), path.into()],
+        );
+        spec.timeout = self.timeout;
+        match run_command(&spec, "mountpoint").await {
+            Ok(_) => Ok(true),
+            Err(error) if error.exit_code == Some(32) => Ok(false),
+            Err(error) => Err(CniError::NamespaceMountCheck(error)),
+        }
+    }
+
     /// Releases an owned namespace after the task has stopped and CNI DEL
     /// succeeded. A failed bind can leave a plain file; an interrupted release
     /// can leave no file at all.
@@ -409,6 +441,12 @@ impl fmt::Display for CniError {
             Self::NamespaceUnmount(failure) => {
                 write!(formatter, "cannot unmount network namespace: {failure}")
             }
+            Self::NamespaceMountCheck(failure) => {
+                write!(
+                    formatter,
+                    "cannot inspect the network namespace mount: {failure}"
+                )
+            }
             Self::InvalidTarget(reason) => write!(formatter, "invalid CNI target: {reason}"),
             Self::MissingNamespace => {
                 formatter.write_str("CNI operation requires an attachment namespace")
@@ -439,7 +477,8 @@ impl std::error::Error for CniError {
             Self::ReadConfiguration(error) | Self::NamespaceIo(error) => Some(error),
             Self::AddFailed { failure, .. }
             | Self::NamespaceBind(failure)
-            | Self::NamespaceUnmount(failure) => failure
+            | Self::NamespaceUnmount(failure)
+            | Self::NamespaceMountCheck(failure) => failure
                 .command
                 .as_ref()
                 .map(|error| error as &(dyn std::error::Error + 'static)),
@@ -1010,13 +1049,19 @@ exit {exit}\n",
     }
 
     /// Runs the same bridge/firewall/loopback chain as the isolated Python
-    /// fixture. The caller supplies an absolute plugin directory and a private
-    /// namespace that already exists.
+    /// fixture through the production attach and release steps. The caller
+    /// supplies an absolute plugin directory and a fresh private state
+    /// directory; the production step derives the namespace path from the
+    /// attempt token instead of the fixture path.
+    #[cfg(feature = "containerd-backend")]
     #[tokio::test]
-    #[ignore = "requires the isolated Linux CNI fixture (NANOFAAS_NATIVE_CNI and NANOFAAS_NATIVE_NETNS)"]
+    #[ignore = "requires the isolated Linux CNI fixture (NANOFAAS_NATIVE_CNI and NANOFAAS_NATIVE_CNI_STATE)"]
     async fn native_cni_chain() {
-        use crate::containerd_cni_attachment::CniAttachmentStore;
-        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
+        use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
+
+        const TOKEN: [u8; 16] = [0x11; 16];
+        const INTERRUPTED_TOKEN: [u8; 16] = [0x22; 16];
         const NAMESPACE: &str = "native-fixture";
         const CONTAINER: &str = "native-task-example-r1";
 
@@ -1024,9 +1069,9 @@ exit {exit}\n",
             std::env::var_os("NANOFAAS_NATIVE_CNI")
                 .expect("NANOFAAS_NATIVE_CNI must name the CNI plugin directory"),
         );
-        let netns = PathBuf::from(
-            std::env::var_os("NANOFAAS_NATIVE_NETNS")
-                .expect("NANOFAAS_NATIVE_NETNS must name a fresh private namespace path"),
+        let state_directory = PathBuf::from(
+            std::env::var_os("NANOFAAS_NATIVE_CNI_STATE")
+                .expect("NANOFAAS_NATIVE_CNI_STATE must name a private state directory"),
         );
         let fixture = TempDir::new("native");
         let data_dir = fixture.path().join("ipam");
@@ -1057,66 +1102,110 @@ exit {exit}\n",
         .expect("write fixture conflist");
         let network = CniNetwork::from_directory(fixture.path(), "nanofaas-test", 4096)
             .expect("select fixture configuration by its CNI network name");
-        let target = CniTarget::new(
-            plugin_dir,
-            Some(netns),
-            CONTAINER.to_owned(),
-            "eth0".to_owned(),
-            Duration::from_secs(5),
-        )
-        .expect("fixture target is valid");
 
-        let state_directory = fixture.path().join("receipts");
+        let request = NetworkRequest {
+            namespace: NAMESPACE,
+            container_id: CONTAINER,
+            token: TOKEN,
+            state_directory: &state_directory,
+            plugin_directory: &plugin_dir,
+            config_directory: fixture.path(),
+            network_name: "nanofaas-test",
+            interface: "eth0",
+            timeout: Duration::from_secs(5),
+            max_conflist_bytes: 4096,
+            max_receipt_bytes: 4096,
+        };
+
+        let attached = attach(&request)
+            .await
+            .expect("production attach creates the namespace and runs ADD");
+        assert_eq!(attached.address.to_string(), "10.90.10.2");
+        assert_eq!(attached.namespace_path, request.namespace_path());
+        assert!(attached.namespace_path.is_file());
+
         let store = CniAttachmentStore::new(&state_directory, 4096);
-        store
-            .create(TOKEN, NAMESPACE, CONTAINER, network.effective_conflist())
-            .expect("record the original chain before network creation");
-        target
-            .create_namespace()
+        let receipt = store
+            .read_owned(&request.attempt_key(), NAMESPACE, CONTAINER)
+            .expect("the final result is durable before attach returns");
+        assert_eq!(
+            receipt
+                .add_result
+                .as_ref()
+                .expect("ADD result was recorded")["ips"][0]["address"],
+            "10.90.10.2/24"
+        );
+        assert_eq!(receipt.conflist["plugins"][0]["bridge"], "nanofaas0");
+
+        let foreign = NetworkRequest {
+            namespace: "another-daemon",
+            ..request
+        };
+        assert!(matches!(
+            release(&foreign).await,
+            Err(NetworkError::Receipt(CniAttachmentError::IdentityMismatch))
+        ));
+        assert!(attached.namespace_path.exists());
+
+        // The operator's file may change or disappear after attach; release must
+        // use the saved receipt instead.
+        fs::remove_file(&config_path).expect("simulate removal of the operator's CNI file");
+        release(&request)
             .await
-            .expect("bind network namespace at the private fixture path");
-        let result = network
-            .add(&target)
-            .await
-            .expect("native ADD chain succeeds");
-        assert_eq!(result["ips"][0]["address"], "10.90.10.2/24");
-        store
-            .update_result(TOKEN, NAMESPACE, CONTAINER, result)
-            .expect("record the final result");
-        fs::remove_file(config_path).expect("simulate removal of the operator's CNI file");
-        let reopened = CniAttachmentStore::new(&state_directory, 4096);
-        let receipt = reopened
-            .read_owned(TOKEN, NAMESPACE, CONTAINER)
-            .expect("recover the CNI receipt from disk");
-        let recovered = CniNetwork::from_json(&serde_json::to_vec(&receipt.conflist).unwrap())
-            .expect("recover the original CNI chain");
-        recovered
-            .del(&target, receipt.add_result.as_ref())
-            .await
-            .expect("native DEL chain succeeds");
+            .expect("production release uses the saved conflist for DEL");
         assert!(
             !data_dir.join("nanofaas-test").join("10.90.10.2").exists(),
             "host-local lease was not released"
         );
-        target
-            .remove_namespace()
-            .await
-            .expect("release the namespace mount after CNI DEL");
-        assert!(!target.netns.as_ref().unwrap().exists());
-        reopened.remove(TOKEN, NAMESPACE, CONTAINER).unwrap();
+        assert!(!attached.namespace_path.exists());
+        assert!(matches!(
+            store.read_owned(&request.attempt_key(), NAMESPACE, CONTAINER),
+            Err(CniAttachmentError::Missing)
+        ));
 
-        // Simulate losing the ADD response before the receipt can be updated.
-        const INTERRUPTED_TOKEN: &str = "fedcba9876543210fedcba9876543210";
-        reopened
+        release(&request).await.expect("cleanup is idempotent");
+        fs::write(&attached.namespace_path, []).unwrap();
+        assert!(matches!(
+            release(&request).await,
+            Err(NetworkError::NamespaceWithoutReceipt)
+        ));
+        assert!(attached.namespace_path.exists());
+        store
             .create(
-                INTERRUPTED_TOKEN,
+                &request.attempt_key(),
                 NAMESPACE,
                 CONTAINER,
-                recovered.effective_conflist(),
+                network.effective_conflist(),
             )
             .unwrap();
+        release(&request)
+            .await
+            .expect("cleanup after an interrupted namespace bind");
+        assert!(!attached.namespace_path.exists());
+
+        // Simulate losing the ADD response before the receipt can be updated.
+        let interrupted = NetworkRequest {
+            token: INTERRUPTED_TOKEN,
+            ..request
+        };
+        store
+            .create(
+                &interrupted.attempt_key(),
+                NAMESPACE,
+                CONTAINER,
+                network.effective_conflist(),
+            )
+            .unwrap();
+        let target = CniTarget::new(
+            plugin_dir.clone(),
+            Some(interrupted.namespace_path()),
+            CONTAINER.to_owned(),
+            "eth0".to_owned(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         target.create_namespace().await.unwrap();
-        let reply = recovered.add(&target).await.unwrap();
+        let reply = network.add(&target).await.unwrap();
         let ip = reply["ips"][0]["address"]
             .as_str()
             .unwrap()
@@ -1125,17 +1214,19 @@ exit {exit}\n",
             .0;
         let allocation = data_dir.join("nanofaas-test").join(ip);
         assert!(allocation.exists());
-        let interrupted = reopened
-            .read_owned(INTERRUPTED_TOKEN, NAMESPACE, CONTAINER)
+        let interrupted_receipt = store
+            .read_owned(&interrupted.attempt_key(), NAMESPACE, CONTAINER)
             .unwrap();
-        assert!(interrupted.add_result.is_none());
-        let interrupted_chain =
-            CniNetwork::from_json(&serde_json::to_vec(&interrupted.conflist).unwrap()).unwrap();
-        interrupted_chain.del(&target, None).await.unwrap();
-        assert!(!allocation.exists());
+        assert!(interrupted_receipt.add_result.is_none());
         target.remove_namespace().await.unwrap();
-        reopened
-            .remove(INTERRUPTED_TOKEN, NAMESPACE, CONTAINER)
-            .unwrap();
+        release(&interrupted)
+            .await
+            .expect("release accepts a receipt without an ADD result");
+        assert!(!allocation.exists());
+        assert!(!interrupted.namespace_path().exists());
+        assert!(matches!(
+            store.read_owned(&interrupted.attempt_key(), NAMESPACE, CONTAINER),
+            Err(CniAttachmentError::Missing)
+        ));
     }
 }
