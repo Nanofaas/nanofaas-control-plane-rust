@@ -183,6 +183,14 @@ il task. Il lettore usa
 entro il limite fornito dal chiamante.
 [Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337)
 
+## Verifica della disponibilità del daemon
+
+Il probe esegue la connessione Unix e la RPC Version entro una sola
+scadenza locale. Il test su socket verifica il namespace nell’header e
+la scadenza quando Version resta in attesa. La fixture con cgroup
+delegati usa lo stesso controllo prima dell’avvio e dopo il riavvio
+del daemon, confrontando la versione restituita.
+
 ## Avvio dal control plane nel branch di revisione
 
 La fixture del control plane fornisce la configurazione CNI e una

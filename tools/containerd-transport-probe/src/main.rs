@@ -2,9 +2,9 @@ use std::error::Error;
 use std::path::Path;
 use std::time::Duration;
 
-use containerd_client::Client;
 use containerd_client::services::v1::{GetRequest, ListContainersRequest};
 use containerd_client::tonic::{Code, Request, metadata::AsciiMetadataValue};
+use nanofaas_containerd_transport_probe::connect_version;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -22,12 +22,7 @@ async fn inspect(
     namespace: &str,
 ) -> Result<(String, Vec<(String, bool)>), Box<dyn Error>> {
     let namespace = namespace.parse::<AsciiMetadataValue>()?;
-    let client = tokio::time::timeout(RPC_TIMEOUT, Client::from_path(socket)).await??;
-    let version = client
-        .version()
-        .version(request(&namespace, ()))
-        .await?
-        .into_inner();
+    let (client, version) = connect_version(socket, &namespace, RPC_TIMEOUT).await?;
     let containers = client
         .containers()
         .list(request(
@@ -65,7 +60,7 @@ async fn inspect(
         };
         membership.push((container.id, running));
     }
-    Ok((version.version, membership))
+    Ok((version, membership))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -126,10 +121,11 @@ mod tests {
             .route(
                 "/containerd.services.version.v1.Version/Version",
                 post(|headers: HeaderMap| async move {
-                    assert!(matches!(
-                        namespace(&headers),
-                        "probe-a" | "probe-b" | "probe-c"
-                    ));
+                    let name = namespace(&headers);
+                    if name == "probe-stalled" {
+                        std::future::pending::<()>().await;
+                    }
+                    assert!(matches!(name, "probe-a" | "probe-b" | "probe-c"));
                     grpc(
                         Code::Ok,
                         Some(VersionResponse {
@@ -184,7 +180,8 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let (_, found) = inspect(&socket, "probe-a").await.unwrap();
+        let (version, found) = inspect(&socket, "probe-a").await.unwrap();
+        assert_eq!(version, "fixture");
         assert_eq!(found, [("probe-a".to_owned(), true)]);
         let error = inspect(&socket, "probe-b").await.unwrap_err();
         assert_eq!(
@@ -196,6 +193,18 @@ mod tests {
         );
         let (_, found) = inspect(&socket, "probe-c").await.unwrap();
         assert_eq!(found, [("probe-c".to_owned(), false)]);
+        let stalled = tokio::time::timeout(
+            Duration::from_secs(2),
+            connect_version(
+                &socket,
+                &"probe-stalled".parse().unwrap(),
+                Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("startup has its own deadline");
+        assert_eq!(stalled.err().unwrap().code(), Code::DeadlineExceeded);
+
         server.abort();
         let _ = server.await;
         std::fs::remove_file(socket).unwrap();

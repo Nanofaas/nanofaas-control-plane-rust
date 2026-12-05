@@ -1,6 +1,6 @@
 //! Native containerd operations exercised on a local Unix socket.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, path::Path, time::Duration};
 
 use containerd_client::tonic::{Request, Response, Status, metadata::AsciiMetadataValue};
 
@@ -33,6 +33,41 @@ pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 pub use task::{Task, TaskError, TaskObservation};
 
 const SNAPSHOTTER: &str = "overlayfs";
+
+/// Connects to the daemon and verifies Version within a single local deadline.
+pub async fn connect_version(
+    socket: &Path,
+    namespace: &AsciiMetadataValue,
+    timeout: Duration,
+) -> Result<(Client, String), Box<Status>> {
+    if timeout.is_zero() {
+        return Err(Box::new(Status::invalid_argument(
+            "invalid startup timeout",
+        )));
+    }
+    // Let the local deadline classify expiry before the wire deadline.
+    let probe = request(
+        namespace,
+        (),
+        timeout.saturating_add(Duration::from_secs(1)),
+    )
+    .ok_or_else(|| Box::new(Status::invalid_argument("invalid startup timeout")))?;
+    tokio::time::timeout(timeout, async {
+        let client = Client::from_path(socket).await.map_err(|error| {
+            Box::new(Status::unavailable(format!(
+                "cannot connect to containerd: {error}"
+            )))
+        })?;
+        let version = client.version().version(probe).await.map_err(Box::new)?;
+        Ok((client, version.into_inner().version))
+    })
+    .await
+    .map_err(|_| {
+        Box::new(Status::deadline_exceeded(
+            "containerd startup deadline exceeded",
+        ))
+    })?
+}
 
 fn request<T>(namespace: &AsciiMetadataValue, message: T, timeout: Duration) -> Option<Request<T>> {
     // gRPC encodes timeouts as at most eight digits, with hours as the largest unit.

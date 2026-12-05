@@ -9,7 +9,6 @@ use std::{
 };
 
 use containerd_client::{
-    Client,
     services::v1::{Container, ListPidsRequest, ListResourcesRequest, container::Runtime},
     tonic::{Code, Request, metadata::AsciiMetadataValue},
     types::{Platform, v1::Status},
@@ -17,7 +16,7 @@ use containerd_client::{
 use nanofaas_containerd_transport_probe::{
     ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides,
     OciResourceSettings, RuntimeOptions, Snapshot, Task, TaskStatus, compose_oci_spec_any,
-    first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
+    connect_version, first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -36,10 +35,10 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         .map(PathBuf::from)
         .expect("missing disposable containerd fixture directory");
     let crun = env::var("NANOFAAS_NATIVE_CRUN").expect("missing fixture crun path");
-    let mut client = Client::from_path(dir.join("containerd.sock"))
-        .await
-        .unwrap();
     let namespace = NAMESPACE.parse::<AsciiMetadataValue>().unwrap();
+    let socket = dir.join("containerd.sock");
+    let (mut client, daemon_version) = connect_version(&socket, &namespace, TIMEOUT).await.unwrap();
+    assert!(!daemon_version.is_empty());
     let (arch, variant) = match env::consts::ARCH {
         "x86_64" => ("amd64", ""),
         "aarch64" => ("arm64", "v8"),
@@ -259,9 +258,10 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
                 wait_task_ready(&dir.join("daemon-restarted")).await;
             }
             drop(client);
-            client = Client::from_path(dir.join("containerd.sock"))
-                .await
-                .unwrap();
+            let (reconnected, version) =
+                connect_version(&socket, &namespace, TIMEOUT).await.unwrap();
+            assert_eq!(version, daemon_version);
+            client = reconnected;
             assert!(
                 record
                     .observe_owned(&client, TIMEOUT)
