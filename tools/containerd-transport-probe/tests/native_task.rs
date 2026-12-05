@@ -3,14 +3,13 @@ use std::{env, path::PathBuf, time::Duration};
 use containerd_client::{
     Client,
     services::v1::{
-        Container, CreateContainerRequest, CreateRequest, CreateTaskRequest,
-        DeleteContainerRequest, DeleteRequest, DeleteTaskRequest, StartRequest, WaitRequest,
+        Container, CreateContainerRequest, CreateRequest, DeleteContainerRequest, DeleteRequest,
         container::Runtime,
     },
     tonic::{Request, metadata::AsciiMetadataValue},
     types::Platform,
 };
-use nanofaas_containerd_transport_probe::{Snapshot, load_image, pull_overlayfs};
+use nanofaas_containerd_transport_probe::{Snapshot, Task, load_image, pull_overlayfs};
 use prost::Message;
 use prost_types::Any;
 use serde_json::json;
@@ -154,53 +153,13 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         .await
         .unwrap();
 
-    let mut tasks = client.tasks();
-    let created = tasks
-        .create(scoped(
-            &namespace,
-            CreateTaskRequest {
-                container_id: ID.to_owned(),
-                rootfs: mounts,
-                ..CreateTaskRequest::default()
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_ne!(created.pid, 0);
-    let started = tasks
-        .start(scoped(
-            &namespace,
-            StartRequest {
-                container_id: ID.to_owned(),
-                ..StartRequest::default()
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(started.pid, created.pid);
-    let exited = tasks
-        .wait(scoped(
-            &namespace,
-            WaitRequest {
-                container_id: ID.to_owned(),
-                ..WaitRequest::default()
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(exited.exit_status, 42);
-    tasks
-        .delete(scoped(
-            &namespace,
-            DeleteTaskRequest {
-                container_id: ID.to_owned(),
-            },
-        ))
-        .await
-        .unwrap();
+    let task = Task::new(&namespace, ID).unwrap();
+    let created = task.create(&client, mounts, TIMEOUT).await.unwrap();
+    assert_ne!(created, 0);
+    assert_eq!(task.start(&client, TIMEOUT).await.unwrap(), created);
+    assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
+    task.delete_exited(&client, TIMEOUT).await.unwrap();
+    task.delete_exited(&client, TIMEOUT).await.unwrap();
     client
         .containers()
         .delete(scoped(

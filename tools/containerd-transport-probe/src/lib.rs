@@ -8,11 +8,13 @@ mod content;
 mod image_config;
 mod image_transfer;
 mod snapshot;
+mod task;
 
 pub use content::{ContentError, read_image_blob};
 pub use image_config::{ImageConfigError, ImageProcess, LoadedImage, load_image};
 pub use image_transfer::{TransferError, pull_overlayfs};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
+pub use task::{Task, TaskError};
 
 const SNAPSHOTTER: &str = "overlayfs";
 

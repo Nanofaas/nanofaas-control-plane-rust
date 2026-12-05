@@ -97,3 +97,14 @@ metadati e snapshot, nell’ordine. I cgroup sono disabilitati nel wrapper
 del test. L’identità, la lease e il momento in cui rilasciarla restano
 responsabilità del lifecycle del provider.
 [Prova riproducibile con crun](../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun)
+
+La revisione della consegna DeepSeek per `Tasks` ha sostituito il wrapper
+protobuf del root filesystem con `CreateTaskRequest.rootfs`, il campo
+ripetuto di mount del client fissato. Il modulo applica il namespace e la
+scadenza di ogni RPC, rifiuta PID nulli e verifica l’ID restituito da
+`Create`. Su errore riporta il codice gRPC e lascia al chiamante la
+decisione sul recupero. Le fixture gRPC coprono anche `Unavailable` e
+`NotFound` separatamente. La verifica con la catena CNI reale dimostra
+l’accesso HTTP dal task al gateway e il rilascio del lease IPAM. I plugin
+sono avviati dalla fixture. Il core senza feature esclude il client
+containerd sia dalle dipendenze di compilazione sia da quelle runtime.
