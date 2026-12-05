@@ -28,6 +28,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) const BACKEND_ID: &str = "k8s";
 
+/// Java ReplicaStatusSnapshot's 5 s freshness window plus 15 s stale allowance.
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+const MAX_READY_FALLBACK_AGE: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn service_name(function_name: &str) -> String {
     format!("fn-{function_name}")
 }
@@ -161,7 +165,29 @@ struct ReadinessProbe {
     #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     transition: Option<u64>,
     completed: tokio::time::Instant,
-    status: Option<ReplicaStatus>,
+    succeeded: bool,
+    observation: Option<ReplicaObservation>,
+}
+
+#[derive(Clone, Copy)]
+struct ReplicaObservation {
+    status: ReplicaStatus,
+    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+    observed_at: tokio::time::Instant,
+    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+    had_endpoint: bool,
+}
+
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+impl ReplicaObservation {
+    fn deployment_ready(self) -> bool {
+        self.status.desired_replicas > 0 && self.status.ready_replicas > 0
+    }
+
+    fn fallback_deadline(self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        let expiry = self.observed_at + MAX_READY_FALLBACK_AGE;
+        (self.had_endpoint && self.deployment_ready() && now < expiry).then_some(expiry)
+    }
 }
 
 impl FunctionPods {
@@ -442,12 +468,19 @@ impl KubernetesProvider {
                 if let Some(prior) = *probe
                     && prior.revision == revision
                     && prior.completed >= started
-                    && let Some(status) = prior.status
+                    && prior.succeeded
+                    && let Some(observation) = prior.observation
                 {
-                    status
+                    observation.status
                 } else {
-                    self.refresh_replica_observation(function_name, &mut probe, revision, None)
-                        .await?
+                    self.refresh_replica_observation(
+                        function_name,
+                        pods,
+                        &mut probe,
+                        revision,
+                        None,
+                    )
+                    .await?
                 }
             } else {
                 drop(probe);
@@ -486,17 +519,32 @@ impl KubernetesProvider {
     async fn refresh_replica_observation(
         &self,
         function: &str,
+        _pods: &FunctionPods,
         probe: &mut Option<ReadinessProbe>,
         revision: u64,
         _transition: Option<u64>,
     ) -> Result<ReplicaStatus, ProviderError> {
         let result = self.resource_manager.replica_status(function).await;
+        let completed = tokio::time::Instant::now();
+        let observation = match result.as_ref() {
+            Ok(status) => Some(ReplicaObservation {
+                status: *status,
+                #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+                observed_at: completed,
+                #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+                had_endpoint: _pods.backends.load(Ordering::Acquire) > 0,
+            }),
+            Err(_) => probe
+                .filter(|prior| prior.revision == revision)
+                .and_then(|prior| prior.observation),
+        };
         *probe = Some(ReadinessProbe {
             revision,
             #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
             transition: _transition,
-            completed: tokio::time::Instant::now(),
-            status: result.as_ref().ok().copied(),
+            completed,
+            succeeded: result.is_ok(),
+            observation,
         });
         Ok(result?)
     }
@@ -514,37 +562,50 @@ impl KubernetesProvider {
         let service = service_name(function);
         let pods = self.state.functions().get(&service).cloned()?;
         let started = tokio::time::Instant::now();
-        let ready =
-            |status: ReplicaStatus| status.desired_replicas > 0 && status.ready_replicas > 0;
-        let (revision, deployment_ready, reused_at) = {
+        let (revision, valid_until) = {
             let mut probe = pods.readiness_probe.lock().await;
             let revision = pods.replica_revision()?;
-            if let Some(result) = *probe
-                && result.revision == revision
-                && ((result.transition == Some(transition) && result.completed >= started)
-                    || (result.status.is_some_and(ready) && result.completed.elapsed() <= max_age))
+            let previous = probe.filter(|result| result.revision == revision);
+            if let Some(observation) = previous.and_then(|result| result.observation)
+                && observation.deployment_ready()
+                && observation.observed_at.elapsed() < max_age
             {
-                (
-                    revision,
-                    result.status.is_some_and(ready),
-                    (result.completed < started).then_some(result.completed),
-                )
+                (revision, Some(observation.observed_at + max_age))
             } else {
-                let deployment_ready = self
-                    .refresh_replica_observation(function, &mut probe, revision, Some(transition))
-                    .await
-                    .is_ok_and(ready);
-                (revision, deployment_ready, None)
+                if !previous.is_some_and(|result| {
+                    result.transition == Some(transition) && result.completed >= started
+                }) {
+                    // This stores the read outcome for concurrent waiters even on failure.
+                    let _ = self
+                        .refresh_replica_observation(
+                            function,
+                            &pods,
+                            &mut probe,
+                            revision,
+                            Some(transition),
+                        )
+                        .await;
+                }
+                let result = (*probe)?;
+                let observation = result
+                    .observation
+                    .filter(|observation| observation.deployment_ready())?;
+                let valid_until = if result.succeeded {
+                    None
+                } else {
+                    Some(observation.fallback_deadline(tokio::time::Instant::now())?)
+                };
+                (revision, valid_until)
             }
         };
         // Recheck the same observation when the catalog commits readiness.
         let current = move || {
             pods.replica_revision() == Some(revision)
-                && reused_at.is_none_or(|completed| completed.elapsed() <= max_age)
+                && valid_until.is_none_or(|expiry| tokio::time::Instant::now() < expiry)
                 && self.state.is_current(&service, &pods)
                 && pods.backends.load(Ordering::Acquire) > 0
         };
-        (deployment_ready && current()).then_some(current)
+        current().then_some(current)
     }
 
     /// Test-only read-only access to the same shared observer view. It does not
@@ -707,5 +768,39 @@ impl Drop for KubernetesProvider {
         {
             drop(observer);
         }
+    }
+}
+
+#[cfg(all(test, any(feature = "k8s-deployment-provider", feature = "autoscaler")))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    #[test]
+    fn ready_fallback_expires_twenty_seconds_after_observation() {
+        let observed_at = Instant::now();
+        let observation = ReplicaObservation {
+            status: ReplicaStatus {
+                desired_replicas: 1,
+                ready_replicas: 1,
+            },
+            observed_at,
+            had_endpoint: true,
+        };
+        let deadline = observed_at + Duration::from_secs(20);
+        assert_eq!(
+            observation.fallback_deadline(deadline - Duration::from_nanos(1)),
+            Some(deadline)
+        );
+        assert_eq!(observation.fallback_deadline(deadline), None);
+        assert_eq!(
+            ReplicaObservation {
+                had_endpoint: false,
+                ..observation
+            }
+            .fallback_deadline(observed_at),
+            None
+        );
     }
 }

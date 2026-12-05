@@ -716,6 +716,59 @@ async fn resize_invalidates_cached_and_in_flight_positive_readiness() {
 }
 
 #[tokio::test]
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+async fn failed_refresh_uses_previous_ready_status_until_successful_negative_observation() {
+    let fixture = Fixture::start().await;
+    set_initial_view(
+        &fixture,
+        vec![slice_json(
+            "echo-slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.1"], Some(true))],
+            "1",
+        )],
+        Vec::new(),
+        Some(Arc::new(AtomicUsize::new(0))),
+    );
+    let spec = spec(Some(4), Some(30_000));
+    provision_replies(&fixture, &spec);
+    let provider = provider(&fixture);
+    provider.provision(&spec).await.unwrap();
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 1, 1, 1, 1)),
+    );
+    assert_eq!(
+        provider
+            .replica_status(FUNCTION)
+            .await
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+    // Zero disables eager reuse for this focused provider test.
+    let age = Duration::ZERO;
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(403));
+    let fallback = provider
+        .wake_up_ready(FUNCTION, 1, age)
+        .await
+        .expect("recent positive observation survives a failed refresh");
+    assert!(fallback());
+
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 1, 0, 1, 1)),
+    );
+    assert!(provider.wake_up_ready(FUNCTION, 1, age).await.is_none());
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(403));
+    assert!(provider.wake_up_ready(FUNCTION, 1, age).await.is_none());
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn label_move_invalidates_both_service_pools() {
     let fixture = Fixture::start().await;
     let hold = Arc::new(AtomicUsize::new(0));

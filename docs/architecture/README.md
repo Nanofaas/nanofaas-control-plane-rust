@@ -124,10 +124,14 @@ The Cargo manifests and build guards determine which artifacts can be built.
   compiles the invocation-driven scale mutation.
   The marker uses the registration ID and is rebuilt on restart. The provider
   requires both a current Deployment observation and a reachable endpoint.
-  The provider's existing service record owns one in-flight Deployment GET
-  and its last completion. A wake-up may reuse a positive observation within
-  the configured age and the Java freshness window. Other completions are
-  shared only with callers already waiting for the same transition. A mutation
+  The provider's existing service record owns one in-flight Deployment GET,
+  its last completion and the most recent successful observation. A wake-up
+  may reuse a positive observation within the configured freshness window. A
+  failed refresh can fall back to a ready observation for up to 20 seconds
+  from the original sample, including the 5-second Java freshness window.
+  Each positive result requires a current endpoint and fallback also requires
+  endpoint readiness in the original sample. Other completions are shared
+  only with callers already waiting for the same transition. A mutation
   on the service advances its observation revision and holds it invalid for
   the write's duration, without waiting for the GET. The catalog checks the
   observation again under its registry mutex when lifting the readiness gate.

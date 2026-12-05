@@ -2048,6 +2048,8 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         let reads_before = deployment_reads();
         if measurement_binary.is_none() && volatile {
             tokio::time::sleep(Duration::from_millis(220)).await;
+            // A failed refresh can fall back to the last positive observation.
+            kube.push("GET", &deployment, Reply::Status(403));
         }
         let before = runtime.paths().len();
         let invocation = request(

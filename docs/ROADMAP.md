@@ -689,7 +689,11 @@ Una lettura positiva può essere riutilizzata fino a
 `nanofaas.deployment.wakeup.ready-observation-max-age`, entro il tetto di
 freschezza Java di 5 s. Anche il valore predefinito è 5 s.
 Le letture negative, gli errori e le letture precedenti a una mutazione
-del Deployment non valgono per il poll successivo.
+del Deployment non valgono per il poll successivo. Se una nuova GET
+fallisce, il gate può usare l'ultimo campione positivo della stessa revisione
+entro 20 s dall'osservazione, purché il servizio avesse e abbia ancora un
+endpoint disponibile. Un risultato riuscito con zero repliche pronte
+sostituisce il campione positivo precedente.
 Ogni invocazione conserva la propria scadenza. Se scade il chiamante che
 esegue la GET, quello in attesa può riprendere la lettura. Le prove
 `binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness`
@@ -700,8 +704,9 @@ la GET per esercitare entrambi i percorsi.
 Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
 con la coda sincrona produce binario e manifest. Rimane un'anteprima.
 Restano aperti i due gauge del coordinatore Java per protezione e operazioni
-tracciate e il comportamento Java di ripiego su un'osservazione positiva
-scaduta quando la nuova lettura fallisce.
+tracciate. Il caso in cui la prima lettura fallisce senza un campione
+positivo resta da confrontare con l'errore immediato di Java al primo
+tentativo di lettura. Rust oggi riprova entro la scadenza del chiamante.
 [Manifest, prova locale e misura dell'anteprima](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
 Dalla prima decisione valida, Prometheus espone raccomandazione, target
@@ -721,8 +726,9 @@ termina l'ultimo. La prova del core verifica che la famiglia sia assente
 quando nessun provider gestito è attivo.
 
 La prova `binary_kubeconfig_runs_managed_function_in_both_catalog_modes`
-osserva zero GET aggiuntive per un campione ancora valido e una GET dopo
-la sua scadenza. La prova `resize_invalidates_cached_and_in_flight_positive_readiness`
+osserva zero GET aggiuntive per un campione ancora valido e una GET fallita
+seguita da un dispatch sul campione precedente. La prova
+`resize_invalidates_cached_and_in_flight_positive_readiness`
 trattiene una GET positiva mentre cambia il target e verifica che la risposta
 non possa essere riutilizzata o confermare readiness nel catalogo.
 
