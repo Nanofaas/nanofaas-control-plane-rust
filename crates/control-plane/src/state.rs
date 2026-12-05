@@ -1,4 +1,6 @@
 use crate::capacity::CapacityRegistry;
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::catalog::CatalogEntry;
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 #[cfg(feature = "concurrency-control")]
@@ -7,8 +9,9 @@ use crate::config::{Config, ConfigError};
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdConfig,
-    StartupAttempt::{Invalid, Pending, Published, Unowned},
-    classify_startup, cleanup_catalog_attempt, recover_ready_endpoint,
+    StartupAttempt::{Invalid, Pending, Published, Replacing, Unowned},
+    classify_startup, cleanup_catalog_attempt, prepare, publish_catalog_replacement,
+    recover_ready_endpoint,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -2803,32 +2806,151 @@ async fn reconcile_containerd_catalog(
                 }
                 Err(error) => error.to_string(),
             },
-            Published => match recover_ready_endpoint(provider, objects, limits.max_bytes).await {
-                Ok(Some(endpoint)) => {
-                    changed |= entry.spec.endpoint_url.as_deref() != Some(endpoint.as_str())
-                        || entry.deployment_metadata.effective_endpoint_url.as_deref()
-                            != Some(endpoint.as_str());
-                    entry.spec.endpoint_url = Some(endpoint.clone());
-                    entry.deployment_metadata.effective_endpoint_url = Some(endpoint);
-                    registry
-                        .replace_entry(&name, entry, max_registry_bytes)
-                        .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                    continue;
+            Published | Replacing => {
+                match recover_ready_endpoint(provider, objects, limits.max_bytes).await {
+                    Ok(Some(endpoint)) => {
+                        if matches!(phase, Replacing) {
+                            publish_catalog_replacement(
+                                &mut entry.deployment_metadata.deployment_objects,
+                                limits.max_bytes,
+                            )
+                            .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+                            changed = true;
+                        }
+                        changed |= update_containerd_endpoint(&mut entry, endpoint);
+                        registry
+                            .replace_entry(&name, entry, max_registry_bytes)
+                            .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                        continue;
+                    }
+                    Ok(None) => {
+                        if let Err(error) =
+                            cleanup_catalog_attempt(provider, objects, limits.max_bytes).await
+                        {
+                            registry.mark_restore_failed(&name, error.to_string());
+                            continue;
+                        }
+                        if let Some(ready) = reserve_and_launch_containerd_replacement(
+                            registry,
+                            provider,
+                            storage,
+                            limits,
+                            max_registry_bytes,
+                            &name,
+                            entry,
+                        )
+                        .await?
+                        {
+                            registry
+                                .replace_entry(&name, ready, max_registry_bytes)
+                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    Err(error) => error.to_string(),
                 }
-                Ok(None) => "containerd task is absent or stopped".to_owned(),
-                Err(error) => error.to_string(),
-            },
+            }
         };
         registry.mark_restore_failed(&name, unavailable);
     }
 
     if changed {
-        let storage = storage.clone();
-        let entries = registry.catalog_entries();
-        tokio::task::spawn_blocking(move || storage.save(&entries, limits))
-            .await
-            .map_err(|error| AppStateError::Catalog(error.to_string()))?
-            .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+        save_containerd_entries(storage, registry, limits).await?;
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+fn update_containerd_endpoint(entry: &mut CatalogEntry, endpoint: String) -> bool {
+    let changed = entry.spec.endpoint_url.as_deref() != Some(endpoint.as_str())
+        || entry.deployment_metadata.effective_endpoint_url.as_deref() != Some(endpoint.as_str());
+    entry.spec.endpoint_url = Some(endpoint.clone());
+    entry.deployment_metadata.effective_endpoint_url = Some(endpoint);
+    changed
+}
+
+/// The old attempt is gone. Save the new identity before mutating per-attempt
+/// resources. The caller saves all ready entries before building admission.
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+async fn reserve_and_launch_containerd_replacement(
+    registry: &mut Registry,
+    provider: &ContainerdConfig,
+    storage: &Catalog,
+    limits: CatalogLimits,
+    max_registry_bytes: usize,
+    name: &str,
+    mut entry: CatalogEntry,
+) -> Result<Option<CatalogEntry>, AppStateError> {
+    let Some(image) = entry
+        .spec
+        .image
+        .as_deref()
+        .filter(|image| !image.trim().is_empty())
+    else {
+        registry.mark_restore_failed(name, "containerd replacement has no image".to_owned());
+        return Ok(None);
+    };
+    let prepared = match prepare(provider, image).await {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            registry.mark_restore_failed(name, error.to_string());
+            return Ok(None);
+        }
+    };
+    prepared
+        .store_replacing(
+            &mut entry.deployment_metadata.deployment_objects,
+            limits.max_bytes,
+        )
+        .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+    registry
+        .replace_entry(name, entry.clone(), max_registry_bytes)
+        .map_err(|error| AppStateError::Registry(error.to_string()))?;
+    registry.mark_restore_failed(
+        name,
+        "containerd replacement is pending readiness".to_owned(),
+    );
+    save_containerd_entries(storage, registry, limits).await?;
+
+    match prepared.launch_ready(provider, &entry.spec).await {
+        Ok(endpoint) => {
+            publish_catalog_replacement(
+                &mut entry.deployment_metadata.deployment_objects,
+                limits.max_bytes,
+            )
+            .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+            update_containerd_endpoint(&mut entry, endpoint);
+            Ok(Some(entry))
+        }
+        Err(error) => {
+            // The durable replacement survives a failed launch or cleanup.
+            let cleanup = cleanup_catalog_attempt(
+                provider,
+                &entry.deployment_metadata.deployment_objects,
+                limits.max_bytes,
+            )
+            .await;
+            let reason = match cleanup {
+                Ok(()) => error.to_string(),
+                Err(cleanup) => format!("{error} (cleanup failed: {cleanup})"),
+            };
+            registry.mark_restore_failed(name, reason);
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+async fn save_containerd_entries(
+    storage: &Catalog,
+    registry: &Registry,
+    limits: CatalogLimits,
+) -> Result<(), AppStateError> {
+    let storage = storage.clone();
+    let entries = registry.catalog_entries();
+    tokio::task::spawn_blocking(move || storage.save(&entries, limits))
+        .await
+        .map_err(|error| AppStateError::Catalog(error.to_string()))?
+        .map_err(|error| AppStateError::Catalog(error.to_string()))
 }

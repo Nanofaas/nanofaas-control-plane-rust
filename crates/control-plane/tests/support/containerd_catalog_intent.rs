@@ -800,6 +800,300 @@ pub(crate) async fn verify_published_startup(
     std::fs::remove_file(catalog_path).unwrap();
 }
 
+/// Startup replaces a published replica that is stopped or absent, publishes
+/// the same identity when a persisted REPLACING attempt is already ready, and
+/// never reuses the token of a cleaned attempt. Each post-recovery state is
+/// exercised through the public invocation API.
+pub(crate) async fn verify_replacement_startup(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let catalog_path = fixture.join("startup-replacement.json");
+    let name = "startup-replacement";
+    let catalog = Catalog::new(catalog_path.clone());
+    let settings = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let invoke = |state: &crate::AppState| {
+        let router = crate::api::router(state.clone());
+        let name = name.to_owned();
+        async move {
+            let response = router
+                .oneshot(
+                    Request::post(format!("/v1/functions/{name}:invoke"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"input":{"iterations":0,"working_set_bytes":0,"seed":41}}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+            let invoked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(invoked["status"], "success");
+            assert_eq!(invoked["output"], 41);
+        }
+    };
+
+    let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    let router = crate::api::router(state.clone());
+    let registration = serde_json::to_vec(&json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": 30_000,
+        "concurrency": 1,
+    }))
+    .unwrap();
+    let response = router
+        .oneshot(
+            Request::post("/v1/functions")
+                .header("content-type", "application/json")
+                .body(Body::from(registration))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 201, "{}", String::from_utf8_lossy(&body));
+
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let published = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(published.phase, AttemptPhase::Published);
+    let old_identity = published.identity.clone();
+    let old_task = Task::new(&namespace, &old_identity.container_id).unwrap();
+    let old_pid = old_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap()
+        .pid;
+    old_task.stop_owned(&client, config.timeout).await.unwrap();
+    assert_eq!(
+        old_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Stopped
+    );
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+
+    // A stopped published replica is cleaned by its exact old identity and
+    // replaced with a fresh token before admission reopens.
+    let replaced = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        replaced.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let replacement = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(replacement.phase, AttemptPhase::Published);
+    assert_ne!(replacement.identity.container_id, old_identity.container_id);
+    assert_ne!(replacement.identity.token, old_identity.token);
+    assert!(
+        old_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none(),
+        "startup cleanup must remove the stopped old task"
+    );
+    let replacement_task = Task::new(&namespace, &replacement.identity.container_id).unwrap();
+    let replacement_pid = replacement_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap()
+        .pid;
+    assert_ne!(replacement_pid, old_pid);
+    invoke(&replaced).await;
+
+    // A persisted REPLACING record whose exact task is already running and
+    // ready is promoted without relaunching or changing its identity.
+    let mut replacing_entry = entry.clone();
+    let mut replacing = replacement.clone();
+    replacing.phase = AttemptPhase::Replacing;
+    store(
+        &mut replacing_entry.deployment_metadata.deployment_objects,
+        &replacing,
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    replaced.begin_shutdown();
+    replaced.join_catalog_mutations().await.unwrap();
+    replaced.join_shutdown().await.unwrap();
+    catalog
+        .save(std::slice::from_ref(&replacing_entry), LIMITS)
+        .unwrap();
+
+    // Missing CNI evidence is an observation error, even with a running task.
+    let token = u128::from_be_bytes(replacement.identity.token);
+    let receipt_path =
+        Path::new(&config.location.receipt_directory).join(format!("{token:032x}.json"));
+    let withheld = fixture.join("withheld-replacement-receipt.json");
+    std::fs::rename(&receipt_path, &withheld).unwrap();
+    let unverified =
+        crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config)).await;
+    std::fs::rename(&withheld, &receipt_path).unwrap();
+    let unverified = unverified.unwrap();
+    assert!(matches!(
+        unverified.dispatch_lookup(name),
+        DispatchLookup::Unavailable { .. }
+    ));
+    assert_eq!(catalog.load(LIMITS).unwrap(), [replacing_entry]);
+    unverified.begin_shutdown();
+    unverified.join_catalog_mutations().await.unwrap();
+    unverified.join_shutdown().await.unwrap();
+
+    let resumed = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let resumed_record = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(resumed_record.phase, AttemptPhase::Published);
+    assert_eq!(
+        resumed_record.identity, replacement.identity,
+        "a ready REPLACING attempt must be published with the same identity"
+    );
+    assert_eq!(
+        replacement_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .pid,
+        replacement_pid,
+        "resume must not relaunch the running attempt"
+    );
+    invoke(&resumed).await;
+
+    resumed.begin_shutdown();
+    resumed.join_catalog_mutations().await.unwrap();
+    resumed.join_shutdown().await.unwrap();
+
+    // Lose the task after a durable replacement intent. The previous network
+    // and snapshot can still be present even though no task is observable.
+    let mut entry = entry;
+    store(
+        &mut entry.deployment_metadata.deployment_objects,
+        &replacing,
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    catalog.save(&[entry], LIMITS).unwrap();
+    replacement_task
+        .stop_owned(&client, config.timeout)
+        .await
+        .unwrap();
+    replacement_task
+        .delete_exited(&client, config.timeout)
+        .await
+        .unwrap();
+    assert!(
+        replacement_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        receipt_path.is_file(),
+        "fixture must retain the old CNI attachment"
+    );
+
+    let absent = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
+        .await
+        .unwrap();
+    assert!(matches!(
+        absent.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let recovered = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(recovered.phase, AttemptPhase::Published);
+    assert_ne!(
+        recovered.identity.container_id,
+        replacement.identity.container_id
+    );
+    assert_ne!(recovered.identity.token, replacement.identity.token);
+    assert!(!receipt_path.exists());
+    let recovered_task = Task::new(&namespace, &recovered.identity.container_id).unwrap();
+    assert_eq!(
+        recovered_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    invoke(&absent).await;
+
+    cleanup_catalog_attempt(
+        &config,
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .await
+    .unwrap();
+    absent.begin_shutdown();
+    absent.join_catalog_mutations().await.unwrap();
+    absent.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
+}
+
 /// Startup resolves ownership before any runtime call. A valid pending attempt
 /// is cleaned by its exact durable identity and its entry is removed only after
 /// the catalog save commits. A live duplicate prevents startup before any

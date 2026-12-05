@@ -1281,6 +1281,12 @@ async fn product_launch_on_native_daemon() {
                     sdk,
                 )
                 .await;
+                crate::containerd_catalog_intent_tests::verify_replacement_startup(
+                    &fixture,
+                    registration_config.clone(),
+                    sdk,
+                )
+                .await;
                 crate::containerd_catalog_intent_tests::verify_pending_startup(
                     &fixture,
                     registration_config,

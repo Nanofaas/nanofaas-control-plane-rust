@@ -17,6 +17,10 @@ const VERSION: u32 = 1;
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AttemptPhase {
     Pending,
+    /// The previous attempt was cleaned and the function remains desired. The
+    /// recorded identity is reserved for a replacement that may still need to
+    /// be launched or published.
+    Replacing,
     Published,
 }
 

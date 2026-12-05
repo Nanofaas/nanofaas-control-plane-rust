@@ -113,7 +113,11 @@ fn catalog_round_trip_preserves_private_record_and_phase() {
     let scratch = Scratch::new();
     let path = scratch.catalog_path();
     let mut record = pending_record();
-    for phase in [AttemptPhase::Pending, AttemptPhase::Published] {
+    for phase in [
+        AttemptPhase::Pending,
+        AttemptPhase::Replacing,
+        AttemptPhase::Published,
+    ] {
         record.phase = phase;
         Catalog::new(&path)
             .save(&[catalog_entry(&record)], limits())

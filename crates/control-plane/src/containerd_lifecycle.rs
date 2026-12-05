@@ -231,6 +231,18 @@ impl PreparedAttempt {
         Ok(objects)
     }
 
+    /// Encode the new identity while preserving other deployment objects.
+    pub(crate) fn store_replacing(
+        &self,
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<(), LifecycleError> {
+        let mut record = self.record.clone();
+        record.phase = AttemptPhase::Replacing;
+        crate::containerd_recovery::store(objects, &record, max_bytes)
+            .map_err(LifecycleError::Record)
+    }
+
     /// Starts one task and returns its invocation endpoint after HTTP readiness.
     pub(crate) async fn launch_ready(
         &self,
@@ -289,15 +301,15 @@ impl PreparedAttempt {
     }
 }
 
-/// Recover a published endpoint without starting, stopping or adopting an
-/// unowned task. A verified absent, created or stopped task returns `None`.
+/// Observe a published or replacing attempt without mutating runtime state.
+/// A verified absent, created or stopped task returns `None`.
 pub(crate) async fn recover_ready_endpoint(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
 ) -> Result<Option<String>, LifecycleError> {
     let record = catalog_record(objects, max_bytes)?;
-    if record.phase != AttemptPhase::Published {
+    if record.phase == AttemptPhase::Pending {
         return Err(LifecycleError::PendingRecord);
     }
     let client = config.recovery_client(&record).await?;
@@ -311,8 +323,20 @@ pub(crate) async fn recover_ready_endpoint(
     }
 }
 
-/// Remove the attempt identified by a durable catalog entry. Both phases
-/// retain ownership of any resources remaining from the attempt.
+/// Encode publication of an already ready replacement using the same identity.
+pub(crate) fn publish_catalog_replacement(
+    objects: &mut BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<(), LifecycleError> {
+    let mut record = catalog_record(objects, max_bytes)?;
+    if record.phase != AttemptPhase::Replacing {
+        return Err(LifecycleError::PendingRecord);
+    }
+    record.phase = AttemptPhase::Published;
+    crate::containerd_recovery::store(objects, &record, max_bytes).map_err(LifecycleError::Record)
+}
+
+/// Remove only the runtime resources owned by the durable attempt.
 pub(crate) async fn cleanup_catalog_attempt(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
@@ -331,6 +355,10 @@ pub(crate) enum StartupAttempt {
     /// A structurally valid PENDING attempt may be cleaned by its exact
     /// durable identity.
     Pending,
+    /// A structurally valid REPLACING attempt belongs to a function that is
+    /// still desired. Its exact identity may be published when ready or
+    /// cleaned and replaced when absent.
+    Replacing,
     /// A structurally valid PUBLISHED attempt may be resumed after runtime
     /// readiness.
     Published,
@@ -355,6 +383,7 @@ pub(crate) fn classify_startup<'a>(
                 } else {
                     match record.phase {
                         AttemptPhase::Pending => StartupAttempt::Pending,
+                        AttemptPhase::Replacing => StartupAttempt::Replacing,
                         AttemptPhase::Published => StartupAttempt::Published,
                     }
                 };

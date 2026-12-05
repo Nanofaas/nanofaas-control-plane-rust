@@ -336,8 +336,30 @@ output 37 dall’SDK Rust originale. La fixture presenta anche due record
 per lo stesso task pendente effettivamente in esecuzione. Verifica che il
 conflitto lasci intatti task e catalogo. Rimosso il duplicato, il nuovo
 avvio pulisce l’intento pendente e salva il catalogo senza quella funzione.
-Un task pubblicato assente o fermo resta indisponibile in attesa della
-sostituzione.
+
+### Sostituzione all’avvio
+
+Per una singola replica ferma o assente, l’avvio pulisce l’identità
+precedente e salva un nuovo tentativo in fase `replacing` prima del
+lancio. Questa fase conserva il nome e la capacità desiderata. Un
+riavvio promuove una sostituzione già pronta conservandone l’identità.
+Se il task manca, completa la pulizia usando l’identità salvata prima
+di riservarne un’altra. Con proprietà o stato non verificabili, il
+record resta indisponibile e il runtime resta intatto. Il salvataggio
+precede l’installazione della capacità e dei riferimenti HTTP.
+
+La fixture delegata con containerd e CNI reali e l’SDK Rust originale
+ferma una replica e verifica token e ID nuovi. Presenta poi un tentativo
+`replacing` in esecuzione. Senza la ricevuta CNI, il record resta
+indisponibile e intatto. Ripristinata la ricevuta, l’avvio pubblica lo
+stesso tentativo mantenendone il PID. Infine la fixture elimina il solo
+task e lascia la ricevuta CNI. L’avvio rimuove la vecchia ricevuta, usa
+un nuovo token e ripristina le invocazioni. Le invocazioni dopo ogni
+recupero riuscito restituiscono 200 e output 41.
+
+Le fixture simulano le fasi già scritte nel catalogo. I fault mirati
+prima e dopo il rename del salvataggio di sostituzione restano da
+esercitare sul percorso d’avvio.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può

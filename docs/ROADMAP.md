@@ -81,9 +81,9 @@ privata verifica registrazione, invocazione e cancellazione ripetibile
 dalle API con l’SDK Rust originale. La prova rilegge i dati della replica
 dal catalogo dopo il riavvio del daemon e dopo aver ricreato lo stato del
 control plane. Due record per la stessa replica bloccano l’avvio prima delle
-operazioni sul daemon. Restano da implementare la sostituzione di una
-replica assente o ferma, il lifecycle con più repliche e il dispatch one-shot
-prima di esporre il provider.
+operazioni sul daemon. La composizione privata sostituisce una replica
+ferma o assente e riprende una sostituzione interrotta. Prima di esporre
+il provider restano il lifecycle con più repliche e il dispatch one-shot.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
