@@ -26,6 +26,12 @@ and executable, answered health and function listing, and stopped
 cleanly. These runs exercise package assembly and startup. Backend
 deployment lifecycles have separate acceptance evidence.
 
+Two concurrent invocations targeted the same new output directory. One
+published the archive and report, the other failed at publication, and
+the daemon retained only the image that had been loaded before the test.
+The losing invocation left neither an image nor a staging directory.
+Repeat this check after changes to publication or cleanup.
+
 ## Acceptance findings
 
 - **Blocking, artifact identity.** The script hashes the input file, then
