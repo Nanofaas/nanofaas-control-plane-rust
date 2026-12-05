@@ -1091,6 +1091,12 @@ aperte. [Prova locale e issue Java #326](../tools/java-oracles/p2p-late-ping/REA
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si
 serializzano gli override. Una latenza positiva ma non finita viene
-rifiutata prima che la patch tocchi altri campi. Restano il
-collegamento all’API amministrativa e la persistenza del modulo Rust.
+rifiutata prima che la patch tocchi altri campi.
 [Riproduzione Java #334](../tools/java-oracles/p2p-finite-latency/README.md)
+
+La persistenza P2P legge il formato YAML Java `config` e `state` con
+un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
+del catalogo e conserva una copia esatta del file corrotto prima
+di sostituirlo. All’avvio legge il solo percorso configurato.
+Restano da collegare la persistenza e l’API al servizio P2P del binario.
+[Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)

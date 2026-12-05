@@ -9,7 +9,8 @@ const HYSTERESIS: f64 = 0.10;
 const MIN_RANK_MARGIN_MS: f64 = 1.0;
 const RTT_WINDOW: usize = 9;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum PeerMode {
     Auto,
     ForceActive,

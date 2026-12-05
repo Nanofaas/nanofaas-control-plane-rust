@@ -124,9 +124,13 @@ mod offload_actuation;
 mod offload_epoch_lifecycle;
 
 #[cfg(test)]
+mod p2p_file_format;
+#[cfg(test)]
 mod p2p_neighbors;
 #[cfg(test)]
 mod p2p_settings;
+#[cfg(test)]
+mod p2p_state_file;
 
 #[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]
