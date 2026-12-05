@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -17,6 +17,7 @@ use nanofaas_protocol::{FunctionSpec, ResourceSpec};
 use crate::container_env::runtime_environment;
 use crate::container_ports::{FUNCTION_PORT, host_url};
 use crate::container_readiness::ReadinessProbe;
+use crate::deployment_result::CONTAINERD_ATTEMPT_RECORD_KEY;
 
 use crate::containerd_cni_lifecycle::NetworkRequest;
 use crate::containerd_recovery::{
@@ -146,10 +147,19 @@ impl std::error::Error for LifecycleError {
     }
 }
 
+impl LifecycleError {
+    /// A catalog byte-budget rejection must be reported as a save failure, not
+    /// as a runtime/provider failure. Other record errors still fence the
+    /// registration before any per-attempt RPC.
+    pub(crate) fn is_catalog_size_limit(&self) -> bool {
+        matches!(self, Self::Record(RecordError::TooLarge))
+    }
+}
+
 pub(crate) struct PreparedAttempt {
     record: AttemptRecord,
     image_reference: String,
-    image_process: ImageProcess,
+    image_process: Arc<ImageProcess>,
 }
 
 /// Pull and unpack into the shared image cache, without creating any
@@ -192,22 +202,144 @@ pub(crate) async fn prepare(
     .await
     .map_err(LifecycleError::Image)?;
 
-    let token: [u8; 16] = rand::random();
-    let key = format!("nanofaas-{:032x}", u128::from_be_bytes(token));
-    let identity = AttemptIdentity {
-        container_id: key.clone(),
-        snapshot_key: key.clone(),
-        lease_id: key,
-        parent_chain_id: image.snapshot_parent,
-        token,
-    };
-    let record = AttemptRecord::pending(config.location.clone(), identity);
+    let record = new_attempt(&config.location, image.snapshot_parent);
     record.validate().map_err(LifecycleError::Record)?;
     Ok(PreparedAttempt {
         record,
         image_reference: image_reference.to_owned(),
-        image_process: image.process,
+        image_process: Arc::new(image.process),
     })
+}
+
+/// Generate one exact attempt identity. The token, container id, snapshot key
+/// and lease id share the same random value, matching the original single
+/// attempt. Callers persist the record before any per-attempt RPC.
+fn new_attempt(location: &RecoveryLocation, parent_chain_id: String) -> AttemptRecord {
+    let token: [u8; 16] = rand::random();
+    let key = format!("nanofaas-{:032x}", u128::from_be_bytes(token));
+    AttemptRecord::pending(
+        location.clone(),
+        AttemptIdentity {
+            container_id: key.clone(),
+            snapshot_key: key.clone(),
+            lease_id: key,
+            parent_chain_id,
+            token,
+        },
+    )
+}
+
+/// Shared image metadata and the exact indexed attempts for one desired
+/// deployment. `prepare_many` resolves and unpacks the image once, then builds
+/// attempts one at a time so an untrusted desired count is bounded by the
+/// catalog byte budget rather than preallocated.
+pub(crate) struct PreparedDeployment {
+    image_reference: String,
+    image_process: Arc<ImageProcess>,
+    record: AttemptsRecord,
+}
+
+impl PreparedDeployment {
+    /// Launch each saved identity using the image metadata shared by the batch.
+    pub(crate) async fn launch_ready(
+        &self,
+        config: &ContainerdConfig,
+        spec: &FunctionSpec,
+    ) -> Result<Vec<RecoveredReplica>, LifecycleError> {
+        let mut members = Vec::new();
+        for attempt in self.record.attempts.values() {
+            let prepared = PreparedAttempt {
+                record: attempt.clone(),
+                image_reference: self.image_reference.clone(),
+                image_process: Arc::clone(&self.image_process),
+            };
+            let endpoint = prepared.launch_ready(config, spec).await?;
+            members.push(prepared.ready_member(endpoint));
+        }
+        Ok(members)
+    }
+
+    /// Encode every exact attempt under the function-level Cleanup intent. This
+    /// is the durable identity that must precede any CNI, lease, snapshot or
+    /// task RPC.
+    pub(crate) fn store_pending(
+        &self,
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<(), LifecycleError> {
+        crate::containerd_recovery::store(objects, &self.record, max_bytes)
+            .map_err(LifecycleError::Record)
+    }
+
+    /// Publish one Desired entry with every requested replica marked Published.
+    /// The caller saves this only after all launches and readiness checks pass.
+    pub(crate) fn published_objects(
+        &self,
+        max_bytes: usize,
+    ) -> Result<BTreeMap<String, String>, LifecycleError> {
+        let mut record = self.record.clone();
+        record.intent = AttemptIntent::Desired;
+        for attempt in record.attempts.values_mut() {
+            attempt.phase = AttemptPhase::Published;
+        }
+        let mut objects = BTreeMap::new();
+        crate::containerd_recovery::store(&mut objects, &record, max_bytes)
+            .map_err(LifecycleError::Record)?;
+        Ok(objects)
+    }
+}
+
+/// Resolve the image once. Bound the number of identities by the catalog
+/// byte budget before building the map. All generated attempt payloads here
+/// have the same encoded length. Longer indices and commas only add bytes,
+/// and the final serialization still enforces the complete catalog budget.
+pub(crate) async fn prepare_many(
+    config: &ContainerdConfig,
+    image_reference: &str,
+    desired: u32,
+    max_bytes: usize,
+) -> Result<PreparedDeployment, LifecycleError> {
+    debug_assert!(desired > 0);
+    let first = prepare(config, image_reference).await?;
+    let mut objects = BTreeMap::new();
+    let mut record = AttemptsRecord::new(AttemptIntent::Cleanup, BTreeMap::new());
+    crate::containerd_recovery::store(&mut objects, &record, max_bytes)
+        .map_err(LifecycleError::Record)?;
+    let envelope_bytes = objects[CONTAINERD_ATTEMPT_RECORD_KEY].len();
+    first.store_attempt(&mut objects, max_bytes)?;
+    let entry_bytes = objects[CONTAINERD_ATTEMPT_RECORD_KEY].len() - envelope_bytes;
+    let entry_budget = (max_bytes - envelope_bytes) / entry_bytes;
+    if desired as usize > entry_budget {
+        return Err(LifecycleError::Record(RecordError::TooLarge));
+    }
+    let parent_chain_id = first.record.identity.parent_chain_id.clone();
+    record.attempts.insert(1, first.record);
+    for index in 2..=desired {
+        record.attempts.insert(
+            index,
+            new_attempt(&config.location, parent_chain_id.clone()),
+        );
+    }
+    Ok(PreparedDeployment {
+        image_reference: first.image_reference,
+        image_process: first.image_process,
+        record,
+    })
+}
+
+/// The durable final state for a deployment whose resolved desired count is
+/// zero. It has no attempts and therefore needs no daemon or image call.
+pub(crate) fn empty_desired_objects(
+    max_bytes: usize,
+) -> Result<BTreeMap<String, String>, LifecycleError> {
+    let mut objects = BTreeMap::new();
+    crate::containerd_recovery::store(
+        &mut objects,
+        &AttemptsRecord::new(AttemptIntent::Desired, BTreeMap::new()),
+        max_bytes,
+    )
+    .map_err(LifecycleError::Record)?;
+    Ok(objects)
 }
 
 impl PreparedAttempt {
@@ -230,25 +362,6 @@ impl PreparedAttempt {
             max_bytes,
         )
         .map_err(LifecycleError::Record)
-    }
-
-    /// Encode the same attempt identity with the PUBLISHED phase. The identity
-    /// fields are retained unchanged so recovery observes one owner.
-    pub(crate) fn published_objects(
-        &self,
-        max_bytes: usize,
-    ) -> Result<BTreeMap<String, String>, LifecycleError> {
-        let mut record = self.record.clone();
-        record.phase = AttemptPhase::Published;
-        let mut objects = BTreeMap::new();
-        crate::containerd_recovery::store_single(
-            &mut objects,
-            AttemptIntent::Desired,
-            &record,
-            max_bytes,
-        )
-        .map_err(LifecycleError::Record)?;
-        Ok(objects)
     }
 
     /// Encode the new identity while preserving other deployment objects.
@@ -326,7 +439,7 @@ impl PreparedAttempt {
             snapshot_id: &identity.snapshot_key,
             lease_id: &identity.lease_id,
             image_reference: &self.image_reference,
-            image_process: &self.image_process,
+            image_process: self.image_process.as_ref(),
             snapshot_parent: &identity.parent_chain_id,
             max_account_bytes: config.max_account_bytes,
             overrides,

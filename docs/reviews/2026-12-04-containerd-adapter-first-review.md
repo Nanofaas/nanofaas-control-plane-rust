@@ -401,9 +401,9 @@ aver ricreato `AppState`, due invocazioni raggiungono entrambe le
 repliche. Per ciascuna invocazione la ricevuta `RELEASED` compare su un
 solo endpoint. Gli ID e i PID dei task restano identici dopo il riavvio.
 La stessa fixture verifica il caso a zero e la rimozione dell’endpoint
-precedente dal catalogo. Il recupero di indici mancanti e le mutazioni
-di registrazione e scaling su più repliche restano da collegare.
-Il controllo sorgente ammette l’import privato della
+precedente dal catalogo. Il recupero di indici mancanti e lo scaling
+su più repliche restano da collegare. Il controllo sorgente ammette
+l’import privato della
 facciata da `invocation` e la fixture vieta gli import diretti del
 codec e del runtime.
 
@@ -429,6 +429,25 @@ Un guasto dopo il rename restituisce 503 con esito incerto e lascia
 entrambi i task in esecuzione. Ricreando lo stato del control plane,
 l’avvio rilegge l’intento duraturo e rimuove entrambi i task, le
 ricevute CNI e il record della funzione, conservando il record estraneo.
+
+### Registrazione ordinaria con più repliche
+
+POST a zero repliche salva direttamente il deployment desiderato con
+una mappa vuota. La fixture usa un tag inesistente nel registry locale
+e ottiene 201. Per un conteggio positivo il coordinatore prepara
+l’immagine una volta, limita gli identificativi in base al budget del
+catalogo e salva l’intento di pulizia con tutte le identità prima di
+creare risorse per i task. Il salvataggio finale precede la pubblicazione
+nel pool e l’apertura della generazione.
+
+Il POST con due repliche conserva due token distinti nel catalogo.
+Quattro invocazioni raggiungono entrambi gli endpoint e le ricevute
+mostrano un solo task per esecuzione. Nel caso di rollback, la prova
+sospende il salvataggio finale mentre entrambi i task sono pronti e il
+dispatch è ancora chiuso. L’errore prima del rename lascia al
+coordinatore l’intento già salvato. La stessa pulizia della DELETE
+rimuove entrambi i task e il record, conservando la disponibilità delle
+mutazioni successive.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può

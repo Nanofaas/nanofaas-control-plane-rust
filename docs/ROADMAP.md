@@ -84,10 +84,11 @@ control plane. Due record per la stessa replica bloccano l’avvio prima delle
 operazioni sul daemon. La composizione privata sostituisce una replica
 ferma o assente e riprende una sostituzione interrotta. Recupera e usa
 per il dispatch ordinario due repliche pronte registrate nel catalogo.
-La DELETE rimuove più repliche e conserva le identità necessarie per
-riprendere una pulizia parziale dopo il riavvio. Prima di esporre il
-provider restano registrazione e scaling con più repliche, recupero
-degli indici mancanti e dispatch one-shot.
+La registrazione crea il numero di repliche richiesto e pubblica il
+deployment dopo la readiness. La DELETE rimuove più repliche e conserva
+le identità necessarie per riprendere una pulizia parziale dopo il
+riavvio. Prima di esporre il provider restano scaling, recupero degli
+indici mancanti e dispatch one-shot.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

@@ -1255,81 +1255,57 @@ async fn product_launch_on_native_daemon() {
     std::fs::write(&config_path, &conflist_bytes).unwrap();
     crate::containerd_catalog_intent_tests::verify_pending_catalog(&dir, &config, image_id).await;
     if cgroup.is_some() {
-        // Poll registration and recovery separately from the native lifecycle fixture.
-        let fixture = dir.clone();
-        let registration_config = config.clone();
-        tokio::spawn(async move {
-            crate::containerd_catalog_intent_tests::verify_registration(
-                &fixture,
-                registration_config.clone(),
-                image_id,
-            )
-            .await;
-            if std::env::var_os("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS")
-                .is_some_and(|path| !path.is_empty())
-            {
-                let sdk = "registry.invalid/nanofaas/probe:sdk";
-                crate::containerd_catalog_intent_tests::verify_http_dispatch(
-                    &fixture,
-                    registration_config.clone(),
-                    sdk,
-                )
-                .await;
-                crate::containerd_catalog_intent_tests::verify_multi_replica_startup(
-                    &fixture,
-                    registration_config.clone(),
-                    sdk,
-                )
-                .await;
-                let delete_fixture = fixture.clone();
-                let delete_config = registration_config.clone();
-                tokio::spawn(async move {
-                    use crate::catalog::test_hooks::FaultPoint;
-                    for fault in [FaultPoint::AfterFileSync, FaultPoint::AfterRename] {
-                        crate::containerd_catalog_intent_tests::verify_multi_replica_delete(
-                            &delete_fixture,
-                            delete_config.clone(),
-                            sdk,
-                            fault,
-                        )
-                        .await;
-                    }
-                })
-                .await
-                .unwrap();
-                crate::containerd_catalog_intent_tests::verify_published_startup(
-                    &fixture,
-                    registration_config.clone(),
-                    sdk,
-                )
-                .await;
-                crate::containerd_catalog_intent_tests::verify_replacement_startup(
-                    &fixture,
-                    registration_config.clone(),
-                    sdk,
-                )
-                .await;
-                crate::containerd_catalog_intent_tests::verify_pending_startup(
-                    &fixture,
-                    registration_config.clone(),
-                    sdk,
-                )
-                .await;
-                let fault_fixture = fixture.clone();
-                tokio::spawn(async move {
-                    crate::containerd_startup_save_fault_tests::verify_startup_save_faults(
-                        &fault_fixture,
-                        registration_config,
-                        sdk,
-                    )
-                    .await;
-                })
-                .await
-                .unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        // Drive each async fixture in its own task. Debug futures otherwise
+        // accumulate on the native harness stack as the lifecycle suite grows.
+        macro_rules! run_case {
+            ($case:path, $image:expr) => {{
+                let case_dir = dir.clone();
+                let case_config = config.clone();
+                tokio::spawn(async move { $case(&case_dir, case_config, $image).await })
+                    .await
+                    .unwrap();
+            }};
+        }
+        run_case!(
+            crate::containerd_catalog_intent_tests::verify_registration,
+            image_id
+        );
+        if std::env::var_os("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS").is_some_and(|path| !path.is_empty())
+        {
+            let sdk = "registry.invalid/nanofaas/probe:sdk";
+            run_case!(
+                crate::containerd_catalog_intent_tests::verify_http_dispatch,
+                sdk
+            );
+            run_case!(
+                crate::containerd_catalog_intent_tests::verify_multi_replica_startup,
+                sdk
+            );
+            run_case!(
+                crate::containerd_catalog_intent_tests::verify_multi_replica_delete,
+                sdk
+            );
+            run_case!(
+                crate::containerd_multi_registration_tests::verify_multi_registration,
+                sdk
+            );
+            run_case!(
+                crate::containerd_catalog_intent_tests::verify_published_startup,
+                sdk
+            );
+            run_case!(
+                crate::containerd_catalog_intent_tests::verify_replacement_startup,
+                sdk
+            );
+            run_case!(
+                crate::containerd_catalog_intent_tests::verify_pending_startup,
+                sdk
+            );
+            run_case!(
+                crate::containerd_startup_save_fault_tests::verify_startup_save_faults,
+                sdk
+            );
+        }
     }
     let mut config = std::sync::Arc::into_inner(config).unwrap();
     let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();

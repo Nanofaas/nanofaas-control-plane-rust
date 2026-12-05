@@ -463,10 +463,15 @@ pub(crate) async fn verify_registration(
     let receipt_count = std::fs::read_dir(&config.location.receipt_directory)
         .unwrap()
         .count();
-    for (name, fault) in [
-        ("registration-cancelled", None),
-        ("registration-rejected", Some(FaultPoint::AfterFileSync)),
-        ("registration-uncertain", Some(FaultPoint::AfterRename)),
+    for (name, replicas, fault) in [
+        ("registration-cancelled", 1, None),
+        ("registration-rejected", 1, Some(FaultPoint::AfterFileSync)),
+        ("registration-uncertain", 1, Some(FaultPoint::AfterRename)),
+        (
+            "registration-batch-rollback",
+            2,
+            Some(FaultPoint::AfterFileSync),
+        ),
     ] {
         let catalog_path = fixture.join(format!("{name}.json"));
         let catalog = Catalog::new(&catalog_path);
@@ -481,6 +486,7 @@ pub(crate) async fn verify_registration(
             "name": name,
             "image": image,
             "executionMode": "DEPLOYMENT",
+            "scalingConfig": {"minReplicas": replicas, "maxReplicas": replicas},
             "command": ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/app"],
         }));
         let register = tokio::spawn({
@@ -508,12 +514,15 @@ pub(crate) async fn verify_registration(
         ));
         let [entry]: [crate::catalog::CatalogEntry; 1] =
             catalog.load(LIMITS).unwrap().try_into().unwrap();
-        let pending = read_single(
+        let pending_record = read(
             &entry.deployment_metadata.deployment_objects,
             LIMITS.max_bytes,
         )
         .unwrap()
         .unwrap();
+        assert_eq!(pending_record.intent, AttemptIntent::Cleanup);
+        assert_eq!(pending_record.attempts.len(), replicas);
+        let pending = &pending_record.attempts[&1];
         assert_eq!(pending.phase, AttemptPhase::Pending);
         let task = Task::new(&namespace, &pending.identity.container_id).unwrap();
         let observed = task
@@ -522,6 +531,17 @@ pub(crate) async fn verify_registration(
             .unwrap()
             .unwrap();
         assert_eq!(observed.status, TaskStatus::Running);
+        for attempt in pending_record.attempts.values().skip(1) {
+            let task = Task::new(&namespace, &attempt.identity.container_id).unwrap();
+            assert_eq!(
+                task.observe(&client, config.timeout)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                TaskStatus::Running
+            );
+        }
         assert!(matches!(
             recover_ready_endpoint(
                 &config,
@@ -613,12 +633,16 @@ pub(crate) async fn verify_registration(
                 None
             );
         }
-        assert!(
-            task.observe(&client, config.timeout)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        for attempt in pending_record.attempts.values() {
+            let task = Task::new(&namespace, &attempt.identity.container_id).unwrap();
+            assert!(
+                task.observe(&client, config.timeout)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "all owned tasks must be removed after the failure or test cleanup"
+            );
+        }
         assert_eq!(
             std::fs::read_dir(&config.location.receipt_directory)
                 .unwrap()
@@ -1395,6 +1419,16 @@ pub(crate) async fn verify_multi_replica_startup(
 /// retryable partial cleanup: the other replica is removed, the function stays
 /// fenced and a later DELETE completes once the receipt is restored.
 pub(crate) async fn verify_multi_replica_delete(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    for fault in [FaultPoint::AfterFileSync, FaultPoint::AfterRename] {
+        verify_multi_replica_delete_with_fault(fixture, config.clone(), image, fault).await;
+    }
+}
+
+async fn verify_multi_replica_delete_with_fault(
     fixture: &Path,
     config: Arc<ContainerdConfig>,
     image: &str,
