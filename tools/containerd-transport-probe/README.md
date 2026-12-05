@@ -120,3 +120,13 @@ lavoro attesi. La prova rimuove il task terminato, i metadati e lo snapshot.
 Verificata su Linux x86_64 con containerd e shim 2.2.2 e crun 1.8.1. Usa
 namespace utente, mount e rete privati. Il test copre l’avvio e la pulizia
 nominali, con la configurazione OCI costruita nel fixture.
+
+Aggiungi `NANOFAAS_NATIVE_CNI=/percorso/plugin-cni` con `bridge`,
+`host-local`, `firewall` e `loopback` e rendi `iptables` disponibile nel
+`PATH` per eseguire anche la variante con CNI. La fixture assegna al task
+`10.90.10.2/24`, lo avvia nel namespace CNI e richiede una chiamata HTTP al
+gateway prima di tornare 42. Dopo la terminazione esegue `DEL` in ordine
+inverso e verifica il rilascio del lease IPAM. La prova è stata eseguita
+con i plugin Debian 1.1.1 e `iptables` 1.8.9. Per ora il fixture esegue
+direttamente i plugin. La gestione CNI e il recupero del provider restano
+da integrare in Rust.

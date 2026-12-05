@@ -19,10 +19,15 @@ if [ -n "${NANOFAAS_NATIVE_CRUN-}" ]; then
     command -v containerd-shim-runc-v2 >/dev/null
     test_target=native_task
 fi
+if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
+    test "$test_target" = native_task
+fi
 fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
 registry_pid=
 daemon_pid=
+cni_attempted=
 cleanup() {
+    status=$?
     if [ -n "$registry_pid" ]; then
         kill "$registry_pid" 2>/dev/null || true
         wait "$registry_pid" 2>/dev/null || true
@@ -31,11 +36,19 @@ cleanup() {
         kill "$daemon_pid" 2>/dev/null || true
         wait "$daemon_pid" 2>/dev/null || true
     fi
+    if [ -n "$cni_attempted" ]; then
+        python3 "$test_dir/fixture_cni.py" del "$fixture" || status=1
+        ip netns delete nanofaas-cni-check || status=1
+    fi
     if [ -f "$fixture/run-mounted" ]; then
+        if mountpoint -q /run/netns; then
+            umount /run/netns || status=1
+        fi
         umount /run
     fi
     umount "$fixture"
     rmdir "$fixture"
+    exit "$status"
 }
 trap cleanup EXIT
 mount -t tmpfs -o size=32m tmpfs "$fixture"
@@ -44,6 +57,12 @@ mkdir "$fixture/run"
 mount --bind "$fixture/run" /run
 touch "$fixture/run-mounted"
 ip link set lo up
+if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
+    ip netns add nanofaas-cni-check
+    export NANOFAAS_NATIVE_NETNS=/run/netns/nanofaas-cni-check
+    cni_attempted=1
+    python3 "$test_dir/fixture_cni.py" add "$fixture"
+fi
 mkdir -p "$fixture/registry-hosts/registry.invalid"
 cat > "$fixture/registry-hosts/registry.invalid/hosts.toml" <<'TOML'
 server = "http://127.0.0.1:5284"

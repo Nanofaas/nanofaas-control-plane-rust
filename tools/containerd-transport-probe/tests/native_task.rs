@@ -83,6 +83,15 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     let mut args = image.process.entrypoint;
     args.extend(image.process.command);
     assert_eq!(image.process.user.as_deref(), Some("0:0"));
+    let mut namespaces = vec![
+        json!({"type":"mount"}),
+        json!({"type":"pid"}),
+        json!({"type":"ipc"}),
+        json!({"type":"uts"}),
+    ];
+    if let Ok(path) = env::var("NANOFAAS_NATIVE_NETNS") {
+        namespaces.push(json!({"type":"network", "path":path}));
+    }
     let spec = json!({
         "ociVersion": "1.0.0",
         "root": {"path": "rootfs"},
@@ -97,9 +106,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
             {"destination": "/proc", "type": "proc", "source": "proc"},
             {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"}
         ],
-        "linux": {"namespaces": [
-            {"type": "mount"}, {"type": "pid"}, {"type": "ipc"}, {"type": "uts"}
-        ]}
+        "linux": {"namespaces": namespaces}
     });
     let runtime = RuntimeOptions {
         no_new_keyring: true,

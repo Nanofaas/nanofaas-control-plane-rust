@@ -27,6 +27,7 @@ def descriptor(media_type, body):
 directory = Path(sys.argv[1])
 architecture = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 busybox = os.environ.get("NANOFAAS_NATIVE_BUSYBOX")
+netns = os.environ.get("NANOFAAS_NATIVE_NETNS")
 uncompressed = io.BytesIO()
 with tarfile.open(fileobj=uncompressed, mode="w") as archive:
     marker = tarfile.TarInfo("fixture.txt")
@@ -83,9 +84,12 @@ objects[base + "/manifests/fixture"] = (index_type, index)
 objects[base + "/manifests/" + digest(index)] = (index_type, index)
 objects[base + "/manifests/single"] = objects[base + "/manifests/" + native["digest"]]
 if busybox:
+    command = 'test "$MODE" = fixture && test "$PWD" = /app'
+    if netns:
+        command += ' && /bin/busybox wget -q -O /dev/null http://10.90.10.1:5284/v2/'
     task, _ = image(architecture, {
         "Entrypoint": ["/bin/busybox"],
-        "Cmd": ["sh", "-c", 'test "$MODE" = fixture && test "$PWD" = /app && exit 42'],
+        "Cmd": ["sh", "-c", command + " && exit 42"],
         "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": "0:0",
     })
     objects[base + "/manifests/task"] = objects[base + "/manifests/" + task["digest"]]
@@ -116,6 +120,6 @@ class Registry(BaseHTTPRequestHandler):
         self.respond(False)
 
 
-with HTTPServer(("127.0.0.1", 5284), Registry) as server:
+with HTTPServer(("0.0.0.0" if netns else "127.0.0.1", 5284), Registry) as server:
     directory.joinpath("registry-ready").touch()
     server.serve_forever()
