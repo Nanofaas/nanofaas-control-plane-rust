@@ -78,8 +78,17 @@ nel catalogo come identità dell’adattatore.
 sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane /percorso/docker
 ```
 
-Entrambe le varianti hanno risposto con HTTP 201, 200, 200 e 204.
+La stessa prova funziona anche con Podman locale senza socket. È stata
+eseguita con Podman Debian 4.3.1 e storage temporaneo. Il recupero richiede
+che la CLI usi lo stesso stato Podman dopo il riavvio.
+
+```sh
+sh scripts/test-docker-native.sh - target/debug/nanofaas-control-plane /percorso/podman
+```
+
+Tutte e tre le varianti hanno risposto con HTTP 201, 200, 200 e 204.
 Il test confronta l’ID della replica prima e dopo il riavvio del control
 plane con catalogo persistente e verifica che la cancellazione la
 rimuova. La prova copre una funzione ordinaria. Restano aperte le prove
-one-shot su daemon reale e quelle con Podman.
+one-shot su daemon reale. [Issue Java #339](https://github.com/Nanofaas/nanofaas/issues/339)
+· [Issue Java #340](https://github.com/Nanofaas/nanofaas/issues/340)

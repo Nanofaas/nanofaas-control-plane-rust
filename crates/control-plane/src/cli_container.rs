@@ -263,7 +263,9 @@ impl CliContainerRuntime {
             validate_operand("name", name)?;
             let replica_index = replica_index(saved_prefix, name)
                 .ok_or_else(|| CliError::InvalidContainerName(name.to_string()))?;
-            let running = state == "running";
+            // Podman 4.3's ps State formatter uses an uptime only for running containers.
+            let running =
+                state == "running" || (state.starts_with("Up ") && state.ends_with(" ago"));
             let base_url = if running {
                 // Correlate the immutable Engine ID before using the observed
                 // address; the mutable name is not the port lookup identity.

@@ -549,6 +549,29 @@ async fn version_failure_reports_unavailable() {
 }
 
 #[tokio::test]
+async fn podman_human_state_keeps_a_running_replica_eligible_for_adoption() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok(
+            "id-r1\tnanofaas-echo-r1\tUp Less than a second ago\n\
+             id-r2\tnanofaas-echo-r2\tPaused\n\
+             id-r3\tnanofaas-echo-r3\tExited (0) 3 seconds ago\n",
+        ),
+        FakeResponse::ok("127.0.0.1:38080\n"),
+    ]);
+
+    let owned = fake
+        .runtime()
+        .list_owned("echo", "nanofaas-echo", Some("127.0.0.1"))
+        .await
+        .unwrap();
+    assert!(owned[0].running);
+    assert_eq!(owned[0].base_url.as_deref(), Some("http://127.0.0.1:38080"));
+    assert!(!owned[1].running);
+    assert!(!owned[2].running);
+    assert_eq!(fake.argv().len(), 2);
+}
+
+#[tokio::test]
 async fn immutable_image_inspects_without_pull() {
     let image = format!("sha256:{}", "a".repeat(64));
     let fake = FakeCli::new(vec![FakeResponse::ok(format!("{image}\n"))]);

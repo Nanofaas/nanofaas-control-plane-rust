@@ -1,12 +1,11 @@
 #!/bin/sh
-# Ordinary NanoFaaS deployment against a disposable Linux Docker Engine.
+# Ordinary NanoFaaS deployment against a disposable Linux container runtime.
 set -eu
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    printf '%s\n' "Usage: $0 /path/to/docker.sock /path/to/nanofaas-control-plane [/path/to/docker]" >&2
+    printf '%s\n' "Usage: $0 SOCKET_OR_DASH NANOFAAS_BINARY [CLI_ADAPTER]" >&2
     exit 2
 fi
-socket=$(realpath "$1")
 binary=$(realpath "$2")
 adapter=
 if [ "$#" -eq 3 ]; then
@@ -14,11 +13,23 @@ if [ "$#" -eq 3 ]; then
     test -x "$adapter"
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-test -S "$socket"
+socket=
+docker_host=
+if [ "$1" = - ]; then
+    test -n "$adapter"
+else
+    socket=$(realpath "$1")
+    test -S "$socket"
+    docker_host="unix://$socket"
+fi
 test -x "$binary"
 command -v awk >/dev/null
-docker_at() {
-    env -u DOCKER_CONTEXT docker --host "unix://$socket" "$@"
+runtime_at() {
+    if [ -n "$docker_host" ]; then
+        env -u DOCKER_CONTEXT docker --host "$docker_host" "$@"
+    else
+        "$adapter" "$@"
+    fi
 }
 
 fixture=$(mktemp -d /tmp/nanofaas-docker-product.XXXXXX)
@@ -30,7 +41,7 @@ runtime_image=
 product_image=
 network_created=
 replicas() {
-    docker_at ps "$@" --filter "label=io.nanofaas.managed=true" \
+    runtime_at ps "$@" --filter "label=io.nanofaas.managed=true" \
         --filter "label=io.nanofaas.function=$function_name"
 }
 stop_control_plane() {
@@ -38,8 +49,8 @@ stop_control_plane() {
         kill "$control_plane"
         wait "$control_plane"
     else
-        docker_at stop --time 2 "$control_plane" >/dev/null &&
-            docker_at rm "$control_plane" >/dev/null
+        runtime_at stop --time 2 "$control_plane" >/dev/null &&
+            runtime_at rm "$control_plane" >/dev/null
     fi
 }
 cleanup() {
@@ -54,23 +65,23 @@ cleanup() {
             fi
         else
             if [ "$code" -ne 0 ]; then
-                docker_at logs "$control_plane" || true
+                runtime_at logs "$control_plane" || true
             fi
-            docker_at rm -f "$control_plane" >/dev/null || code=1
+            runtime_at rm -f "$control_plane" >/dev/null || code=1
         fi
     fi
     if [ -n "$runtime_image" ]; then
         # The generated label identifies even a stopped or detached replica.
         for replica in $(replicas -aq); do
-            docker_at rm -f "$replica" >/dev/null || code=1
+            runtime_at rm -f "$replica" >/dev/null || code=1
         done
-        docker_at image rm "$runtime_image" >/dev/null || code=1
+        runtime_at image rm "$runtime_image" >/dev/null || code=1
     fi
     if [ -n "$network_created" ]; then
-        docker_at network rm "$network" >/dev/null || code=1
+        runtime_at network rm "$network" >/dev/null || code=1
     fi
     if [ -n "$product_image" ]; then
-        docker_at image rm "$product_image" >/dev/null || code=1
+        runtime_at image rm "$product_image" >/dev/null || code=1
     fi
     rm -rf "$fixture"
     exit "$code"
@@ -93,21 +104,26 @@ install_binary() {
         done
 }
 
-docker_at version --format 'Docker Engine {{.Server.Version}} API {{.Server.APIVersion}}'
+if [ -n "$docker_host" ]; then
+    runtime_at version --format 'Docker Engine {{.Server.Version}} API {{.Server.APIVersion}}'
+else
+    runtime_at version
+fi
 install_binary "$fixture/runtime" fixture
 runtime_image=$(tar -C "$fixture/rootfs" -cf - . |
-    docker_at import --change 'CMD ["/bin/fixture"]' -)
+    runtime_at import --change 'CMD ["/bin/fixture"]' -)
 if [ -z "$adapter" ]; then
-    docker_at network create "$network" >/dev/null
+    runtime_at network create "$network" >/dev/null
     network_created=1
     install_binary "$binary" nanofaas
     cp /etc/ssl/certs/ca-certificates.crt "$fixture/rootfs/etc/ssl/certs/"
-    product_image=$(tar -C "$fixture/rootfs" -cf - . | docker_at import -)
+    product_image=$(tar -C "$fixture/rootfs" -cf - . | runtime_at import -)
 fi
 
 start_control_plane() {
     if [ -n "$adapter" ]; then
-        env -i PATH="$PATH" DOCKER_HOST="unix://$socket" "$binary" \
+        env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR-}" \
+            DOCKER_HOST="$docker_host" "$binary" \
             --listen 127.0.0.1:28080 --management-listen 127.0.0.1:28081 \
             --catalog-path "$fixture/catalog/catalog.json" \
             "--nanofaas.container-local.runtime-adapter=$adapter" \
@@ -115,21 +131,21 @@ start_control_plane() {
         control_plane=$!
         ip=127.0.0.1
     else
-        control_plane=$(docker_at run --network "$network" -d \
+        control_plane=$(runtime_at run --network "$network" -d \
             --volume "$socket:/daemon.sock" --volume "$fixture/catalog:/data" \
             --env DOCKER_HOST=unix:///daemon.sock \
             "$product_image" /bin/nanofaas --listen 0.0.0.0:28080 --management-listen 0.0.0.0:28081 \
             --catalog-path /data/catalog.json \
             --nanofaas.container-local.runtime-adapter=docker-java \
             "--nanofaas.container-local.network-name=$network")
-        ip=$(docker_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$control_plane")
+        ip=$(runtime_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$control_plane")
     fi
     api="http://$ip:28080/v1/functions"
     for attempt in $(seq 1 50); do
         if [ -n "$adapter" ]; then
             kill -0 "$control_plane"
         else
-            test "$(docker_at inspect --format '{{.State.Running}}' "$control_plane")" = true
+            test "$(runtime_at inspect --format '{{.State.Running}}' "$control_plane")" = true
         fi
         if curl --noproxy '*' --silent --fail --max-time 1 "http://$ip:28081/actuator/health" >/dev/null; then
             return
@@ -169,4 +185,4 @@ call_api 200 -H 'content-type: application/json' --data '{"input":2}' "$api/$fun
 grep -q '"from":"docker"' "$fixture/body"
 call_api 204 -X DELETE "$api/$function_name"
 test -z "$(replicas -aq)"
-printf '%s\n' 'Docker registration, dispatch, recovery and cleanup passed'
+printf '%s\n' 'Container registration, dispatch, recovery and cleanup passed'
