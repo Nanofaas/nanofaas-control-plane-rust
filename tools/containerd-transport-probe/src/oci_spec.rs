@@ -2,6 +2,7 @@
 
 use std::{io, path::Path};
 
+use prost::Message;
 use prost_types::Any;
 use serde_json::{Value, json};
 
@@ -9,6 +10,30 @@ use crate::{ImageProcess, ImageUser};
 
 /// containerd type URL for an OCI runtime specification document.
 const OCI_SPEC_TYPE_URL: &str = "types.containerd.io/opencontainers/runtime-spec/1/Spec";
+
+/// containerd type URL for the runc v1 runtime options consumed by the v2 shim.
+const RUNC_OPTIONS_TYPE_URL: &str = "containerd.runc.v1.Options";
+
+/// Options for the `io.containerd.runc.v2` runtime.
+#[derive(Message)]
+pub struct RuntimeOptions {
+    #[prost(bool, tag = "2")]
+    pub no_new_keyring: bool,
+    #[prost(string, tag = "6")]
+    pub binary_name: String,
+    #[prost(string, tag = "7")]
+    pub root: String,
+}
+
+impl RuntimeOptions {
+    /// Encode these options into the `Any` stored on container metadata.
+    pub fn to_any(&self) -> Any {
+        Any {
+            type_url: RUNC_OPTIONS_TYPE_URL.to_owned(),
+            value: self.encode_to_vec(),
+        }
+    }
+}
 
 const BASE_ENVIRONMENT: [&str; 2] = [
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",

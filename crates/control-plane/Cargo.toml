@@ -43,6 +43,10 @@ k8s-deployment-provider = [
 # Optional local Docker Engine named-network provider. Reqwest is already
 # locked; it becomes a normal dependency only for this feature.
 container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest", "tokio/process"]
+# Internal Linux-only containerd transport and resource-conversion boundary.
+# This is not a deployment-provider module and must never be advertised or
+# selected by a recipe, preset or the module composition tooling.
+containerd-backend = ["dep:nanofaas-containerd-transport-probe"]
 
 [build-dependencies]
 serde_json.workspace = true
@@ -107,6 +111,13 @@ jiff = { version = "=0.2.46", default-features = false, features = ["std"], opti
 
 # Interpreter for the bundled Holt guest. Validate the module without WAT or memory64.
 wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
+
+# Reuse the checked-in probe library rather than copying its transport or OCI
+# document code. The optional edge exists only on Linux and only when the
+# internal `containerd-backend` feature is selected, so `containerd-client`
+# stays out of the core, Kubernetes and Docker normal/build graphs.
+[target.'cfg(target_os = "linux")'.dependencies]
+nanofaas-containerd-transport-probe = { path = "../../tools/containerd-transport-probe", optional = true }
 
 [dev-dependencies]
 # Forecast trace wire fixtures need nanosecond RFC 3339. Jiff is already locked through kube.

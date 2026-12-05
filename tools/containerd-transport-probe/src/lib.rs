@@ -15,6 +15,8 @@ mod oci_spec;
 mod snapshot;
 mod task;
 
+pub use containerd_client::Client;
+pub use containerd_client::services::v1::{Container, container::Runtime};
 pub use content::{ContentError, read_image_blob};
 pub use image_config::{ImageConfigError, ImageProcess, LoadedImage, load_image};
 pub use image_transfer::{TransferError, pull_overlayfs};
@@ -24,7 +26,9 @@ pub use image_user::{ImageUser, ImageUserError, resolve_image_user};
 pub use lease::{LeaseError, LeaseRecord};
 pub use metadata::{ContainerRecord, MetadataError};
 pub use network_attachment::first_task_address;
-pub use oci_spec::{OciProcessOverrides, OciResourceSettings, compose_oci_spec_any};
+pub use oci_spec::{
+    OciProcessOverrides, OciResourceSettings, RuntimeOptions, compose_oci_spec_any,
+};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 pub use task::{Task, TaskError, TaskObservation};
 
@@ -66,3 +70,5 @@ fn is_sha256(value: &str) -> bool {
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
+
+pub use containerd_client::types::Platform;

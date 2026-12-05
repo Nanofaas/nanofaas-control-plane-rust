@@ -16,11 +16,9 @@ use containerd_client::{
 };
 use nanofaas_containerd_transport_probe::{
     ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides,
-    OciResourceSettings, Snapshot, Task, compose_oci_spec_any, first_task_address, load_image,
-    pull_overlayfs, resolve_rootfs_user,
+    OciResourceSettings, RuntimeOptions, Snapshot, Task, compose_oci_spec_any, first_task_address,
+    load_image, pull_overlayfs, resolve_rootfs_user,
 };
-use prost::Message;
-use prost_types::Any;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -30,16 +28,6 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const NAMESPACE: &str = "nanofaas-test";
 const ID: &str = "native-task-example-r1";
 const IMAGE: &str = "registry.invalid/nanofaas/probe:task";
-
-#[derive(Message)]
-struct RuntimeOptions {
-    #[prost(bool, tag = "2")]
-    no_new_keyring: bool,
-    #[prost(string, tag = "6")]
-    binary_name: String,
-    #[prost(string, tag = "7")]
-    root: String,
-}
 
 #[tokio::test]
 #[ignore = "requires a disposable containerd daemon, OCI registry and crun"]
@@ -171,10 +159,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         spec: Some(spec),
         runtime: Some(Runtime {
             name: "io.containerd.runc.v2".to_owned(),
-            options: Some(Any {
-                type_url: "containerd.runc.v1.Options".to_owned(),
-                value: runtime.encode_to_vec(),
-            }),
+            options: Some(runtime.to_any()),
         }),
         ..Container::default()
     };

@@ -39,6 +39,10 @@ if [ "${NANOFAAS_NATIVE_RESTART-}" = 1 ]; then
     test "${NANOFAAS_NATIVE_CNI_INGRESS-}" = 1
     test -n "${NANOFAAS_NATIVE_CGROUP-}"
 fi
+if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then
+    test -n "${NANOFAAS_NATIVE_CNI-}"
+    test -z "${NANOFAAS_NATIVE_CNI_INGRESS-}${NANOFAAS_NATIVE_STOP-}${NANOFAAS_NATIVE_SUBUIDS-}"
+fi
 fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
 registry_pid=
 daemon_pid=
@@ -121,6 +125,12 @@ start_daemon() {
     return 1
 }
 run_test() {
+    if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then
+        cargo test --locked --offline --manifest-path "$workspace/../../Cargo.toml" \
+            -p nanofaas-control-plane --no-default-features --features containerd-backend \
+            --lib product_launch_on_native_daemon -- --ignored
+        return
+    fi
     cargo test --locked --offline --manifest-path "$workspace/Cargo.toml" \
         --test "$test_target" -- --ignored
 }

@@ -27,6 +27,12 @@ mod cli_container_tests;
 pub mod config;
 #[cfg(all(test, unix))]
 mod containerd_cni;
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+mod containerd_replica;
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+mod containerd_resources;
+#[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
+compile_error!("containerd-backend requires a Linux target");
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
@@ -251,7 +257,8 @@ mod container_readiness;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
 ))]
 mod cpu_quantity;
 

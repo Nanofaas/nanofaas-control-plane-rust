@@ -182,6 +182,21 @@ per confinare la risoluzione dei link e legge solo file regolari entro
 il limite fornito dal chiamante.
 [Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337)
 
+## Avvio dal control plane nel branch di revisione
+
+La feature interna `containerd-backend` esercita una singola sequenza di
+avvio del control plane. Il chiamante fornisce la rete già collegata,
+l’identità della replica e l’utente risolto. La sequenza usa le stesse
+operazioni per lease, snapshot, metadati e task del probe. Il test locale
+verifica l’uscita attesa, il conflitto con un token estraneo e la pulizia
+esplicita. La feature resta separata dalla composizione del provider.
+
+Per ripetere la prova, usa gli stessi binari e plugin della variante CNI
+e imposta `NANOFAAS_NATIVE_CONTROL_PLANE=1` quando avvii
+`tests/native-overlayfs.sh`. Le modalità ingress, stop e mappa UID
+subordinata hanno prove separate. Il profilo richiede `protoc` per il
+client gRPC e lascia invariati i grafi di core, Docker e Kubernetes.
+
 ## Prova locale della catena CNI in Rust
 
 Con i plugin `bridge`, `host-local`, `firewall` e `loopback` disponibili

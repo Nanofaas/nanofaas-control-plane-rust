@@ -1,0 +1,399 @@
+//! Private launch of one already-attached containerd replica.
+//!
+//! The caller owns the immutable namespace, the attempt identity, the random
+//! owner token, the timeout and lifecycle serialization. This module performs
+//! exactly one launch attempt through the probe library's existing lease,
+//! snapshot, metadata and task operations. It never removes or mutates a
+//! resource whose identity it has not verified, and it reports the owned
+//! resources that may exist after a failure so the caller can observe them
+//! with the probe's ownership-checked calls.
+//!
+//! The caller supplies the image process, its unpacked snapshot parent, the
+//! already-resolved image user and an existing CNI network namespace. Mounting
+//! the rootfs, resolving accounts and configuring CNI or DNS stay outside this
+//! increment.
+
+use std::{fmt, io, time::Duration};
+
+use nanofaas_containerd_transport_probe::{
+    Client, Container, ContainerRecord, ImageProcess, ImageUser, LeaseError, LeaseRecord,
+    MetadataError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
+    TaskError, compose_oci_spec_any,
+};
+use nanofaas_protocol::ResourceSpec;
+
+use crate::containerd_resources::{ContainerdResourceError, oci_resource_settings};
+
+const SNAPSHOTTER: &str = "overlayfs";
+const RUNTIME_NAME: &str = "io.containerd.runc.v2";
+
+/// Caller-owned identities and inputs for one launch attempt.
+pub(crate) struct LaunchRequest<'a> {
+    /// The immutable containerd namespace shared by every owned resource.
+    pub namespace: &'a str,
+    pub container_id: &'a str,
+    /// Random token binding the lease, snapshot and metadata to this attempt.
+    pub owner: [u8; 16],
+    pub snapshot_id: &'a str,
+    pub lease_id: &'a str,
+    /// Image reference recorded in the owned container metadata.
+    pub image_reference: &'a str,
+    /// The image's process configuration, already read from its config blob.
+    pub image_process: &'a ImageProcess,
+    /// The unpacked overlayfs parent recorded by containerd.
+    pub snapshot_parent: &'a str,
+    /// The image user already resolved against the caller-owned rootfs.
+    pub image_user: &'a ImageUser,
+    /// An existing CNI network namespace. `None` leaves it unset.
+    pub network_namespace: Option<&'a str>,
+    pub resources: Option<&'a ResourceSpec>,
+    /// runc options supplied by the caller's deployment configuration.
+    pub runtime: RuntimeOptions,
+    pub timeout: Duration,
+}
+
+/// Resources that need observation after a failed launch. This never proves ownership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MayExist {
+    pub lease: bool,
+    pub snapshot: bool,
+    pub container: bool,
+    pub task: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct LaunchError {
+    /// Which resources may exist. The caller must observe each one with
+    /// the probe's ownership-checked calls before deciding on any removal.
+    pub may_exist: MayExist,
+    pub detail: LaunchFailure,
+}
+
+#[derive(Debug)]
+pub(crate) enum LaunchFailure {
+    InvalidNamespace,
+    Resources(ContainerdResourceError),
+    Spec(io::Error),
+    Lease(LeaseError),
+    Snapshot(SnapshotError),
+    Metadata(MetadataError),
+    TaskCreate(TaskError),
+    TaskStart(TaskError),
+    /// Start succeeded but reported a process other than the created task.
+    StartPidMismatch {
+        created: u32,
+        started: u32,
+    },
+}
+
+impl LaunchError {
+    fn new(may_exist: MayExist, detail: LaunchFailure) -> Self {
+        Self { may_exist, detail }
+    }
+}
+
+impl fmt::Display for LaunchError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "containerd launch failed: {}", self.detail)
+    }
+}
+
+impl fmt::Display for LaunchFailure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidNamespace => out.write_str("invalid containerd namespace"),
+            Self::Resources(error) => write!(out, "invalid resource request ({error:?})"),
+            Self::Spec(error) => write!(out, "invalid OCI runtime specification ({error})"),
+            Self::Lease(error) => write!(out, "lease operation failed ({error})"),
+            Self::Snapshot(error) => write!(out, "snapshot operation failed ({error})"),
+            Self::Metadata(error) => write!(out, "container metadata operation failed ({error})"),
+            Self::TaskCreate(error) => write!(out, "task create failed ({error})"),
+            Self::TaskStart(error) => write!(out, "task start failed ({error})"),
+            Self::StartPidMismatch { created, started } => write!(
+                out,
+                "task start reported pid {started} for the task created as pid {created}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.detail {
+            LaunchFailure::Spec(error) => Some(error),
+            LaunchFailure::Lease(error) => Some(error),
+            LaunchFailure::Snapshot(error) => Some(error),
+            LaunchFailure::Metadata(error) => Some(error),
+            LaunchFailure::TaskCreate(error) | LaunchFailure::TaskStart(error) => Some(error),
+            LaunchFailure::InvalidNamespace
+            | LaunchFailure::Resources(_)
+            | LaunchFailure::StartPidMismatch { .. } => None,
+        }
+    }
+}
+
+/// Launch one replica through the caller-owned containerd identities.
+///
+/// RPC order mirrors the native probe: create the lease, prepare the overlayfs
+/// snapshot under that lease, create the owned container metadata, create the
+/// task from the prepared mounts, then start it. No cleanup happens here.
+pub(crate) async fn launch(
+    client: &Client,
+    request: LaunchRequest<'_>,
+) -> Result<u32, LaunchError> {
+    let namespace = request
+        .namespace
+        .parse()
+        .map_err(|_| LaunchError::new(MayExist::default(), LaunchFailure::InvalidNamespace))?;
+
+    let resources = oci_resource_settings(request.resources)
+        .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Resources(error)))?;
+    let spec = compose_oci_spec_any(
+        request.image_process,
+        request.image_user,
+        OciProcessOverrides {
+            network_namespace: request.network_namespace,
+            resources,
+            ..OciProcessOverrides::default()
+        },
+    )
+    .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Spec(error)))?;
+
+    let lease = LeaseRecord::new(&namespace, request.lease_id, request.owner)
+        .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Lease(error)))?;
+    let snapshot = Snapshot::new(
+        request.namespace,
+        request.snapshot_id,
+        request.snapshot_parent,
+        request.owner,
+    )
+    .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Snapshot(error)))?;
+    let record = ContainerRecord::new(
+        &namespace,
+        request.container_id,
+        request.snapshot_id,
+        request.owner,
+    )
+    .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Metadata(error)))?;
+    let task = Task::new(&namespace, request.container_id)
+        .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::TaskCreate(error)))?;
+
+    let mut owned = MayExist::default();
+    lease
+        .create(client, request.timeout)
+        .await
+        .map_err(|error| {
+            LaunchError::new(
+                MayExist {
+                    lease: lease_may_exist(&error),
+                    ..MayExist::default()
+                },
+                LaunchFailure::Lease(error),
+            )
+        })?;
+    owned.lease = true;
+
+    let mounts = snapshot
+        .prepare(client, request.lease_id, request.timeout)
+        .await
+        .map_err(|error| {
+            LaunchError::new(
+                MayExist {
+                    snapshot: snapshot_may_exist(&error),
+                    ..owned
+                },
+                LaunchFailure::Snapshot(error),
+            )
+        })?;
+    owned.snapshot = true;
+
+    let container = Container {
+        id: request.container_id.to_owned(),
+        image: request.image_reference.to_owned(),
+        snapshotter: SNAPSHOTTER.to_owned(),
+        snapshot_key: request.snapshot_id.to_owned(),
+        spec: Some(spec),
+        runtime: Some(Runtime {
+            name: RUNTIME_NAME.to_owned(),
+            options: Some(request.runtime.to_any()),
+        }),
+        ..Container::default()
+    };
+    record
+        .create(client, container, request.timeout)
+        .await
+        .map_err(|error| {
+            LaunchError::new(
+                MayExist {
+                    container: metadata_may_exist(&error),
+                    ..owned
+                },
+                LaunchFailure::Metadata(error),
+            )
+        })?;
+    owned.container = true;
+
+    let pid = task
+        .create(client, mounts, request.timeout)
+        .await
+        .map_err(|error| {
+            LaunchError::new(
+                MayExist {
+                    task: task_create_may_exist(&error),
+                    ..owned
+                },
+                LaunchFailure::TaskCreate(error),
+            )
+        })?;
+    owned.task = true;
+
+    let started = task
+        .start(client, request.timeout)
+        .await
+        .map_err(|error| LaunchError::new(owned, LaunchFailure::TaskStart(error)))?;
+    if started != pid {
+        return Err(LaunchError::new(
+            owned,
+            LaunchFailure::StartPidMismatch {
+                created: pid,
+                started,
+            },
+        ));
+    }
+
+    Ok(started)
+}
+
+/// Local validation and timeout errors cannot have reached containerd. Every
+/// other lease outcome leaves an owned or foreign lease possibly present.
+fn lease_may_exist(error: &LeaseError) -> bool {
+    !matches!(
+        error,
+        LeaseError::InvalidIdentity | LeaseError::InvalidTimeout
+    )
+}
+
+/// A prepare that was attempted may have created the snapshot even when it
+/// reported a transport or response failure.
+fn snapshot_may_exist(error: &SnapshotError) -> bool {
+    !matches!(
+        error,
+        SnapshotError::InvalidIdentity
+            | SnapshotError::InvalidLease
+            | SnapshotError::InvalidTimeout
+    )
+}
+
+/// Any create that reached the daemon may have persisted the container.
+fn metadata_may_exist(error: &MetadataError) -> bool {
+    !matches!(
+        error,
+        MetadataError::InvalidIdentity | MetadataError::InvalidTimeout
+    )
+}
+
+/// Any create that reached the daemon may have persisted the task.
+fn task_create_may_exist(error: &TaskError) -> bool {
+    !matches!(
+        error,
+        TaskError::InvalidIdentity | TaskError::InvalidMounts | TaskError::InvalidTimeout
+    )
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires an isolated native containerd and registry fixture"]
+async fn product_launch_on_native_daemon() {
+    use nanofaas_containerd_transport_probe::{
+        Platform, load_image, pull_overlayfs, resolve_image_user,
+    };
+    use std::{env, path::PathBuf};
+    let dir = PathBuf::from(env::var_os("NANOFAAS_NATIVE_CONTAINERD_DIR").unwrap());
+    let timeout = Duration::from_secs(8);
+    let namespace = "nanofaas-test";
+    let metadata_namespace = namespace.parse().unwrap();
+    let client = Client::from_path(dir.join("containerd.sock"))
+        .await
+        .unwrap();
+    let image_id = "registry.invalid/nanofaas/probe:task";
+    let (architecture, variant) = match env::consts::ARCH {
+        "x86_64" => ("amd64", ""),
+        "aarch64" => ("arm64", "v8"),
+        _ => panic!("provide a registry fixture for this test architecture"),
+    };
+    let platform = Platform {
+        os: "linux".into(),
+        architecture: architecture.into(),
+        variant: variant.into(),
+        ..Platform::default()
+    };
+    pull_overlayfs(
+        &client,
+        &metadata_namespace,
+        image_id,
+        Some(&dir.join("registry-hosts")),
+        platform.clone(),
+        timeout,
+    )
+    .await
+    .unwrap();
+    let image = load_image(&client, namespace, image_id, &platform, 1_048_576, timeout)
+        .await
+        .unwrap();
+    let user = resolve_image_user(
+        image.process.user.as_deref(),
+        "task:x:0:0::/app:/bin/sh\n",
+        "root:x:0:\n",
+    )
+    .unwrap();
+    let id = "product-launch-r1";
+    let lease_id = "product-launch-lease";
+    let network = env::var("NANOFAAS_NATIVE_NETNS").unwrap();
+    let runtime = env::var("NANOFAAS_NATIVE_CRUN").unwrap();
+    let launch_request = |owner| LaunchRequest {
+        namespace,
+        container_id: id,
+        owner,
+        snapshot_id: id,
+        lease_id,
+        image_reference: image_id,
+        image_process: &image.process,
+        snapshot_parent: &image.snapshot_parent,
+        image_user: &user,
+        network_namespace: Some(&network),
+        resources: None,
+        runtime: RuntimeOptions {
+            no_new_keyring: true,
+            binary_name: runtime.clone(),
+            root: dir.join("crun").to_str().unwrap().into(),
+        },
+        timeout,
+    };
+    let launched = launch(&client, launch_request([1; 16])).await.unwrap();
+    assert_ne!(launched, 0);
+    let foreign = launch(&client, launch_request([2; 16])).await.unwrap_err();
+    assert!(matches!(foreign.detail, LaunchFailure::Lease(_)));
+    assert_eq!(
+        foreign.may_exist,
+        MayExist {
+            lease: true,
+            ..MayExist::default()
+        }
+    );
+    let record = ContainerRecord::new(&metadata_namespace, id, id, [1; 16]).unwrap();
+    assert!(
+        record
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let task = Task::new(&metadata_namespace, id).unwrap();
+    assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
+    task.delete_exited(&client, timeout).await.unwrap();
+    record.remove_checked(&client, timeout).await.unwrap();
+    let snapshot = Snapshot::new(namespace, id, &image.snapshot_parent, [1; 16]).unwrap();
+    snapshot.remove_checked(&client, timeout).await.unwrap();
+    let lease = LeaseRecord::new(&metadata_namespace, lease_id, [1; 16]).unwrap();
+    lease.release_checked(&client, timeout).await.unwrap();
+}

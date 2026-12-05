@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/protocol", "crates/control-plane", "crates/cli", "xtask"]
+exclude = ["tools/containerd-transport-probe"]
 resolver = "2"
 
 [workspace.package]
