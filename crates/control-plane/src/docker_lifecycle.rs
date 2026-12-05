@@ -367,6 +367,11 @@ impl DockerLifecycle {
             .is_some_and(|provider| provider.resume_admission(token, mode))
     }
 
+    #[cfg(test)]
+    pub(crate) fn resume_one_shot_retained(&self, function: &str, token: &AdmissionPause) -> bool {
+        self.resume_one_shot_admission(function, token, ResumeAdmission::RetainOccupied)
+    }
+
     pub(crate) fn has_one_shot_profile(spec: &FunctionSpec) -> bool {
         enabled_for(spec)
     }

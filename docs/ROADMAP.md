@@ -724,6 +724,12 @@ esercitata nei test con token per l’insieme corrente delle repliche.
 Il passaggio tra pausa e riapertura invalida osservazioni in corso.
 [Prove di pausa e riapertura](testing/one-shot-docker-admission-pause.md)
 
+Il ridimensionamento Docker one-shot nei test attraversa la coda delle
+mutazioni del catalogo e conserva il conteggio desiderato prima
+dell’operazione Engine. La coda resta sospesa fino alla pubblicazione
+della capacità osservata per la generazione corrente.
+[Prove di ridimensionamento per epoca](testing/one-shot-docker-epoch-resize.md)
+
 ### Vicini P2P
 
 La tabella Rust applica soglia RTT, mediana su nove campioni,

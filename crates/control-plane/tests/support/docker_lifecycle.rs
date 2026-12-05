@@ -1167,3 +1167,244 @@ async fn docker_one_shot_pause_invalidates_in_flight_ready_observation() {
     lifecycle.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
+
+fn installed_runtime(runtime: &Fixture, incarnation: &str) {
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status(incarnation, 0)),
+    );
+}
+
+#[tokio::test]
+async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication() {
+    use crate::catalog_coordinator::TestPause;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        pull_response(),
+        create_response("id-c"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    // Provision a, then b; observe both after the cancelled operation, its
+    // retry, and a later epoch. The last response is for the replacement.
+    for id in ["a", "b", "a", "b", "a", "b", "a", "b", "c"] {
+        installed_runtime(&runtime, &format!("process-{id}"));
+    }
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let path = fake.socket().with_extension("json");
+    let config = Config {
+        catalog_path: path.clone(),
+        ..Config::default()
+    };
+    let resolve = || {
+        let mut function = spec("echo", true);
+        function.concurrency = Some(2);
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap()
+    };
+    let (function, replacement) = (resolve(), resolve());
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let initial = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    assert!(capacity.can_dispatch(&initial));
+
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    let submitting = {
+        let (state, target) = (state.clone(), initial.clone());
+        tokio::spawn(async move { state.prepare_one_shot_replicas(target, 7, 2).await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !pause.has_entered() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // Both admission layers close before the durable write is allowed to run.
+    assert!(!capacity.can_dispatch(&initial));
+    assert!(provider.acquire("echo", "blocked", 1).is_none());
+    submitting.abort();
+    assert!(submitting.await.unwrap_err().is_cancelled());
+    pause.release();
+
+    let earlier = state
+        .prepare_one_shot_replicas(initial.clone(), 7, 2)
+        .await
+        .unwrap();
+    assert_eq!(earlier.status.desired_replicas, 2);
+    assert_eq!(earlier.status.ready_replicas, 2);
+    assert!(!capacity.can_dispatch(&initial));
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+        2
+    );
+    assert_eq!(
+        fake.requests().len(),
+        7,
+        "retry does not create another replica"
+    );
+    assert!(state.scale_function("echo", 1).await.is_err());
+
+    let latest = state
+        .prepare_one_shot_replicas(initial.clone(), 8, 2)
+        .await
+        .unwrap();
+    assert!(state.publish_one_shot_replicas(earlier).await.is_err());
+    assert!(
+        state
+            .prepare_one_shot_replicas(initial.clone(), 7, 1)
+            .await
+            .is_err()
+    );
+    assert!(!capacity.can_dispatch(&initial));
+    state
+        .publish_one_shot_replicas(latest.clone())
+        .await
+        .unwrap();
+    assert!(capacity.can_dispatch(&initial));
+    assert!(
+        state
+            .publish_one_shot_replicas(latest.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .prepare_one_shot_replicas(initial.clone(), 8, 2)
+            .await
+            .is_err()
+    );
+
+    let zero = state
+        .prepare_one_shot_replicas(initial.clone(), 9, 0)
+        .await
+        .unwrap();
+    assert_eq!(zero.status.ready_replicas, 0);
+    state.publish_one_shot_replicas(zero).await.unwrap();
+    assert!(!capacity.can_dispatch(&initial));
+
+    state.remove_function("echo").await.unwrap();
+    state.register_function(replacement).await.unwrap();
+    let current = generation_of(&state, "echo");
+    assert_ne!(current, initial);
+    assert!(state.publish_one_shot_replicas(latest).await.is_err());
+    assert!(
+        state
+            .prepare_one_shot_replicas(initial, 10, 0)
+            .await
+            .is_err()
+    );
+    assert!(capacity.can_dispatch(&current));
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
+    use crate::{AppState, Config};
+    use std::sync::Arc;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"image unavailable"}"#),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    for id in ["a", "b", "a", "b"] {
+        installed_runtime(&runtime, &format!("process-{id}"));
+    }
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let path = fake.socket().with_extension("json");
+    let config = Config {
+        catalog_path: path.clone(),
+        ..Config::default()
+    };
+    let mut function = spec("echo", true);
+    function.concurrency = Some(2);
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 1, 2)
+            .await
+            .is_err()
+    );
+    assert!(!capacity.can_dispatch(&target));
+    assert!(provider.acquire("echo", "blocked", 1).is_none());
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+        2
+    );
+    let retry = state
+        .prepare_one_shot_replicas(target.clone(), 1, 2)
+        .await
+        .unwrap();
+    assert_eq!(retry.status.ready_replicas, 2);
+    assert!(!capacity.can_dispatch(&target));
+    state
+        .publish_one_shot_replicas(retry.clone())
+        .await
+        .unwrap();
+    assert!(capacity.can_dispatch(&target));
+
+    let held = capacity.try_acquire_direct("echo", 2).unwrap();
+    assert!(
+        state
+            .release_one_shot_replicas(retry.clone())
+            .await
+            .is_err()
+    );
+    assert!(!capacity.can_dispatch(&target));
+    assert!(provider.acquire("echo", "blocked-on-release", 1).is_none());
+    drop(held);
+
+    state
+        .release_one_shot_replicas(retry.clone())
+        .await
+        .unwrap();
+    assert!(capacity.can_dispatch(&target));
+    assert!(state.release_one_shot_replicas(retry).await.is_err());
+    assert!(state.prepare_one_shot_replicas(target, 1, 2).await.is_err());
+    state.scale_function("echo", 0).await.unwrap();
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+        0
+    );
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}

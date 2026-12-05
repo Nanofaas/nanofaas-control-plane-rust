@@ -1650,6 +1650,35 @@ impl CapacityRegistry {
             .collect()
     }
 
+    /// Publish an observed replica limit for exactly the selected generation.
+    #[cfg(test)]
+    pub(crate) fn publish_replica_capacity(
+        &self,
+        generation: &FunctionGeneration,
+        ready: i32,
+    ) -> bool {
+        let opened = {
+            let mut entries = self.inner.entries();
+            let Some(current) = entries
+                .get_mut(&generation.function)
+                .and_then(|entry| entry.current.as_mut())
+                .filter(|current| {
+                    current.generation == *generation && current.phase.admits_new_work()
+                })
+            else {
+                return false;
+            };
+            let was_dispatchable = current.can_dispatch();
+            current.set_effective(ready);
+            current.replica_paused = ready == 0;
+            !was_dispatchable && current.can_dispatch()
+        };
+        if opened {
+            self.inner.notify_capacity_available(&generation.function);
+        }
+        true
+    }
+
     /// Replica lifecycle fence, independent of governor limits and temporary idle
     /// pauses. Returns `false` for an absent, retired or superseded generation.
     #[cfg(test)]

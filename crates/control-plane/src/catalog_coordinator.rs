@@ -144,6 +144,16 @@ enum Mutation {
         name: String,
         generation: u64,
     },
+    #[cfg(all(test, unix))]
+    PrepareOneShot {
+        target: FunctionGeneration,
+        plan_epoch: i64,
+        replicas: i32,
+    },
+    #[cfg(all(test, unix))]
+    PublishOneShot(Box<PreparedOneShot>),
+    #[cfg(all(test, unix))]
+    ReleaseOneShot(Box<PreparedOneShot>),
     Remove {
         name: String,
     },
@@ -161,6 +171,39 @@ pub(crate) enum MutationOutcome {
     Function(FunctionResponse),
     Removed(FunctionResponse),
     NotFound,
+    #[cfg(all(test, unix))]
+    PreparedOneShot(PreparedOneShot),
+    #[cfg(all(test, unix))]
+    PublishedOneShot,
+    #[cfg(all(test, unix))]
+    ReleasedOneShot,
+}
+
+#[cfg(all(test, unix))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreparedOneShot {
+    target: FunctionGeneration,
+    epoch: u64,
+    pub(crate) status: crate::deployment_result::ReplicaStatus,
+}
+
+#[cfg(all(test, unix))]
+struct OneShotTransition {
+    target: FunctionGeneration,
+    plan_epoch: i64,
+    replicas: i32,
+    epoch: u64,
+    phase: OneShotPhase,
+}
+
+#[cfg(all(test, unix))]
+#[derive(PartialEq, Eq)]
+enum OneShotPhase {
+    Applying,
+    Ready(i32),
+    Published,
+    Releasing,
+    Released,
 }
 
 #[derive(Default)]
@@ -168,6 +211,8 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
+    #[cfg(all(test, unix))]
+    one_shot: std::collections::BTreeMap<String, OneShotTransition>,
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
@@ -465,6 +510,12 @@ impl CatalogCoordinator {
             MutationOutcome::Removed(_) | MutationOutcome::NotFound => {
                 unreachable!("a register mutation cannot remove or miss a function")
             }
+            #[cfg(all(test, unix))]
+            MutationOutcome::PreparedOneShot(_)
+            | MutationOutcome::PublishedOneShot
+            | MutationOutcome::ReleasedOneShot => {
+                unreachable!("one-shot result in registration")
+            }
         }
     }
 
@@ -484,6 +535,12 @@ impl CatalogCoordinator {
             MutationOutcome::NotFound => Err(MutationError::NotFound),
             MutationOutcome::Removed(_) => {
                 unreachable!("an update mutation cannot remove a function")
+            }
+            #[cfg(all(test, unix))]
+            MutationOutcome::PreparedOneShot(_)
+            | MutationOutcome::PublishedOneShot
+            | MutationOutcome::ReleasedOneShot => {
+                unreachable!("one-shot result in update")
             }
         }
     }
@@ -506,6 +563,54 @@ impl CatalogCoordinator {
         Ok(())
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) async fn prepare_one_shot(
+        self: &Arc<Self>,
+        target: FunctionGeneration,
+        plan_epoch: i64,
+        replicas: i32,
+    ) -> Result<PreparedOneShot, MutationError> {
+        match self
+            .submit(Mutation::PrepareOneShot {
+                target,
+                plan_epoch,
+                replicas,
+            })
+            .await?
+        {
+            MutationOutcome::PreparedOneShot(change) => Ok(change),
+            _ => unreachable!("unexpected one-shot prepare outcome"),
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) async fn publish_one_shot(
+        self: &Arc<Self>,
+        change: PreparedOneShot,
+    ) -> Result<(), MutationError> {
+        match self
+            .submit(Mutation::PublishOneShot(Box::new(change)))
+            .await?
+        {
+            MutationOutcome::PublishedOneShot => Ok(()),
+            _ => unreachable!("unexpected one-shot publication outcome"),
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) async fn release_one_shot(
+        self: &Arc<Self>,
+        change: PreparedOneShot,
+    ) -> Result<(), MutationError> {
+        match self
+            .submit(Mutation::ReleaseOneShot(Box::new(change)))
+            .await?
+        {
+            MutationOutcome::ReleasedOneShot => Ok(()),
+            _ => unreachable!("unexpected one-shot release outcome"),
+        }
+    }
+
     pub(crate) async fn remove(
         self: &Arc<Self>,
         name: &str,
@@ -520,6 +625,12 @@ impl CatalogCoordinator {
             MutationOutcome::NotFound => Ok(None),
             MutationOutcome::Function(_) => {
                 unreachable!("a remove mutation cannot return a function")
+            }
+            #[cfg(all(test, unix))]
+            MutationOutcome::PreparedOneShot(_)
+            | MutationOutcome::PublishedOneShot
+            | MutationOutcome::ReleasedOneShot => {
+                unreachable!("one-shot result in removal")
             }
         }
     }
@@ -697,43 +808,45 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
+        #[cfg(all(test, unix))]
+        {
+            // Evict records for retired generations before admitting another transition.
+            let registry = self.lock_registry();
+            self.lock_inner()
+                .one_shot
+                .retain(|name, phase| registry.generation(name) == Some(phase.target.id));
+        }
+        #[cfg(all(test, unix))]
+        match &mutation {
+            Mutation::PrepareOneShot {
+                target,
+                plan_epoch,
+                replicas,
+            } => {
+                return self
+                    .run_prepare_one_shot(target, *plan_epoch, *replicas)
+                    .await;
+            }
+            Mutation::PublishOneShot(change) => return self.run_publish_one_shot(change),
+            Mutation::ReleaseOneShot(change) => return self.run_release_one_shot(change).await,
+            _ => {}
+        }
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider",
         ))]
         if let Mutation::Scale { name, replicas } = &mutation {
-            let provider = self.managed_backend().ok_or_else(|| {
-                MutationError::Unsupported(
-                    "no managed provider is available for scaling".to_owned(),
-                )
-            })?;
-            let (response, changed, snapshot, spec) = {
-                let registry = self.lock_registry();
-                let record = registry.replica_target(name)?;
-                let response = record.response.clone();
-                let changed = record.entry.deployment_metadata.desired_replicas != Some(*replicas);
-                if !changed && !record.pending_scale {
-                    return Ok(MutationOutcome::Function(response));
-                }
-                let snapshot =
-                    (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
-                (response, changed, snapshot, record.entry.spec.clone())
-            };
-            if let Some(mut entries) = snapshot {
-                let entry = entries
-                    .iter_mut()
-                    .find(|entry| entry.spec.name.as_deref() == Some(name))
-                    .expect("validated function in catalog snapshot");
-                entry.deployment_metadata.desired_replicas = Some(*replicas);
-                self.save_optional(entries).await?;
+            #[cfg(all(test, unix))]
+            if self
+                .lock_inner()
+                .one_shot
+                .get(name)
+                .is_some_and(|phase| phase.phase != OneShotPhase::Released)
+            {
+                return Err(MutationError::Provider);
             }
-            if changed {
-                self.lock_registry().stage_scale(name, *replicas);
-            }
-            provider.set_replicas(&spec, *replicas).await?;
-            self.lock_registry().complete_scale(name);
-            return Ok(MutationOutcome::Function(response));
+            return self.run_scale(name, *replicas).await;
         }
         #[cfg(any(
             test,
@@ -773,6 +886,12 @@ impl CatalogCoordinator {
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
+            #[cfg(all(test, unix))]
+            Mutation::PrepareOneShot { .. }
+            | Mutation::PublishOneShot(_)
+            | Mutation::ReleaseOneShot(_) => {
+                unreachable!("handled under the serial lock")
+            }
             #[cfg(any(
                 test,
                 feature = "k8s-deployment-provider",
@@ -796,6 +915,12 @@ impl CatalogCoordinator {
             let registry = self.lock_registry();
             let mut candidate = registry.clone();
             let planned = match mutation {
+                #[cfg(all(test, unix))]
+                Mutation::PrepareOneShot { .. }
+                | Mutation::PublishOneShot(_)
+                | Mutation::ReleaseOneShot(_) => {
+                    unreachable!("handled under the serial lock")
+                }
                 Mutation::Register(spec) => Planned::Function(candidate.register(
                     *spec,
                     self.limits.max_functions,
@@ -932,6 +1057,241 @@ impl CatalogCoordinator {
             self.capacity.notify_capacity_available(&name);
         }
         outcome
+    }
+
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    async fn run_scale(&self, name: &str, replicas: i32) -> Result<MutationOutcome, MutationError> {
+        let provider = self.managed_backend().ok_or_else(|| {
+            MutationError::Unsupported("no managed provider is available for scaling".into())
+        })?;
+        let (response, changed, snapshot, spec) = {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            let response = record.response.clone();
+            let changed = record.entry.deployment_metadata.desired_replicas != Some(replicas);
+            if !changed && !record.pending_scale {
+                return Ok(MutationOutcome::Function(response));
+            }
+            let snapshot = (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
+            (response, changed, snapshot, record.entry.spec.clone())
+        };
+        if let Some(mut entries) = snapshot {
+            let entry = entries
+                .iter_mut()
+                .find(|entry| entry.spec.name.as_deref() == Some(name))
+                .expect("validated function in catalog snapshot");
+            entry.deployment_metadata.desired_replicas = Some(replicas);
+            self.save_optional(entries).await?;
+        }
+        if changed {
+            self.lock_registry().stage_scale(name, replicas);
+        }
+        provider.set_replicas(&spec, replicas).await?;
+        self.lock_registry().complete_scale(name);
+        Ok(MutationOutcome::Function(response))
+    }
+
+    #[cfg(all(test, unix))]
+    async fn run_prepare_one_shot(
+        &self,
+        target: &FunctionGeneration,
+        plan_epoch: i64,
+        replicas: i32,
+    ) -> Result<MutationOutcome, MutationError> {
+        let provider = self
+            .managed_container
+            .as_ref()
+            .ok_or(MutationError::Provider)?;
+        let name = &target.function;
+        {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            if record.generation != target.id
+                || record.pending_update
+                || record.response.deployment_backend.as_deref() != Some(provider.backend_id())
+                || !DockerLifecycle::has_one_shot_profile(&record.entry.spec)
+                || !(0..=record.response.concurrency).contains(&replicas)
+            {
+                return Err(MutationError::Provider);
+            }
+        }
+        if plan_epoch < 0
+            || self.lock_inner().one_shot.get(name).is_some_and(|phase| {
+                phase.plan_epoch > plan_epoch
+                    || phase.phase == OneShotPhase::Releasing
+                    || (phase.plan_epoch == plan_epoch
+                        && (phase.replicas != replicas
+                            || matches!(
+                                phase.phase,
+                                OneShotPhase::Published | OneShotPhase::Released
+                            )))
+            })
+        {
+            return Err(MutationError::Provider);
+        }
+        let epoch = crate::generation::allocate().ok_or(MutationError::Provider)?;
+        if !self.capacity.set_replica_dispatch_paused(target, true) {
+            return Err(MutationError::Provider);
+        }
+        self.lock_inner().one_shot.insert(
+            name.clone(),
+            OneShotTransition {
+                target: target.clone(),
+                plan_epoch,
+                replicas,
+                epoch,
+                phase: OneShotPhase::Applying,
+            },
+        );
+        provider
+            .pause_one_shot_admission(name)
+            .ok_or(MutationError::Provider)?;
+        let status = self.apply_physical_scale(provider, name, replicas).await?;
+        self.lock_inner()
+            .one_shot
+            .get_mut(name)
+            .expect("serial transition")
+            .phase = OneShotPhase::Ready(status.ready_replicas);
+        Ok(MutationOutcome::PreparedOneShot(PreparedOneShot {
+            target: target.clone(),
+            epoch,
+            status,
+        }))
+    }
+
+    #[cfg(all(test, unix))]
+    async fn apply_physical_scale(
+        &self,
+        provider: &DockerLifecycle,
+        name: &str,
+        replicas: i32,
+    ) -> Result<crate::deployment_result::ReplicaStatus, MutationError> {
+        self.run_scale(name, replicas).await?;
+        // Resize supersedes the earlier pause capability. The logical queue
+        // remains paused while the new physical membership is observed.
+        let token = provider
+            .pause_one_shot_admission(name)
+            .ok_or(MutationError::Provider)?;
+        if !provider.resume_one_shot_retained(name, &token) {
+            return Err(MutationError::Provider);
+        }
+        provider
+            .replica_status(name, replicas)
+            .await
+            .ok_or(MutationError::Provider)
+    }
+
+    #[cfg(all(test, unix))]
+    fn run_publish_one_shot(
+        &self,
+        change: &PreparedOneShot,
+    ) -> Result<MutationOutcome, MutationError> {
+        let name = &change.target.function;
+        let current = self.lock_inner().one_shot.get(name).is_some_and(|phase| {
+            phase.target == change.target
+                && phase.epoch == change.epoch
+                && phase.phase == OneShotPhase::Ready(change.status.ready_replicas)
+        });
+        let registered = {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            record.generation == change.target.id
+                && !record.pending_update
+                && !record.pending_scale
+                && record
+                    .entry
+                    .deployment_metadata
+                    .desired_replicas
+                    .unwrap_or(1)
+                    == change.status.desired_replicas
+                && (0..=record.response.concurrency).contains(&change.status.ready_replicas)
+        };
+        if !current
+            || !registered
+            || !self
+                .capacity
+                .publish_replica_capacity(&change.target, change.status.ready_replicas)
+        {
+            return Err(MutationError::Provider);
+        }
+        // Consume this publication capability. The ownership record remains
+        // until a later epoch or retirement.
+        self.lock_inner()
+            .one_shot
+            .get_mut(name)
+            .expect("serial transition")
+            .phase = OneShotPhase::Published;
+        Ok(MutationOutcome::PublishedOneShot)
+    }
+
+    #[cfg(all(test, unix))]
+    async fn run_release_one_shot(
+        &self,
+        change: &PreparedOneShot,
+    ) -> Result<MutationOutcome, MutationError> {
+        let target = &change.target;
+        let name = &target.function;
+        let owns = self.lock_inner().one_shot.get(name).is_some_and(|phase| {
+            phase.target == *target
+                && phase.epoch == change.epoch
+                && matches!(
+                    phase.phase,
+                    OneShotPhase::Ready(_) | OneShotPhase::Published | OneShotPhase::Releasing
+                )
+        });
+        if !owns {
+            return Err(MutationError::Provider);
+        }
+        let configured = {
+            let registry = self.lock_registry();
+            let record = registry.replica_target(name)?;
+            if record.generation != target.id
+                || record.pending_update
+                || !DockerLifecycle::has_one_shot_profile(&record.entry.spec)
+            {
+                return Err(MutationError::Provider);
+            }
+            record.response.concurrency
+        };
+        let provider = self
+            .managed_container
+            .as_ref()
+            .ok_or(MutationError::Provider)?;
+        if !self.capacity.set_replica_dispatch_paused(target, true) {
+            return Err(MutationError::Provider);
+        }
+        self.lock_inner()
+            .one_shot
+            .get_mut(name)
+            .expect("serial transition")
+            .phase = OneShotPhase::Releasing;
+        provider
+            .pause_one_shot_admission(name)
+            .ok_or(MutationError::Provider)?;
+        if self
+            .capacity
+            .generation_state(target)
+            .is_none_or(|state| state.in_flight != 0)
+        {
+            return Err(MutationError::Provider);
+        }
+        let status = self.apply_physical_scale(provider, name, 0).await?;
+        if status.ready_replicas != 0 || !self.capacity.publish_replica_capacity(target, configured)
+        {
+            return Err(MutationError::Provider);
+        }
+        // Keep only the epoch high-water mark so a late prepare cannot
+        // reacquire a released epoch, while normal scaling is allowed again.
+        self.lock_inner()
+            .one_shot
+            .get_mut(name)
+            .expect("serial transition")
+            .phase = OneShotPhase::Released;
+        Ok(MutationOutcome::ReleasedOneShot)
     }
 
     #[cfg(any(

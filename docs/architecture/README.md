@@ -55,7 +55,10 @@ The Docker provider owns the one-shot admission pause under the provider
 lock. A pause capability identifies one slot membership. A sent lease
 remains owned by its physical slot across pause and retained resume.
 An observation that spans a pause is dropped even if admission is
-open when the probe completes.
+open when the probe completes. Catalog serialization owns preparation and
+publication of the epoch replica count. The durability path stays the
+same as operator scaling, while capacity admission stays paused until
+the generation and publication request are rechecked.
 
 Provider implementation may use `resolve` and protocol types, but must not call
 API, `AppState`, catalog coordinator, invocation, queue or registry. The composition

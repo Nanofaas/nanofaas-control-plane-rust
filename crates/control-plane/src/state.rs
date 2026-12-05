@@ -863,6 +863,47 @@ impl AppState {
         Err(MutationError::Provider)
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) async fn prepare_one_shot_replicas(
+        &self,
+        target: FunctionGeneration,
+        plan_epoch: i64,
+        replicas: i32,
+    ) -> Result<crate::catalog_coordinator::PreparedOneShot, MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .prepare_one_shot(target, plan_epoch, replicas)
+            .await
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) async fn publish_one_shot_replicas(
+        &self,
+        change: crate::catalog_coordinator::PreparedOneShot,
+    ) -> Result<(), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .publish_one_shot(change)
+            .await
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) async fn release_one_shot_replicas(
+        &self,
+        change: crate::catalog_coordinator::PreparedOneShot,
+    ) -> Result<(), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .release_one_shot(change)
+            .await
+    }
+
     /// An epoch must not use a count obtained before the function or its
     /// desired count changed. The provider fences its own runtime identities.
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
