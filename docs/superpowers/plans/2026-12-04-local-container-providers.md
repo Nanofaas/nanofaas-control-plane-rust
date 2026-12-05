@@ -254,6 +254,13 @@ deployment record. Readiness can open admission only once the final catalog
 commit succeeds. If the preparatory commit is uncertain, make no runtime
 calls before reconciliation. If a rollback leaves resources, keep the same
 attempt and leave admission closed.
+
+Keep the pending save, launch, readiness and final save or cleanup within
+one serialized mutation. If that mutation ends with a pending catalog
+record, the live registry must reserve the function name with an
+unavailable entry. A subsequent registration or an unrelated catalog save
+must preserve the recovery record.
+
 The first integration is private and covers one attempt. The record in
 `containerdAttemptRecord` stores its phase, daemon socket and namespace,
 both private directories, container ID, token, snapshot, parent chain and
