@@ -564,3 +564,10 @@ outside its verified scope.
 
 The containerd-feature library suite passed 1,211 tests with three
 ignored native cases. The native run above was enabled separately.
+
+The follow-up native run withheld the departing replica's CNI receipt
+across a restart. Startup retained both recorded identities and the
+surviving PID. After restoring the receipt, the next startup completed
+the shrink and dispatched through the surviving replica. The full
+native run, including the subsequent reduction to zero, passed in
+61.54 seconds.

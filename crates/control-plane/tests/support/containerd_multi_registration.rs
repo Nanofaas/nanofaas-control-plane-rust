@@ -387,6 +387,42 @@ pub(crate) async fn verify_multi_registration(
     let mut shrinking = entry.clone();
     shrinking.deployment_metadata.desired_replicas = Some(1);
     catalog.save(&[shrinking], LIMITS).unwrap();
+
+    let token = u128::from_be_bytes(second.identity.token);
+    let receipt = Path::new(receipt_directory).join(format!("{token:032x}.json"));
+    let withheld = fixture.join("withheld-shrink-receipt.json");
+    std::fs::rename(&receipt, &withheld).unwrap();
+    let failed = restart().await;
+    std::fs::rename(&withheld, &receipt).unwrap();
+    assert!(matches!(
+        failed.dispatch_lookup(name),
+        DispatchLookup::Unavailable { .. }
+    ));
+    let [still_shrinking]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    assert_eq!(
+        still_shrinking.deployment_metadata.desired_replicas,
+        Some(1)
+    );
+    assert_eq!(
+        read(
+            &still_shrinking.deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        record,
+        "an interrupted cleanup must keep its exact durable identity for retry"
+    );
+    assert_eq!(
+        first_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&retained)
+    );
+    shutdown(failed).await;
+
     let shrunk = restart().await;
     let [mut smaller]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
     let smaller_record = read(
