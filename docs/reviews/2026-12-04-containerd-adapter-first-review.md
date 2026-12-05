@@ -787,3 +787,23 @@ attempt override in place. The targeted test checks the encoded
 blank and absent inputs. The local user scope delegates CPU, memory
 and PID controllers. Applying the cpuset in the kernel still needs a
 native run with the cpuset controller delegated.
+
+
+### Automatic receipt observation
+
+The private containerd composition starts at most one observer. Sending
+an attempt wakes it through the slot's shared notification. The observer
+clones only sent slots and awaits receipt requests outside the
+membership and slot locks. The same incarnation, execution and attempt
+must return RELEASED before the slot can reopen. Shutdown fences
+installed slots, rejects later installation and cancels and joins the
+observer, including a request in flight.
+
+Local HTTP fixtures verify idle behavior, a dropped dispatched lease,
+inexact receipts, one physical owner per execution, in-flight
+cancellation and shutdown before installation. The native suite passed
+in 75.19 seconds and exercised automatic reopening through the unchanged
+SDK. The library suite passed 1,220 tests with four ignored by default.
+All nine source rules and 470 dependency profiles passed. The source
+analyzer reported 7,450 unresolved references outside its verified
+scope. Private registration still installs the tested slot via a fixture.

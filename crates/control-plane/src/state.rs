@@ -1496,6 +1496,10 @@ impl AppState {
         if let Some(provider) = &self.inner.invocation.managed_container {
             provider.begin_shutdown();
         }
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if let Some(admission) = &self.inner.invocation.containerd_admission {
+            admission.begin_shutdown();
+        }
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         self.inner.queue.dispose();
     }
@@ -1571,6 +1575,13 @@ impl AppState {
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_container
             && let Err(error) = provider.join_shutdown().await
+            && failure.is_none()
+        {
+            failure = Some(error);
+        }
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if let Some(admission) = &self.inner.invocation.containerd_admission
+            && let Err(error) = admission.join_shutdown().await
             && failure.is_none()
         {
             failure = Some(error);

@@ -95,8 +95,10 @@ anche durante il drain e con retry dopo un errore CNI. Il GET ordinario
 riporta le repliche ancora tracciate e verifica quali sono pronte,
 anche mentre lo scaling attende una lease. Una fixture privata invoca
 l’SDK originale tramite il dispatch one-shot e verifica il rilascio
-dello slot con la ricevuta esatta. Restano l’osservazione automatica delle
-ricevute, il lifecycle one-shot e l’attivazione del provider nel binario.
+dello slot con la ricevuta esatta. Il singolo osservatore del provider
+verifica le ricevute degli slot inviati e viene chiuso con il control plane.
+Restano la registrazione e il lifecycle one-shot durevoli e l’attivazione
+del provider nel binario.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

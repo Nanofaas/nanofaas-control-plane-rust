@@ -8,6 +8,10 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::{Mutex as TokioMutex, Notify};
+use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::sleep;
+
 use nanofaas_containerd_transport_probe::{
     Client, ImageConfigError, ImageProcess, OciProcessOverrides, Platform, RuntimeOptions,
     TransferError, connect_version, load_image, pull_overlayfs,
@@ -881,12 +885,37 @@ pub(crate) async fn recover_desired_membership(
     Ok(members)
 }
 
-/// Derived ordinary membership for the private containerd composition. The
-/// catalog owns durable attempts; this type only mirrors verified ready
-/// membership and resolves an immutable attempt ID to its observed endpoint.
+/// One bounded receipt observer for the private containerd one-shot
+/// membership. The task owns a weak edge to the admission, so dropping the
+/// composition ends the loop without a task per attempt. It waits on the
+/// membership's buffered send wake: an idle or ordinary composition performs
+/// no receipt probe, and each pass scans only slots currently in Sent state.
+struct ReleaseObserver {
+    abort: AbortHandle,
+    handle: TokioMutex<Option<JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+enum ObserverLifecycle {
+    #[default]
+    Idle,
+    Running(Arc<ReleaseObserver>),
+    Closed(Option<Arc<ReleaseObserver>>),
+}
+
+/// Derived membership for the private containerd composition. The catalog
+/// owns durable attempts. One-shot slots share the observer's buffered wake.
 #[derive(Default)]
 pub(crate) struct ContainerdAdmission {
     functions: Mutex<BTreeMap<String, FunctionMembership>>,
+    wake: Arc<Notify>,
+    observer: Mutex<ObserverLifecycle>,
+}
+
+impl Drop for ContainerdAdmission {
+    fn drop(&mut self) {
+        self.begin_shutdown();
+    }
 }
 
 enum FunctionMembership {
@@ -909,6 +938,120 @@ impl FunctionMembership {
 }
 
 impl ContainerdAdmission {
+    /// The single buffered wake shared by this composition's one-shot slots.
+    /// A fixture that builds a slot for this admission must pass this handle so
+    /// a sent dispatch wakes the bounded observer.
+    pub(crate) fn one_shot_wake(&self) -> Arc<Notify> {
+        Arc::clone(&self.wake)
+    }
+
+    fn spawn_release_observer(
+        self: &Arc<Self>,
+        readiness: &ReadinessProbe,
+        poll_interval: Duration,
+    ) -> Arc<ReleaseObserver> {
+        let wake = Arc::clone(&self.wake);
+        let weak = Arc::downgrade(self);
+        let readiness = readiness.clone();
+        let interval = poll_interval.max(Duration::from_millis(1));
+        let handle = tokio::spawn(async move {
+            loop {
+                wake.notified().await;
+                loop {
+                    let Some(admission) = weak.upgrade() else {
+                        return;
+                    };
+                    let slots = admission.sent_slots();
+                    if slots.is_empty() {
+                        break;
+                    }
+                    // Receipt I/O owns only the exact slot snapshot.
+                    drop(admission);
+                    for slot in slots {
+                        let _ = slot.observe_release(&readiness).await;
+                    }
+                    sleep(interval).await;
+                }
+            }
+        });
+        Arc::new(ReleaseObserver {
+            abort: handle.abort_handle(),
+            handle: TokioMutex::new(Some(handle)),
+        })
+    }
+
+    /// Clone only sent slots. Reserved and idle slots never allocate or probe.
+    fn sent_slots(&self) -> Vec<Arc<OneShotReplica>> {
+        let functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slots = Vec::new();
+        for membership in functions.values() {
+            if let FunctionMembership::OneShot(one_shot) = membership {
+                slots.extend(one_shot.iter().filter(|slot| slot.is_sent()).cloned());
+            }
+        }
+        slots
+    }
+
+    /// Fence one-shot slots and abort receipt I/O. Installation and shutdown
+    /// take the observer mutex before the membership mutex.
+    pub(crate) fn begin_shutdown(&self) {
+        let mut lifecycle = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(*lifecycle, ObserverLifecycle::Closed(_)) {
+            return;
+        }
+        let functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for membership in functions.values() {
+            if let FunctionMembership::OneShot(slots) = membership {
+                for slot in slots {
+                    slot.begin_drain();
+                }
+            }
+        }
+        let observer = match &*lifecycle {
+            ObserverLifecycle::Running(observer) => {
+                observer.abort.abort();
+                Some(Arc::clone(observer))
+            }
+            _ => None,
+        };
+        *lifecycle = ObserverLifecycle::Closed(observer);
+    }
+
+    /// Keep the join handle owned by the admission if awaiting it is cancelled.
+    pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
+        self.begin_shutdown();
+        let observer = {
+            let lifecycle = self
+                .observer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &*lifecycle {
+                ObserverLifecycle::Closed(Some(observer)) => Arc::clone(observer),
+                _ => return Ok(()),
+            }
+        };
+        let mut handle = observer.handle.lock().await;
+        let Some(join) = handle.as_mut() else {
+            return Ok(());
+        };
+        let result = (&mut *join).await;
+        handle.take();
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(error) => Err(format!("one-shot release observer failed: {error}")),
+        }
+    }
+
     /// Close admission and move this function's membership outside the lock
     /// so the caller can wait for already dispatched leases.
     pub(crate) fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
@@ -1124,10 +1267,25 @@ impl ContainerdAdmission {
     }
 
     /// Private native fixture entry: install exact one-shot slots after the
-    /// caller obtained an idle incarnation for each. No public registration,
-    /// scaling, deletion or recovery path selects this membership yet.
+    /// caller obtained an idle incarnation for each, then start the single
+    /// receipt observer. Slots must share this admission's buffered wake so a
+    /// sent dispatch wakes the observer. No public registration, scaling,
+    /// deletion or recovery path selects this membership yet.
     #[cfg(test)]
-    pub(crate) fn install_one_shot(&self, function: &str, slots: Vec<Arc<OneShotReplica>>) {
+    pub(crate) fn install_one_shot(
+        self: &Arc<Self>,
+        function: &str,
+        slots: Vec<Arc<OneShotReplica>>,
+        readiness: &ReadinessProbe,
+        poll_interval: Duration,
+    ) -> bool {
+        let mut lifecycle = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(*lifecycle, ObserverLifecycle::Closed(_)) {
+            return false;
+        }
         let mut functions = self
             .functions
             .lock()
@@ -1139,75 +1297,18 @@ impl ContainerdAdmission {
         };
         assert!(vacant, "one-shot fixture requires a vacant function");
         functions.insert(function.to_owned(), FunctionMembership::OneShot(slots));
-    }
-
-    /// One receipt probe for the slot that owns this execution. The caller
-    /// schedules retries; the exact execution and attempt fence the release.
-    #[cfg(test)]
-    pub(crate) async fn observe_release(
-        &self,
-        function: &str,
-        execution_id: &str,
-        attempt: i32,
-        probe: &ReadinessProbe,
-        deadline: tokio::time::Instant,
-    ) -> bool {
-        if tokio::time::Instant::now() >= deadline {
-            return false;
+        drop(functions);
+        if matches!(*lifecycle, ObserverLifecycle::Idle) {
+            *lifecycle =
+                ObserverLifecycle::Running(self.spawn_release_observer(readiness, poll_interval));
         }
-        let slot = {
-            let functions = self
-                .functions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(FunctionMembership::OneShot(slots)) = functions.get(function) else {
-                return false;
-            };
-            slots
-                .iter()
-                .find(|slot| slot.owns_execution(execution_id))
-                .cloned()
-        };
-        let Some(slot) = slot else {
-            return false;
-        };
-        tokio::time::timeout_at(
-            deadline,
-            slot.observe_release_for(probe, execution_id, attempt),
-        )
-        .await
-        .unwrap_or(false)
+        true
     }
 }
 
 #[cfg(test)]
-#[test]
-fn one_shot_execution_cannot_reserve_a_second_replica() {
-    let admission = ContainerdAdmission::default();
-    let function = "one-shot";
-    admission.replace(function, Vec::new(), None);
-    let slot = |id: &str| {
-        Arc::new(
-            OneShotReplica::adopt_with_incarnation(
-                id.to_owned(),
-                "http://127.0.0.1:8080".to_owned(),
-                format!("incarnation-{id}"),
-            )
-            .unwrap(),
-        )
-    };
-    admission.install_one_shot(function, vec![slot("attempt-a"), slot("attempt-b")]);
-
-    let reserved = admission.acquire(function, "execution-a", 1).unwrap();
-    assert!(admission.acquire(function, "execution-a", 2).is_none());
-    drop(reserved);
-
-    let mut dispatched = admission.acquire(function, "execution-a", 2).unwrap();
-    assert!(dispatched.mark_dispatched());
-    drop(dispatched);
-    assert!(admission.acquire(function, "execution-a", 3).is_none());
-    assert!(admission.acquire(function, "execution-b", 1).is_some());
-}
+#[path = "../tests/support/containerd_one_shot_observer.rs"]
+mod one_shot_observer_tests;
 
 /// Membership detached from the admission lock for an explicit drain.
 pub(crate) struct ContainerdDrain(OrdinaryMembership);

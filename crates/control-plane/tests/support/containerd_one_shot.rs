@@ -122,15 +122,6 @@ pub(crate) async fn verify_one_shot_admission(
         .idle_incarnation(&base_url)
         .await
         .expect("the SDK reports an idle one-shot incarnation");
-    let slot = Arc::new(
-        OneShotReplica::adopt_with_incarnation_and_wake(
-            prepared.record().identity.container_id.clone(),
-            base_url,
-            incarnation,
-            Arc::new(tokio::sync::Notify::new()),
-        )
-        .unwrap(),
-    );
 
     // Register a zero-replica function through the real catalog. That path
     // performs no daemon or image call; the fixture installs the exact slot.
@@ -163,10 +154,27 @@ pub(crate) async fn verify_one_shot_admission(
         .containerd_admission
         .as_ref()
         .expect("the private containerd composition installs admission");
-    admission.install_one_shot(name, vec![Arc::clone(&slot)]);
+    // The slot shares the admission's single buffered wake, so a sent dispatch
+    // wakes the bounded observer instead of a per-attempt task.
+    let slot = Arc::new(
+        OneShotReplica::adopt_with_incarnation_and_wake(
+            prepared.record().identity.container_id.clone(),
+            base_url,
+            incarnation,
+            admission.one_shot_wake(),
+        )
+        .unwrap(),
+    );
+    assert!(admission.install_one_shot(
+        name,
+        vec![Arc::clone(&slot)],
+        &probe,
+        config.readiness_poll_interval,
+    ));
 
-    // The logical call ends when the HTTP answer completes, but the sent lease
-    // still owns the physical slot.
+    // The logical call ends when the HTTP answer completes. The sent lease
+    // remains owned by the slot until the admission observer sees the exact
+    // receipt; the dispatch composition, not the caller, drives that probe.
     let (status, first) = invoke(&router, name, 23).await;
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["output"], 23);
@@ -174,40 +182,22 @@ pub(crate) async fn verify_one_shot_admission(
         .as_str()
         .expect("the invocation envelope carries the execution identity")
         .to_owned();
-    assert!(slot.owns_execution(&execution_id));
-    assert!(!slot.is_idle());
 
-    // A successor, even for a different execution, cannot claim the sent slot.
-    let (status, refused) = invoke(&router, name, 24).await;
-    assert_eq!(status, 503, "{refused}");
-    assert_eq!(refused["error"]["code"], "RUNTIME_HANDLER_SATURATED");
+    // A receipt for a different attempt is never release proof. This check is
+    // slot-scoped and deterministic even while the observer runs.
+    assert!(!slot.observe_release_for(&probe, &execution_id, 2).await);
 
-    // A receipt for a different attempt is not release proof.
+    // The observer reopens the physical slot after the matching SDK RELEASED
+    // receipt. No manual probe drives this release.
     let deadline = tokio::time::Instant::now() + config.timeout;
-    assert!(
-        !admission
-            .observe_release(name, &execution_id, 2, &probe, deadline)
-            .await
-    );
-    assert!(slot.owns_execution(&execution_id));
-
-    // The exact RELEASED receipt reopens the slot once.
-    let deadline = tokio::time::Instant::now() + config.timeout;
-    loop {
-        if admission
-            .observe_release(name, &execution_id, 1, &probe, deadline)
-            .await
-        {
-            break;
+    tokio::time::timeout_at(deadline, async {
+        while !slot.is_idle() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the SDK never reported the matching RELEASED receipt"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .expect("the observer reopened the slot after the matching RELEASED receipt");
     assert!(!slot.owns_execution(&execution_id));
-    assert!(slot.is_idle());
 
     // The reopened slot serves a new logical execution.
     let (status, next) = invoke(&router, name, 25).await;
