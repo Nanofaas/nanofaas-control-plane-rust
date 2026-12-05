@@ -685,9 +685,11 @@ exit {exit}\n",
 
         let recovered = CniNetwork::from_json(&serde_json::to_vec(&saved).unwrap()).unwrap();
         let result = json!({"cniVersion":"1.0.0","ips":[{"address":"10.90.10.2/24"}]});
+        let recovered_input = recovered.plugin_input(&recovered.plugins[0], Some(&result));
+        let original_input = original.plugin_input(&original.plugins[0], Some(&result));
         assert_eq!(
-            recovered.plugin_input(&recovered.plugins[0], Some(&result)),
-            original.plugin_input(&original.plugins[0], Some(&result))
+            serde_json::from_slice::<Value>(&recovered_input).unwrap(),
+            serde_json::from_slice::<Value>(&original_input).unwrap(),
         );
     }
 
