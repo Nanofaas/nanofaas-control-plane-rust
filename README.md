@@ -272,9 +272,9 @@ validazione Rust indica se tutti i moduli sono già costruibili. Immagini e
 pubblicazione appartengono al lavoro di distribuzione. Le ricette Java
 originali continuano a usare `io.github.nanofaas.build`.
 
-Gradle resta negli SDK e negli altri componenti Java originali. Le prove con
-[SDK Rust e Python invariati](docs/testing/sdk-compatibility-progress.md)
-verificano la comunicazione HTTP senza richiedere modifiche agli SDK.
+Gradle resta negli SDK e negli altri componenti Java originali. Le prove
+EXTERNAL con [Rust, Python, Go, JavaScript, Java Lite e Java Spring invariati](docs/testing/sdk-compatibility-progress.md)
+coprono invocazioni HTTP, retry, callback e replay con chiave di idempotenza.
 
 I [timer e profili metrici](docs/reviews/2026-12-03-function-timer-root-review.md) sono accettati: snapshot coerenti, somma D20 a 128 bit e nessuno storico dei campioni. BASIC evita lo stato dettagliato; gli SDK restano invariati. Governor e controller SLO/SOJOURN non sono ancora integrati.
 
