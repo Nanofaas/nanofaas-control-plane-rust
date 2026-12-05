@@ -600,7 +600,10 @@ both original SDK images by immutable Docker image ID. For each function,
 registration returned 201, synchronous invocation returned 200, enqueue
 returned 202, the terminal result returned 200 with the expected word
 counts, and deletion returned 204. No managed replica remained. The
-control plane stopped with exit code 0.
+control plane stopped with exit code 0. In a separate repeat of this smoke
+workload, Linux reported 9,360 KiB for both `VmHWM` and `VmRSS` of the
+control-plane process after both functions were deleted. The measurement
+covers the Rust process only and excludes Docker and the two SDK processes.
 
 Use the converter and assembly commands above to produce the profile and
 run the two original producer examples to obtain the Java Lite and Python
