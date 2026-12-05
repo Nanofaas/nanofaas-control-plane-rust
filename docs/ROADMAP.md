@@ -1,6 +1,6 @@
 # Milestone del porting Rust
 
-Stato aggiornato al 2026-12-03. La roadmap distingue incrementi accettati e lavoro ancora aperto; ogni accettazione rimanda alle proprie prove. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
+Stato aggiornato al 2026-12-05. La roadmap distingue incrementi accettati e lavoro ancora aperto. Ogni accettazione rimanda alle proprie prove. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
 
 ## Supervisione architetturale dal 2026-12-04
 
@@ -32,7 +32,9 @@ e volatile, dispatch su replica scoperta, repliche dalla CLI, cancellazione
 parziale e ripristino. Il binario è di 17,08 MiB e il picco RSS resta sotto
 14 MiB nello scenario breve provato. Le combinazioni di feature sono controllate
 nel [piano attivo del provider](superpowers/plans/2026-12-04-managed-provider-integration.md).
-Image validation, inventory e autoscaling rimangono consegne aperte di M4.
+La validazione immagini e l’autoscaler opzionale sono esercitati dal binario
+su loopback. L’inventario immagini è verificato nei test in attesa del
+collector P2P. [Prove con autoscaler e coda sincrona](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
 ## Anteprima Docker Engine
 
@@ -1109,3 +1111,8 @@ Il calcolo Vivaldi nei test aggiorna posizione ed errore nello stesso
 passaggio. L’oracolo Java conferma i bit di un aggiornamento con direzione
 misurata. La convergenza di tre nodi e la separazione tra nodi coincidenti
 sono verificate con fixture indipendenti dal trasporto.
+
+La risposta del ping passa ora dal codec alla tabella con il ticket di
+membership acquisito prima della richiesta. Solo una risposta accettata
+aggiorna Vivaldi. Un timeout aggiorna la finestra RTT senza cambiare le
+coordinate. La prova locale copre sostituzione del peer e isolamento.
