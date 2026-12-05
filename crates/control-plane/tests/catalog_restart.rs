@@ -1625,6 +1625,18 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     )
     .await;
     assert_eq!(added.status, 201, "{added:?}");
+    let assert_wakeups = |expected| async move {
+        let response = request(management, "GET", "/actuator/prometheus", &[], &[]).await;
+        assert_eq!(response.status, 200);
+        let value = response
+            .text()
+            .lines()
+            .find_map(|line| line.strip_prefix("deployment_wakeups_in_flight "));
+        assert_eq!(
+            value.and_then(|sample| sample.parse::<usize>().ok()),
+            Some(expected)
+        );
+    };
     let invoke = move || async move {
         request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await
     };
@@ -1725,10 +1737,12 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             "DEPLOYMENT_WAKE_UP_TIMEOUT"
         );
         assert!(runtime.paths().is_empty());
+        assert_wakeups(1).await;
         kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
         let response = tokio::time::timeout(WAIT, second).await.unwrap().unwrap();
         assert_eq!(response.json()["status"], "success", "{response:?}");
         assert_eq!(runtime.paths(), ["/invoke"]);
+        assert_wakeups(0).await;
         stop(process).await;
         kube.shutdown().await;
         return;
@@ -1763,6 +1777,7 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         "later invocation escaped while readiness was stale: {premature:?}"
     );
     assert!(runtime.paths().is_empty());
+    assert_wakeups(1).await;
     kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
     if let Some((held, reads)) = &shared_probe {
         assert_eq!(
@@ -1786,6 +1801,7 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         );
     }
     assert_eq!(runtime.paths(), ["/invoke", "/invoke"]);
+    assert_wakeups(0).await;
     let puts: Vec<_> = kube
         .requests()
         .into_iter()

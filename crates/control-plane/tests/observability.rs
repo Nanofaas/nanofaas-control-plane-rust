@@ -162,6 +162,7 @@ async fn basic_metrics_are_management_only_and_omit_soak_metrics() {
             .text()
             .contains("invocation_execution_reservations")
     );
+    assert!(!response.text().contains("deployment_wakeups_in_flight"));
     assert_eq!(
         request(server.api_addr, "GET", "/actuator/prometheus", &[], &[])
             .await

@@ -297,6 +297,12 @@ struct CapacityState {
         )
     ))]
     scaling_decision: Option<ScalingDecision>,
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    wake_up_waiters: usize,
 }
 
 impl CapacityState {
@@ -342,6 +348,12 @@ impl CapacityState {
                 )
             ))]
             scaling_decision: None,
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
+            wake_up_waiters: 0,
         }
     }
 
@@ -1808,6 +1820,50 @@ impl CapacityRegistry {
         true
     }
 
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
+        )
+    ))]
+    pub(crate) fn track_wake_up<'a>(
+        &'a self,
+        generation: &'a FunctionGeneration,
+    ) -> Option<WakeUpWaiter<'a>> {
+        let mut entries = self.inner.entries();
+        let entry = entries.get_mut(&generation.function)?;
+        let current = entry.current.as_mut()?;
+        if !entry.lifecycle_owned
+            || current.generation != *generation
+            || !current.phase.admits_new_work()
+        {
+            return None;
+        }
+        current.wake_up_waiters += 1;
+        Some(WakeUpWaiter {
+            capacity: self,
+            generation,
+        })
+    }
+
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    pub(crate) fn deployment_wakeups_in_flight(&self) -> usize {
+        self.inner
+            .entries()
+            .values()
+            .filter(|entry| {
+                entry.current.as_ref().is_some_and(|current| {
+                    current.phase.admits_new_work() && current.wake_up_waiters > 0
+                })
+            })
+            .count()
+    }
+
     /// Pause dispatch only when the live generation owns no dispatch leases.
     /// The returned owner carries no mutex guard and can span provider I/O.
     #[cfg(any(
@@ -1864,6 +1920,39 @@ enum ReleaseAction {
     Direct {
         inner: Arc<Inner>,
     },
+}
+
+/// Counts one waiting invocation without taking a second dispatch lease.
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
+    )
+))]
+pub(crate) struct WakeUpWaiter<'a> {
+    capacity: &'a CapacityRegistry,
+    generation: &'a FunctionGeneration,
+}
+
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
+    )
+))]
+impl Drop for WakeUpWaiter<'_> {
+    fn drop(&mut self) {
+        let mut entries = self.capacity.inner.entries();
+        if let Some(current) = entries
+            .get_mut(&self.generation.function)
+            .and_then(|entry| entry.current.as_mut())
+            && current.generation == *self.generation
+        {
+            current.wake_up_waiters -= 1;
+        }
+    }
 }
 
 /// Non-clone ownership handle. Explicit release and `Drop` release exactly once.
@@ -1989,6 +2078,34 @@ mod application_metric_tests {
 
     fn generation(function: &str, id: u64) -> FunctionGeneration {
         FunctionGeneration::new(function, id).expect("valid generation")
+    }
+
+    #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
+    #[test]
+    fn wake_up_waiters_are_counted_by_generation_and_cannot_debit_a_replacement() {
+        let registry = CapacityRegistry::new();
+        let first = generation("echo", 1);
+        let replacement = generation("echo", 2);
+        let other = generation("other", 3);
+        registry.install_generation("echo", first.clone(), 20, 100);
+        registry.install_generation("other", other.clone(), 20, 100);
+
+        let old_waiter = registry.track_wake_up(&first).unwrap();
+        let concurrent_waiter = registry.track_wake_up(&first).unwrap();
+        let other_waiter = registry.track_wake_up(&other).unwrap();
+        assert_eq!(registry.deployment_wakeups_in_flight(), 2);
+        drop(concurrent_waiter);
+        assert_eq!(registry.deployment_wakeups_in_flight(), 2);
+
+        registry.retire_generation(&first);
+        assert_eq!(registry.deployment_wakeups_in_flight(), 1);
+        registry.install_generation("echo", replacement.clone(), 20, 100);
+        let new_waiter = registry.track_wake_up(&replacement).unwrap();
+        drop(old_waiter);
+        assert_eq!(registry.deployment_wakeups_in_flight(), 2);
+        drop(other_waiter);
+        drop(new_waiter);
+        assert_eq!(registry.deployment_wakeups_in_flight(), 0);
     }
 
     #[test]

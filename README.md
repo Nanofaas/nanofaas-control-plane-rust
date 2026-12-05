@@ -256,7 +256,8 @@ cargo run -p xtask --locked -- recipe assemble --recipe recipes/core.yaml --outp
 La [ricetta Kubernetes con autoscaler](recipes/kubernetes-autoscaler.yaml)
 compone il provider, l'autoscaler interno e la coda sincrona in un artefatto
 release. È un'anteprima locale. Il limite di età delle osservazioni riutilizzabili
-e le metriche del risveglio sono ancora aperti.
+e i gauge del coordinatore di protezione e delle operazioni tracciate sono
+ancora aperti.
 
 La ricetta Rust v1 copre il control plane. Funzioni, servizi, immagini e
 pubblicazione appartengono ancora al lavoro di distribuzione. Le ricette Java

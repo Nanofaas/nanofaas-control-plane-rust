@@ -88,6 +88,19 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     // registrations; removal hides them immediately.
     application_metrics(&state, &mut output);
     timer_metrics(&state, &mut output);
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    if state.has_managed_provider() {
+        gauge(
+            &mut output,
+            "deployment_wakeups_in_flight",
+            "Managed deployment generations with a wake-up in progress.",
+            state.invocation().capacity().deployment_wakeups_in_flight(),
+        );
+    }
     #[cfg(all(
         feature = "autoscaler",
         any(

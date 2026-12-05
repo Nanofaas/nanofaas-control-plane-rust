@@ -4364,6 +4364,7 @@ async fn reserve_managed<T>(
         let deadline = tokio::time::Instant::now()
             .checked_add(shared.config.deployment_wake_up_timeout)
             .ok_or(ManagedReplicaError::WakeUpTimeout)?;
+        let mut wake_up_waiter = shared.capacity.track_wake_up(generation);
         return tokio::time::timeout_at(deadline, async {
             #[cfg(feature = "autoscaler")]
             catalog
@@ -4389,9 +4390,11 @@ async fn reserve_managed<T>(
                     && catalog
                         .wake_up_target(generation)
                         .is_some_and(|(desired, pending)| desired > 0 && pending.is_none())
-                    && let Some(replica) = acquire()
                 {
-                    return Ok(replica);
+                    drop(wake_up_waiter.take());
+                    if let Some(replica) = acquire() {
+                        return Ok(replica);
+                    }
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 tokio::time::sleep(

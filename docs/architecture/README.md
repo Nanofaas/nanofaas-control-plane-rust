@@ -129,6 +129,11 @@ The Cargo manifests and build guards determine which artifacts can be built.
   can reuse it, and only for the same catalog transition. Cancellation drops
   the per-service async lock. Each caller retains its deadline and checks the
   current endpoint count after the shared Deployment observation.
+  An invocation awaiting readiness holds one metric guard on its existing
+  capacity generation. The global wake-up gauge counts the active generations
+  with any guards. A guard releases on readiness, timeout or cancellation and
+  can only debit the original generation. Waiting for an available slot after
+  readiness does not extend the gauge's lifetime.
 - Automatic scale-to-zero pauses dispatch under the capacity mutex only when
   no lease belongs to the sampled generation. The catalog then checks logical
   execution reservations. An owned pause spans the save and provider operation

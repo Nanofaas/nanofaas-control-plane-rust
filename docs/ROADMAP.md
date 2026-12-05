@@ -695,7 +695,7 @@ la GET per esercitare entrambi i percorsi.
 Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
 con la coda sincrona produce binario e manifest. Rimane un'anteprima.
 Restano aperti il limite di età delle osservazioni riutilizzabili tra poll
-e le metriche del risveglio.
+e i due gauge del coordinatore Java per protezione e operazioni tracciate.
 [Manifest, prova locale e misura dell'anteprima](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
 
 Dalla prima decisione valida, Prometheus espone raccomandazione, target
@@ -706,6 +706,13 @@ usa un intero con segno a 64 bit. La prova del binario
 `2500000000` con un'invocazione in corso, il target limitato a una replica e
 la rimozione dei gauge dopo DELETE.
 [Riproduzione del gauge Java #330](../tools/java-oracles/autoscaler-ratio-gauge/README.md).
+
+Con un provider gestito attivo, `deployment_wakeups_in_flight` conta le
+generazioni con almeno un'invocazione in attesa di readiness. Le prove del
+binario Kubernetes verificano un valore di uno con due chiamanti sullo
+stesso risveglio, ancora uno dopo la scadenza del primo e zero quando
+termina l'ultimo. La prova del core verifica che la famiglia sia assente
+quando nessun provider gestito è attivo.
 
 ### Offload one-shot
 
