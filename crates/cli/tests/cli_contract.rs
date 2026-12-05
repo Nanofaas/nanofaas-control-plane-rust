@@ -41,6 +41,92 @@ paths:
 ";
 
 #[test]
+fn enqueue_uses_the_advertised_contract_and_requires_accepted_status() {
+    let temp = TempDir::new();
+    let contract = |response| {
+        FakeResponse::body(
+            200,
+            format!("paths:\n  /v1/functions/{{name}}:enqueue:\n    post:\n      responses:\n        '{response}': {{}}\n").into_bytes(),
+        )
+    };
+    let server = FakeServer::start(vec![
+        contract(501),
+        contract(202),
+        FakeResponse::json(202, json!({"executionId":"e1","status":"queued"})),
+        contract(202),
+        FakeResponse::json(200, json!({"executionId":"other","status":"success"}))
+            .header("X-NanoFaaS-Function-Status", "true"),
+        contract(202),
+        FakeResponse::body(202, Vec::new()),
+    ]);
+    let endpoint = format!("http://{}/gateway/", server.addr);
+    let run = |input| {
+        run_cli(
+            &[
+                "enqueue",
+                "echo space",
+                "--endpoint",
+                &endpoint,
+                "--trace-id",
+                "trace",
+                "--idempotency-key=stable",
+                "-d",
+                input,
+            ],
+            &[],
+            None,
+            temp.path(),
+        )
+    };
+    let disabled = run("@missing.json");
+    assert_exit(&disabled, 70);
+    assert!(
+        disabled
+            .stderr
+            .contains("Asynchronous invocation is not supported")
+    );
+
+    let accepted = run(r#"{"work":1}"#);
+    assert_exit(&accepted, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&accepted.stdout).unwrap(),
+        json!({"executionId":"e1","status":"queued","output":null,"error":null,
+               "statusCode":null,"headers":null,"encoding":null})
+    );
+    let unexpected = run("null");
+    assert_exit(&unexpected, 70);
+    assert!(unexpected.stdout.is_empty());
+    assert!(unexpected.stderr.contains("enqueue function"));
+    let malformed = run("null");
+    assert_exit(&malformed, 70);
+    assert!(malformed.stderr.contains("Failed to parse JSON"));
+
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| (r.method.as_str(), r.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/gateway/openapi.yaml"),
+            ("GET", "/gateway/openapi.yaml"),
+            ("POST", "/gateway/v1/functions/echo%20space:enqueue"),
+            ("GET", "/gateway/openapi.yaml"),
+            ("POST", "/gateway/v1/functions/echo%20space:enqueue"),
+            ("GET", "/gateway/openapi.yaml"),
+            ("POST", "/gateway/v1/functions/echo%20space:enqueue"),
+        ]
+    );
+    assert_eq!(requests[2].header("idempotency-key"), Some("stable"));
+    assert_eq!(requests[2].header("x-trace-id"), Some("trace"));
+    assert_eq!(requests[2].header("x-timeout-ms"), None);
+    assert_eq!(
+        requests[2].json(),
+        json!({"input":{"work":1},"metadata":null,"headers":null})
+    );
+}
+
+#[test]
 fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
     let temp = TempDir::new();
     let values = temp.write("values.yaml", "strategy: shared-queue\n");
@@ -632,6 +718,7 @@ fn help_is_available_at_every_level() {
         &["fn", "get", "--help"],
         &["fn", "delete", "--help"],
         &["invoke", "--help"],
+        &["enqueue", "--help"],
         &["exec", "--help"],
         &["exec", "get", "--help"],
     ];
@@ -677,7 +764,6 @@ fn unknown_command_is_a_usage_error() {
     let home = TempDir::new();
     for args in [
         vec!["deploy"],
-        vec!["enqueue", "echo"],
         vec!["controlplane", "info"],
         vec!["fn", "update", "echo"],
         vec!["exec", "watch"],
@@ -723,6 +809,9 @@ fn missing_required_arguments_are_usage_errors() {
         &["fn", "delete"],
         &["invoke"],
         &["invoke", "echo"],
+        &["enqueue"],
+        &["enqueue", "echo"],
+        &["enqueue", "echo", "-d", "null", "--timeout-ms=10"],
         &["exec"],
         &["exec", "get"],
     ];

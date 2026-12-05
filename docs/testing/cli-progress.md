@@ -6,6 +6,29 @@ work. Codex verified the CLI against both a real TCP fake and the Rust server
 with a separate local HTTP upstream, including execution-status lookup and a
 function-decided 404 response.
 
+## Asynchronous invocation
+
+`nanofaas enqueue <name> -d <json|@file|@->` is available. The CLI reads
+`/openapi.yaml` before loading the payload and requires a documented `202`
+response on `POST /v1/functions/{name}:enqueue`. This distinguishes the
+async module from the core route that advertises `501`. The client sends
+`--trace-id` and `--idempotency-key` when supplied and prints the JSON
+invocation response on `202`. Other HTTP statuses are CLI errors.
+
+The local process check sends the same payload from stdin twice with one
+idempotency key and verifies that both commands return the same execution ID.
+It then reads the completed result with `nanofaas exec get` and verifies that
+the upstream received one invocation and the monitored resources drained.
+The CLI contract test separately exercises core capability refusal, path
+escaping, header propagation and rejection of an unexpected status or body.
+
+```sh
+cargo test --locked --offline -p nanofaas-cli
+cargo build --locked --offline -p nanofaas-control-plane --features async-queue -p nanofaas-cli
+python3 scripts/check_async_queue_local.py --case cli \
+  --binary target/debug/nanofaas-control-plane --cli target/debug/nanofaas
+```
+
 ## Workspace
 
 - `crates/cli` — package `nanofaas-cli`, binary `nanofaas`.
@@ -29,9 +52,9 @@ function-decided 404 response.
   inherited positions (for example `nanofaas --endpoint U fn list`,
   `nanofaas fn --endpoint U list`, `nanofaas fn list --endpoint U`).
 
-Explicitly rejected as invalid CLI usage (exit 2):
+The initial M1 slice rejected the following as invalid CLI usage (exit 2):
 
-- Unsupported commands (`deploy`, `enqueue`, `controlplane`, `fn update`,
+- Unsupported commands (`deploy`, `controlplane`, `fn update`,
   `fn test`, `fn replicas`, `exec watch`, …).
 - `fn apply --replace` (destructive replacement is M5).
 - `exec get --watch`, `--interval`, `--timeout` (execution watching is M5).

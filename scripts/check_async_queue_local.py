@@ -420,11 +420,43 @@ def check_profile_retry_refusal(binary, root, profile):
                 'upstreamCalls': count[0], 'held': held, 'drained': after}
 
 
+def check_cli(binary, root, cli):
+    with upstream() as (port, release, entered, count), server(binary, root) as (api, management, _):
+        register(api, port)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('NANOFAAS_')}
+        env['HOME'] = str(root)
+
+        def run(*args, data=None):
+            output = subprocess.run([str(cli), '--endpoint', f'http://127.0.0.1:{api}', *args],
+                                    input=data, capture_output=True, text=True, timeout=10,
+                                    cwd=root, env=env)
+            assert output.returncode == 0, output.stderr
+            return json.loads(output.stdout)
+
+        args = ('enqueue', 'work', '-d', '@-', '--idempotency-key', 'enqueue-from-cli')
+        first = run(*args, data='{"job":42}')
+        assert first['status'] == 'queued', first
+        assert entered.wait(5)
+        second = run(*args, data='{"job":42}')
+        execution_id = first['executionId']
+        assert second['executionId'] == execution_id, (first, second)
+        release.set()
+        until(lambda: terminal(api, execution_id))
+        completed = run('exec', 'get', execution_id)
+        assert completed['status'] == 'success' and completed['output'] == {'seen': {'job': 42}}, completed
+        until(lambda: drained(management))
+        assert count[0] == 1, count
+        return {'case': 'cli-enqueue-and-get', 'status': completed['status'], 'upstreamCalls': count[0]}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path)
-    parser.add_argument('--case', choices=['all', 'queue', 'd18', 'cap1', 'cap2', 'replay', 'gone', 'full', 'retry-cap', 'terminal-removal', 'direct-retry', 'sync-profile-retry'], default='all')
+    parser.add_argument('--case', choices=['all', 'queue', 'd18', 'cap1', 'cap2', 'replay', 'gone', 'full', 'retry-cap', 'terminal-removal', 'direct-retry', 'sync-profile-retry', 'cli'], default='all')
+    parser.add_argument('--cli', type=Path, help='nanofaas binary for the CLI process check')
     args = parser.parse_args()
+    if args.case == 'cli' and args.cli is None:
+        parser.error('--case cli requires --cli')
     binary = args.binary.resolve(strict=True)
     print(json.dumps({'binary': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}), flush=True)
     checks = {'queue': check_queue, 'd18': check_d18,
@@ -435,6 +467,9 @@ if __name__ == '__main__':
               'terminal-removal': check_terminal_removes_pending,
               'direct-retry': lambda b, p: check_profile_retry_refusal(b, p, 'DIRECT'),
               'sync-profile-retry': lambda b, p: check_profile_retry_refusal(b, p, 'SYNC_QUEUE')}
+    if args.cli is not None:
+        cli = args.cli.resolve(strict=True)
+        checks['cli'] = lambda b, p: check_cli(b, p, cli)
     selected = list(checks) if args.case == 'all' else [args.case]
     for name in selected:
         with tempfile.TemporaryDirectory(prefix='nanofaas-async-root-') as temporary:

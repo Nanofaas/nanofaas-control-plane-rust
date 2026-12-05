@@ -47,6 +47,11 @@ struct Response {
     body: Vec<u8>,
 }
 
+enum InvocationMode {
+    Sync(Option<i64>),
+    Enqueue,
+}
+
 impl ControlPlaneClient {
     pub fn new(base: Url) -> Result<Self, CliError> {
         let http = Client::builder()
@@ -151,7 +156,7 @@ impl ControlPlaneClient {
         Ok(response.body)
     }
 
-    pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
+    async fn openapi_document(&self) -> Result<Value, ClientError> {
         let url = self.endpoint("openapi.yaml")?;
         let response = self
             .send(Method::GET, url.clone(), None, &[], MANAGEMENT_TIMEOUT)
@@ -164,8 +169,26 @@ impl ControlPlaneClient {
                 &response.body,
             ));
         }
-        let spec: Value = serde_yaml::from_slice(&response.body)
-            .map_err(|_| ClientError::Parse("Failed to parse OpenAPI document"))?;
+        serde_yaml::from_slice(&response.body)
+            .map_err(|_| ClientError::Parse("Failed to parse OpenAPI document"))
+    }
+
+    pub(crate) async fn require_async_invocation(&self) -> Result<(), ClientError> {
+        let spec = self.openapi_document().await?;
+        if spec["paths"]["/v1/functions/{name}:enqueue"]["post"]["responses"]
+            .get("202")
+            .is_some()
+        {
+            Ok(())
+        } else {
+            Err(ClientError::Runtime(
+                "Asynchronous invocation is not supported by this control-plane build".to_string(),
+            ))
+        }
+    }
+
+    pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
+        let spec = self.openapi_document().await?;
         let paths = &spec["paths"];
         if [
             ("/v1/admin/runtime-config", "get"),
@@ -220,36 +243,13 @@ impl ControlPlaneClient {
         trace_id: Option<&str>,
         timeout_ms: Option<i64>,
     ) -> Result<InvokeOutcome, ClientError> {
-        let url = self.endpoint(&format!(
-            "v1/functions/{}:invoke",
-            encode_path_segment(name)
-        ))?;
-        let request = InvocationRequest {
-            input,
-            metadata: None,
-            headers: None,
-        };
-        let body = serde_json::to_vec(&request)
-            .map_err(|_| ClientError::Parse("Failed to serialize JSON"))?;
-
-        let mut headers = Vec::new();
-        if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
-            headers.push(("Idempotency-Key", key.to_string()));
-        }
-        if let Some(trace) = trace_id.filter(|trace| !trace.trim().is_empty()) {
-            headers.push(("X-Trace-Id", trace.to_string()));
-        }
-        if let Some(timeout) = timeout_ms {
-            headers.push(("X-Timeout-Ms", timeout.to_string()));
-        }
-
-        let response = self
-            .send(
-                Method::POST,
-                url.clone(),
-                Some(body),
-                &headers,
-                INVOKE_TIMEOUT,
+        let (url, response) = self
+            .post_invocation(
+                name,
+                input,
+                idempotency_key,
+                trace_id,
+                InvocationMode::Sync(timeout_ms),
             )
             .await?;
 
@@ -283,6 +283,79 @@ impl ControlPlaneClient {
             http_status: response.status,
             response: invocation_response,
         })
+    }
+
+    pub(crate) async fn enqueue(
+        &self,
+        name: &str,
+        input: Value,
+        idempotency_key: Option<&str>,
+        trace_id: Option<&str>,
+    ) -> Result<InvocationResponse, ClientError> {
+        let (url, response) = self
+            .post_invocation(
+                name,
+                input,
+                idempotency_key,
+                trace_id,
+                InvocationMode::Enqueue,
+            )
+            .await?;
+        if response.status != 202 {
+            return Err(http_error(
+                response.status,
+                "enqueue function",
+                &url,
+                &response.body,
+            ));
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| ClientError::Parse("Failed to parse JSON"))
+    }
+
+    async fn post_invocation(
+        &self,
+        name: &str,
+        input: Value,
+        idempotency_key: Option<&str>,
+        trace_id: Option<&str>,
+        mode: InvocationMode,
+    ) -> Result<(Url, Response), ClientError> {
+        let (operation, request_timeout, timeout_ms) = match mode {
+            InvocationMode::Sync(timeout) => ("invoke", INVOKE_TIMEOUT, timeout),
+            InvocationMode::Enqueue => ("enqueue", MANAGEMENT_TIMEOUT, None),
+        };
+        let url = self.endpoint(&format!(
+            "v1/functions/{}:{operation}",
+            encode_path_segment(name)
+        ))?;
+        let request = InvocationRequest {
+            input,
+            metadata: None,
+            headers: None,
+        };
+        let body = serde_json::to_vec(&request)
+            .map_err(|_| ClientError::Parse("Failed to serialize JSON"))?;
+        let mut headers = Vec::new();
+        if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
+            headers.push(("Idempotency-Key", key.to_string()));
+        }
+        if let Some(trace) = trace_id.filter(|trace| !trace.trim().is_empty()) {
+            headers.push(("X-Trace-Id", trace.to_string()));
+        }
+        if let Some(timeout) = timeout_ms {
+            headers.push(("X-Timeout-Ms", timeout.to_string()));
+        }
+        let response = self
+            .send(
+                Method::POST,
+                url.clone(),
+                Some(body),
+                &headers,
+                request_timeout,
+            )
+            .await?;
+        Ok((url, response))
     }
 
     async fn register_function(&self, spec: &Spec) -> Result<FunctionDetails, ClientError> {

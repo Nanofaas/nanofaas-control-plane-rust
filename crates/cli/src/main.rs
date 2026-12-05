@@ -15,6 +15,7 @@ Usage: nanofaas [--config <path>] [--endpoint <url>] <command> [<args>]
 Commands:
   fn       Manage registered functions.
   invoke   Invoke a function synchronously.
+  enqueue  Invoke a function asynchronously.
   exec     Inspect executions.
   control-plane  Administer control-plane runtime configuration.
 
@@ -81,6 +82,17 @@ Subcommands:
   get      Get execution status/result by id.
 ";
 
+const HELP_ENQUEUE: &str = "\
+Usage: nanofaas enqueue <name> -d <data> [options]
+
+Options:
+  -d, --data <data>          JSON payload, @file, or @- for stdin (required).
+  --trace-id <id>            X-Trace-Id header.
+  --idempotency-key <key>    Idempotency-Key header.
+  --endpoint <url>           Control-plane base URL.
+  --config <path>            Config file.
+";
+
 const HELP_EXEC_GET: &str = "\
 Usage: nanofaas exec get <execution-id> [--endpoint <url>] [--config <path>]
 
@@ -116,6 +128,7 @@ enum State {
     FnGet,
     FnDelete,
     Invoke,
+    Enqueue,
     Exec,
     ExecGet,
     ControlPlane,
@@ -148,6 +161,12 @@ enum Command {
         name: String,
         data: String,
         timeout_ms: Option<i64>,
+        trace_id: Option<String>,
+        idempotency_key: Option<String>,
+    },
+    Enqueue {
+        name: String,
+        data: String,
         trace_id: Option<String>,
         idempotency_key: Option<String>,
     },
@@ -259,6 +278,31 @@ fn run() -> Result<i32, CliError> {
                 })
             })
         }
+        Command::Enqueue {
+            name,
+            data,
+            trace_id,
+            idempotency_key,
+        } => run_http(&globals, |client| async move {
+            client
+                .require_async_invocation()
+                .await
+                .map_err(ClientError::into_cli)?;
+            let input = input::read_json_input(&data)?;
+            let response = client
+                .enqueue(
+                    &name,
+                    input,
+                    idempotency_key.as_deref(),
+                    trace_id.as_deref(),
+                )
+                .await
+                .map_err(ClientError::into_cli)?;
+            let json = serde_json::to_string(&response)
+                .map_err(|error| CliError::Runtime(format!("Failed to serialize JSON: {error}")))?;
+            println!("{json}");
+            Ok(0)
+        }),
         Command::ExecGet { execution_id } => run_http(&globals, |client| async move {
             let body = client
                 .get_execution_json(&execution_id)
@@ -321,6 +365,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 match argument.as_str() {
                     "fn" => state = State::Fn,
                     "invoke" => state = State::Invoke,
+                    "enqueue" => state = State::Enqueue,
                     "exec" => state = State::Exec,
                     "control-plane" => state = State::ControlPlane,
                     _ => {
@@ -375,7 +420,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
             }
-            State::Invoke => {
+            State::Invoke | State::Enqueue => {
                 if argument == "-d" || argument == "--data" {
                     data = Some(take_value(args, &mut index, argument)?);
                     continue;
@@ -385,10 +430,16 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 } else if let Some(value) = argument.strip_prefix("-d=") {
                     data = Some(value.to_string());
                 } else if argument == "--timeout-ms" {
+                    if matches!(state, State::Enqueue) {
+                        return Err(unknown_option(argument));
+                    }
                     let value = take_value(args, &mut index, "--timeout-ms")?;
                     timeout_ms = Some(parse_timeout(&value)?);
                     continue;
                 } else if let Some(value) = argument.strip_prefix("--timeout-ms=") {
+                    if matches!(state, State::Enqueue) {
+                        return Err(unknown_option(argument));
+                    }
                     timeout_ms = Some(parse_timeout(value)?);
                 } else if argument == "--trace-id" {
                     trace_id = Some(take_value(args, &mut index, "--trace-id")?);
@@ -515,7 +566,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 command: Command::FnDelete { name },
             })
         }
-        State::Invoke => {
+        State::Invoke | State::Enqueue => {
             let Some(name) = name else {
                 return Err(CliError::Usage(
                     "Missing required parameter: '<name>'".to_string(),
@@ -528,12 +579,21 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             };
             Ok(Parsed {
                 globals,
-                command: Command::Invoke {
-                    name,
-                    data,
-                    timeout_ms,
-                    trace_id,
-                    idempotency_key,
+                command: if matches!(state, State::Enqueue) {
+                    Command::Enqueue {
+                        name,
+                        data,
+                        trace_id,
+                        idempotency_key,
+                    }
+                } else {
+                    Command::Invoke {
+                        name,
+                        data,
+                        timeout_ms,
+                        trace_id,
+                        idempotency_key,
+                    }
                 },
             })
         }
@@ -633,6 +693,7 @@ fn help_for(state: State) -> &'static str {
         State::FnGet => HELP_GET,
         State::FnDelete => HELP_DELETE,
         State::Invoke => HELP_INVOKE,
+        State::Enqueue => HELP_ENQUEUE,
         State::Exec => HELP_EXEC,
         State::ExecGet => HELP_EXEC_GET,
         State::ControlPlane | State::RuntimeConfig => HELP_CONTROL_PLANE,
