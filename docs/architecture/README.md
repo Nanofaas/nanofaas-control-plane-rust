@@ -104,6 +104,11 @@ The Cargo manifests and build guards determine which artifacts can be built.
   The pending marker belongs to the catalog. An automatic retry supplies the
   committed target and the observed pending marker. It does not own a second
   record of desired replicas or rewrite the already committed target.
+- The autoscaler records its last decision in the active capacity generation
+  while the catalog still matches the sampled input. Publication takes the
+  registry mutex before the capacity mutex, with no I/O. Retirement removes
+  the observation along with the other generation metrics. Prometheus only
+  renders the snapshot. Its gauge values do not participate in scaling.
 - Managed invocation can upgrade a weak catalog handle to request wake-up.
   The catalog serializes the zero-to-one mutation with other replica changes.
   Waiting stays within the invocation's existing leased attempt and a wake-up

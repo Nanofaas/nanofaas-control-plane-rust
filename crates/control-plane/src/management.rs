@@ -88,6 +88,15 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     // registrations; removal hides them immediately.
     application_metrics(&state, &mut output);
     timer_metrics(&state, &mut output);
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    scaling_metrics(&state, &mut output);
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         let queue = state.queue().snapshot();
@@ -620,6 +629,55 @@ fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, outp
             &[("function", name)],
             backlog,
         );
+    }
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+fn scaling_metrics(state: &AppState, output: &mut String) {
+    use crate::scaling_decision::ScalingDecision;
+
+    let decisions = state.invocation().capacity().scaling_decision_snapshot();
+    if decisions.is_empty() {
+        return;
+    }
+    type Gauge = (&'static str, &'static str, fn(&ScalingDecision) -> i64);
+    let gauges: [Gauge; 4] = [
+        (
+            "function_scaling_recommended_replicas",
+            "Unclamped autoscaler recommendation.",
+            |decision| i64::from(decision.recommended_replicas),
+        ),
+        (
+            "function_scaling_desired_replicas",
+            "Autoscaler recommendation after replica bounds.",
+            |decision| i64::from(decision.desired_replicas),
+        ),
+        (
+            "function_scaling_limited",
+            "Whether replica bounds changed the recommendation.",
+            |decision| i64::from(decision.limited()),
+        ),
+        (
+            "function_scaling_ratio_milli",
+            "Maximum observed-to-target scaling ratio multiplied by 1000.",
+            |decision| {
+                // Java #330: keep the rounded value wide instead of truncating to i32.
+                (decision.max_ratio * 1000.0).round() as i64
+            },
+        ),
+    ];
+    for (name, help, value) in gauges {
+        labeled_header(output, name, help, "gauge");
+        for (function, decision) in &decisions {
+            labeled_sample(output, name, &[("function", function)], value(decision));
+        }
     }
 }
 

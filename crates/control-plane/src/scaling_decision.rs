@@ -24,7 +24,6 @@ pub(crate) struct ScalingDecision {
     pub(crate) downscale_signal: bool,
 }
 
-#[cfg(test)]
 impl ScalingDecision {
     /// Java `ScalingDecision.limited()`.
     pub(crate) fn limited(&self) -> bool {

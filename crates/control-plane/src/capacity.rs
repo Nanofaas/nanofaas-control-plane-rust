@@ -36,6 +36,15 @@ use crate::concurrency_control::{
 };
 use crate::config::MetricsProfile;
 use crate::generation::FunctionGeneration;
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+use crate::scaling_decision::ScalingDecision;
 use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
 };
@@ -279,6 +288,15 @@ struct CapacityState {
     /// exists until the governor first decides for this generation.
     #[cfg(feature = "concurrency-control")]
     decision: Option<ControllerDecision>,
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    scaling_decision: Option<ScalingDecision>,
 }
 
 impl CapacityState {
@@ -315,6 +333,15 @@ impl CapacityState {
             controller: None,
             #[cfg(feature = "concurrency-control")]
             decision: None,
+            #[cfg(all(
+                feature = "autoscaler",
+                any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                )
+            ))]
+            scaling_decision: None,
         }
     }
 
@@ -379,6 +406,17 @@ impl CapacityState {
         // Metrics are removed now; only physical capacity follows old transports.
         // A snapshot already in progress may retain its own short-lived owner.
         drop(self.timers.take());
+        #[cfg(all(
+            feature = "autoscaler",
+            any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
+        ))]
+        {
+            self.scaling_decision = None;
+        }
         // Controller history and the exported decision are generation-owned:
         // retirement drops them even while old physical leases drain.
         #[cfg(feature = "concurrency-control")]
@@ -1657,6 +1695,51 @@ impl CapacityRegistry {
                 current
                     .decision
                     .map(|decision| (function.clone(), decision))
+            })
+            .collect()
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn record_scaling_decision(
+        &self,
+        generation: &FunctionGeneration,
+        decision: ScalingDecision,
+    ) {
+        let mut entries = self.inner.entries();
+        if let Some(entry) = entries.get_mut(&generation.function)
+            && entry.lifecycle_owned
+            && let Some(current) = &mut entry.current
+            && current.generation == *generation
+            && current.phase.admits_new_work()
+        {
+            current.scaling_decision = Some(decision);
+        }
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn scaling_decision_snapshot(&self) -> BTreeMap<String, ScalingDecision> {
+        self.inner
+            .entries()
+            .iter()
+            .filter_map(|(name, entry)| {
+                let current = entry.current.as_ref()?;
+                current
+                    .scaling_decision
+                    .map(|decision| (name.clone(), decision))
             })
             .collect()
     }

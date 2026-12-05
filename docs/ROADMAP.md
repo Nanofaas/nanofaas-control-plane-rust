@@ -695,9 +695,17 @@ la GET per esercitare entrambi i percorsi.
 Java. La [ricetta Kubernetes release](../recipes/kubernetes-autoscaler.yaml)
 con la coda sincrona produce binario e manifest. Rimane un'anteprima.
 Restano aperti il limite di età delle osservazioni riutilizzabili tra poll
-e le metriche specifiche dell'autoscaler.
+e le metriche del risveglio.
 [Manifest, prova locale e misura dell'anteprima](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona)
-· [Riproduzione del gauge Java #330](../tools/java-oracles/autoscaler-ratio-gauge/README.md).
+
+Dalla prima decisione valida, Prometheus espone raccomandazione, target
+limitato, indicatore di limite e rapporto in millesimi, anche nel profilo
+BASIC. La rimozione ritira i gauge della generazione. Il rapporto arrotondato
+usa un intero con segno a 64 bit. La prova del binario
+`binary_kubernetes_autoscaler_exports_wide_ratio_and_retires_gauges` osserva
+`2500000000` con un'invocazione in corso, il target limitato a una replica e
+la rimozione dei gauge dopo DELETE.
+[Riproduzione del gauge Java #330](../tools/java-oracles/autoscaler-ratio-gauge/README.md).
 
 ### Offload one-shot
 

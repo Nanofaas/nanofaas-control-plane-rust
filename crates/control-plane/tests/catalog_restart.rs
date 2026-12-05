@@ -1460,11 +1460,18 @@ async fn binary_kubernetes_wake_up_uses_the_configured_deadline() {
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_autoscaler_exports_wide_ratio_and_retires_gauges() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::Metrics).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KubernetesWakeCase {
     Readiness,
     RoundTrip,
     Timeout,
+    Metrics,
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
@@ -1481,15 +1488,22 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     const IMAGE_CHECK: &str = "/api/v1/namespaces/probe/pods/validate-echo";
     const INVOKE: &str = "/v1/functions/echo:invoke";
     let round_trip = case == KubernetesWakeCase::RoundTrip;
+    let metrics = case == KubernetesWakeCase::Metrics;
 
     let [_, a, b, c] = std::process::id().to_be_bytes();
     let address_offset = match case {
         KubernetesWakeCase::Readiness => 0x80,
         KubernetesWakeCase::RoundTrip => 0x40,
         KubernetesWakeCase::Timeout => 0x20,
+        KubernetesWakeCase::Metrics => 0x10,
     };
+    let (release_response, response_signal) = tokio::sync::watch::channel(false);
     let runtime = Runtime::start_at(
-        Mode::Normal,
+        if metrics {
+            Mode::Hold(response_signal)
+        } else {
+            Mode::Normal
+        },
         SocketAddr::from(([127, a ^ address_offset, b, c], 8080)),
     )
     .await;
@@ -1572,7 +1586,11 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
 
     let (api, management) = free_addr_pair();
     let mut args = persistent_args(api, management, &catalog.path);
-    let poll_ms = if round_trip { 500 } else { 60_000 };
+    let poll_ms = match case {
+        KubernetesWakeCase::Metrics => 50,
+        KubernetesWakeCase::RoundTrip => 500,
+        _ => 60_000,
+    };
     args.push(format!("--nanofaas.scaling.poll-interval-ms={poll_ms}"));
     if case == KubernetesWakeCase::Timeout {
         args.extend([
@@ -1592,11 +1610,17 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         ],
     );
     wait_until_ready(management).await;
+    let scaling = if metrics {
+        json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":1,
+            "metrics":[{"type":"in_flight","target":"0.0000004"}]})
+    } else {
+        json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3})
+    };
     let added = post_function(
         api,
         &json!({
             "name":"echo","image":"nanofaas/echo:1","executionMode":"DEPLOYMENT","maxRetries":0,
-            "scalingConfig":{"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3}
+            "scalingConfig":scaling
         }),
     )
     .await;
@@ -1609,6 +1633,42 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     tokio::time::timeout(WAIT, gate.arrive_and_wait())
         .await
         .expect("wake-up requested one replica");
+    if metrics {
+        const SCRAPE: &str = "/actuator/prometheus";
+        const RATIO: &str = r#"function_scaling_ratio_milli{function="echo"} 2500000000"#;
+        kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+        let scrape = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let response = request(management, "GET", SCRAPE, &[], &[]).await;
+                if response.text().lines().any(|line| line == RATIO) {
+                    break response;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("positive ratio above i32::MAX should appear in Prometheus");
+        for line in [
+            r#"function_scaling_recommended_replicas{function="echo"} 2500000"#,
+            r#"function_scaling_desired_replicas{function="echo"} 1"#,
+            r#"function_scaling_limited{function="echo"} 1"#,
+        ] {
+            assert!(scrape.text().lines().any(|sample| sample == line), "{line}");
+        }
+        release_response.send(true).unwrap();
+        let invoked = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
+        assert_eq!(invoked.json()["status"], "success", "{invoked:?}");
+        for path in [DEPLOYMENT, "/api/v1/namespaces/probe/services/fn-echo"] {
+            kube.set_method_reply("DELETE", path, Reply::Status(200));
+        }
+        let removed = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
+        assert_eq!(removed.status, 204, "{removed:?}");
+        let after = request(management, "GET", SCRAPE, &[], &[]).await;
+        assert!(!after.text().contains("function_scaling_"));
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
     let minimum_reads = if case == KubernetesWakeCase::Timeout {
         6
     } else {

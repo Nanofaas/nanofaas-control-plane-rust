@@ -214,6 +214,18 @@ async fn evaluate(
             continue;
         };
         let decision = calculate(&target.scaling, ready, observations);
+        state.with_registry(|registry| {
+            if registry
+                .replica_target(&generation.function)
+                .is_ok_and(|record| target.matches(record))
+            {
+                state
+                    .inner
+                    .invocation
+                    .capacity()
+                    .record_scaling_decision(generation, decision);
+            }
+        });
         let scale_up = decision.desired_replicas > desired;
         let has_work = decision.desired_replicas == 0
             && (observations.queue_depth > 0.0
@@ -239,6 +251,34 @@ async fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_generation_cannot_publish_scaling_gauges_for_its_replacement() {
+        use crate::capacity::CapacityRegistry;
+        use crate::generation::FunctionGeneration;
+
+        let capacity = CapacityRegistry::new();
+        let first = FunctionGeneration::new("echo", 1).unwrap();
+        let replacement = FunctionGeneration::new("echo", 2).unwrap();
+        capacity.install_generation("echo", first.clone(), 20, 100);
+        capacity.record_scaling_decision(&first, recommendation(3, false));
+        assert_eq!(
+            capacity.scaling_decision_snapshot()["echo"].desired_replicas,
+            3
+        );
+
+        capacity.retire_generation(&first);
+        capacity.install_generation("echo", replacement.clone(), 20, 100);
+        capacity.record_scaling_decision(&first, recommendation(4, false));
+        assert!(capacity.scaling_decision_snapshot().is_empty());
+
+        capacity.record_scaling_decision(&replacement, recommendation(2, false));
+        capacity.record_scaling_decision(&first, recommendation(5, false));
+        assert_eq!(
+            capacity.scaling_decision_snapshot()["echo"].desired_replicas,
+            2
+        );
+    }
 
     fn recommendation(replicas: i32, downscale_signal: bool) -> ScalingDecision {
         ScalingDecision {
