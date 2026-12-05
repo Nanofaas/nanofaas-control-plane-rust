@@ -838,14 +838,10 @@ impl AppState {
         feature = "container-deployment-provider"
     ))]
     pub(crate) async fn replica_counts(&self, name: &str) -> Result<(i32, i32), MutationError> {
-        let _desired = self.with_registry(|registry| {
-            registry.replica_target(name).map(|record| {
-                record
-                    .entry
-                    .deployment_metadata
-                    .desired_replicas
-                    .unwrap_or(1)
-            })
+        let _generation = self.with_registry(|registry| {
+            registry
+                .replica_target(name)
+                .map(|record| record.generation)
         })?;
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = self.inner.invocation.managed_provider.as_ref() {
@@ -856,13 +852,58 @@ impl AppState {
             return Ok((status.desired_replicas, status.ready_replicas));
         }
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-        if let Some(provider) = self.inner.invocation.managed_container.as_ref() {
-            let status = provider
-                .replica_status(name, _desired)
-                .ok_or(MutationError::Provider)?;
+        if self.inner.invocation.managed_container.is_some() {
+            let target = FunctionGeneration {
+                function: name.into(),
+                id: _generation,
+            };
+            let status = self.observe_docker_replicas(&target).await?;
             return Ok((status.desired_replicas, status.ready_replicas));
         }
         Err(MutationError::Provider)
+    }
+
+    /// An epoch must not use a count obtained before the function or its
+    /// desired count changed. The provider fences its own runtime identities.
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    pub(crate) async fn observe_docker_replicas(
+        &self,
+        target: &FunctionGeneration,
+    ) -> Result<crate::deployment_result::ReplicaStatus, MutationError> {
+        let provider = self
+            .inner
+            .invocation
+            .managed_container
+            .as_ref()
+            .ok_or(MutationError::Provider)?;
+        let current = || {
+            self.with_registry(|registry| {
+                let record = registry.replica_target(&target.function)?;
+                let one_shot = DockerLifecycle::has_one_shot_profile(&record.entry.spec);
+                if record.generation != target.id
+                    || (one_shot && (record.pending_update || record.pending_scale))
+                {
+                    return Err(MutationError::Provider);
+                }
+                Ok((
+                    record
+                        .entry
+                        .deployment_metadata
+                        .desired_replicas
+                        .unwrap_or(1),
+                    one_shot,
+                ))
+            })
+        };
+        let (desired, one_shot) = current()?;
+        let status = provider
+            .replica_status(&target.function, desired)
+            .await
+            .ok_or(MutationError::Provider)?;
+        if one_shot && current()? != (desired, one_shot) {
+            return Err(MutationError::Provider);
+        }
+        Ok(status)
     }
 
     #[cfg(any(

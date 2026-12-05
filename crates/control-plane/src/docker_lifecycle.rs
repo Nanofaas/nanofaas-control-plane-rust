@@ -349,13 +349,20 @@ impl DockerLifecycle {
             .await
     }
 
-    pub(crate) fn replica_status(
+    pub(crate) fn has_one_shot_profile(spec: &FunctionSpec) -> bool {
+        enabled_for(spec)
+    }
+
+    pub(crate) async fn replica_status(
         &self,
         function: &str,
         desired_replicas: i32,
     ) -> Option<ReplicaStatus> {
+        let provider = self.existing(function)?;
+        let status = provider.observe_replica_status(desired_replicas).await?;
         self.existing(function)
-            .map(|provider| provider.replica_status(desired_replicas))
+            .filter(|current| Arc::ptr_eq(current, &provider))
+            .map(|_| status)
     }
 
     fn existing(&self, function: &str) -> Option<Arc<DockerProvider>> {

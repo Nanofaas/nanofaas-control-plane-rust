@@ -142,7 +142,11 @@ async fn failed_catalog_save_after_delete_reconciles_before_restoring_availabili
             );
             assert!(state.get_function("echo").is_some());
             assert_eq!(
-                provider.replica_status("echo", 1).unwrap().ready_replicas,
+                provider
+                    .replica_status("echo", 1)
+                    .await
+                    .unwrap()
+                    .ready_replicas,
                 1
             );
             assert_eq!(requests[9].path, "/v1.44/containers/replacement-id/start");
@@ -150,7 +154,11 @@ async fn failed_catalog_save_after_delete_reconciles_before_restoring_availabili
             assert_eq!(requests.len(), 7);
             assert!(state.get_function("echo").is_none());
             assert_eq!(
-                provider.replica_status("echo", 1).unwrap().ready_replicas,
+                provider
+                    .replica_status("echo", 1)
+                    .await
+                    .unwrap()
+                    .ready_replicas,
                 0
             );
         }
@@ -440,7 +448,19 @@ async fn one_shot_registration_is_public_and_starts_the_release_observer() {
         Some("container-local")
     );
     assert_eq!(
-        provider.replica_status("echo-b", 1).unwrap().ready_replicas,
+        {
+            runtime.push("GET", "/health", Reply::Status(200));
+            runtime.push(
+                "GET",
+                "/runtime/status",
+                Reply::Json(200, one_shot_status("process-b", 0)),
+            );
+            provider
+                .replica_status("echo-b", 1)
+                .await
+                .unwrap()
+                .ready_replicas
+        },
         1
     );
     state.begin_shutdown();
@@ -675,5 +695,279 @@ async fn safe_failed_registration_releases_vacant_but_rollback_residue_is_retain
         .await
         .expect("retry cleans the residual identity");
     assert_eq!(lifecycle.tracked_count(), 0);
+    runtime.shutdown().await;
+}
+
+fn one_shot_status(incarnation: &str, active: i32) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "maxConcurrentHandlers": 1,
+        "activeHandlers": active,
+        "physicalReleaseProof": true,
+        "incarnation": incarnation
+    })
+}
+
+fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::FunctionGeneration {
+    let crate::registry::DispatchLookup::Available(_, generation) = state.dispatch_lookup(name)
+    else {
+        panic!("registered function is not dispatchable");
+    };
+    crate::generation::FunctionGeneration::new(name, generation).unwrap()
+}
+
+fn routes_from_observation(generation: u64, replicas: i32) -> (f64, f64) {
+    use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion};
+    use crate::offload_readiness::Readiness;
+    use crate::offload_round_inbox::RoundEpoch;
+    use crate::offload_routing_plan::{ReplicaObservation, prepare_local};
+    use crate::offload_solver::{Function, LocalProblem, LocalReplicaSolver, Model, SolveLimits};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let generation = i64::try_from(generation).unwrap();
+    let problem = LocalProblem {
+        model: Model::Lsp,
+        memory_capacity_mib: 1,
+        functions: vec![Function {
+            id: "echo".into(),
+            load: 1.0,
+            demand_seconds: 1.0,
+            utilization: 1.0,
+            memory_mib: 1,
+            alpha: 1.0,
+            delta: 0.9,
+            gamma: 0.1,
+            price: 0.0,
+            fixed_local: 0.0,
+            fixed_offload: 0.0,
+            inbound: 0.0,
+        }],
+    };
+    let solver = LocalReplicaSolver::new(|| 0);
+    let limits = SolveLimits::new(1_000, 10_000, 100).unwrap();
+    let solution = solver.solve(&problem, &limits);
+    let peers = Arc::new(BTreeMap::new());
+    let mut auction = AuctionState::open(
+        AuctionEpoch {
+            node: "edge".into(),
+            incarnation: "edge-run".into(),
+            epoch: 1,
+            start: 0,
+            end: 100,
+            revision: 1,
+        },
+        Arc::clone(&peers),
+        problem,
+        vec![FunctionVersion {
+            version: "v1".into(),
+            generation,
+        }],
+        &solution,
+    )
+    .unwrap();
+    assert!(auction.finalize(&solver, &limits));
+    let readiness = Readiness::new(
+        auction.envelope("", ""),
+        RoundEpoch {
+            epoch: 1,
+            starts_at: 0,
+            ends_at: 100,
+            quantum: 1.0,
+            session: None,
+            max_rounds: 1,
+            deadline: 100,
+        },
+        peers,
+        Vec::new(),
+    );
+    let observed = BTreeMap::from([(
+        "echo",
+        ReplicaObservation {
+            ready: replicas,
+            generation,
+        },
+    )]);
+    let forecast = BTreeMap::from([("echo", 1.0)]);
+    let plan = prepare_local(&auction, &readiness, &observed, &forecast).unwrap();
+    let route = &plan.local_plan().functions["echo"];
+    (route.local_rate, route.cloud_rate)
+}
+
+#[tokio::test]
+async fn docker_one_shot_status_feeds_the_plan_with_fresh_installed_capacity() {
+    use crate::{AppState, Config};
+    use std::sync::Arc;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status("process-a", 0)),
+    );
+    let lifecycle = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let resolved = crate::resolve::resolve(
+        spec("echo", true),
+        config.function_defaults,
+        config.max_lifetime,
+    )
+    .unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&lifecycle), None)
+        .await
+        .unwrap();
+    state.register_function(resolved).await.unwrap();
+    let generation = generation_of(&state, "echo");
+
+    // A runtime in use still contributes its installed capacity.
+    let mut lease = lifecycle.acquire("echo", "first", 1).unwrap();
+    assert!(lease.mark_dispatched());
+    for (health, status, expected, rates) in [
+        (200, one_shot_status("process-a", 1), 1, (1.0, 0.0)),
+        (503, Value::Null, 0, (0.0, 1.0)),
+        (200, one_shot_status("replacement", 0), 0, (0.0, 1.0)),
+        (200, one_shot_status("process-a", 1), 1, (1.0, 0.0)),
+    ] {
+        runtime.push("GET", "/health", Reply::Status(health));
+        if health == 200 {
+            runtime.push("GET", "/runtime/status", Reply::Json(200, status));
+        }
+        let status = state.observe_docker_replicas(&generation).await.unwrap();
+        assert_eq!(
+            (status.desired_replicas, status.ready_replicas),
+            (1, expected)
+        );
+        assert_eq!(
+            routes_from_observation(generation.id, status.ready_replicas),
+            rates
+        );
+    }
+    drop(lease);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_discards_a_probe_after_re_registration() {
+    use crate::generation::FunctionGeneration;
+    use crate::kubernetes_http_fixture::Gate;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("id-b"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status("process-a", 0)),
+    );
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let resolve = || {
+        crate::resolve::resolve(
+            spec("echo", true),
+            config.function_defaults,
+            config.max_lifetime,
+        )
+        .unwrap()
+    };
+    let registered = resolve();
+    let replacement = resolve();
+    let state = AppState::new_with_container_provider(config, provider, None)
+        .await
+        .unwrap();
+    state.register_function(registered).await.unwrap();
+    let first = generation_of(&state, "echo");
+
+    let gate = Arc::new(Gate::new(2));
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, one_shot_status("process-a", 0))),
+        },
+    );
+    let old = {
+        let (state, first) = (state.clone(), first.clone());
+        tokio::spawn(async move { state.observe_docker_replicas(&first).await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime
+            .requests()
+            .iter()
+            .filter(|request| request.path() == "/runtime/status")
+            .count()
+            < 2
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    state.remove_function("echo").await.unwrap();
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status("process-b", 0)),
+    );
+    state.register_function(replacement).await.unwrap();
+    let current = generation_of(&state, "echo");
+    assert_ne!(current, first);
+    gate.arrive_and_wait().await;
+    assert!(old.await.unwrap().is_err());
+    let before = runtime.requests().len();
+    assert!(
+        state
+            .observe_docker_replicas(&FunctionGeneration {
+                function: "echo".into(),
+                id: first.id
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(runtime.requests().len(), before);
+    runtime.push("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, one_shot_status("process-b", 0)),
+    );
+    assert_eq!(
+        state
+            .observe_docker_replicas(&current)
+            .await
+            .unwrap()
+            .ready_replicas,
+        1
+    );
+    state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }

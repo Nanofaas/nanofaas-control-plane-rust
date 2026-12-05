@@ -199,6 +199,18 @@ impl OneShotReplica {
         ) && self.0.release(&dispatch)
     }
 
+    pub(crate) fn routable(&self) -> bool {
+        !self.0.lock().draining
+    }
+
+    pub(crate) async fn observe_capacity(&self, probe: &ReadinessProbe) -> bool {
+        self.routable()
+            && probe
+                .observes_installed_runtime(&self.0.base_url, &self.0.incarnation)
+                .await
+            && self.routable()
+    }
+
     pub(crate) fn begin_drain(&self) {
         self.0.lock().draining = true;
     }

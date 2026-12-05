@@ -702,3 +702,11 @@ nodi con previsione di 7,2 richieste/s, il compratore mantiene 2
 richieste/s in locale e riduce il cloud da 5,2 a 2,2 dopo aver
 confermato 3 richieste/s verso i peer.
 [Confronto con il piano Java](../tools/java-oracles/one-shot-routing-plan/README.md)
+
+
+La lettura Docker one-shot osserva lo stato del runtime e lo lega
+allo slot, al provider e alla generazione registrata. Nei test il
+piano usa quella lettura reale con Engine e runtime simulati.
+Una risposta tardiva della funzione eliminata non contribuisce alla
+capacità della funzione registrata con lo stesso nome.
+[Prove del provider](testing/one-shot-docker-observation.md)

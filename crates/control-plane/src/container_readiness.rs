@@ -116,18 +116,37 @@ impl ReadinessProbe {
     /// One-shot recovery is permitted only with positive evidence from the
     /// runtime. A transport or decoding error never grants an incarnation.
     pub(crate) async fn idle_incarnation(&self, base_url: &str) -> Option<String> {
+        let status = self.runtime_status(base_url).await?;
+        (status.active_handlers == 0).then_some(status.incarnation)
+    }
+
+    /// Verify the same installed runtime. An occupied but healthy slot still
+    /// contributes capacity; quiescing is checked by the slot owner.
+    pub(crate) async fn observes_installed_runtime(
+        &self,
+        base_url: &str,
+        incarnation: &str,
+    ) -> bool {
+        let Some(health) = self.endpoint(base_url, "/health") else {
+            return false;
+        };
+        self.is_ready(&health).await
+            && self
+                .runtime_status(base_url)
+                .await
+                .is_some_and(|status| status.incarnation == incarnation)
+    }
+
+    async fn runtime_status(&self, base_url: &str) -> Option<RuntimeStatus> {
         let endpoint = self.endpoint(base_url, "/runtime/status")?;
         let status: RuntimeStatus = self.read_observation(endpoint).await?;
-        if status.schema_version != 1
-            || status.max_concurrent_handlers != 1
-            || status.active_handlers != 0
-            || !status.physical_release_proof
-            || java_is_blank(&status.incarnation)
-            || status.incarnation.encode_utf16().count() > 256
-        {
-            return None;
-        }
-        Some(status.incarnation)
+        (status.schema_version == 1
+            && status.max_concurrent_handlers == 1
+            && (0..=1).contains(&status.active_handlers)
+            && status.physical_release_proof
+            && !java_is_blank(&status.incarnation)
+            && status.incarnation.encode_utf16().take(257).count() <= 256)
+            .then_some(status)
     }
 
     /// Observations are usable only for the specific physical lease queried.

@@ -1190,8 +1190,17 @@ impl DockerProvider {
         target
     }
 
+    fn routed_one_shot_slots(state: &ObservedState) -> impl Iterator<Item = &Arc<OneShotReplica>> {
+        state
+            .replicas
+            .values()
+            .filter(|replica| replica.ready)
+            .filter_map(|replica| replica.slot.as_ref())
+            .filter(|slot| slot.routable())
+    }
+
     pub(crate) fn replica_status(&self, desired_replicas: i32) -> ReplicaStatus {
-        let ready = self
+        let ready_replicas = self
             .state()
             .replicas
             .values()
@@ -1199,8 +1208,45 @@ impl DockerProvider {
             .count() as i32;
         ReplicaStatus {
             desired_replicas,
-            ready_replicas: ready,
+            ready_replicas,
         }
+    }
+
+    pub(crate) async fn observe_replica_status(
+        &self,
+        desired_replicas: i32,
+    ) -> Option<ReplicaStatus> {
+        if !self.one_shot {
+            return Some(self.replica_status(desired_replicas));
+        }
+
+        let snapshot: Vec<_> = {
+            let state = self.state();
+            if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+                return None;
+            }
+            Self::routed_one_shot_slots(&state).cloned().collect()
+        };
+        let ready_replicas = tokio::time::timeout(self.readiness_deadline, async {
+            let mut ready = 0;
+            for slot in &snapshot {
+                ready += i32::from(slot.observe_capacity(&self.readiness).await);
+            }
+            ready
+        })
+        .await
+        .ok()?;
+
+        let state = self.state();
+        let same_slots = Self::routed_one_shot_slots(&state)
+            .map(Arc::as_ptr)
+            .eq(snapshot.iter().map(Arc::as_ptr));
+        (matches!(state.phase, ObservedPhase::Ready { .. }) && same_slots).then_some(
+            ReplicaStatus {
+                desired_replicas,
+                ready_replicas,
+            },
+        )
     }
 
     /// Fences observed admission and removes every tracked replica through the

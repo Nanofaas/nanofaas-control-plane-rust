@@ -39,6 +39,7 @@ impl FlowUnits {
         )
     }
 
+    #[cfg(feature = "forecasting")]
     pub(crate) fn grid_rate(&self, units: u64) -> f64 {
         Decimal {
             coefficient: self.0.coefficient * u128::from(units),
