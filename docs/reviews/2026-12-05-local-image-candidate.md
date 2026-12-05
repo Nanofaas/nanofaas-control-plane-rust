@@ -40,10 +40,14 @@ Repeat this check after changes to publication or cleanup.
   bytes from the image. Copy the executable into invocation-owned staging,
   hash that snapshot against the manifest before contacting Docker, and use
   the same snapshot for its library discovery and image contents.
-- **Blocking, duplicate builder.** At the time of this review the original
-  smoke script and the candidate both assemble the root filesystem and
-  write an archive. There should be one builder. The smoke check should
-  exercise the produced archive after the original image has been removed.
+- **Resolved on the revised smoke script, duplicate builder.** The smoke
+  script now calls the packaging command instead of assembling the root
+  filesystem itself. Its original two-argument entry point reloaded the
+  archive on Docker Engine 20.10.24, started the exact core binary and
+  returned 200 from health and function listing before a clean exit. The
+  tested smoke script SHA-256 was
+  `d954cbf968065ffdd9f3b1dfef4daa3a22541ec2e6538d6d803e8285c0993e30`.
+  The packaging script remained at the original hash above for this run.
 - The candidate labels its temporary image to establish cleanup ownership
   and records a local Docker image ID. Retain the local scope and identity
   on the next pass. The NanoLab distribution reader has its own acceptance
