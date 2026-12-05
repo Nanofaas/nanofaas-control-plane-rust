@@ -213,3 +213,15 @@ CNI conserva la configurazione originale e l’eventuale risultato di ADD.
 L’accettazione richiede ancora l’uso di entrambi nella registrazione e nel
 recupero dopo un arresto prima della pubblicazione.
 [Confini del catalogo e piano di accettazione](../superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance)
+
+Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
+serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
+salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione
+verificano token, namespace e ID della replica. Le prove distinguono un
+errore prima del commit da un esito incerto dopo il rename.
+
+La fixture CNI riapre il record a file operativo rimosso e usa il conflist
+originale per DEL. Ripete la pulizia dopo un ADD con risultato perso e
+verifica, in entrambi i casi, il rilascio dell’indirizzo IP. Questo prova
+il recupero dell’attachment con i plugin reali nella stessa namespace
+di mount. Il riavvio del processo con il catalogo resta da provare.

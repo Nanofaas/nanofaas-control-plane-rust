@@ -27,6 +27,8 @@ mod cli_container_tests;
 pub mod config;
 #[cfg(all(test, unix))]
 mod containerd_cni;
+#[cfg(all(test, unix))]
+mod containerd_cni_attachment;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]

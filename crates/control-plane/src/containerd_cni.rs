@@ -1015,13 +1015,18 @@ exit {exit}\n",
     #[tokio::test]
     #[ignore = "requires the isolated Linux CNI fixture (NANOFAAS_NATIVE_CNI and NANOFAAS_NATIVE_NETNS)"]
     async fn native_cni_chain() {
+        use crate::containerd_cni_attachment::CniAttachmentStore;
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        const NAMESPACE: &str = "native-fixture";
+        const CONTAINER: &str = "native-task-example-r1";
+
         let plugin_dir = PathBuf::from(
             std::env::var_os("NANOFAAS_NATIVE_CNI")
                 .expect("NANOFAAS_NATIVE_CNI must name the CNI plugin directory"),
         );
         let netns = PathBuf::from(
             std::env::var_os("NANOFAAS_NATIVE_NETNS")
-                .expect("NANOFAAS_NATIVE_NETNS must name an existing private namespace"),
+                .expect("NANOFAAS_NATIVE_NETNS must name a fresh private namespace path"),
         );
         let fixture = TempDir::new("native");
         let data_dir = fixture.path().join("ipam");
@@ -1044,8 +1049,9 @@ exit {exit}\n",
                 {"type": "loopback"}
             ]
         });
+        let config_path = fixture.path().join("10-fixture.conflist");
         fs::write(
-            fixture.path().join("10-fixture.conflist"),
+            &config_path,
             serde_json::to_vec(&conflist).expect("encode fixture conflist"),
         )
         .expect("write fixture conflist");
@@ -1054,12 +1060,17 @@ exit {exit}\n",
         let target = CniTarget::new(
             plugin_dir,
             Some(netns),
-            "native-task-example-r1".to_owned(),
+            CONTAINER.to_owned(),
             "eth0".to_owned(),
             Duration::from_secs(5),
         )
         .expect("fixture target is valid");
 
+        let state_directory = fixture.path().join("receipts");
+        let store = CniAttachmentStore::new(&state_directory, 4096);
+        store
+            .create(TOKEN, NAMESPACE, CONTAINER, network.effective_conflist())
+            .expect("record the original chain before network creation");
         target
             .create_namespace()
             .await
@@ -1069,8 +1080,18 @@ exit {exit}\n",
             .await
             .expect("native ADD chain succeeds");
         assert_eq!(result["ips"][0]["address"], "10.90.10.2/24");
-        network
-            .del(&target, Some(&result))
+        store
+            .update_result(TOKEN, NAMESPACE, CONTAINER, result)
+            .expect("record the final result");
+        fs::remove_file(config_path).expect("simulate removal of the operator's CNI file");
+        let reopened = CniAttachmentStore::new(&state_directory, 4096);
+        let receipt = reopened
+            .read_owned(TOKEN, NAMESPACE, CONTAINER)
+            .expect("recover the CNI receipt from disk");
+        let recovered = CniNetwork::from_json(&serde_json::to_vec(&receipt.conflist).unwrap())
+            .expect("recover the original CNI chain");
+        recovered
+            .del(&target, receipt.add_result.as_ref())
             .await
             .expect("native DEL chain succeeds");
         assert!(
@@ -1082,5 +1103,39 @@ exit {exit}\n",
             .await
             .expect("release the namespace mount after CNI DEL");
         assert!(!target.netns.as_ref().unwrap().exists());
+        reopened.remove(TOKEN, NAMESPACE, CONTAINER).unwrap();
+
+        // Simulate losing the ADD response before the receipt can be updated.
+        const INTERRUPTED_TOKEN: &str = "fedcba9876543210fedcba9876543210";
+        reopened
+            .create(
+                INTERRUPTED_TOKEN,
+                NAMESPACE,
+                CONTAINER,
+                recovered.effective_conflist(),
+            )
+            .unwrap();
+        target.create_namespace().await.unwrap();
+        let reply = recovered.add(&target).await.unwrap();
+        let ip = reply["ips"][0]["address"]
+            .as_str()
+            .unwrap()
+            .split_once('/')
+            .unwrap()
+            .0;
+        let allocation = data_dir.join("nanofaas-test").join(ip);
+        assert!(allocation.exists());
+        let interrupted = reopened
+            .read_owned(INTERRUPTED_TOKEN, NAMESPACE, CONTAINER)
+            .unwrap();
+        assert!(interrupted.add_result.is_none());
+        let interrupted_chain =
+            CniNetwork::from_json(&serde_json::to_vec(&interrupted.conflist).unwrap()).unwrap();
+        interrupted_chain.del(&target, None).await.unwrap();
+        assert!(!allocation.exists());
+        target.remove_namespace().await.unwrap();
+        reopened
+            .remove(INTERRUPTED_TOKEN, NAMESPACE, CONTAINER)
+            .unwrap();
     }
 }
