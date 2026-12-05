@@ -46,6 +46,15 @@ public final class NodeInformationWireProbe {
         expectRejection(codec, sparse + " {}", "peer-a");
         expectRejection(codec, "{\"future\":" + "[".repeat(18) + "0" + "]".repeat(18)
                 + "," + sparse.substring(1), "peer-a");
+        String unicodeSource = "è".repeat(9_000);
+        var unicode = codec.decode(wire(codec, observed).replace("\"catalog\"", "\"" + unicodeSource + "\"")
+                .getBytes(StandardCharsets.UTF_8), "peer-a");
+        if (!unicodeSource.equals(unicode.functions().source())) {
+            throw new AssertionError("multibyte source changed");
+        }
+        codec.decode(("{\"" + "x".repeat(17_000) + "\":null," + sparse.substring(1))
+                .getBytes(StandardCharsets.UTF_8), "peer-a");
+        expectRejection(codec, "{\"" + "x".repeat(51_000) + "\":null," + sparse.substring(1), "peer-a");
     }
 
     private static <T> Category<T> category(Status status, Instant time, String source, String reason, T data) {
