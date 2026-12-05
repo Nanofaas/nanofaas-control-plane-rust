@@ -106,12 +106,16 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
             ("src/api.rs", "src/container_cleanup.rs"),
             ("src/api.rs", "src/container_one_shot.rs"),
             ("src/api.rs", "src/container_ports.rs"),
+            ("src/api.rs", "src/containerd_cni.rs"),
             ("src/api.rs", "src/docker_engine.rs"),
             ("src/api.rs", "src/docker_lifecycle.rs"),
             ("src/api.rs", "src/docker_provider.rs"),
             ("src/cli_command.rs", "src/state.rs"),
             ("src/cli_container.rs", "src/state.rs"),
             ("src/kubernetes_client.rs", "src/container_names.rs"),
+            ("src/containerd_cni.rs", "src/docker_engine.rs"),
+            ("src/containerd_cni.rs", "src/state.rs"),
+            ("src/docker_engine.rs", "src/containerd_cni.rs"),
             ("src/docker_engine.rs", "src/registry.rs"),
             ("src/docker_lifecycle.rs", "src/catalog.rs"),
             ("src/docker_provider.rs", "src/state.rs"),
@@ -126,8 +130,7 @@ fn local_backend_internals_are_confined_to_the_local_provider() {
         .violations
         .iter()
         .filter(|violation| {
-            violation.source == "src/invocation.rs"
-                && violation.target == "src/docker_lifecycle.rs"
+            violation.source == "src/invocation.rs" && violation.target == "src/docker_lifecycle.rs"
         })
         .map(|violation| violation.kind)
         .collect();

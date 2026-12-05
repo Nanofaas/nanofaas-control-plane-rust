@@ -300,7 +300,7 @@ fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -
     ) && matches!(kind, ImportKind::Use | ImportKind::PathReference)
 }
 
-fn is_local_provider_impl(path: &str) -> bool {
+fn is_docker_impl(path: &str) -> bool {
     is_flat_src_module(path)
         && matches!(
             file_stem(path),
@@ -318,12 +318,22 @@ fn is_local_provider_impl(path: &str) -> bool {
         )
 }
 
+fn is_containerd_impl(path: &str) -> bool {
+    is_flat_src_module(path) && file_stem(path).starts_with("containerd_")
+}
+
 fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -> bool {
-    if is_local_provider_impl(source) {
+    let source_docker = is_docker_impl(source);
+    let source_containerd = is_containerd_impl(source);
+    let target_docker = is_docker_impl(target);
+    let target_containerd = is_containerd_impl(target);
+    if source_docker || source_containerd {
         return is_named_application_module(target, API_STATE_COORDINATION)
-            || file_stem(target) == "catalog";
+            || file_stem(target) == "catalog"
+            || (source_docker && target_containerd)
+            || (source_containerd && target_docker && file_stem(target) != "cli_command");
     }
-    is_local_provider_impl(target)
+    (target_docker || target_containerd)
         && !(file_stem(source) == "lib" && kind == ImportKind::Mod)
         && !managed_provider_edge_allowed(source, target, kind)
 }

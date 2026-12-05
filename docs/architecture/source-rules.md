@@ -1,6 +1,6 @@
-# Source-boundary rules (version 10)
+# Source-boundary rules (version 11)
 
-Version 10 enforces the local auction state’s dependency boundary.
+Version 11 confines containerd internals and allows CNI to reuse the private CLI command runner.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -27,7 +27,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
-| `local-provider-boundary` | Flat `src/*.rs` | `docker_lifecycle`, `docker_provider`, `docker_engine`, `cli_command`, `cli_container`, `container_cleanup`, `container_names`, `container_one_shot`, `container_ports` and `container_readiness` are private to the local provider. Those modules may use each other and transport or value helpers. References to catalog storage and the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
+| `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
 | `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
 | `numeric-leaf-boundary` | `src/{flow_units,forecast_model,holt,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `forecast_model → holt`, `offload_solver → java_text` and `scaling_decision → java_text`. External Cargo edges are outside this source rule. |
 | `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
@@ -46,8 +46,10 @@ per-function Docker providers and Kubernetes internals remains forbidden. `api`,
 `registry`, `catalog` and `http_pool` remain forbidden to reach the provider;
 provider code remains forbidden to reach application modules.
 The fixture exercises both directions and the Kubernetes boundary.
-It allows structural module declarations and imports within the local provider
-and rejects re-exports of the Docker facade by an authorized caller.
+It allows structural module declarations, imports within each local provider
+and CNI access to `cli_command`. It rejects both directions between Docker
+Engine and CNI, API access to CNI, CNI access to application state and
+re-exports of the Docker facade by an authorized caller.
 The adapter and helpers appear in source checks under `cfg(test)`, including
 when they have no production Cargo feature. The existing extraction limits for
 macros and unresolved references apply to this rule.
@@ -66,7 +68,7 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target/architecture-evaluation/archunit-
 of any product dependency graph. Set `CARGO_NET_OFFLINE=true` for archunit's
 internal Cargo metadata process too; the shared entry script does this. The CLI
 accepts an optional root path and
-`--json` (JSON is always emitted); it always runs all eight rules. Tests select
+`--json` (JSON is always emitted); it runs every rule. Tests select
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
 

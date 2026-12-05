@@ -140,11 +140,17 @@ class ViolationFixtures(unittest.TestCase):
             "build": ('[build-dependencies]\nkube={path="kube"}', True),
             "dev_only": ('[dev-dependencies]\nkube={path="kube"}', False),
             "transitive": ('[dependencies]\nbridge={path="bridge"}', True),
+            "containerd_transitive": ('[dependencies]\nnative={path="native"}', True),
         }
         for name, (dependencies, should_fail) in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory(prefix="nanofaas-architecture-") as temporary:
                 root = Path(temporary)
-                for package, extra in [("kube", ""), ("bridge", '[dependencies]\nkube={path="../kube"}')]:
+                for package, extra in [
+                    ("kube", ""),
+                    ("bridge", '[dependencies]\nkube={path="../kube"}'),
+                    ("containerd-client", ""),
+                    ("native", '[dependencies]\nwire={package="containerd-client",path="../containerd-client"}'),
+                ]:
                     folder = root / package
                     (folder / "src").mkdir(parents=True)
                     (folder / "src/lib.rs").write_text("pub struct Marker;\n")
