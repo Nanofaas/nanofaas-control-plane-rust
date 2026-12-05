@@ -104,7 +104,8 @@ impl CliContainerRuntime {
             if id.is_empty() {
                 return Err(CliError::MissingOutput("image inspect"));
             }
-            if id != image {
+            // Podman prints the complete image ID without Docker's sha256 prefix.
+            if id != image && image.strip_prefix("sha256:") != Some(id.as_str()) {
                 return Err(CliError::ImageMismatch {
                     requested: image.to_string(),
                     actual: id,

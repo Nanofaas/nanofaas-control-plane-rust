@@ -572,23 +572,36 @@ async fn immutable_image_inspects_without_pull() {
 }
 
 #[tokio::test]
-async fn immutable_image_with_a_different_id_is_rejected() {
-    let image = format!("sha256:{}", "a".repeat(64));
-    let different = format!("sha256:{}", "b".repeat(64));
-    let fake = FakeCli::new(vec![FakeResponse::ok(format!("{different}\n"))]);
-    let runtime = fake.runtime();
+async fn immutable_image_accepts_the_same_unprefixed_id_from_podman() {
+    let digest = "a".repeat(64);
+    let image = format!("sha256:{digest}");
+    let fake = FakeCli::new(vec![FakeResponse::ok(format!("{digest}\n"))]);
 
-    let error = match runtime.ensure_image(&image).await {
-        Ok(()) => panic!("different digest must be rejected"),
-        Err(error) => error,
-    };
-    assert!(matches!(
-        error,
-        CliError::ImageMismatch { requested, actual }
-            if requested == image && actual == different
-    ));
+    fake.runtime().ensure_image(&image).await.unwrap();
     assert_eq!(fake.argv().len(), 1);
-    assert!(!fake.argv()[0].contains(&"pull".to_string()));
+    assert_eq!(fake.argv()[0][0], "image");
+}
+
+#[tokio::test]
+async fn immutable_image_rejects_nonmatching_or_partial_ids() {
+    let image = format!("sha256:{}", "a".repeat(64));
+    let different = "b".repeat(64);
+    for actual in [
+        format!("sha256:{different}"),
+        different,
+        "a".repeat(63),
+        "A".repeat(64),
+    ] {
+        let fake = FakeCli::new(vec![FakeResponse::ok(format!("{actual}\n"))]);
+        let error = fake.runtime().ensure_image(&image).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CliError::ImageMismatch { requested, actual: returned }
+                if requested == image && returned == actual
+        ));
+        assert_eq!(fake.argv().len(), 1);
+        assert_eq!(fake.argv()[0][0], "image");
+    }
 }
 
 #[tokio::test]
