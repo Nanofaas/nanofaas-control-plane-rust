@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    printf '%s\n' "Usage: $0 /absolute/path/to/containerd" >&2
+    exit 2
+fi
+daemon=$(realpath "$1")
+test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec unshare --user --map-root-user --mount --propagation private --net \
+    sh -eu -s -- "$daemon" "$test_dir" <<'ISOLATED'
+daemon=$1
+test_dir=$2
+workspace=$(dirname "$test_dir")
+fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
+registry_pid=
+daemon_pid=
+cleanup() {
+    if [ -n "$registry_pid" ]; then
+        kill "$registry_pid" 2>/dev/null || true
+        wait "$registry_pid" 2>/dev/null || true
+    fi
+    if [ -n "$daemon_pid" ]; then
+        kill "$daemon_pid" 2>/dev/null || true
+        wait "$daemon_pid" 2>/dev/null || true
+    fi
+    if [ -f "$fixture/run-mounted" ]; then
+        umount /run
+    fi
+    umount "$fixture"
+    rmdir "$fixture"
+}
+trap cleanup EXIT
+mount -t tmpfs -o size=32m tmpfs "$fixture"
+# containerd also creates its default shim directory even with a custom state dir.
+mkdir "$fixture/run"
+mount --bind "$fixture/run" /run
+touch "$fixture/run-mounted"
+ip link set lo up
+mkdir -p "$fixture/registry-hosts/registry.invalid"
+cat > "$fixture/registry-hosts/registry.invalid/hosts.toml" <<'TOML'
+server = "http://127.0.0.1:5284"
+TOML
+cat > "$fixture/config.toml" <<TOML
+version = 3
+root = "$fixture/root"
+state = "$fixture/state"
+disabled_plugins = ["io.containerd.cri.v1.images", "io.containerd.cri.v1.runtime", "io.containerd.grpc.v1.cri"]
+[grpc]
+address = "$fixture/containerd.sock"
+TOML
+python3 "$test_dir/fixture_registry.py" "$fixture" >"$fixture/registry.log" 2>&1 &
+registry_pid=$!
+"$daemon" --config "$fixture/config.toml" >"$fixture/daemon.log" 2>&1 &
+daemon_pid=$!
+
+# Wait for both endpoints. A crashed process fails without waiting for the full deadline.
+for attempt in $(seq 1 50); do
+    if [ -S "$fixture/containerd.sock" ] && [ -f "$fixture/registry-ready" ]; then
+        break
+    fi
+    kill -0 "$daemon_pid" 2>/dev/null && kill -0 "$registry_pid" 2>/dev/null || break
+    sleep 0.1
+done
+export NANOFAAS_NATIVE_CONTAINERD_DIR="$fixture"
+if [ ! -S "$fixture/containerd.sock" ] || [ ! -f "$fixture/registry-ready" ] || \
+    ! cargo test --locked --offline --manifest-path "$workspace/Cargo.toml" \
+        --test native_overlayfs -- --ignored; then
+    cat "$fixture/daemon.log" "$fixture/registry.log" >&2
+    exit 1
+fi
+ISOLATED

@@ -67,3 +67,25 @@ decodifica la richiesta sul socket Unix e verifica i nomi protobuf, il
 namespace, la scadenza, la piattaforma e l’opzione `registry_hosts`. Il
 percorso opzionale è interpretato dal daemon. L’errore restituisce il codice
 gRPC ed esclude il messaggio del registro.
+
+## Prova locale con un daemon
+
+La prova usa containerd 2.2.2 dal tarball Linux upstream, verificato con il
+checksum pubblicato. Richiede Linux con namespace utente e `overlayfs`
+unprivileged, `unshare`, `mount`, `ip` e Python 3. Dopo aver predisposto la
+cache Cargo e `PROTOC`, esegui il comando dalla radice del repository.
+[Release containerd 2.2.2](https://github.com/containerd/containerd/releases/tag/v2.2.2)
+
+```sh
+sh tools/containerd-transport-probe/tests/native-overlayfs.sh /percorso/assoluto/containerd
+```
+
+Lo script avvia il daemon e un registry HTTP con una sola immagine sintetica
+in namespace Linux privati. Usa un filesystem temporaneo e copre `/run`
+solo nel namespace della prova per isolare la directory dei socket shim.
+Il test verifica pull, chain ID atteso, mount dello snapshot, associazione
+alla lease, rifiuto della rimozione con token diverso e rimozione idempotente.
+Il riferimento usa `registry.invalid`, raggiungibile solo grazie al
+`hosts.toml` indicato nella richiesta.
+L'immagine contiene un solo layer. Avvio dei task, `crun`, CNI, accesso a
+registry autenticati e ripristino dopo riavvio restano da verificare.

@@ -54,4 +54,19 @@ bytecode di `ImagesServiceImpl` e `TypeUrls` in `containerd-java` 0.25.0.
 i metadati e scompatta `overlayfs` per la piattaforma richiesta. La fixture
 verifica i messaggi `Any` sul socket, compresi i nomi privi di prefisso usati
 dalla libreria Java. Restano da verificare la selezione della configurazione
-OCI dell’immagine e il percorso su un daemon con registry, CNI e `crun`.
+OCI dell’immagine e il percorso con CNI e `crun`.
+
+La consegna DeepSeek via Claude Code sullo Spark con `--effort xhigh`
+usava `TransferRequest.src` e `.dst`, campi assenti dal client fissato, e
+modellava il resolver come una mappa. La revisione ha scartato quella patch.
+L’implementazione accettata usa `source` e `destination` di tipo `Any`,
+`RegistryResolver.host_dir` e `ImageStore.unpacks`, verificati contro il
+client generato e la dipendenza Java 0.25.0.
+
+Il [test con daemon](../../tools/containerd-transport-probe/README.md#prova-locale-con-un-daemon)
+passa su Linux x86_64 con containerd 2.2.2. Ha verificato il download da
+un registry locale, lo scompattamento, il chain ID, i mount e la presenza
+dello snapshot nella lease restituita dal daemon. La rimozione con token
+diverso è rifiutata. La rimozione con il token corretto può essere ripetuta.
+Il fixture gestisce la lease e fornisce il digest della configurazione.
+La release richiede ancora che il lifecycle assuma queste responsabilità.
