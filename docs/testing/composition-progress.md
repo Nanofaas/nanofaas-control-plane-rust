@@ -440,3 +440,18 @@ NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
   cargo test --locked --offline --no-default-features --features "$features" \
   -p nanofaas-control-plane --test catalog_restart binary_kube -- --nocapture
 ```
+
+The same release completed scale-to-zero and wake-up (`1 → 0 → 1`)
+against the loopback Kubernetes fixture in 61.84 seconds, including the
+production idle window. The six runtime-config integration tests passed
+with the nine-module Cargo selection. They include both scheduler
+switching directions and a pending invocation dispatched exactly once
+across the change.
+
+```sh
+NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
+  cargo test --locked --offline --no-default-features --features "$features" \
+  -p nanofaas-control-plane --test catalog_restart binary_kubernetes_scale_zero_round_trip -- --ignored
+cargo test --locked --offline --no-default-features --features "$features" \
+  -p nanofaas-control-plane --test runtime_config
+```
