@@ -278,7 +278,8 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
             let result = std::fs::read(env::var_os("NANOFAAS_NATIVE_CNI_RESULT").unwrap()).unwrap();
             let result = serde_json::from_slice(&result).unwrap();
             let address = first_task_address(&result, netns, "eth0").unwrap().unwrap();
-            assert_task_http(address).await;
+            assert_task_http(address, "/health", "ready\n").await;
+            assert_task_http(address, "/cgi-bin/echo", "nanofaas-task-http\n").await;
         }
         assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
     }
@@ -299,13 +300,11 @@ async fn wait_task_ready(marker: &std::path::Path) {
     .expect("task prepared its test endpoint or signal handler");
 }
 
-async fn assert_task_http(address: IpAddr) {
+async fn assert_task_http(address: IpAddr, path: &str, expected_body: &str) {
     let response = tokio::time::timeout(TIMEOUT, async {
         let mut connection = TcpStream::connect((address, 8080)).await.unwrap();
-        connection
-            .write_all(b"GET /cgi-bin/echo HTTP/1.0\r\n\r\n")
-            .await
-            .unwrap();
+        let request = format!("GET {path} HTTP/1.0\r\n\r\n");
+        connection.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
         connection
             .take(4096)
@@ -324,9 +323,9 @@ async fn assert_task_http(address: IpAddr) {
     assert_eq!(
         status.split_ascii_whitespace().nth(1),
         Some("200"),
-        "status line: {status}"
+        "{path}: {status}"
     );
-    assert_eq!(body, "nanofaas-task-http\n");
+    assert_eq!(body, expected_body);
 }
 
 fn scoped<T>(namespace: &AsciiMetadataValue, message: T) -> Request<T> {

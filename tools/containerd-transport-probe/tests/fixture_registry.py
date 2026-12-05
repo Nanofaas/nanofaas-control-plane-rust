@@ -47,6 +47,7 @@ with tarfile.open(fileobj=uncompressed, mode="w") as archive:
         files = {
             "etc/passwd": b"task:x:0:0::/app:/bin/sh\napp:x:1000:1001::/app:/bin/sh\n",
             "etc/group": b"root:x:0:\nprimary:x:1001:app\nstaff:x:1002:app\n",
+            "app/health": b"ready\n",
             "app/cgi-bin/echo": (
                 b"#!/bin/busybox sh\n"
                 b"printf 'Content-Type: text/plain\\r\\n\\r\\nnanofaas-task-http\\n'\n"
