@@ -136,6 +136,15 @@ repliche mentre gli altri due scambiano capacità fra loro.
 I test dell’allocatore esercitano costi eterogenei e il limite
 del numero di repliche. Un Oracle incompleto resta un errore.
 
+Lo stesso router espone `GET /v1/admin/offload/one-shot/status`.
+Le prove leggono le generazioni prima della configurazione e
+osservano il piano durante la negoziazione del successore, dopo
+una nuova revisione e alla scadenza monotona. La prova con il
+salvataggio del catalogo sospeso verifica che la lettura risponda
+anche durante l’attivazione. Gli indirizzi nel JSON provengono
+dalla vista dell’adattatore; un’identità senza URI non diventa
+un endpoint pubblicato.
+
 La prova `docker_one_shot_driver_keeps_routes_until_successor_activation`
 legge il vecchio piano dopo la preparazione del successore. Durante
 il salvataggio del nuovo piano osserva la rotta di coda locale per

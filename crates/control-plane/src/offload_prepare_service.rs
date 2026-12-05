@@ -12,7 +12,13 @@ use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
 use crate::offload_coordinator::Progress;
 use crate::offload_settings::LogicalWindow;
 
-pub(super) type Members = Arc<BTreeMap<String, String>>;
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PeerContact {
+    pub(crate) incarnation: String,
+    pub(crate) invocation_uri: Option<url::Url>,
+}
+
+pub(super) type Members = Arc<BTreeMap<String, PeerContact>>;
 // The transport supplies a bounded, detached membership snapshot without network I/O.
 pub(super) type Membership = Arc<dyn Fn() -> Members + Send + Sync>;
 
@@ -73,6 +79,16 @@ impl Owner {
                 peers_current,
             )
             .await;
+        self.administration.send_modify(|status| {
+            if status.busy {
+                status.busy = false;
+                status.state = if result.is_ok() {
+                    "NEGOTIATED"
+                } else {
+                    "FAILED"
+                };
+            }
+        });
         drop(permit);
         let _ = reply.send(result);
     }
@@ -124,11 +140,18 @@ impl Owner {
 
         let started = Instant::now();
         self.lifecycle.grid = Some((settings.anchor, settings.period));
+        self.administration.send_modify(|status| status.busy = true);
         let (incarnation, membership) = transport;
-        let members = membership();
+        let contacts = membership();
+        let members = Arc::new(
+            contacts
+                .iter()
+                .map(|(node, contact)| (node.clone(), contact.incarnation.clone()))
+                .collect(),
+        );
         let peers = PeerFence {
             membership,
-            members: Arc::clone(&members),
+            members: contacts,
         };
         let current = || peers_current() && peers.current();
         if !current() {

@@ -20,6 +20,8 @@ mod configuration_http;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_prepare_service.rs"]
 mod prepare_service;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) use prepare_service::PeerContact;
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 use crate::offload_epoch_input::InputError;
@@ -27,6 +29,13 @@ use crate::offload_epoch_input::InputError;
 use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
 
 type Outcome = Result<Arc<ActivationOutcome>, ActivationFailure>;
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[derive(Clone, Copy)]
+struct Administration {
+    state: &'static str,
+    busy: bool,
+}
 
 #[derive(Clone)]
 pub(crate) enum ActivationFailure {
@@ -114,6 +123,10 @@ pub(crate) struct LogicalEpochService {
     owner: Option<JoinHandle<Result<(), ActuationError>>>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     preparation: Arc<tokio::sync::Semaphore>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    administration: watch::Receiver<Administration>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    state: AppState,
 }
 
 impl LogicalEpochService {
@@ -133,6 +146,13 @@ impl LogicalEpochService {
         let routes = lifecycle.route_view();
         let (commands, inbox) = mpsc::channel(1);
         let (published, current) = watch::channel(None);
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let (admin, administration) = watch::channel(Administration {
+            state: "UNCONFIGURED",
+            busy: false,
+        });
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let status_state = state.clone();
         let owner = Owner {
             session: session.clone(),
             lifecycle,
@@ -141,6 +161,8 @@ impl LogicalEpochService {
             inbox,
             published,
             slot: None,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            administration: admin,
         };
         Self {
             session,
@@ -150,6 +172,10 @@ impl LogicalEpochService {
             owner: Some(tokio::spawn(owner.run(send, peers_current))),
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             preparation: Arc::new(tokio::sync::Semaphore::new(1)),
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            administration,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            state: status_state,
         }
     }
 
@@ -233,6 +259,8 @@ struct Owner {
     inbox: mpsc::Receiver<Command>,
     published: watch::Sender<Option<ActivationTicket>>,
     slot: Option<ActivationSlot>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    administration: watch::Sender<Administration>,
 }
 
 impl Owner {
@@ -247,6 +275,10 @@ impl Owner {
                 biased;
                 Some(epoch) = requested(&mut self.slot) => {
                     let result = self.activate(epoch, &send, &peers_current).await;
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    self.administration.send_modify(|status| {
+                        status.state = result.as_ref().map_or("FAILED", |item| item.status.as_str());
+                    });
                     let slot = self.slot.as_ref().expect("requested staged epoch");
                     slot.outcome.send_replace(Some(result.map(Arc::new).map_err(ActivationFailure::new)));
                 }

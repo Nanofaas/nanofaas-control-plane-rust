@@ -885,9 +885,16 @@ dei peer. Con forecast operativo mancante o scaduto, il piano usa
 il round-robin Java per allocare capacità locale entro il budget
 di memoria. Il nodo partecipa alle fasi d’asta senza scambiare
 capacità, e il piano attivo prova il locale prima del cloud.
-Un Oracle incompleto resta un errore. Restano il trasporto
-operativo, la diagnostica per
-assegnazione, lo stato e le modalità V1 e pianificata.
+Un Oracle incompleto resta un errore.
+
+`GET /v1/admin/offload/one-shot/status` legge il catalogo e
+la vista pubblicata senza accodarsi al task della sessione.
+Mostra separatamente la revisione corrente e quella del piano
+finché questo è valido. Mostra gli endpoint che l’adattatore
+ha effettivamente fornito. Nel servizio manuale V2,
+`clockHealthy` resta falso in assenza del monitor.
+Restano il trasporto operativo, la diagnostica per assegnazione
+e le modalità V1 e pianificata.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

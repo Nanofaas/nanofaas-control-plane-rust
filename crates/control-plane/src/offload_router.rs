@@ -168,6 +168,11 @@ impl PlanRouter {
             .is_some_and(|expiry| Instant::now() >= expiry)
     }
 
+    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn local_fallback(&self) -> bool {
+        self.local_fallback
+    }
+
     /// The caller validates calibration and classifies ingress before selecting a route.
     /// The peer predicate must use active transport identities, not labels from JSON.
     pub(crate) fn route(

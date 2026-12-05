@@ -1382,7 +1382,7 @@ async fn docker_one_shot_uses_local_fallback_when_ewma_has_no_samples() {
 async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvider) {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
-    use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs};
+    use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs, PeerContact};
     use crate::{AppState, Config};
     use aws_lc_rs::digest::{SHA256, digest};
     use axum::{
@@ -1502,9 +1502,13 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         || true,
     );
     let peer_scope = Arc::clone(&scope);
-    let admin = service.administrative_routes("edge-run".into(), move || {
-        Arc::clone(&peer_scope.read().unwrap())
-    });
+    let admin = service.administrative_routes(
+        PeerContact {
+            incarnation: "edge-run".into(),
+            invocation_uri: Some("http://edge:8080".parse().unwrap()),
+        },
+        move || Arc::clone(&peer_scope.read().unwrap()),
+    );
     let mut settings: Value = serde_json::from_str(include_str!(
         "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
     ))
@@ -1523,21 +1527,22 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     settings["memoryCapacityMiB"] = if local_fallback { 1 } else { 8 }.into();
     settings["flowQuantum"] = 0.1.into();
     settings["functions"]["f"]["generation"] = generation.into();
-    assert_eq!(
-        admin
-            .clone()
-            .oneshot(
-                Request::put("/v1/admin/offload/one-shot/config")
-                    .header("Content-Type", "application/json")
-                    .header("If-Match", "0")
-                    .body(Body::from(settings.to_string()))
-                    .unwrap()
-            )
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    let get_status = || {
+        admin.clone().oneshot(
+            Request::get("/v1/admin/offload/one-shot/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let put_config = |expected: &'static str, settings: &Value| {
+        admin.clone().oneshot(
+            Request::put("/v1/admin/offload/one-shot/config")
+                .header("Content-Type", "application/json")
+                .header("If-Match", expected)
+                .body(Body::from(settings.to_string()))
+                .unwrap(),
+        )
+    };
 
     let post = |epoch, operation, body: Value| {
         admin.clone().oneshot(
@@ -1562,6 +1567,22 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 8192).await.unwrap())
             .unwrap()
     };
+    let initial = data(get_status().await.unwrap()).await;
+    assert_eq!(initial["state"], "UNCONFIGURED");
+    assert_eq!(initial["schemaVersion"], 1);
+    assert_eq!(initial["revision"], 0);
+    assert!(initial.get("sessionId").is_none());
+    assert_eq!(initial["catalogGenerations"]["f"], generation);
+    assert_eq!(initial["clockHealthy"], false);
+    assert_eq!(initial["automaticArmed"], false);
+    assert_eq!(
+        initial["localEndpoint"]["invocationUri"],
+        "http://edge:8080/"
+    );
+    assert_eq!(
+        put_config("0", &settings).await.unwrap().status(),
+        StatusCode::OK
+    );
     assert_eq!(
         post(0, "prepare", window(1)).await.unwrap().status(),
         StatusCode::BAD_REQUEST
@@ -1571,6 +1592,12 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     assert_eq!(staged["status"], "NEGOTIATED");
     assert_eq!(staged["desiredReplicas"]["f"], 1);
     assert!(staged["plan"].is_null());
+    let negotiated = data(get_status().await.unwrap()).await;
+    assert_eq!(negotiated["state"], "NEGOTIATED");
+    assert_eq!(negotiated["sessionId"], "session");
+    assert_eq!(negotiated["schemaVersion"], 2);
+    assert_eq!(negotiated["busy"], false);
+    assert_eq!(negotiated["activePlan"], json!({}));
     assert_eq!(fake.requests().len(), before);
     assert_eq!(
         post(0, "prepare", window(0)).await.unwrap().status(),
@@ -1597,13 +1624,65 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         );
     }
 
+    let live = data(get_status().await.unwrap()).await;
+    assert_eq!(live["state"], "PREPARED");
+    assert_eq!(live["activePlan"], activated["plan"]);
+    assert_eq!(
+        put_config("1", &settings).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let revised = data(get_status().await.unwrap()).await;
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["activePlan"]["revision"], 1);
+
+    let advertised_neighbor = BTreeMap::from([(
+        "neighbor".into(),
+        PeerContact {
+            incarnation: "new-run".into(),
+            invocation_uri: Some("https://neighbor:8080".parse().unwrap()),
+        },
+    )]);
+    *scope.write().unwrap() = Arc::new(advertised_neighbor.clone());
+    let observe_busy = async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let status = data(get_status().await.unwrap()).await;
+                if status["busy"] == true {
+                    assert_eq!(status["activePlan"]["epoch"], 0);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        *scope.write().unwrap() = Arc::default();
+    };
+    let (interrupted, ()) = tokio::join!(post(1, "prepare", window(1)), observe_busy);
+    let interrupted = data(interrupted.unwrap()).await;
+    assert_eq!(interrupted["status"], "FAILED");
+    assert_eq!(interrupted["reason"], "PEER_CHANGED");
+
     let staged = data(post(1, "prepare", window(1)).await.unwrap()).await;
     assert_eq!(staged["status"], "NEGOTIATED");
-    *scope.write().unwrap() = Arc::new(BTreeMap::from([("neighbor".into(), "new-run".into())]));
+    *scope.write().unwrap() = Arc::new(advertised_neighbor);
     let before = fake.requests().len();
     let refused = data(post(1, "activate", Value::Null).await.unwrap()).await;
     assert_eq!(refused["status"], "FAILED");
     assert_eq!(fake.requests().len(), before);
+    let after_refusal = data(get_status().await.unwrap()).await;
+    assert_eq!(after_refusal["state"], "FAILED");
+    assert_eq!(after_refusal["activePlan"]["epoch"], 0);
+    assert_eq!(
+        after_refusal["peerEndpoints"][0]["invocationUri"],
+        "https://neighbor:8080/"
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(8)).await;
+    tokio::time::resume();
+    let expired = data(get_status().await.unwrap()).await;
+    assert_eq!(expired["activePlan"], json!({}));
+    assert_eq!(expired["revision"], 2);
     service.shutdown().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
@@ -1775,7 +1854,13 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         |_, _| async { None },
         || true,
     );
-    let admin = administration.administrative_routes("edge-run".into(), Arc::default);
+    let admin = administration.administrative_routes(
+        crate::offload_epoch_lifecycle::PeerContact {
+            incarnation: "edge-run".into(),
+            invocation_uri: None,
+        },
+        Arc::default,
+    );
     let replace = |revision, body| {
         admin.clone().oneshot(
             Request::put("/v1/admin/offload/one-shot/config")
@@ -2521,17 +2606,22 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         matches!(service.activate("wrong-session", 1).await, Err(failure) if failure.is_conflict())
     );
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    let activate_http = {
-        let admin = service.administrative_routes("edge-run".into(), Arc::default);
-        move |session, epoch| {
-            admin.clone().oneshot(
-                axum::http::Request::post(format!(
-                    "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/activate"
-                ))
-                .body(axum::body::Body::empty())
-                .unwrap(),
-            )
-        }
+    let admin = service.administrative_routes(
+        crate::offload_epoch_lifecycle::PeerContact {
+            incarnation: "edge-run".into(),
+            invocation_uri: None,
+        },
+        Arc::default,
+    );
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    let activate_http = |session, epoch| {
+        admin.clone().oneshot(
+            axum::http::Request::post(format!(
+                "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/activate"
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
     };
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     assert_eq!(
@@ -2558,6 +2648,27 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     }
     let was_paused = !capacity.can_dispatch(&target);
     let transition = select();
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    {
+        let response = tokio::time::timeout(
+            duration,
+            admin.clone().oneshot(
+                axum::http::Request::get("/v1/admin/offload/one-shot/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status["activePlan"], json!({}));
+        assert_eq!(status["localEndpoint"], json!({}));
+    }
     pause.release();
     assert!(was_paused);
     assert_eq!(transition, Ok(Some(InvocationRoute::Local(1))));

@@ -7,18 +7,21 @@ use axum::{
     extract::{Path, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{post, put},
+    routing::{get, post, put},
 };
 use serde::Serialize;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
-use super::prepare_service::{Members, Membership, Prepare, PrepareError};
+use super::prepare_service::{Members, Membership, PeerContact, Prepare, PrepareError};
 use super::{
-    ActivationFailure, ActivationTicket, Command, Configure, ConfigureError, LogicalEpochService,
+    ActivationFailure, ActivationTicket, Administration, Command, Configure, ConfigureError,
+    LogicalEpochService,
 };
-use crate::offload_actuation::{ActivationOutcome, ActivationStatus};
+use crate::AppState;
+use crate::offload_actuation::ActivationOutcome;
+use crate::offload_epoch_lifecycle::RouteView;
 use crate::offload_profile_http::{conflict, document, invalid, json_revision, require_json};
-use crate::offload_routing_plan::FunctionPlan;
+use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
 use crate::offload_settings::{LogicalWindow, MAX_BYTES, OneShotSettings};
 
 #[derive(Clone)]
@@ -26,19 +29,23 @@ struct Admin {
     commands: mpsc::Sender<Command>,
     activation: watch::Receiver<Option<ActivationTicket>>,
     session: String,
-    incarnation: String,
+    local: PeerContact,
     membership: Membership,
     preparation: Arc<Semaphore>,
+    administration: watch::Receiver<Administration>,
+    routes: RouteView,
+    state: AppState,
 }
 
 impl LogicalEpochService {
     pub(crate) fn administrative_routes(
         &self,
-        incarnation: String,
+        local: PeerContact,
         membership: impl Fn() -> Members + Send + Sync + 'static,
     ) -> Router {
         Router::new()
             .route("/v1/admin/offload/one-shot/config", put(replace))
+            .route("/v1/admin/offload/one-shot/status", get(status))
             .route(
                 "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/prepare",
                 post(prepare),
@@ -51,9 +58,12 @@ impl LogicalEpochService {
                 commands: self.commands.clone(),
                 activation: self.current.clone(),
                 session: self.session.clone(),
-                incarnation,
+                local,
                 membership: Arc::new(membership),
                 preparation: Arc::clone(&self.preparation),
+                administration: self.administration.clone(),
+                routes: self.route_view(),
+                state: self.state.clone(),
             })
     }
 }
@@ -91,7 +101,7 @@ async fn prepare(
             session,
             epoch,
             window,
-            incarnation: admin.incarnation,
+            incarnation: admin.local.incarnation,
             membership: admin.membership,
             permit,
             reply,
@@ -117,6 +127,103 @@ async fn prepare(
         Ok(Err(PrepareError::Failed(reason))) => failed(reason, jiff::Timestamp::now()),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Endpoint<'a> {
+    peer_id: &'a str,
+    incarnation: &'a str,
+    invocation_uri: &'a str,
+}
+
+impl<'a> Endpoint<'a> {
+    fn advertised(peer_id: &'a str, contact: &'a PeerContact) -> Option<Self> {
+        let uri = contact.invocation_uri.as_ref().filter(|uri| {
+            matches!(uri.scheme(), "http" | "https")
+                && uri.has_host()
+                && uri.username().is_empty()
+                && uri.password().is_none()
+                && uri.query().is_none()
+                && uri.fragment().is_none()
+        })?;
+        Some(Self {
+            peer_id,
+            incarnation: &contact.incarnation,
+            invocation_uri: uri.as_str(),
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status<'a> {
+    schema_version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<&'a str>,
+    state: &'static str,
+    busy: bool,
+    clock_healthy: bool,
+    catalog_generations: BTreeMap<String, u64>,
+    peer_endpoints: Vec<Endpoint<'a>>,
+    #[serde(serialize_with = "object_or_empty")]
+    local_endpoint: Option<Endpoint<'a>>,
+    revision: i64,
+    #[serde(serialize_with = "object_or_empty")]
+    active_plan: Option<Plan<'a>>,
+    automatic_armed: bool,
+}
+
+fn object_or_empty<S: serde::Serializer>(
+    value: &Option<impl Serialize>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => value.serialize(serializer),
+        None => serializer
+            .serialize_map(Some(0))
+            .and_then(serde::ser::SerializeMap::end),
+    }
+}
+
+async fn status(State(admin): State<Admin>) -> Response {
+    let administration = *admin.administration.borrow();
+    // The pinned plan revision may be older than the current configuration.
+    // Read it first so a concurrent install cannot report the reverse.
+    let router = admin.routes.active_router();
+    let configuration = admin.state.offload_inputs().snapshot();
+    let revision = configuration
+        .as_ref()
+        .map_or(0, |snapshot| snapshot.revision);
+    let settings = configuration.as_ref().map(|snapshot| &snapshot.settings);
+    let active_plan = router
+        .as_ref()
+        .map(|router| Plan::new(router.plan(), router.local_fallback()))
+        .transpose();
+    let Ok(active_plan) = active_plan else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let members = (admin.membership)();
+    Json(Status {
+        schema_version: settings.map_or(1, |settings| settings.schema_version),
+        session_id: settings.and_then(|settings| settings.session_id.as_deref()),
+        state: administration.state,
+        busy: administration.busy,
+        clock_healthy: false,
+        catalog_generations: admin.state.offload_catalog_generations(),
+        peer_endpoints: members
+            .iter()
+            .filter_map(|(id, contact)| Endpoint::advertised(id, contact))
+            .collect(),
+        local_endpoint: Endpoint::advertised(
+            &admin.state.config().forecasting.node_id,
+            &admin.local,
+        ),
+        revision,
+        active_plan,
+        automatic_armed: false,
+    })
+    .into_response()
 }
 
 async fn replace(State(admin): State<Admin>, request: Request) -> Response {
@@ -182,6 +289,23 @@ struct Plan<'a> {
     local_fallback: bool,
 }
 
+impl<'a> Plan<'a> {
+    fn new(plan: &'a RoutingPlan, local_fallback: bool) -> Result<Self, jiff::Error> {
+        let local = &plan.local;
+        Ok(Self {
+            node_id: &local.sender,
+            incarnation: &local.incarnation,
+            epoch: local.epoch,
+            revision: local.revision,
+            starts_at: jiff::Timestamp::from_nanosecond(local.start)?.to_string(),
+            ends_at: jiff::Timestamp::from_nanosecond(local.end)?.to_string(),
+            flow_quantum: plan.quantum,
+            functions: &plan.functions,
+            local_fallback,
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report<'a> {
@@ -195,29 +319,12 @@ struct Report<'a> {
 }
 
 fn activation_response(report: &ActivationOutcome) -> Response {
-    let local = &report.plan.local;
-    let (Ok(starts_at), Ok(ends_at)) = (
-        jiff::Timestamp::from_nanosecond(local.start),
-        jiff::Timestamp::from_nanosecond(local.end),
-    ) else {
+    let Ok(plan) = Plan::new(&report.plan, report.local_fallback) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     Json(Report {
-        status: match report.status {
-            ActivationStatus::Prepared => "PREPARED",
-            ActivationStatus::Degraded => "DEGRADED",
-        },
-        plan: Some(Plan {
-            node_id: &local.sender,
-            incarnation: &local.incarnation,
-            epoch: local.epoch,
-            revision: local.revision,
-            starts_at: starts_at.to_string(),
-            ends_at: ends_at.to_string(),
-            flow_quantum: report.plan.quantum,
-            functions: &report.plan.functions,
-            local_fallback: report.local_fallback,
-        }),
+        status: report.status.as_str(),
+        plan: Some(plan),
         desired_replicas: &report.desired_replicas,
         ready_replicas: &report.ready_replicas,
         reason: Some("ready subset; unacknowledged outbound goes to terminal cloud"),

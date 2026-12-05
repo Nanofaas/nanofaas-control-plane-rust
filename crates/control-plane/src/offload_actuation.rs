@@ -42,6 +42,16 @@ pub(crate) enum ActivationStatus {
     Degraded,
 }
 
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+impl ActivationStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Prepared => "PREPARED",
+            Self::Degraded => "DEGRADED",
+        }
+    }
+}
+
 pub(crate) struct ActivationOutcome {
     pub(crate) status: ActivationStatus,
     pub(crate) plan: Arc<RoutingPlan>,

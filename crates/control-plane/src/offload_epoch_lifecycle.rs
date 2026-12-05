@@ -10,6 +10,8 @@ mod exchange;
 #[path = "offload_epoch_service.rs"]
 mod service;
 pub(crate) use service::LogicalEpochService;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) use service::PeerContact;
 #[path = "offload_route_view.rs"]
 mod route_view;
 use route_view::RoutePublication;

@@ -110,6 +110,20 @@ impl RouteView {
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn active_router(&self) -> Option<Arc<PlanRouter>> {
+        if self.0.has_changed().is_err() {
+            return None;
+        }
+        let publication = self.0.borrow();
+        match &*publication {
+            RoutePublication::Active(router, _) if !router.logical_expired() => {
+                Some(Arc::clone(router))
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     pub(crate) fn with_no_plan<T>(&self, access: impl FnOnce() -> T) -> Option<T> {
         if self.0.has_changed().is_err() {
             return None;

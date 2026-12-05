@@ -637,6 +637,14 @@ impl AppState {
         &self.inner.offload_inputs
     }
 
+    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn offload_catalog_generations(&self) -> std::collections::BTreeMap<String, u64> {
+        self.with_registry(|registry| registry.forecast_generations())
+            .into_iter()
+            .map(|generation| (generation.function, generation.id))
+            .collect()
+    }
+
     #[cfg(feature = "offload-profile-api")]
     pub(crate) fn offload_profiles(&self) -> &Arc<crate::service_profiles::ServiceProfileStore> {
         &self.inner.offload_profiles
