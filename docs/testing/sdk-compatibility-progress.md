@@ -12,42 +12,42 @@ execution identity, trace identity, metadata, transport headers overriding forge
 body headers, lowercase response header keys with the original ETag value, and
 immediate terminal execution status. Both processes bind only loopback interfaces.
 
-Reproduce from the Rust repository, with the local toolchain activated:
+The Rust SDK at `8a681ff4a83badd28f8350f68f227737e8cb5ce8` also
+passed callback, retry and keyed replay against the core release from
+`2f9652d`. Each of the 200, 404 and 500 cases observed two physical
+attempts with the same payload and trace, a 204 callback with attempt 2,
+and a replay without a third dispatch. The check without these flags
+continued to pass. All six upstream SDK runtimes now have local EXTERNAL
+dispatch evidence with this same set of retry, callback and replay checks.
+These checks cover warm HTTP execution. Image assembly and one-shot
+deployment have separate acceptance criteria.
 
-```bash
-export SDK_ROOT="$(realpath ../nanofaas/sdks/rust)"
-python3 - <<'PY'
-import json, os, shutil
-from pathlib import Path
-probe = Path('.local/sdk-probe')
-(probe / 'src').mkdir(parents=True, exist_ok=True)
-shutil.copyfile('tests/fixtures/sdk_function.rs', probe / 'src/main.rs')
-(probe / 'Cargo.toml').write_text('''[package]
-name = "nanofaas-sdk-compatibility-probe"
-version = "0.0.0"
-edition = "2024"
-publish = false
-[workspace]
-[dependencies]
-nanofaas-sdk = { path = SDK_PATH }
-serde_json = "1"
-tokio = { version = "1", features = ["rt", "macros", "net", "signal"] }
-'''.replace('SDK_PATH', json.dumps(str(Path(os.environ['SDK_ROOT']).resolve()))))
-PY
-cargo build --manifest-path .local/sdk-probe/Cargo.toml --target-dir target/sdk-probe
-cargo build -p nanofaas-control-plane --locked
-python3 scripts/check_sdk_rust_local.py \
-  --server-binary target/debug/nanofaas-control-plane \
-  --function-binary target/sdk-probe/debug/nanofaas-sdk-compatibility-probe
+To reproduce, set `SERVER_BINARY` to an absolute path and put Cargo on
+`PATH`. Use a `TMPDIR` with room for a disposable Rust build. The fixture
+is added as a Cargo example only to the extracted SDK copy. That uses
+the original SDK lockfile and leaves the upstream checkout untouched.
+
+```sh
+set -eu
+fixture="$PWD/tests/fixtures/sdk_function.rs"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+git -C "${JAVA_CHECKOUT:-../nanofaas}" archive "$base" -- sdks/rust |
+  tar -xf - -C "$stage"
+mkdir -p "$stage/sdks/rust/examples" "$stage/tmp"
+cp "$fixture" "$stage/sdks/rust/examples/nanofaas_compat.rs"
+(
+  cd "$stage/sdks/rust"
+  export CARGO_HOME="$stage/cargo" CARGO_TARGET_DIR="$stage/target" TMPDIR="$stage/tmp"
+  cargo fetch --locked --target x86_64-unknown-linux-gnu
+  cargo build --locked --offline --example nanofaas_compat
+)
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B scripts/check_sdk_rust_local.py \
+    --server-binary "$1" --function-binary "$2" --callbacks --retries --idempotency' \
+  sh "$SERVER_BINARY" "$stage/target/debug/examples/nanofaas_compat"
 ```
-
-The probe's own Cargo.lock is created under `.local/sdk-probe`; retain it and add
-`--locked` for subsequent builds of that probe. Its dependencies and output stay
-outside the production workspace and SDK source tree.
-
-This is M1 EXTERNAL dispatch compatibility, with callbacks unset and retry zero;
-it does not establish full SDK lifecycle/callback compatibility. The Python SDK check below covers the same EXTERNAL slice. Other SDK language
-runtimes and callback/retry behavior remain separate acceptance checks.
 
 ## Unchanged Python SDK runtime
 

@@ -4,10 +4,53 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import signal
 import socket
+import subprocess
+import tempfile
 import threading
+import time
 
-from check_sdk_rust_local import child, request
+
+def request(port, method, path, body=None, headers=None):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    try:
+        connection.request(method, path, None if body is None else json.dumps(body),
+                           {'Content-Type': 'application/json', **(headers or {})})
+        response = connection.getresponse()
+        payload = response.read(1024 * 1024)
+        return response.status, json.loads(payload) if payload else None
+    finally:
+        connection.close()
+
+
+@contextmanager
+def child(command, environment, port, health):
+    with tempfile.TemporaryFile() as logs:
+        process = subprocess.Popen(command, env=environment, stdout=logs, stderr=logs)
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                if process.poll() is not None:
+                    logs.seek(0)
+                    raise RuntimeError(logs.read().decode())
+                try:
+                    if request(port, 'GET', health)[0] == 200:
+                        break
+                except (OSError, http.client.HTTPException):
+                    pass
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'Readiness failed for {command[0]}')
+                time.sleep(.02)
+            yield process
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
 
 
 @contextmanager
