@@ -294,6 +294,7 @@ pub(crate) async fn verify_http_dispatch(
     }))
     .unwrap();
     let response = router
+        .clone()
         .oneshot(
             Request::post(format!("/v1/functions/{name}:invoke"))
                 .header("content-type", "application/json")
@@ -332,9 +333,8 @@ pub(crate) async fn verify_http_dispatch(
     assert_eq!(receipt["dispatchAttempt"], "1");
     assert_eq!(receipt["state"], "RELEASED");
 
-    // The durable catalog owns the exact attempt identity. Clean up through the
-    // private facade until the owned DELETE route exists.
-    let entries = Catalog::new(catalog_path.clone()).load(LIMITS).unwrap();
+    let catalog = Catalog::new(catalog_path.clone());
+    let entries = catalog.load(LIMITS).unwrap();
     let [entry]: [crate::catalog::CatalogEntry; 1] = entries.try_into().unwrap();
     assert_eq!(entry.spec.name.as_deref(), Some(name));
     assert_eq!(
@@ -351,16 +351,6 @@ pub(crate) async fn verify_http_dispatch(
     assert_eq!(published.phase, AttemptPhase::Published);
     let namespace = config.location.namespace.parse().unwrap();
     let task = Task::new(&namespace, &published.identity.container_id).unwrap();
-    state.begin_shutdown();
-    state.join_catalog_mutations().await.unwrap();
-    state.join_shutdown().await.unwrap();
-    cleanup_catalog_attempt(
-        &config,
-        &entry.deployment_metadata.deployment_objects,
-        LIMITS.max_bytes,
-    )
-    .await
-    .unwrap();
     let (client, _) = connect_version(
         Path::new(&config.location.socket_path),
         &namespace,
@@ -368,14 +358,75 @@ pub(crate) async fn verify_http_dispatch(
     )
     .await
     .unwrap();
+    let delete = || {
+        router.clone().oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    state.arm_catalog_fault(FaultPoint::AfterFileSync);
+    assert_eq!(delete().await.unwrap().status().as_u16(), 503);
+    assert_eq!(catalog.load(LIMITS).unwrap(), [entry.clone()]);
+    assert_eq!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+
+    let token = u128::from_be_bytes(published.identity.token);
+    let receipt_path =
+        Path::new(&config.location.receipt_directory).join(format!("{token:032x}.json"));
+    let withheld = fixture.join("withheld-delete-receipt.json");
+    std::fs::rename(&receipt_path, &withheld).unwrap();
+    let partial = delete().await;
+    std::fs::rename(&withheld, &receipt_path).unwrap();
+    let partial = partial.unwrap();
+    assert_eq!(partial.status().as_u16(), 409);
+    let body = axum::body::to_bytes(partial.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let partial: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(partial["error"], "FUNCTION_REMOVAL_PENDING");
+    let [pending]: [crate::catalog::CatalogEntry; 1] =
+        catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let pending = read(
+        &pending.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.phase, AttemptPhase::Pending);
+    assert_eq!(pending.identity, published.identity);
+    let invocation = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/functions/{name}:invoke"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"input":0}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invocation.status().as_u16(), 409);
+
+    assert_eq!(delete().await.unwrap().status().as_u16(), 204);
+    assert!(catalog.load(LIMITS).unwrap().is_empty());
+    assert!(!receipt_path.exists());
     assert!(
         task.observe(&client, config.timeout)
             .await
             .unwrap()
             .is_none()
     );
-
-    std::fs::remove_file(&catalog_path).unwrap();
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    std::fs::remove_file(catalog_path).unwrap();
 }
 
 /// Drives a real owned registration to the final save with a healthy replica.

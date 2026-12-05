@@ -322,6 +322,23 @@ pub(crate) async fn cleanup_catalog_attempt(
     cleanup(config, &record).await
 }
 
+/// Prepare the durable cleanup intent before retiring any live resources.
+/// A pending record is reserved for cleanup at startup, even if its task is healthy.
+pub(crate) fn prepare_catalog_cleanup(
+    config: &ContainerdConfig,
+    objects: &mut BTreeMap<String, String>,
+    max_bytes: usize,
+) -> Result<String, LifecycleError> {
+    let mut record = catalog_record(objects, max_bytes)?;
+    record
+        .verify_location(&config.location)
+        .map_err(LifecycleError::Record)?;
+    record.phase = AttemptPhase::Pending;
+    crate::containerd_recovery::store(objects, &record, max_bytes)
+        .map_err(LifecycleError::Record)?;
+    Ok(record.identity.container_id)
+}
+
 fn catalog_record(
     objects: &BTreeMap<String, String>,
     max_bytes: usize,

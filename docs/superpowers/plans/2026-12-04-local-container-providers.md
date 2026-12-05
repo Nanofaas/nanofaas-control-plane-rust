@@ -280,6 +280,8 @@ catalog fault hooks before exposing containerd as a provider:
 | Final save rejected before rename | The pending record still owns the attempt. Cleanup can be retried after restart. |
 | Final save outcome uncertain | Keep admission closed and allow startup to resolve the saved phase before mutating runtime resources. |
 | Restart with a published attempt | Validate ownership and readiness before admitting dispatch. |
+| Ordinary DELETE intent save rejected before rename | Preserve the published record and running task. |
+| Ordinary DELETE cannot complete CNI cleanup | Leave the function unavailable and retain the same attempt as pending. Retrying DELETE after the receipt becomes available removes the attempt and catalog entry. |
 
 Published recovery must also exercise a stopped or missing owned replica.
 Match Java's restoration of desired capacity by completing the old

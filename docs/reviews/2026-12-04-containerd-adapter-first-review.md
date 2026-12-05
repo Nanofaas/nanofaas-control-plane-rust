@@ -300,12 +300,27 @@ registrazione restituisce 201 con modalità `DEPLOYMENT` e backend
 `containerd`. L’invocazione usa l’endpoint pubblicato dal coordinatore
 e restituisce 200 con output 23. Il runtime originale restituisce una
 ricevuta `RELEASED` associata allo stesso identificatore di esecuzione.
-Il test usa il record del catalogo per rimuovere il task dopo il drain.
 
 Il dispatch ordinario richiede la selezione di containerd, una
 registrazione pubblicata per quel backend e una generazione attiva.
-Restano da collegare la cancellazione dalle API, il recupero automatico
-all’avvio e l’ammissione one-shot del provider.
+Restano da collegare il recupero automatico all’avvio e l’ammissione
+one-shot del provider.
+
+### Cancellazione ordinaria dalle API
+
+Il coordinatore salva la fase `Pending` con l’identità originale prima
+di chiudere l’ammissione e intervenire sul runtime. La stessa fase
+riserva l’identità per completare la pulizia dopo una registrazione
+interrotta o una cancellazione. Il drain ordinario usa il timeout della
+funzione, come il provider Java.
+
+La fixture nativa con containerd, CNI e SDK Rust originale esercita
+`DELETE /v1/functions/{name}`. Un errore di salvataggio prima del rename
+restituisce 503 e conserva il record pubblicato e il task in esecuzione.
+Con la ricevuta CNI temporaneamente indisponibile, DELETE restituisce
+409 `FUNCTION_REMOVAL_PENDING`, l’invocazione restituisce 409 e il
+catalogo conserva la stessa identità. Ripristinata la ricevuta, un
+nuovo DELETE restituisce 204 e rimuove task, ricevuta e record.
 
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può

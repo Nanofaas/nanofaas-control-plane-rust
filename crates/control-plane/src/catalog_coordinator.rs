@@ -72,7 +72,10 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::{ContainerdConfig, PreparedAttempt, cleanup, prepare};
+use crate::containerd_lifecycle::{
+    ContainerdConfig, PreparedAttempt, cleanup, cleanup_catalog_attempt, prepare,
+    prepare_catalog_cleanup,
+};
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
@@ -1130,6 +1133,16 @@ impl CatalogCoordinator {
         {
             return self.run_containerd_register(spec, config).await;
         }
+        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        if let Mutation::Remove { name } = &mutation
+            && let Some(config) = self.containerd.as_ref()
+        {
+            let owned =
+                self.lock_registry().deployment_backend(name) == Some(CONTAINERD_BACKEND_ID);
+            if owned {
+                return self.run_containerd_remove(name, config).await;
+            }
+        }
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
@@ -1865,6 +1878,83 @@ impl CatalogCoordinator {
         self.save_optional(candidate.catalog_entries()).await?;
         *self.lock_registry() = candidate;
         Ok(())
+    }
+
+    #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+    async fn run_containerd_remove(
+        &self,
+        name: &str,
+        config: &ContainerdConfig,
+    ) -> Result<MutationOutcome, MutationError> {
+        let mut candidate = self.lock_registry().clone();
+        let Some(mut entry) = candidate.recovery_entry(name) else {
+            return Ok(MutationOutcome::NotFound);
+        };
+        let id = prepare_catalog_cleanup(
+            config,
+            &mut entry.deployment_metadata.deployment_objects,
+            self.limits.max_bytes,
+        )
+        .map_err(|error| RegistryError::ManagedUnavailable {
+            name: name.to_owned(),
+            reason: error.to_string(),
+        })?;
+        let cleanup_objects = entry.deployment_metadata.deployment_objects.clone();
+        let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
+        assert!(candidate.mark_removal_pending(name, [id]));
+        let generation = FunctionGeneration::new(
+            name,
+            candidate
+                .generation(name)
+                .expect("pending removal has an identity"),
+        )
+        .expect("registered generation is positive and nonblank");
+        self.save_optional(candidate.catalog_entries()).await?;
+        {
+            let mut registry = self.lock_registry();
+            self.capacity.retire_generation(&generation);
+            *registry = candidate;
+        }
+        self.invocation.pool().remove_reference(name);
+        self.invocation.retire_function(name);
+
+        // Ordinary removal gives already dispatched work the function's timeout
+        // to finish, matching the Java local provider.
+        let deadline = Duration::from_millis(response.timeout_ms.max(1) as u64);
+        let _ = tokio::time::timeout(deadline, async {
+            while self
+                .capacity
+                .generation_state(&generation)
+                .is_some_and(|state| state.in_flight != 0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+
+        if cleanup_catalog_attempt(config, &cleanup_objects, self.limits.max_bytes)
+            .await
+            .is_err()
+        {
+            let crate::registry::DispatchLookup::RemovalPending {
+                remaining_resources,
+                ..
+            } = self.lock_registry().dispatch_lookup(name)
+            else {
+                unreachable!("durable intent already reserves the function for removal")
+            };
+            return Err(RegistryError::RemovalPending {
+                name: name.to_owned(),
+                remaining_resources,
+            }
+            .into());
+        }
+
+        let mut candidate = self.lock_registry().clone();
+        candidate.detach(name);
+        self.save_optional(candidate.catalog_entries()).await?;
+        *self.lock_registry() = candidate;
+        Ok(MutationOutcome::Removed(response))
     }
 
     #[cfg(any(
