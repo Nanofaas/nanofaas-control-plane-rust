@@ -7,12 +7,14 @@ use containerd_client::tonic::{Request, Response, Status, metadata::AsciiMetadat
 mod content;
 mod image_config;
 mod image_transfer;
+mod metadata;
 mod snapshot;
 mod task;
 
 pub use content::{ContentError, read_image_blob};
 pub use image_config::{ImageConfigError, ImageProcess, LoadedImage, load_image};
 pub use image_transfer::{TransferError, pull_overlayfs};
+pub use metadata::{ContainerRecord, MetadataError};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 pub use task::{Task, TaskError};
 

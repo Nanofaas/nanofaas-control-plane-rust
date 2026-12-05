@@ -2,14 +2,13 @@ use std::{env, path::PathBuf, time::Duration};
 
 use containerd_client::{
     Client,
-    services::v1::{
-        Container, CreateContainerRequest, CreateRequest, DeleteContainerRequest, DeleteRequest,
-        container::Runtime,
-    },
-    tonic::{Request, metadata::AsciiMetadataValue},
+    services::v1::{Container, CreateRequest, DeleteRequest, container::Runtime},
+    tonic::{Code, Request, metadata::AsciiMetadataValue},
     types::Platform,
 };
-use nanofaas_containerd_transport_probe::{Snapshot, Task, load_image, pull_overlayfs};
+use nanofaas_containerd_transport_probe::{
+    ContainerRecord, MetadataError, Snapshot, Task, load_image, pull_overlayfs,
+};
 use prost::Message;
 use prost_types::Any;
 use serde_json::json;
@@ -112,35 +111,38 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         binary_name: crun,
         root: dir.join("crun").to_str().unwrap().to_owned(),
     };
-    let own = client
-        .containers()
-        .create(scoped(
-            &namespace,
-            CreateContainerRequest {
-                container: Some(Container {
-                    id: ID.to_owned(),
-                    image: IMAGE.to_owned(),
-                    snapshotter: "overlayfs".to_owned(),
-                    snapshot_key: ID.to_owned(),
-                    spec: Some(Any {
-                        type_url: "types.containerd.io/opencontainers/runtime-spec/1/Spec"
-                            .to_owned(),
-                        value: serde_json::to_vec(&spec).unwrap(),
-                    }),
-                    runtime: Some(Runtime {
-                        name: "io.containerd.runc.v2".to_owned(),
-                        options: Some(Any {
-                            type_url: "containerd.runc.v1.Options".to_owned(),
-                            value: runtime.encode_to_vec(),
-                        }),
-                    }),
-                    ..Container::default()
-                }),
-            },
-        ))
+    let record = ContainerRecord::new(&namespace, ID, ID, [1; 16]).unwrap();
+    let foreign = ContainerRecord::new(&namespace, ID, ID, [2; 16]).unwrap();
+    let container = Container {
+        id: ID.to_owned(),
+        image: IMAGE.to_owned(),
+        snapshotter: "overlayfs".to_owned(),
+        snapshot_key: ID.to_owned(),
+        spec: Some(Any {
+            type_url: "types.containerd.io/opencontainers/runtime-spec/1/Spec".to_owned(),
+            value: serde_json::to_vec(&spec).unwrap(),
+        }),
+        runtime: Some(Runtime {
+            name: "io.containerd.runc.v2".to_owned(),
+            options: Some(Any {
+                type_url: "containerd.runc.v1.Options".to_owned(),
+                value: runtime.encode_to_vec(),
+            }),
+        }),
+        ..Container::default()
+    };
+    record
+        .create(&client, container.clone(), TIMEOUT)
         .await
         .unwrap();
-    assert_eq!(own.into_inner().container.unwrap().id, ID);
+    assert!(matches!(
+        foreign.create(&client, container, TIMEOUT).await,
+        Err(MetadataError::Rpc(Code::AlreadyExists))
+    ));
+    assert!(matches!(
+        foreign.remove_checked(&client, TIMEOUT).await,
+        Err(MetadataError::OwnershipMismatch)
+    ));
     client
         .leases()
         .delete(scoped(
@@ -160,14 +162,8 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     assert_eq!(task.wait(&client, TIMEOUT).await.unwrap(), 42);
     task.delete_exited(&client, TIMEOUT).await.unwrap();
     task.delete_exited(&client, TIMEOUT).await.unwrap();
-    client
-        .containers()
-        .delete(scoped(
-            &namespace,
-            DeleteContainerRequest { id: ID.to_owned() },
-        ))
-        .await
-        .unwrap();
+    record.remove_checked(&client, TIMEOUT).await.unwrap();
+    record.remove_checked(&client, TIMEOUT).await.unwrap();
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();
 }
 

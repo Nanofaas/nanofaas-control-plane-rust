@@ -108,3 +108,16 @@ decisione sul recupero. Le fixture gRPC coprono anche `Unavailable` e
 l’accesso HTTP dal task al gateway e il rilascio del lease IPAM. I plugin
 sono avviati dalla fixture. Il core senza feature esclude il client
 containerd sia dalle dipendenze di compilazione sia da quelle runtime.
+
+## Metadati con identità verificata
+
+Il modulo `ContainerRecord` consegnato da DeepSeek e revisionato usa
+namespace, ID, chiave snapshot e token della replica per verificare la
+risposta di `Create` e il `Get` che precede `Delete`. La risposta inconcludente
+e un token diverso bloccano la rimozione. Il daemon locale conserva il
+container dopo un secondo `Create` rifiutato con `AlreadyExists` e una
+rimozione con token diverso. Il proprietario avvia il task e rimuove i
+metadati dopo la terminazione. Containerd non offre un confronto atomico
+in `Delete`. Il lifecycle applicativo deve serializzare il recupero e le
+mutazioni per la stessa identità. Il test copre il contratto sul daemon.
+La persistenza nel catalogo rimane da collegare.
