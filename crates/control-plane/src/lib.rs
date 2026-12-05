@@ -124,6 +124,8 @@ mod offload_actuation;
 mod offload_epoch_lifecycle;
 
 #[cfg(test)]
+mod p2p_bootstrap_policy;
+#[cfg(test)]
 mod p2p_file_format;
 #[cfg(test)]
 mod p2p_latency;

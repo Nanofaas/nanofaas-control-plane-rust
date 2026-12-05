@@ -1116,3 +1116,9 @@ La risposta del ping passa ora dal codec alla tabella con il ticket di
 membership acquisito prima della richiesta. Solo una risposta accettata
 aggiorna Vivaldi. Un timeout aggiorna la finestra RTT senza cambiare le
 coordinate. La prova locale copre sostituzione del peer e isolamento.
+
+La risoluzione di avvio, verificata nei test, applica gli override salvati
+dopo la configurazione applicativa e il file YAML. Se i limiti del file
+sono invalidi ripristina la coppia applicativa e conserva le preferenze
+di condivisione valide. Rimuove i duplicati dagli indirizzi seed mantenendo
+l’ordine di Java e genera l’identità solo quando manca in entrambe le fonti.
