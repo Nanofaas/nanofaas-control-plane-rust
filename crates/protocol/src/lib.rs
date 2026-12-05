@@ -1,7 +1,9 @@
 //! Wire types shared by the control plane and its future clients.
 //!
-//! These types mirror the public JSON shapes of the Java control plane. They
-//! carry no validation or storage logic; the control plane owns both.
+//! These types mirror the public JSON shapes of the Java control plane.
+//! Shared scalar decoding lives here. Callers own domain validation and storage.
+
+pub mod java_duration;
 
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
