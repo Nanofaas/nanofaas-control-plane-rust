@@ -149,6 +149,8 @@ mod p2p_bootstrap_policy;
 #[cfg(test)]
 mod p2p_file_format;
 #[cfg(test)]
+mod p2p_frame;
+#[cfg(test)]
 mod p2p_latency;
 #[cfg(test)]
 mod p2p_neighbors;

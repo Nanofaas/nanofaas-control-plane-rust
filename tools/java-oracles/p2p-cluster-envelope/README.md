@@ -16,6 +16,13 @@ cannot join a Java cluster. Mixed-cluster acceptance requires the TCP
 framing, membership and failure-detection exchanges, plus an actual
 mixed-cluster test. The scope of these fixtures is codec bytes.
 
+The TCP handler in `scalecube-transport-netty` 2.7.12 uses a four-byte
+length prepender and a decoder that strips those four bytes.
+`TransportConfig.DEFAULT_MAX_FRAME_LENGTH` is 2,097,152 bytes for
+the entire frame. The private Rust framing tests send both payloads
+through a fragmented stream and check the prefix and read limit.
+This exercises frame handling without a membership service.
+
 Run from the Rust checkout with a JDK 25 on PATH and the pinned Java
 commit present in the sibling checkout.
 
