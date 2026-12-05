@@ -254,3 +254,28 @@ The first metadata publication failed because development build caches filled
 the local disk. The partial output was cleaned by the artifact writer; after
 removing generated caches from the integrated worktrees, publication and
 runtime checks passed. Source and SDK files were not removed.
+
+## NanoLab inputs for the M6 distribution milestone
+
+The local NanoLab checkout at `d9f768b3` has two distinct entry points.
+
+- `packages/nanolab/src/nanolab/plans/_local_control_plane.py` starts
+  `platform/control-plane/build/libs/app.jar` and probes
+  `/actuator/health` on the management port. A local Rust launch needs
+  a process command and configuration for the Rust binary, with the same
+  API and management ports assigned by the scenario.
+- `packages/nanolab/src/nanolab/tasks/recipes/workflow.py` invokes
+  `assembleRecipe` or `publishRecipe` through Gradle and checks
+  `distribution.json` schema version 2. That consumer checks the recipe
+  hash, tag, modules, component identity, image reference and local image
+  ID. For publication it also requires the image digest. It currently
+  identifies the control-plane component as SDK `java`.
+
+The Rust recipe currently produces the executable and
+`artifact-manifest.json` with its hash and exact composition. Keep that
+artifact contract for local process launches. An image-based NanoLab
+workflow needs real image identities and an explicit Rust input to the
+distribution consumer. Preserve the Java plugin for existing Java
+recipes and SDK builds. This inventory comes from source inspection.
+Exercise a local Rust launch and a local image assembly before claiming
+NanoLab coverage for those workflows.
