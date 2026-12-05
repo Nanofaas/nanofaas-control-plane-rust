@@ -45,11 +45,6 @@ mod containerd_replica;
 mod containerd_resources;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
-#[cfg(any(
-    test,
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
-))]
 mod deployment_result;
 mod generation;
 pub(crate) mod idempotency;
@@ -277,6 +272,13 @@ mod docker_lifecycle;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/docker_engine.rs"]
 mod docker_engine_tests;
+
+#[cfg(all(test, unix))]
+mod containerd_recovery;
+
+#[cfg(all(test, unix))]
+#[path = "../tests/support/containerd_recovery.rs"]
+mod containerd_recovery_tests;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
 mod docker_provider;

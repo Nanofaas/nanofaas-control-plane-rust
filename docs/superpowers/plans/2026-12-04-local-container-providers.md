@@ -254,6 +254,26 @@ deployment record. Readiness can open admission only once the final catalog
 commit succeeds. If the preparatory commit is uncertain, make no runtime
 calls before reconciliation. If a rollback leaves resources, keep the same
 attempt and leave admission closed.
+The first integration is private and covers one attempt. The record in
+`containerdAttemptRecord` stores its phase, daemon socket and namespace,
+both private directories, container ID, token, snapshot, parent chain and
+lease. An absent key remains distinguishable from a corrupt record. Compare
+the configured recovery location and reject duplicate tokens or owned
+handles before making recovery calls. The format is still a draft while
+multi-replica registration and scale are being wired.
+
+Exercise the following cases through the real serialized coordinator and its
+catalog fault hooks before exposing containerd as a provider:
+
+| Point of failure | Expected behavior |
+| --- | --- |
+| Pending save rejected before rename | No lease, snapshot, attachment or task is started. |
+| Pending save outcome uncertain | No attempt starts. Startup reads the catalog to determine whether there is an intent to clean up. |
+| Task or readiness fails after pending save | Cleanup uses the saved attempt. Keep the pending record and admission closed if cleanup is incomplete. |
+| Final save rejected before rename | The pending record still owns the attempt. Cleanup can be retried after restart. |
+| Final save outcome uncertain | Keep admission closed and allow startup to resolve the saved phase before mutating runtime resources. |
+| Restart with a published attempt | Validate ownership and readiness before admitting dispatch. |
+
 Resolve and unpack the image before saving the attempt. This populates
 containerd’s shared image cache and supplies the overlayfs parent chain ID.
 Persist that parent with the attempt before creating its lease, snapshot,

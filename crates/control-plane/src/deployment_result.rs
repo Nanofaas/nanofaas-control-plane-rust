@@ -1,7 +1,26 @@
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 use nanofaas_protocol::ExecutionMode;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 use std::collections::BTreeMap;
 
+/// Containerd ownership state stored in the catalog and excluded from public responses.
+pub(crate) const CONTAINERD_ATTEMPT_RECORD_KEY: &str = "containerdAttemptRecord";
+pub(crate) const CONTAINERD_BACKEND_ID: &str = "containerd";
+
 /// Provider outcome copied into the catalog by the mutation coordinator.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProvisionResult {
     pub(crate) endpoint_url: Option<String>,
@@ -12,6 +31,11 @@ pub(crate) struct ProvisionResult {
 }
 
 /// Observed replica counts returned by a provider.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReplicaStatus {
     pub(crate) desired_replicas: i32,

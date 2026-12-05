@@ -3,6 +3,7 @@ use crate::config::{
     DEFAULT_FUNCTION_CONCURRENCY, DEFAULT_FUNCTION_MAX_RETRIES, DEFAULT_FUNCTION_QUEUE_SIZE,
     DEFAULT_FUNCTION_TIMEOUT_MS, FunctionDefaults,
 };
+use crate::deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID};
 use crate::java_text::java_is_blank;
 use crate::resolve::{ResolvedFunctionSpec, resolve};
 use nanofaas_protocol::{
@@ -21,6 +22,23 @@ pub fn retained_bytes(response: &FunctionResponse) -> usize {
     serde_json::to_vec(response)
         .map(|bytes| bytes.len().saturating_add(ENTRY_OVERHEAD_BYTES))
         .unwrap_or(usize::MAX)
+}
+
+fn retained_entry_bytes(entry: &CatalogEntry, response: &FunctionResponse) -> usize {
+    let private_bytes = entry
+        .deployment_metadata
+        .deployment_objects
+        .iter()
+        .filter(|(key, _)| private_deployment_object(entry, key))
+        .fold(0_usize, |bytes, (key, value)| {
+            bytes.saturating_add(key.len()).saturating_add(value.len())
+        });
+    retained_bytes(response).saturating_add(private_bytes)
+}
+
+fn private_deployment_object(entry: &CatalogEntry, key: &str) -> bool {
+    entry.deployment_metadata.deployment_backend.as_deref() == Some(CONTAINERD_BACKEND_ID)
+        && key == CONTAINERD_ATTEMPT_RECORD_KEY
 }
 
 /// Diagnostic cap for resources reported by a partial deprovision.
@@ -546,7 +564,7 @@ impl Registry {
                 .filter(|name| !java_is_blank(name))
                 .ok_or(RegistryError::NotFound)?;
             let response = response_for(&entry);
-            let entry_bytes = retained_bytes(&response);
+            let entry_bytes = retained_entry_bytes(&entry, &response);
             let total_bytes = registry
                 .bytes
                 .checked_add(entry_bytes)
@@ -678,7 +696,7 @@ impl Registry {
             .ok_or(RegistryError::NotFound)?;
         self.validate_register(&name, max_functions)?;
         let response = response_for(&entry);
-        let entry_bytes = retained_bytes(&response);
+        let entry_bytes = retained_entry_bytes(&entry, &response);
         let total_bytes = self
             .bytes
             .checked_add(entry_bytes)
@@ -728,7 +746,7 @@ impl Registry {
     ) -> Result<FunctionResponse, RegistryError> {
         let existing = self.functions.get(name).ok_or(RegistryError::NotFound)?;
         let response = response_for(&entry);
-        let entry_bytes = retained_bytes(&response);
+        let entry_bytes = retained_entry_bytes(&entry, &response);
         let total_bytes = self
             .bytes
             .checked_sub(existing.bytes)
@@ -788,7 +806,7 @@ impl Registry {
         }
         let response = response_for(&entry);
         let marker_bytes = marker.removal_pending_bytes();
-        let entry_bytes = retained_bytes(&response).saturating_add(marker_bytes);
+        let entry_bytes = retained_entry_bytes(&entry, &response).saturating_add(marker_bytes);
         let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
         self.functions.insert(
             name,
@@ -848,7 +866,8 @@ impl Registry {
             .as_ref()
             .map_or(0, Unavailable::removal_pending_bytes);
         function.response = response_for(&function.entry);
-        function.bytes = retained_bytes(&function.response).saturating_add(marker_bytes);
+        function.bytes =
+            retained_entry_bytes(&function.entry, &function.response).saturating_add(marker_bytes);
         function.generation = generation;
         function.unavailable = unavailable;
         #[cfg(any(
@@ -1119,7 +1138,7 @@ impl Registry {
             });
         }
         let response = response_for(&entry);
-        let entry_bytes = retained_bytes(&response);
+        let entry_bytes = retained_entry_bytes(&entry, &response);
         let total_bytes = self
             .bytes
             .checked_sub(existing.bytes)
@@ -1350,7 +1369,12 @@ pub(crate) fn response_for(entry: &CatalogEntry) -> FunctionResponse {
         scaling_config: spec.scaling_config.clone(),
         image_pull_secrets: spec.image_pull_secrets.clone(),
         offload: spec.offload.clone(),
-        deployment_objects: metadata.deployment_objects.clone(),
+        deployment_objects: metadata
+            .deployment_objects
+            .iter()
+            .filter(|(key, _)| !private_deployment_object(entry, key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
     }
 }
 
