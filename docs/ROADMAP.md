@@ -909,8 +909,12 @@ e dell’attivazione V2 manuale. Conserva fino a 10.000 eventi per nodo
 con cursore crescente, pagine limitate e digest dell’array restituito.
 [Contratto e prove locali](testing/one-shot-offload-actuation.md#eventi-di-epoca).
 
-Restano il trasporto operativo, la diagnostica per assegnazione
-e le modalità V1 e pianificata.
+L’esito di `activate` contiene le osservazioni READY e ACK per
+assegnazione, ordinate per ID. Conserva lo stesso report al replay.
+Le quantità sono in quanta e il flusso cloud proviene dal piano
+finalizzato. [Prove locali](testing/one-shot-offload-actuation.md#diagnostica-per-assegnazione).
+
+Restano il trasporto operativo e le modalità V1 e pianificata.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

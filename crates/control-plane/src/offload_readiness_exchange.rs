@@ -12,7 +12,7 @@ use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::LogicalEpochTiming;
-use crate::offload_readiness::Readiness;
+use crate::offload_readiness::{AckFailure, Readiness};
 use crate::offload_round_inbox::{InboundPeer, Receipt};
 
 const RETRY_DELAY: Duration = Duration::from_millis(20);
@@ -146,8 +146,9 @@ where
                     .min(peer_timeout);
                 remaining = remaining.saturating_sub(1);
                 let bytes: Arc<[u8]> = bytes.into();
-                let accepted = self.send(send, peer, &bytes, now + allowance).await;
-                complete &= accepted
+                let result = self.send(send, peer, &bytes, now + allowance).await;
+                let accepted = result == Some(Ok(()));
+                let acknowledged = accepted
                     && (phase != Phase::ReadyAck
                         || self.readiness.acknowledge(
                             peer,
@@ -157,30 +158,55 @@ where
                             (self.peers_current)(),
                             &self.generation,
                         ));
+                #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                if phase == Phase::ReadyAck
+                    && !acknowledged
+                    && let Some(result) = result
+                {
+                    self.readiness.record_ack_failure(
+                        peer,
+                        &bytes,
+                        result.err().unwrap_or(AckFailure::TransportError),
+                    );
+                }
+                complete &= acknowledged;
             }
         }
         Ok(complete)
     }
 
-    async fn send<S, F>(&mut self, send: &S, peer: &str, bytes: &Arc<[u8]>, until: Instant) -> bool
+    async fn send<S, F>(
+        &mut self,
+        send: &S,
+        peer: &str,
+        bytes: &Arc<[u8]>,
+        until: Instant,
+    ) -> Option<Result<(), AckFailure>>
     where
         S: Fn(String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
     {
+        let mut last_failure = None;
         while Instant::now() < until && (self.peers_current)() {
             let result = self
                 .while_receiving(timeout_at(until, send(peer.to_owned(), Arc::clone(bytes))))
                 .await;
-            if matches!(result, Ok(Some(reply)) if reply == [1])
-                && Instant::now() < until
-                && (self.peers_current)()
-            {
-                return true;
-            }
+            let failure = match result {
+                Ok(Some(reply)) if reply == [1] => {
+                    if Instant::now() < until && (self.peers_current)() {
+                        return Some(Ok(()));
+                    }
+                    AckFailure::Timeout
+                }
+                Ok(Some(reply)) if reply == [0] => AckFailure::PeerRefused,
+                Ok(Some(_)) => AckFailure::TransportError,
+                Ok(None) | Err(_) => AckFailure::Timeout,
+            };
+            last_failure = Some(failure);
             self.while_receiving(sleep_until((Instant::now() + RETRY_DELAY).min(until)))
                 .await;
         }
-        false
+        last_failure.map(Err)
     }
 
     async fn wait_for_ready(&mut self, peer: &str, reserve: Duration) {
@@ -375,6 +401,31 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             buyer.committed().next().map(|grant| grant.quantity),
             (!lose_ack_reply).then_some(2)
         );
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        {
+            let (assignment, observed) = buyer.observations().next().unwrap();
+            assert_eq!(assignment.id, "capacity");
+            assert_eq!(assignment.quantity, 3);
+            assert!(observed.ready_received && observed.ack_sent && !observed.ack_received);
+            assert_eq!(observed.ack_response_received, !lose_ack_reply);
+            assert_eq!(
+                observed.confirmed_quantity,
+                if lose_ack_reply { 0 } else { 2 }
+            );
+            assert_eq!(
+                observed.reason.as_str(),
+                if lose_ack_reply {
+                    "TIMEOUT"
+                } else {
+                    "PARTIAL_READY"
+                }
+            );
+            let (_, observed) = seller.observations().next().unwrap();
+            assert!(!observed.ready_received && !observed.ack_sent && observed.ack_received);
+            assert!(!observed.ack_response_received);
+            assert_eq!(observed.confirmed_quantity, 2);
+            assert_eq!(observed.reason.as_str(), "PARTIAL_READY");
+        }
         let ack_packets = ack_packets.into_inner();
         assert_eq!(ack_packets.len(), if lose_ack_reply { 3 } else { 1 });
         for (index, (at, bytes)) in ack_packets.iter().enumerate() {

@@ -13,6 +13,10 @@ use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
+#[path = "offload_diagnostics_http.rs"]
+mod diagnostics_http;
+
+use self::diagnostics_http::{AssignmentDiagnostic, diagnostics};
 use super::clock_health::ClockSample;
 use super::epoch_events::{Entry, EventLog};
 use super::prepare_service::{Members, Membership, PeerContact, Prepare, PrepareError};
@@ -289,8 +293,8 @@ async fn prepare(
             desired_replicas: &desired,
             ready_replicas: &BTreeMap::new(),
             reason: Some("negotiated; explicit activation required"),
-            prepared_at: jiff::Timestamp::now().to_string(),
-            diagnostics: [],
+            prepared_at: &jiff::Timestamp::now().to_string(),
+            diagnostics: Vec::new(),
         })
         .into_response(),
         Ok(Err(PrepareError::Invalid(message))) => invalid(message),
@@ -507,22 +511,23 @@ struct Report<'a> {
     desired_replicas: &'a BTreeMap<String, i32>,
     ready_replicas: &'a BTreeMap<String, i32>,
     reason: Option<&'static str>,
-    prepared_at: String,
-    diagnostics: [(); 0],
+    prepared_at: &'a str,
+    diagnostics: Vec<AssignmentDiagnostic<'a>>,
 }
 
 fn activation_response(report: &ActivationOutcome) -> Response {
     let Ok(plan) = Plan::new(&report.plan, report.local_fallback) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let prepared_at = report.prepared_at.to_string();
     Json(Report {
         status: report.status.as_str(),
         plan: Some(plan),
         desired_replicas: &report.desired_replicas,
         ready_replicas: &report.ready_replicas,
         reason: Some("ready subset; unacknowledged outbound goes to terminal cloud"),
-        prepared_at: report.prepared_at.to_string(),
-        diagnostics: [],
+        prepared_at: &prepared_at,
+        diagnostics: diagnostics(report, &prepared_at),
     })
     .into_response()
 }
@@ -534,8 +539,103 @@ fn failed(reason: &'static str, at: jiff::Timestamp) -> Response {
         desired_replicas: &BTreeMap::new(),
         ready_replicas: &BTreeMap::new(),
         reason: Some(reason),
-        prepared_at: at.to_string(),
-        diagnostics: [],
+        prepared_at: &at.to_string(),
+        diagnostics: Vec::new(),
     })
     .into_response()
+}
+
+#[tokio::test]
+async fn offload_activation_serializes_assignment_observations() {
+    use crate::offload_actuation::{ActivationDiagnostics, ActivationStatus, DiagnosticRow};
+    use crate::offload_auction_state::{Assignment, RoundEnvelope};
+    use crate::offload_readiness::{AckFailure, DiagnosticReason, Observation};
+    use serde_json::json;
+    use std::time::Duration;
+
+    let report = ActivationOutcome {
+        status: ActivationStatus::Degraded,
+        plan: Arc::new(RoutingPlan {
+            local: RoundEnvelope {
+                sender: "buyer".into(),
+                incarnation: "b-run".into(),
+                target: String::new(),
+                round: 2,
+                message: String::new(),
+                epoch: 42,
+                start: 0,
+                end: 1_000_000_000,
+                revision: 1,
+            },
+            quantum: 0.1,
+            functions: BTreeMap::new(),
+        }),
+        desired_replicas: BTreeMap::new(),
+        ready_replicas: BTreeMap::new(),
+        prepared_at: jiff::Timestamp::UNIX_EPOCH,
+        local_fallback: false,
+        diagnostics: Arc::new(ActivationDiagnostics {
+            session: Some("session".into()),
+            elapsed: Duration::from_millis(250),
+            rows: vec![DiagnosticRow {
+                assignment: Assignment {
+                    id: "grant".into(),
+                    buyer: "buyer".into(),
+                    buyer_incarnation: "b-run".into(),
+                    seller: "seller".into(),
+                    seller_incarnation: "s-run".into(),
+                    function: "f".into(),
+                    version: "image".into(),
+                    seller_generation: 1,
+                    buyer_generation: 2,
+                    epoch: 42,
+                    quantity: 3,
+                    ready: false,
+                },
+                observation: Observation {
+                    confirmed_quantity: 0,
+                    ready_received: true,
+                    ack_sent: true,
+                    ack_received: false,
+                    ack_response_received: false,
+                    reason: DiagnosticReason::Failed(AckFailure::Timeout),
+                },
+                residual_cloud_rate: 0.5,
+            }],
+        }),
+    };
+    let response = activation_response(&report);
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        data["diagnostics"],
+        json!([{
+            "observedAtUtc": "1970-01-01T00:00:00Z",
+            "monotonicOffsetSeconds": 0.25,
+            "sessionId": "session",
+            "nodeId": "buyer",
+            "epoch": 42,
+            "round": 2,
+            "assignmentId": "grant",
+            "function": "f",
+            "version": "image",
+            "buyerGeneration": 2,
+            "sellerGeneration": 1,
+            "buyerId": "buyer",
+            "buyerIncarnation": "b-run",
+            "sellerId": "seller",
+            "sellerIncarnation": "s-run",
+            "negotiatedQuantity": 3,
+            "confirmedQuantity": 0,
+            "readyReceived": true,
+            "ackSent": true,
+            "ackReceived": false,
+            "ackResponseReceived": false,
+            "reason": "TIMEOUT",
+            "residualCloudRate": 0.5
+        }])
+    );
 }

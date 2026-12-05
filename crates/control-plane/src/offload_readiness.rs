@@ -11,10 +11,56 @@ use crate::offload_auction_codec::{
 use crate::offload_auction_state::{Assignment, RoundEnvelope};
 use crate::offload_round_inbox::{Receipt, RoundEpoch};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AckFailure {
+    Timeout,
+    PeerRefused,
+    TransportError,
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[derive(Clone, Copy)]
+pub(crate) enum DiagnosticReason {
+    Confirmed,
+    PartialReady,
+    ReadyNotReceived,
+    AckNotReceived,
+    NotAttempted,
+    Failed(AckFailure),
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+impl DiagnosticReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "CONFIRMED",
+            Self::PartialReady => "PARTIAL_READY",
+            Self::ReadyNotReceived => "READY_NOT_RECEIVED",
+            Self::AckNotReceived => "ACK_NOT_RECEIVED",
+            Self::NotAttempted => "NOT_ATTEMPTED_TIME_WINDOW",
+            Self::Failed(AckFailure::Timeout) => "TIMEOUT",
+            Self::Failed(AckFailure::PeerRefused) => "PEER_REFUSED",
+            Self::Failed(AckFailure::TransportError) => "TRANSPORT_ERROR",
+        }
+    }
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) struct Observation {
+    pub(crate) confirmed_quantity: i64,
+    pub(crate) ready_received: bool,
+    pub(crate) ack_sent: bool,
+    pub(crate) ack_received: bool,
+    pub(crate) ack_response_received: bool,
+    pub(crate) reason: DiagnosticReason,
+}
+
 struct Grant {
     original: Assignment,
     ready: Option<i64>,
     committed: bool,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    ack_failure: Option<AckFailure>,
 }
 
 pub(crate) struct Readiness {
@@ -46,6 +92,8 @@ impl Readiness {
                             original,
                             ready: None,
                             committed: false,
+                            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                            ack_failure: None,
                         },
                     )
                 })
@@ -157,6 +205,10 @@ impl Readiness {
         if !eligible || now >= self.epoch.deadline {
             return None;
         }
+        self.decode_epoch(bytes)
+    }
+
+    fn decode_epoch(&self, bytes: &[u8]) -> Option<Batch> {
         let batch = match &self.epoch.session {
             Some(session) => LogicalBatch::decode(bytes)
                 .ok()?
@@ -311,6 +363,61 @@ impl Readiness {
             })
     }
 
+    /// Record the failure only for grants in the exact sent batch.
+    /// The send window may have ended by the time the result arrives.
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn record_ack_failure(&mut self, peer: &str, sent: &[u8], failure: AckFailure) {
+        let Some(batch) = self.decode_epoch(sent) else {
+            return;
+        };
+        if batch.position().1 != Phase::ReadyAck
+            || batch.sender() != (&self.local.sender, &self.local.incarnation)
+        {
+            return;
+        }
+        for (target, assignment) in batch.confirmations() {
+            if target == peer
+                && let Some(grant) = self.grants.get_mut(&assignment.id)
+            {
+                grant.ack_failure = Some(failure);
+            }
+        }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn diagnostic_session(&self) -> Option<&str> {
+        self.epoch.session.as_deref()
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn observations(&self) -> impl Iterator<Item = (&Assignment, Observation)> {
+        self.grants.values().map(|grant| {
+            let assignment = &grant.original;
+            let buyer = assignment.buyer == self.local.sender;
+            let confirmed = grant.ready.filter(|_| grant.committed);
+            let reason = match confirmed {
+                Some(quantity) if quantity == assignment.quantity => DiagnosticReason::Confirmed,
+                Some(_) => DiagnosticReason::PartialReady,
+                None if !buyer => DiagnosticReason::AckNotReceived,
+                None if grant.ready.is_none() => DiagnosticReason::ReadyNotReceived,
+                None => grant
+                    .ack_failure
+                    .map_or(DiagnosticReason::NotAttempted, DiagnosticReason::Failed),
+            };
+            (
+                assignment,
+                Observation {
+                    confirmed_quantity: confirmed.unwrap_or(0),
+                    ready_received: buyer && grant.ready.is_some(),
+                    ack_sent: buyer && (grant.committed || grant.ack_failure.is_some()),
+                    ack_received: !buyer && grant.committed,
+                    ack_response_received: buyer && grant.committed,
+                    reason,
+                },
+            )
+        })
+    }
+
     pub(crate) fn close(&mut self) {
         self.closed = true;
     }
@@ -411,6 +518,57 @@ mod tests {
             buyer.close();
             assert_eq!(receive(&mut buyer, &repeated), Receipt::Accepted);
         }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[test]
+    fn offload_ack_failure_applies_only_to_the_assignments_actually_sent() {
+        let mut buyer = buyer();
+        let other = Assignment {
+            id: "assignment-2".into(),
+            ..grant()
+        };
+        buyer.grants.insert(
+            other.id.clone(),
+            Grant {
+                original: other.clone(),
+                ready: None,
+                committed: false,
+                ack_failure: None,
+            },
+        );
+        let reasons = |buyer: &Readiness| {
+            buyer
+                .observations()
+                .map(|(_, observation)| observation.reason.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reasons(&buyer),
+            ["READY_NOT_RECEIVED", "READY_NOT_RECEIVED"]
+        );
+        let first = grant().confirmed(4).unwrap();
+        assert_eq!(
+            buyer.receive("seller", &ready(&[first]), 10, true, |_, _| true),
+            Receipt::Accepted
+        );
+        let sent = buyer.request("seller", Phase::ReadyAck).unwrap().unwrap();
+        assert_eq!(
+            buyer.receive(
+                "seller",
+                &ready(&[other.confirmed(4).unwrap()]),
+                11,
+                true,
+                |_, _| true
+            ),
+            Receipt::Accepted
+        );
+        buyer.record_ack_failure("seller", &sent, AckFailure::PeerRefused);
+        assert_eq!(
+            reasons(&buyer),
+            ["PEER_REFUSED", "NOT_ATTEMPTED_TIME_WINDOW"]
+        );
+        assert_eq!(buyer.committed().count(), 0);
     }
 
     #[test]

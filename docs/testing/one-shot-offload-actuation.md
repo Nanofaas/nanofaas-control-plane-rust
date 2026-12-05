@@ -115,8 +115,8 @@ Due replay ricevono lo stesso oggetto JSON, incluso `preparedAt`, e
 le richieste per altre sessioni o epoche sostituite ricevono 409.
 Un’epoca predisposta ma scaduta restituisce `FAILED` con lo stesso
 esito al replay, senza invii al Docker Engine. Il router restituisce
-il piano, i conteggi e l’esito. La diagnostica per singola
-assegnazione resta da esporre.
+il piano, i conteggi, l’esito e le [osservazioni per
+assegnazione](#diagnostica-per-assegnazione).
 
 `docker_one_shot_prepares_and_activates_from_http` monta il router
 della sessione con una vista peer simulata. Installa una configurazione
@@ -248,5 +248,48 @@ fixture e il router locale.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib offload_
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib docker_one_shot
+```
+
+
+## Diagnostica per assegnazione
+
+Il report di attivazione V2 espone `diagnostics` in ordine di ID.
+Le quantità negoziate e confermate sono in quanta di flusso.
+`residualCloudRate` è il flusso in richieste al secondo letto dal
+piano finalizzato per la funzione. Il tempo monotono parte dalla
+preparazione fisica. Il report osserva lo stato alla finalizzazione,
+e il replay legge lo stesso snapshot.
+
+Un compratore apre la rotta solo dopo una risposta valida al proprio
+ACK. Il venditore può aver ricevuto l’ACK anche quando il compratore
+ha perso la risposta. La prova a tempo virtuale copre i due lati con
+una conferma parziale, perdita della risposta e ritentativi. Un’altra
+prova verifica che il rifiuto si applichi soltanto alle assegnazioni
+contenute nei byte inviati, anche se nel frattempo è arrivato un
+ulteriore READY.
+
+L’adattatore locale rappresenta l’assenza di risposta come `TIMEOUT`,
+il rifiuto esplicito come `PEER_REFUSED` e una risposta malformata
+come `TRANSPORT_ERROR`. Il simulatore usa `None` anche per le
+risposte perse. Il trasporto operativo dovrà rendere disponibili
+eventuali errori di connessione distinti dall’assenza di risposta.
+
+La prova del report HTTP controlla i 23 campi JSON con uno snapshot
+sintetico. Per lo stesso campione di ACK perso, il record
+`PlanActivation.AssignmentDiagnostic` estratto dal commit Java
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8` ha prodotto gli stessi
+valori con Jackson 3.1.8. Le prove del protocollo usano due peer
+simulati in locale.
+DeepSeek via Claude Code `--effort xhigh` ha preparato il mapping dei
+campi (SHA-256 del file originale
+`d9c88bbb168e487bf8e599fa0dd4e95c8462feb5a5402f142156785e70093e09`).
+Codex ha verificato il mapping rispetto al record Java, ha riusato il
+timestamp già formattato nel report e ha lasciato diagnosi e timeout
+nel driver READY/ACK.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib offload_
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib confirmation_retries_without_routing
 cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib docker_one_shot
 ```
