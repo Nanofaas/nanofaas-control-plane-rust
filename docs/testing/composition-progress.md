@@ -322,3 +322,29 @@ and the nine configured source rules. The source analyzer reported
 7,332 unresolved references outside the verified scope. The native
 containerd evidence is recorded separately in the
 [provider review](../reviews/2026-12-04-containerd-adapter-first-review.md).
+
+### Core release image smoke test
+
+`scripts/test-core-image-local.sh` takes the artifact directory and a
+disposable Docker socket in the caller's private network namespace. It
+checks the manifest, imports a temporary runtime image with the Linux
+loader, required libraries and CA bundle, and starts the server with a
+read-only root and a temporary catalog mount. It verifies the management
+probe, the empty function list, binary identity and graceful shutdown.
+
+```sh
+sh scripts/test-core-image-local.sh /absolute/path/test-docker.sock /tmp/nanofaas-core-artifact
+```
+
+On Docker Engine 20.10.24, the image for the release checkpoint above
+occupied 9,939,681 bytes in Docker's image metadata. The archive was
+9,960,448 bytes. Both endpoints returned 200, the in-image executable
+matched the artifact byte for byte and shutdown returned exit code 0.
+The fixture builds from local files and uses no registry. These are
+diagnostic image sizes for the tested GNU/Linux host. Packaging SDK
+components and emitting the final distribution report remain M6 work.
+
+```text
+image ID    sha256:75189aef4440ecf37b89e3696252c81fc573dc19baa5368531dafffbf6112f5e
+archive SHA 23b73634a6991f0a80910f37f9c887696736c445b49560256f85c4f56e0be95d
+```
