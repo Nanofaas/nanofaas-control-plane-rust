@@ -19,7 +19,10 @@ mod diagnostics_http;
 use self::diagnostics_http::{AssignmentDiagnostic, diagnostics};
 use super::clock_health::ClockSample;
 use super::epoch_events::{Entry, EventLog};
-use super::prepare_service::{Members, Membership, PeerContact, Prepare, PrepareError};
+use super::prepare_service::{
+    Members, Membership, PeerContact, Preparation, Prepare, PrepareError,
+};
+use super::scheduled_service::{Start, StartBody};
 use super::{
     ActivationFailure, ActivationTicket, Administration, ClockHealth, Command, Configure,
     ConfigureError, LogicalEpochService,
@@ -72,6 +75,10 @@ impl LogicalEpochService {
             .route(
                 "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/activate",
                 post(activate),
+            )
+            .route(
+                "/v1/admin/offload/one-shot/sessions/{session}/start",
+                post(start),
             )
             .with_state(Admin {
                 commands: self.commands.clone(),
@@ -217,6 +224,9 @@ fn offload_event_entries_match_jackson_wire() {
 }
 
 async fn drain_and_release(State(admin): State<Admin>) -> Response {
+    if admin.administration.borrow().busy {
+        return conflict();
+    }
     let Ok(permit) = admin.preparation.try_acquire_owned() else {
         return conflict();
     };
@@ -239,6 +249,52 @@ async fn drain_and_release(State(admin): State<Admin>) -> Response {
     }
     match result.await {
         Ok(released) => Json(released).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn start(
+    State(admin): State<Admin>,
+    Path(session): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(status) = require_json(request.headers()) {
+        return status.into_response();
+    }
+    let bytes = match document(request, 8192).await {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
+    };
+    let Ok(crate::java_json::JsonObject(body)) =
+        serde_json::from_slice::<crate::java_json::JsonObject<StartBody>>(&bytes)
+    else {
+        return invalid("invalid logical session start");
+    };
+    let Ok(permit) = admin.preparation.try_acquire_owned() else {
+        return conflict();
+    };
+    let first_epoch = body.first_epoch;
+    let (reply, result) = oneshot::channel();
+    if admin
+        .commands
+        .send(Command::Arm(Start {
+            session: session.clone(),
+            body,
+            permit,
+            reply,
+        }))
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match result.await {
+        Ok(Ok(())) => Json(serde_json::json!({
+            "schemaVersion": 2, "sessionId": session, "firstEpoch": first_epoch, "armed": true,
+        }))
+        .into_response(),
+        Ok(Err(ConfigureError::Invalid(reason))) => invalid(reason),
+        Ok(Err(ConfigureError::Conflict)) => conflict(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
@@ -273,11 +329,15 @@ async fn prepare(
     if admin
         .commands
         .send(Command::Prepare(Prepare {
-            session,
-            epoch,
-            window,
-            incarnation: admin.local.incarnation,
-            membership: admin.membership,
+            work: Preparation {
+                session,
+                epoch,
+                window,
+                scheduled_at: None,
+                incarnation: admin.local.incarnation,
+                membership: admin.membership,
+                members: None,
+            },
             permit,
             reply,
         }))
@@ -396,7 +456,7 @@ async fn status(State(admin): State<Admin>) -> Response {
         ),
         revision,
         active_plan,
-        automatic_armed: false,
+        automatic_armed: administration.automatic_armed,
     })
     .into_response()
 }

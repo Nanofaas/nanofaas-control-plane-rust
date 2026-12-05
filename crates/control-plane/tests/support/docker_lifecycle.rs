@@ -1369,7 +1369,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[tokio::test]
 async fn docker_one_shot_prepares_and_activates_from_http() {
-    exercise_one_shot_http(crate::config::ForecastProvider::Oracle).await;
+    exercise_one_shot_http(crate::config::ForecastProvider::Oracle, false).await;
 }
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
@@ -1384,14 +1384,25 @@ fn one_shot_recipe_clock() -> crate::offload_epoch_lifecycle::ClockHealth {
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[tokio::test]
 async fn docker_one_shot_uses_local_fallback_when_ewma_has_no_samples() {
-    exercise_one_shot_http(crate::config::ForecastProvider::Ewma).await;
+    exercise_one_shot_http(crate::config::ForecastProvider::Ewma, false).await;
 }
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvider) {
+#[tokio::test]
+async fn docker_one_shot_arms_activates_and_disarms_scheduled_v2() {
+    exercise_one_shot_http(crate::config::ForecastProvider::Oracle, true).await;
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+async fn exercise_one_shot_http(
+    forecast_provider: crate::config::ForecastProvider,
+    scheduled: bool,
+) {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
-    use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs, PeerContact};
+    use crate::offload_epoch_lifecycle::{
+        LogicalEpochService, LogicalEpochs, PeerContact, ScheduleTransport,
+    };
     use crate::{AppState, Config};
     use aws_lc_rs::digest::{SHA256, digest};
     use axum::{
@@ -1416,7 +1427,22 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
     .await;
     let runtime = Fixture::start().await;
     installed_runtime(&runtime, "process-a");
-    installed_runtime(&runtime, "process-a");
+    let ready_gate = if scheduled {
+        let gate = Arc::new(crate::kubernetes_http_fixture::Gate::new(2));
+        runtime.push("GET", "/health", Reply::Status(200));
+        runtime.push(
+            "GET",
+            "/runtime/status",
+            Reply::Gate {
+                gate: Arc::clone(&gate),
+                response: Box::new(Reply::Json(200, one_shot_status("process-a", 0))),
+            },
+        );
+        Some(gate)
+    } else {
+        installed_runtime(&runtime, "process-a");
+        None
+    };
     let provider = Arc::new(manager(&fake, &runtime).await);
     let config = Config {
         experimental_in_memory: true,
@@ -1497,6 +1523,18 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         )
         .unwrap();
     let scope = Arc::new(RwLock::new(Arc::new(BTreeMap::new())));
+    let local = PeerContact {
+        incarnation: "edge-run".into(),
+        invocation_uri: Some("http://edge:8080".parse().unwrap()),
+    };
+    let schedule = scheduled.then(|| {
+        let scope = Arc::clone(&scope);
+        ScheduleTransport::new(
+            local.clone(),
+            move || Arc::clone(&scope.read().unwrap()),
+            |_, _| std::future::ready(None),
+        )
+    });
     let (_peer_sender, inbox) = tokio::sync::mpsc::channel(1);
     let mut service = LogicalEpochService::start(
         LogicalEpochs::new(
@@ -1510,15 +1548,11 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         |_, _| std::future::ready(None),
         || true,
         one_shot_recipe_clock(),
+        schedule,
     );
     let peer_scope = Arc::clone(&scope);
-    let admin = service.administrative_routes(
-        PeerContact {
-            incarnation: "edge-run".into(),
-            invocation_uri: Some("http://edge:8080".parse().unwrap()),
-        },
-        move || Arc::clone(&peer_scope.read().unwrap()),
-    );
+    let admin =
+        service.administrative_routes(local, move || Arc::clone(&peer_scope.read().unwrap()));
     let mut settings: Value = serde_json::from_str(include_str!(
         "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
     ))
@@ -1650,6 +1684,177 @@ async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvid
         put_config("0", &settings).await.unwrap().status(),
         StatusCode::OK
     );
+    if scheduled {
+        settings["scheduled"] = true.into();
+        assert_eq!(
+            put_config("1", &settings).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let start = |session, epoch, delay| {
+            admin.clone().oneshot(
+                Request::post(format!(
+                    "/v1/admin/offload/one-shot/sessions/{session}/start"
+                ))
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"firstEpoch": epoch, "activationDelay": delay}).to_string(),
+                ))
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            start("wrong", 0, "PT2S").await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            start("session", 0, "PT0S").await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post(0, "prepare", window(0)).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            service
+                .receive_initiation("unknown".into(), Arc::from(vec![b' '; 8193]))
+                .await,
+            [0],
+        );
+        assert_eq!(
+            service
+                .receive_initiation("unknown".into(), Arc::from(&b"{}"[..]))
+                .await,
+            [0],
+        );
+        let before = fake.requests().len();
+        let reply = data(start("session", 0, "PT2S").await.unwrap()).await;
+        assert_eq!(
+            reply,
+            json!({"schemaVersion": 2, "sessionId": "session", "firstEpoch": 0, "armed": true})
+        );
+        assert_eq!(
+            data(start("session", 0, "PT2S").await.unwrap()).await,
+            reply
+        );
+        assert_eq!(
+            start("session", 1, "PT2S").await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let mut changed = settings.clone();
+        changed["leadTime"] = "PT0.9S".into();
+        assert_eq!(
+            put_config("2", &changed).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let state = data(get_status().await.unwrap()).await;
+                assert_eq!(state["automaticArmed"], true);
+                if state["state"] == "NEGOTIATED" {
+                    assert_eq!(state["activePlan"], json!({}));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fake.requests().len(), before);
+        let before_probe = runtime
+            .requests()
+            .iter()
+            .filter(|request| request.path() == "/runtime/status")
+            .count();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while runtime
+                .requests()
+                .iter()
+                .filter(|request| request.path() == "/runtime/status")
+                .count()
+                <= before_probe
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("activation must reach its held readiness probe");
+        *scope.write().unwrap() = Arc::new(BTreeMap::from([(
+            "neighbor".into(),
+            PeerContact {
+                incarnation: "neighbor-run".into(),
+                invocation_uri: None,
+            },
+        )]));
+        let packet = |kind, epoch| {
+            let (start, end) = labels(epoch);
+            serde_json::to_vec(&json!({
+                "schemaVersion": 2, "kind": kind, "sessionId": "session",
+                "senderId": "neighbor", "incarnation": "neighbor-run", "epoch": epoch,
+                "startsAt": jiff::Timestamp::from_nanosecond(start).unwrap().to_string(),
+                "endsAt": jiff::Timestamp::from_nanosecond(end).unwrap().to_string(),
+                "activationDelay": "PT1S",
+            }))
+            .unwrap()
+            .into()
+        };
+        let observed = tokio::time::timeout(Duration::from_millis(250), async {
+            let reply = service
+                .receive_initiation("neighbor".into(), packet("STATUS_REQUEST", 0))
+                .await;
+            let duplicate = service
+                .receive_initiation("neighbor".into(), packet("PROPOSE", 0))
+                .await;
+            let next = service
+                .receive_initiation("neighbor".into(), packet("PROPOSE", 1))
+                .await;
+            (reply, duplicate, next)
+        })
+        .await;
+        *scope.write().unwrap() = Arc::default();
+        ready_gate
+            .expect("scheduled fixture gate")
+            .arrive_and_wait()
+            .await;
+        let (reply, duplicate, next) = observed.unwrap();
+        let status: Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(status["kind"], "STATUS");
+        assert_eq!(status["epoch"], 0);
+        assert_eq!(duplicate, [1]);
+        assert_eq!(next, [0]);
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let state = data(get_status().await.unwrap()).await;
+                if state["state"] == "PREPARED" {
+                    assert_eq!(state["activePlan"]["epoch"], 0);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let events = data(get_events("0/events").await.unwrap()).await;
+        assert_eq!(events["entries"][0]["event"]["status"], "NEGOTIATED");
+        assert_eq!(events["entries"][1]["event"]["status"], "PREPARED");
+        settings["scheduled"] = false.into();
+        assert_eq!(
+            put_config("2", &settings).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            data(get_status().await.unwrap()).await["automaticArmed"],
+            false
+        );
+        assert_eq!(
+            start("session", 1, "PT2S").await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        service.shutdown().await.unwrap();
+        state.join_shutdown().await.unwrap();
+        runtime.shutdown().await;
+        return;
+    }
     assert_eq!(
         post(0, "prepare", window(1)).await.unwrap().status(),
         StatusCode::BAD_REQUEST
@@ -2011,6 +2216,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         |_, _| async { None },
         || true,
         one_shot_recipe_clock(),
+        None,
     );
     let admin = administration.administrative_routes(
         crate::offload_epoch_lifecycle::PeerContact {
@@ -2733,6 +2939,8 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         || true,
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
         one_shot_recipe_clock(),
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        None,
     );
     let routes = service.route_view();
     let generation = i64::try_from(target.id).unwrap();

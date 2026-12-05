@@ -26,6 +26,14 @@ pub(crate) use clock_health::ClockHealth;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_initiation.rs"]
 mod initiation;
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "offload_scheduled_service.rs"]
+mod scheduled_service;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) use scheduled_service::ScheduleTransport;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+use scheduled_service::Scheduled;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_initiation_codec.rs"]
 mod initiation_codec;
@@ -54,6 +62,7 @@ type Outcome = Result<Arc<ActivationOutcome>, ActivationFailure>;
 struct Administration {
     state: &'static str,
     busy: bool,
+    automatic_armed: bool,
 }
 
 #[derive(Clone)]
@@ -132,6 +141,8 @@ enum Command {
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     Prepare(prepare_service::Prepare),
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    Arm(scheduled_service::Start),
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     DrainAndRelease {
         permit: tokio::sync::OwnedSemaphorePermit,
         reply: oneshot::Sender<bool>,
@@ -155,6 +166,8 @@ pub(crate) struct LogicalEpochService {
     clock: Arc<ClockHealth>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     events: Arc<EventLog>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    initiation_inbox: Option<mpsc::Sender<scheduled_service::Packet>>,
 }
 
 impl LogicalEpochService {
@@ -165,6 +178,9 @@ impl LogicalEpochService {
         send: S,
         peers_current: P,
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))] clock: ClockHealth,
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))] scheduled: Option<
+            ScheduleTransport,
+        >,
     ) -> Self
     where
         S: Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
@@ -179,11 +195,14 @@ impl LogicalEpochService {
         let (admin, administration) = watch::channel(Administration {
             state: "UNCONFIGURED",
             busy: false,
+            automatic_armed: false,
         });
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
         let status_state = state.clone();
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
         let events = Arc::new(EventLog::new(10_000));
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let (scheduled, initiation_inbox) = scheduled.map(Scheduled::attach).unzip();
         let owner = Owner {
             session: session.clone(),
             lifecycle,
@@ -198,6 +217,8 @@ impl LogicalEpochService {
             node_id: Arc::from(status_state.config().forecasting.node_id.as_str()),
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             events: Arc::clone(&events),
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            scheduled,
         };
         Self {
             session,
@@ -215,7 +236,31 @@ impl LogicalEpochService {
             clock: Arc::new(clock),
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             events,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            initiation_inbox,
         }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) async fn receive_initiation(&self, sender: String, bytes: Arc<[u8]>) -> Vec<u8> {
+        let Some(inbox) = &self.initiation_inbox else {
+            return vec![0];
+        };
+        if bytes.len() > initiation_codec::MAX_PACKET_BYTES {
+            return vec![0];
+        }
+        let (reply, result) = oneshot::channel();
+        if inbox
+            .try_send(scheduled_service::Packet {
+                sender,
+                bytes,
+                reply,
+            })
+            .is_err()
+        {
+            return vec![0];
+        }
+        result.await.unwrap_or_else(|_| vec![0])
     }
 
     pub(crate) fn route_view(&self) -> RouteView {
@@ -304,6 +349,8 @@ struct Owner {
     node_id: Arc<str>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     events: Arc<EventLog>,
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    scheduled: Option<Scheduled>,
 }
 
 impl Owner {
@@ -314,28 +361,14 @@ impl Owner {
         P: Fn() -> bool,
     {
         loop {
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            let due = scheduled_service::next(&mut self.scheduled);
+            #[cfg(not(all(feature = "forecasting", feature = "offload-profile-api")))]
+            let due = std::future::pending::<()>();
             tokio::select! {
                 biased;
                 Some(epoch) = requested(&mut self.slot) => {
-                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-                    let started = tokio::time::Instant::now();
-                    let result = self.activate(epoch, &send, &peers_current).await;
-                    let slot = self.slot.as_ref().expect("requested staged epoch");
-                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-                    {
-                        let status = result.as_ref().map_or("FAILED", |item| item.status.as_str());
-                        if let Some(preparation) = &slot.preparation {
-                            self.record_event(
-                                epoch,
-                                &preparation.incarnation,
-                                status,
-                                status != "PREPARED",
-                                preparation.elapsed + started.elapsed(),
-                            );
-                        }
-                        self.administration.send_modify(|admin| admin.state = status);
-                    }
-                    slot.outcome.send_replace(Some(result.map(Arc::new).map_err(ActivationFailure::new)));
+                    self.complete_activation(epoch, &send, &peers_current).await;
                 }
                 command = self.inbox.recv() => match command {
                     Some(Command::Stage(stage)) => self.stage(*stage).await,
@@ -344,25 +377,120 @@ impl Owner {
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     Some(Command::Prepare(command)) => self.prepare(command, &send, &peers_current).await,
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    Some(Command::Arm(command)) => self.arm(command),
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     Some(Command::DrainAndRelease { permit, reply }) => {
                         let released = self.drain_and_release().await;
                         drop(permit);
                         let _ = reply.send(released);
                     }
                     Some(Command::Shutdown(reply)) => {
+                        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                        self.disarm();
                         let result = self.drain().await;
                         let finished = result.is_ok();
                         let _ = reply.send(result);
                         if finished { return Ok(()); }
                     }
                     None => {
+                        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                        self.disarm();
                         return self.drain().await;
                     }
                 },
+                work = due => {
+                    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                    match work {
+                        scheduled_service::Event::Work(initiation::Work::Prepare(claim)) => self.prepare_claim(claim, &send, &peers_current).await,
+                        scheduled_service::Event::Work(initiation::Work::Activate(epoch)) => self.complete_activation(epoch, &send, &peers_current).await,
+                        scheduled_service::Event::Packet(packet) => {
+                            if let Some(claim) = self.receive_proposal(packet, peers_current()) {
+                                self.prepare_claim(claim, &send, &peers_current).await;
+                            }
+                        }
+                    }
+                    #[cfg(not(all(feature = "forecasting", feature = "offload-profile-api")))]
+                    let () = work;
+                }
                 Some(incoming) = self.inbound.recv() => {
                     receive_prior_epoch(&mut self.lifecycle, &self.state, &self.session, incoming, peers_current());
                 }
             }
+        }
+    }
+
+    async fn complete_activation<S, F>(
+        &mut self,
+        epoch: i64,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+    ) where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        if self
+            .slot
+            .as_ref()
+            .is_some_and(|slot| slot.epoch == epoch && slot.outcome.borrow().is_none())
+        {
+            if let Some(ticket) = self.published.borrow().as_ref() {
+                ticket.request.send_if_modified(|requested| {
+                    let first = !*requested;
+                    *requested = true;
+                    first
+                });
+            }
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            let started = tokio::time::Instant::now();
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            let result = {
+                let mut scheduled = self.scheduled.take();
+                let node_id = Arc::clone(&self.node_id);
+                let result = scheduled_service::while_busy(
+                    &mut scheduled,
+                    &node_id,
+                    peers_current,
+                    self.activate(epoch, send, peers_current),
+                )
+                .await;
+                self.scheduled = scheduled;
+                result
+            };
+            #[cfg(not(all(feature = "forecasting", feature = "offload-profile-api")))]
+            let result = self.activate(epoch, send, peers_current).await;
+            let slot = self.slot.as_ref().expect("requested staged epoch");
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            {
+                let status = result
+                    .as_ref()
+                    .map_or("FAILED", |item| item.status.as_str());
+                if let Some(preparation) = &slot.preparation {
+                    self.record_event(
+                        epoch,
+                        &preparation.incarnation,
+                        status,
+                        status != "PREPARED",
+                        preparation.elapsed + started.elapsed(),
+                    );
+                }
+                self.administration
+                    .send_modify(|admin| admin.state = status);
+            }
+            slot.outcome
+                .send_replace(Some(result.map(Arc::new).map_err(ActivationFailure::new)));
+        }
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        if let Some(scheduled) = &mut self.scheduled {
+            scheduled.activated(epoch);
+        }
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    fn disarm(&mut self) {
+        if let Some(scheduled) = &mut self.scheduled {
+            scheduled.disarm();
+            self.administration
+                .send_modify(|status| status.automatic_armed = false);
         }
     }
 
@@ -402,13 +530,18 @@ impl Owner {
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    fn configure(&self, command: Configure) {
+    fn configure(&mut self, command: Configure) {
         let Configure {
             expected,
             settings,
             reply,
         } = command;
-        let _ = reply.send(self.replace_configuration(expected, settings));
+        let manual = !settings.scheduled;
+        let result = self.replace_configuration(expected, settings);
+        if manual && result.is_ok() {
+            self.disarm();
+        }
+        let _ = reply.send(result);
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
@@ -424,10 +557,19 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
-        if settings.schema_version != 2 || settings.scheduled {
+        if settings.schema_version != 2 || settings.scheduled && self.scheduled.is_none() {
             return Err(ConfigureError::Invalid(
-                "this service requires manual one-shot V2 configuration",
+                "this service requires V2 and a transport for scheduled mode",
             ));
+        }
+        if settings.scheduled
+            && self
+                .scheduled
+                .as_ref()
+                .and_then(Scheduled::configuration)
+                .is_some_and(|armed| armed.settings != settings)
+        {
+            return Err(ConfigureError::Conflict);
         }
         if settings.session_id.as_deref() != Some(self.session.as_str())
             || lifecycle

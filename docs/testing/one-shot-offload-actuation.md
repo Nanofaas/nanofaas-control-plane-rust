@@ -314,10 +314,35 @@ Le fixture usano un orologio virtuale e peer simulati. Verificano
 propagazione su tre nodi, deduplicazione, attivazione e successore
 sul clock monotono, recupero con peer corrente e cancellazione sia
 alla sostituzione sia al disarmo. Il modulo non ha un task proprio.
-Il task della sessione deve ancora montare il timer, armare o
-disarmare tramite API, inoltrare le proposte con retry limitati,
-eseguire prepare e activate e drenare le repliche durante il recupero.
-La configurazione del router corrente accetta V2 manuale.
+
+Il router di test con adattatore peer esplicito monta
+`POST /v1/admin/offload/one-shot/sessions/{session}/start` e
+pubblica `automaticArmed`. Il task della sessione usa il timestamp
+monotono del claim per preparare e attivare tramite il lifecycle
+esistente. Il recupero richiede il rilascio fisico prima di preparare
+la nuova epoca. Un singolo inoltro concorrente per epoca usa fino
+alla concorrenza configurata e al massimo tre tentativi per peer.
+Il canale di ingresso limitato a 16 elementi risponde con rifiuto
+quando è pieno. I duplicati e le richieste STATUS ricevono risposta
+anche mentre è in corso un’attesa dell’asta o del catalogo.
+
+Il recupero registra gli esiti di prepare e activate. Il conteggio
+Java delle epoche saltate nell’evento `CATCH_UP_SKIPPED_*` resta da
+esporre.
+
+Il riesame DeepSeek via Claude Code `--effort xhigh` ha evidenziato
+che un rilascio incompleto durante il recupero può bloccare le
+preparazioni successive. Il task ora ritenta il rilascio prima
+di una nuova preparazione se le ammissioni sono ancora bloccate.
+Il completamento dell’attivazione avanza il timer anche quando
+l’epoca fallisce o il suo ticket è già stato ritirato.
+
+La fixture HTTP con Docker simulato verifica avvio idempotente,
+negoziazione senza mutazioni fisiche, attivazione dal timer e
+disarmo tornando alla modalità manuale. Con il probe di
+readiness sospeso verifica STATUS, replay della proposta e rifiuto
+della proposta successiva durante l’attivazione. Composizione del
+binario e trasporto P2P reale restano da collegare.
 
 DeepSeek via Claude Code `--effort xhigh` ha preparato il codec
 e le fixture (SHA-256 del file originale

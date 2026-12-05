@@ -921,8 +921,12 @@ armato e viene annullata quando una proposta contigua la sostituisce
 o al disarmo. [Prove](testing/one-shot-offload-actuation.md#pianificazione-v2)
 e [riproduzione Java #333](../tools/java-oracles/one-shot-status-overlap/README.md).
 
-Restano il collegamento della pianificazione al task della sessione,
-la relativa API amministrativa, il trasporto operativo e la modalità V1.
+Il router locale accetta l’avvio da `POST .../sessions/{session}/start`
+quando viene montato con l’adattatore di pianificazione. Il task della
+sessione usa il timer monotono per negoziare e attivare e risponde a
+`STATUS` e ai duplicati durante le attese del catalogo. Il passaggio
+alla configurazione manuale disarma la sessione. Restano il trasporto
+P2P operativo, il montaggio nel binario e la modalità V1.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`

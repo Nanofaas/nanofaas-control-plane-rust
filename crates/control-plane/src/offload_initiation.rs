@@ -107,6 +107,16 @@ impl Initiation {
         true
     }
 
+    pub(super) fn is_armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    pub(super) fn configuration(&self) -> Option<&Snapshot> {
+        self.armed
+            .as_ref()
+            .map(|armed| armed.configuration.as_ref())
+    }
+
     pub(super) fn disarm(&mut self) {
         self.armed = None;
     }
@@ -143,7 +153,10 @@ impl Initiation {
     }
 
     pub(super) fn activated(&mut self, epoch: i64) {
-        if let Some(attempt) = self.attempt_in(epoch, Phase::Activating) {
+        if let Some(attempt) = self.armed.as_mut().and_then(|armed| armed.attempt.as_mut())
+            && attempt.claim.epoch == epoch
+            && matches!(attempt.phase, Phase::Ready | Phase::Activating)
+        {
             attempt.phase = Phase::Done;
         }
     }
@@ -176,75 +189,62 @@ impl Initiation {
         let Some(armed) = self.armed.as_mut() else {
             return Receipt::Reject;
         };
-        if !armed.valid(sender, &message) {
-            return Receipt::Reject;
+        if let Some(reply) = armed.existing_receipt(sender, &message, local) {
+            return reply;
         }
         let epoch = message.epoch;
-        match message.kind {
-            Kind::StatusRequest => {
-                let Some(attempt) = &armed.attempt else {
-                    return Receipt::Reject;
-                };
-                armed
-                    .packet(
-                        Kind::Status,
-                        local,
-                        attempt.claim.epoch,
-                        armed.settings().lead_time,
-                    )
-                    .map_or(Receipt::Reject, Receipt::Status)
-            }
-            Kind::Status => Receipt::Reject,
-            Kind::Propose => {
-                if armed
-                    .attempt
-                    .as_ref()
-                    .is_some_and(|attempt| attempt.claim.epoch == epoch)
-                {
-                    return Receipt::Accept;
-                }
-                let Some(next) = armed.next_epoch() else {
-                    return Receipt::Reject;
-                };
-                if epoch == next {
-                    return armed
-                        .claim(epoch, message.activation_delay, now, false)
-                        .map_or(Receipt::Reject, Receipt::Prepare);
-                }
-                if epoch < next {
-                    return Receipt::Reject;
-                }
-                if let Some(pending) = &armed.pending_status {
-                    return if pending.epoch == epoch {
-                        Receipt::Accept
-                    } else {
-                        Receipt::Reject
-                    };
-                }
-                let Some(request) = armed
-                    .packet(Kind::StatusRequest, local, epoch, message.activation_delay)
-                    .and_then(|packet| packet.encode())
-                else {
-                    return Receipt::Reject;
-                };
-                let Some(until) = std_duration(armed.settings().negotiation.peer_timeout)
-                    .and_then(|timeout| now.checked_add(timeout))
-                else {
-                    return Receipt::Reject;
-                };
-                let response = request_status(message.sender_id.clone(), request);
-                armed.pending_status = Some(PendingStatus {
-                    peer: message.sender_id,
-                    incarnation: message.incarnation,
-                    epoch,
-                    reply: Box::pin(async move {
-                        let bytes = timeout_at(until, response).await.ok()??;
-                        Message::decode(&bytes)
-                    }),
-                });
-                Receipt::Accept
-            }
+        let Some(next) = armed.next_epoch() else {
+            return Receipt::Reject;
+        };
+        if epoch == next {
+            return armed
+                .claim(epoch, message.activation_delay, now, false)
+                .map_or(Receipt::Reject, Receipt::Prepare);
         }
+        if epoch < next {
+            return Receipt::Reject;
+        }
+        if let Some(pending) = &armed.pending_status {
+            return if pending.epoch == epoch {
+                Receipt::Accept
+            } else {
+                Receipt::Reject
+            };
+        }
+        let Some(request) = armed
+            .packet(Kind::StatusRequest, local, epoch, message.activation_delay)
+            .and_then(|packet| packet.encode())
+        else {
+            return Receipt::Reject;
+        };
+        let Some(until) = std_duration(armed.settings().negotiation.peer_timeout)
+            .and_then(|timeout| now.checked_add(timeout))
+        else {
+            return Receipt::Reject;
+        };
+        let response = request_status(message.sender_id.clone(), request);
+        armed.pending_status = Some(PendingStatus {
+            peer: message.sender_id,
+            incarnation: message.incarnation,
+            epoch,
+            reply: Box::pin(async move {
+                let bytes = timeout_at(until, response).await.ok()??;
+                Message::decode(&bytes)
+            }),
+        });
+        Receipt::Accept
+    }
+
+    pub(super) fn existing_receipt(
+        &self,
+        sender: (&str, &str),
+        message: &Message,
+        local: (&str, &str),
+    ) -> Receipt {
+        self.armed
+            .as_ref()
+            .and_then(|armed| armed.existing_receipt(sender, message, local))
+            .unwrap_or(Receipt::Reject)
     }
 
     /// The caller can select this future together with commands and the timer.
@@ -366,6 +366,44 @@ impl Armed {
             ends_at: Timestamp::from_nanosecond(until).ok()?,
             activation_delay,
         })
+    }
+
+    // A matched duplicate or a STATUS query can be answered during the current work.
+    // None means a new valid proposal must go through the normal owner admission.
+    fn existing_receipt(
+        &self,
+        sender: (&str, &str),
+        message: &Message,
+        local: (&str, &str),
+    ) -> Option<Receipt> {
+        if !self.valid(sender, message) {
+            return Some(Receipt::Reject);
+        }
+        match message.kind {
+            Kind::StatusRequest => Some(
+                self.attempt
+                    .as_ref()
+                    .and_then(|attempt| {
+                        self.packet(
+                            Kind::Status,
+                            local,
+                            attempt.claim.epoch,
+                            self.settings().lead_time,
+                        )
+                    })
+                    .map_or(Receipt::Reject, Receipt::Status),
+            ),
+            Kind::Status => Some(Receipt::Reject),
+            Kind::Propose
+                if self
+                    .attempt
+                    .as_ref()
+                    .is_some_and(|attempt| attempt.claim.epoch == message.epoch) =>
+            {
+                Some(Receipt::Accept)
+            }
+            Kind::Propose => None,
+        }
     }
 
     fn valid(&self, sender: (&str, &str), message: &Message) -> bool {

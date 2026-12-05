@@ -1,0 +1,406 @@
+//! Transport and timer adapter for the session owner's scheduled V2 work.
+
+use std::{
+    future::{Future, pending},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
+
+use jiff::SignedDuration;
+use serde::Deserialize;
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::{JoinHandle, JoinSet},
+    time::{Instant, sleep, sleep_until, timeout},
+};
+
+use super::{
+    ConfigureError, Owner,
+    initiation::{Claim, Initiation, Receipt, Work},
+    initiation_codec::{Message, valid_activation_delay},
+    prepare_service::{Members, Membership, PeerContact, Preparation},
+};
+use crate::offload_settings::LogicalWindow;
+
+type Request = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
+type SendRequest = Arc<dyn Fn(String, Arc<[u8]>) -> Request + Send + Sync>;
+
+pub(crate) struct ScheduleTransport {
+    local: PeerContact,
+    membership: Membership,
+    send: SendRequest,
+}
+
+pub(super) struct Scheduled {
+    transport: ScheduleTransport,
+    inbox: mpsc::Receiver<Packet>,
+    initiation: Initiation,
+    forwarding: Option<JoinHandle<()>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct StartBody {
+    pub(super) first_epoch: i64,
+    #[serde(deserialize_with = "crate::offload_settings::duration_nanos")]
+    pub(super) activation_delay: i128,
+}
+
+pub(super) struct Start {
+    pub(super) session: String,
+    pub(super) body: StartBody,
+    pub(super) permit: tokio::sync::OwnedSemaphorePermit,
+    pub(super) reply: oneshot::Sender<Result<(), ConfigureError>>,
+}
+
+pub(super) struct Packet {
+    pub(super) sender: String,
+    pub(super) bytes: Arc<[u8]>,
+    pub(super) reply: oneshot::Sender<Vec<u8>>,
+}
+
+impl ScheduleTransport {
+    /// The caller binds the initiation topic separately from auction requests.
+    /// The supplied future must be cancellable by dropping it.
+    pub(crate) fn new<F>(
+        local: PeerContact,
+        membership: impl Fn() -> Members + Send + Sync + 'static,
+        send: impl Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    {
+        Self {
+            local,
+            membership: Arc::new(membership),
+            send: Arc::new(move |peer, bytes| Box::pin(send(peer, bytes))),
+        }
+    }
+}
+
+impl Scheduled {
+    pub(super) fn attach(transport: ScheduleTransport) -> (Self, mpsc::Sender<Packet>) {
+        let (ingress, inbox) = mpsc::channel(16);
+        (
+            Self {
+                transport,
+                inbox,
+                initiation: Initiation::default(),
+                forwarding: None,
+            },
+            ingress,
+        )
+    }
+
+    pub(super) fn armed(&self) -> bool {
+        self.initiation.is_armed()
+    }
+
+    pub(super) fn configuration(&self) -> Option<&super::Snapshot> {
+        self.initiation.configuration()
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.initiation.disarm();
+        self.stop_forwarding();
+    }
+
+    fn stop_forwarding(&mut self) {
+        if let Some(task) = self.forwarding.take() {
+            task.abort();
+        }
+    }
+
+    fn forward(
+        &mut self,
+        bytes: Arc<[u8]>,
+        members: Members,
+        parallelism: usize,
+        duration: Duration,
+    ) {
+        self.stop_forwarding();
+        if members.is_empty() {
+            return;
+        }
+        let send = Arc::clone(&self.transport.send);
+        let membership = Arc::clone(&self.transport.membership);
+        self.forwarding = Some(tokio::spawn(async move {
+            let mut tasks = JoinSet::new();
+            for (peer, identity) in members.iter() {
+                while tasks.len() >= parallelism {
+                    tasks.join_next().await;
+                }
+                let peer = peer.clone();
+                let identity = identity.clone();
+                let bytes = Arc::clone(&bytes);
+                let send = Arc::clone(&send);
+                let membership = Arc::clone(&membership);
+                tasks.spawn(async move {
+                    for attempt in 0..3 {
+                        if (membership)().get(&peer) != Some(&identity) {
+                            break;
+                        }
+                        if matches!(timeout(duration, send(peer.clone(), Arc::clone(&bytes))).await,
+                            Ok(Some(reply)) if reply == [1])
+                        {
+                            break;
+                        }
+                        if attempt < 2 {
+                            sleep(Duration::from_millis(20)).await;
+                        }
+                    }
+                });
+            }
+            while tasks.join_next().await.is_some() {}
+        }));
+    }
+
+    pub(super) fn activated(&mut self, epoch: i64) {
+        self.initiation.activated(epoch);
+    }
+}
+
+impl Drop for Scheduled {
+    fn drop(&mut self) {
+        self.stop_forwarding();
+    }
+}
+
+pub(super) enum Event {
+    Work(Work),
+    Packet(Packet),
+}
+
+pub(super) async fn next(scheduled: &mut Option<Scheduled>) -> Event {
+    let Some(scheduled) = scheduled else {
+        return pending().await;
+    };
+    loop {
+        let deadline = scheduled.initiation.next_deadline();
+        let membership = &scheduled.transport.membership;
+        tokio::select! {
+            Some(packet) = scheduled.inbox.recv() => return Event::Packet(packet),
+            result = scheduled.initiation.status_ready(|peer, incarnation| {
+                membership().get(peer).is_some_and(|contact| contact.incarnation == incarnation)
+            }) => {
+                if let Some(claim) = result { return Event::Work(Work::Prepare(claim)); }
+            }
+            () = async {
+                if let Some(deadline) = deadline { sleep_until(deadline).await; }
+                else { pending().await }
+            } => {
+                if let Some(work) = scheduled.initiation.tick(Instant::now()) { return Event::Work(work); }
+            }
+        }
+    }
+}
+
+impl Scheduled {
+    fn reply(
+        &mut self,
+        packet: Packet,
+        node_id: &str,
+        peers_current: bool,
+        read_only: bool,
+    ) -> Option<Claim> {
+        let result = peers_current
+            .then(|| self.decode_inbound(&packet))
+            .flatten()
+            .map(|(message, contact)| {
+                let sender = (packet.sender.as_str(), contact.incarnation.as_str());
+                let local = (node_id, self.transport.local.incarnation.as_str());
+                let send = &self.transport.send;
+                if read_only {
+                    self.initiation.existing_receipt(sender, &message, local)
+                } else {
+                    self.initiation.receive(
+                        sender,
+                        message,
+                        local,
+                        Instant::now(),
+                        |peer, request| send(peer, request.into()),
+                    )
+                }
+            });
+        let (reply, claim) = match result {
+            Some(Receipt::Status(status)) => (status.encode().unwrap_or_else(|| vec![0]), None),
+            Some(Receipt::Prepare(claim)) => (vec![1], Some(claim)),
+            Some(Receipt::Accept) => (vec![1], None),
+            Some(Receipt::Reject) | None => (vec![0], None),
+        };
+        let _ = packet.reply.send(reply);
+        claim
+    }
+
+    fn decode_inbound(&self, packet: &Packet) -> Option<(Message, PeerContact)> {
+        let message = Message::decode(&packet.bytes)?;
+        let contact = (self.transport.membership)().get(&packet.sender)?.clone();
+        Some((message, contact))
+    }
+}
+
+/// Catalog and auction futures can be waiting on I/O while peers ask for
+/// receipts or STATUS. Poll both on the same task without claiming new work.
+pub(super) async fn while_busy<F: Future>(
+    scheduled: &mut Option<Scheduled>,
+    node_id: &str,
+    peers_current: &impl Fn() -> bool,
+    work: F,
+) -> F::Output {
+    let Some(scheduled) = scheduled else {
+        return work.await;
+    };
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut work => return result,
+            Some(packet) = scheduled.inbox.recv() => {
+                scheduled.reply(packet, node_id, peers_current(), true);
+            }
+        }
+    }
+}
+
+impl Owner {
+    pub(super) fn arm(&mut self, command: Start) {
+        let Start {
+            session,
+            body,
+            permit,
+            reply,
+        } = command;
+        let result = self.arm_schedule(&session, body);
+        drop(permit);
+        let _ = reply.send(result);
+    }
+
+    fn arm_schedule(&mut self, session: &str, body: StartBody) -> Result<(), ConfigureError> {
+        let scheduled = self.scheduled.as_mut().ok_or(ConfigureError::Conflict)?;
+        let configuration = self
+            .state
+            .offload_inputs()
+            .snapshot()
+            .ok_or(ConfigureError::Conflict)?;
+        let settings = &configuration.settings;
+        if session != self.session
+            || !settings.scheduled
+            || !scheduled.armed() && !self.lifecycle.can_stage(session, body.first_epoch)
+        {
+            return Err(ConfigureError::Conflict);
+        }
+        let delay = i64::try_from(body.activation_delay)
+            .ok()
+            .map(SignedDuration::from_nanos)
+            .filter(|delay| {
+                valid_activation_delay(*delay) && *delay >= settings.negotiation.auction_budget
+            })
+            .ok_or(ConfigureError::Invalid("invalid activation delay"))?;
+        if body.first_epoch < 0 || settings.logical_labels(body.first_epoch).is_none() {
+            return Err(ConfigureError::Invalid("invalid first epoch"));
+        }
+        let grid = (settings.anchor, settings.period);
+        if !scheduled
+            .initiation
+            .arm(configuration, body.first_epoch, delay, Instant::now())
+        {
+            return Err(ConfigureError::Conflict);
+        }
+        self.lifecycle.grid = Some(grid);
+        self.administration
+            .send_modify(|status| status.automatic_armed = true);
+        Ok(())
+    }
+
+    pub(super) fn receive_proposal(
+        &mut self,
+        packet: Packet,
+        peers_current: bool,
+    ) -> Option<Claim> {
+        self.scheduled
+            .as_mut()
+            .expect("packet from scheduled inbox")
+            .reply(packet, &self.node_id, peers_current, false)
+    }
+
+    pub(super) async fn prepare_claim<S, F>(
+        &mut self,
+        claim: Claim,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+    ) where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let prepared = self.run_claim(claim, send, peers_current).await;
+        self.scheduled
+            .as_mut()
+            .expect("scheduled owner")
+            .initiation
+            .prepared(claim.epoch, prepared);
+    }
+
+    async fn run_claim<S, F>(
+        &mut self,
+        claim: Claim,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+    ) -> bool
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let scheduled = self.scheduled.as_mut().expect("scheduled owner");
+        let Some(message) = scheduled.initiation.proposal(
+            claim,
+            (&self.node_id, &scheduled.transport.local.incarnation),
+        ) else {
+            return false;
+        };
+        let settings = &scheduled
+            .configuration()
+            .expect("armed")
+            .settings
+            .negotiation;
+        let members = (scheduled.transport.membership)();
+        if members.len() > settings.max_peers as usize || !peers_current() {
+            return false;
+        }
+        let Some(bytes) = message.encode() else {
+            return false;
+        };
+        scheduled.forward(
+            bytes.into(),
+            Arc::clone(&members),
+            settings.parallelism as usize,
+            Duration::try_from(settings.peer_timeout).expect("positive peer timeout"),
+        );
+        let work = Preparation {
+            session: self.session.clone(),
+            epoch: claim.epoch,
+            window: LogicalWindow {
+                starts_at: message.starts_at,
+                ends_at: message.ends_at,
+                activation_delay: claim.delay,
+            },
+            scheduled_at: Some(claim.started),
+            incarnation: scheduled.transport.local.incarnation.clone(),
+            membership: Arc::clone(&scheduled.transport.membership),
+            members: Some(members),
+        };
+        let mut scheduled = self.scheduled.take();
+        let node_id = Arc::clone(&self.node_id);
+        let prepared = while_busy(&mut scheduled, &node_id, peers_current, async {
+            // An earlier drain can leave admissions fenced while physical work
+            // finishes. Retry that retirement before another scheduled prepare.
+            if (claim.catch_up || self.lifecycle.draining) && !self.drain_and_release().await {
+                return false;
+            }
+            self.prepare_work(work, send, peers_current).await.is_ok()
+        })
+        .await;
+        self.scheduled = scheduled;
+        prepared
+    }
+}

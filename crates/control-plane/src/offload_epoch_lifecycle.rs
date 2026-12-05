@@ -13,7 +13,7 @@ mod service;
 pub(crate) use service::ClockHealth;
 pub(crate) use service::LogicalEpochService;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-pub(crate) use service::PeerContact;
+pub(crate) use service::{PeerContact, ScheduleTransport};
 #[path = "offload_route_view.rs"]
 mod route_view;
 use route_view::RoutePublication;

@@ -11,7 +11,7 @@ use crate::java_json::JsonObject;
 use crate::java_text::java_is_blank;
 use crate::offload_settings::{duration_nanos, instant};
 
-const MAX_PACKET_BYTES: usize = 8192;
+pub(super) const MAX_PACKET_BYTES: usize = 8192;
 const MAX_TEXT_UNITS: usize = 256;
 const MAX_DELAY: SignedDuration = SignedDuration::from_secs(86_400);
 

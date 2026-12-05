@@ -41,13 +41,19 @@ impl PeerFence {
 }
 
 pub(super) struct Prepare {
+    pub(super) work: Preparation,
+    pub(super) permit: OwnedSemaphorePermit,
+    pub(super) reply: oneshot::Sender<Result<BTreeMap<String, i32>, PrepareError>>,
+}
+
+pub(super) struct Preparation {
     pub(super) session: String,
     pub(super) epoch: i64,
     pub(super) window: LogicalWindow,
+    pub(super) scheduled_at: Option<Instant>,
     pub(super) incarnation: String,
     pub(super) membership: Membership,
-    pub(super) permit: OwnedSemaphorePermit,
-    pub(super) reply: oneshot::Sender<Result<BTreeMap<String, i32>, PrepareError>>,
+    pub(super) members: Option<Members>,
 }
 
 pub(super) enum PrepareError {
@@ -67,27 +73,35 @@ impl Owner {
         F: Future<Output = Option<Vec<u8>>>,
     {
         let Prepare {
-            session,
-            epoch,
-            window,
-            incarnation,
-            membership,
+            work,
             permit,
             reply,
         } = command;
-        let started = Instant::now();
-        let result = self
-            .prepare_epoch(
-                &session,
-                epoch,
-                window,
-                (incarnation.clone(), membership),
-                send,
-                peers_current,
-            )
-            .await;
+        let result = self.prepare_work(work, send, peers_current).await;
+        drop(permit);
+        let _ = reply.send(result);
+    }
+
+    pub(super) async fn prepare_work<S, F>(
+        &mut self,
+        work: Preparation,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+    ) -> Result<BTreeMap<String, i32>, PrepareError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let Preparation {
+            epoch,
+            scheduled_at,
+            ref incarnation,
+            ..
+        } = work;
+        let started = scheduled_at.unwrap_or_else(Instant::now);
+        let incarnation: Arc<str> = Arc::from(incarnation.as_str());
+        let result = self.prepare_epoch(work, send, peers_current).await;
         let elapsed = started.elapsed();
-        let incarnation: Arc<str> = incarnation.into();
         let result = result.map(|(desired, peers)| {
             self.slot
                 .as_mut()
@@ -111,16 +125,12 @@ impl Owner {
                 admin.state = status;
             });
         }
-        drop(permit);
-        let _ = reply.send(result);
+        result
     }
 
     async fn prepare_epoch<S, F>(
         &mut self,
-        session: &str,
-        epoch: i64,
-        window: LogicalWindow,
-        transport: (String, Membership),
+        work: Preparation,
         send: &S,
         peers_current: &impl Fn() -> bool,
     ) -> Result<(BTreeMap<String, i32>, PeerFence), PrepareError>
@@ -128,6 +138,15 @@ impl Owner {
         S: Fn(String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
     {
+        let Preparation {
+            session,
+            epoch,
+            window,
+            scheduled_at,
+            incarnation,
+            membership,
+            members,
+        } = work;
         let snapshot = self
             .state
             .offload_inputs()
@@ -135,9 +154,9 @@ impl Owner {
             .ok_or(PrepareError::Conflict)?;
         let settings = &snapshot.settings;
         if settings.schema_version != 2
-            || settings.scheduled
-            || settings.session_id.as_deref() != Some(session)
-            || !self.lifecycle.can_stage(session, epoch)
+            || settings.scheduled != scheduled_at.is_some()
+            || settings.session_id.as_deref() != Some(session.as_str())
+            || !self.lifecycle.can_stage(&session, epoch)
         {
             return Err(PrepareError::Conflict);
         }
@@ -160,11 +179,10 @@ impl Owner {
             })
             .ok_or(PrepareError::Invalid("invalid activation delay"))?;
 
-        let started = Instant::now();
+        let started = scheduled_at.unwrap_or_else(Instant::now);
         self.lifecycle.grid = Some((settings.anchor, settings.period));
         self.administration.send_modify(|status| status.busy = true);
-        let (incarnation, membership) = transport;
-        let contacts = membership();
+        let contacts = members.unwrap_or_else(|| membership());
         let members = Arc::new(
             contacts
                 .iter()
@@ -209,7 +227,7 @@ impl Owner {
         let state = &self.state;
         let progress = configured
             .drive(&mut self.inbound, send, current, |incoming| {
-                receive_prior_epoch(lifecycle, state, session, incoming, peers_current());
+                receive_prior_epoch(lifecycle, state, &session, incoming, peers_current());
             })
             .await;
         match progress {
