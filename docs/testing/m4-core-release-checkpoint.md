@@ -72,3 +72,29 @@ python3 scripts/measure_concurrency_profiles_local.py \
   --binary artifacts/controller-checkpoint-new/nanofaas-control-plane \
   --composition both --functions 64 --repeats 3 --cycles 5
 ```
+
+## Nuova misura del core al 2026-12-05
+
+Il commit `32f62517f7706de6730dd3cb1768300a80bfc005` produce un eseguibile
+release di **7.576.408 byte (7,23 MiB)** su Linux x86-64, con
+SHA-256 `3e9aeb7ee0316147d9e849e19492f0f2d225c4638ea50508bd77d6a26c678018`.
+In tre processi con 64 funzioni EXTERNAL inattive e metriche BASIC, le mediane
+RSS sono **5,08 MiB** all’avvio, **5,61 MiB** dopo le registrazioni e
+**5,70 MiB** dopo lo scrape. Il massimo osservato durante i tre scrape
+è **5,72 MiB**. Le misure riguardano il processo core in questa prova breve.
+
+Lo stesso eseguibile passa i sette scenari locali di
+`check_core_workload_local.py`. I casi includono un’attesa scaduta con
+tentativo ancora attivo, replay, quota di esecuzioni e retry verso un
+upstream loopback. Il precedente protocollo RSS resta separato da queste
+invocazioni.
+
+```bash
+cargo build --locked --offline --release --no-default-features \
+  -p nanofaas-control-plane --bin nanofaas-control-plane
+python3 scripts/check_core_workload_local.py \
+  --binary target/release/nanofaas-control-plane --composition core
+python3 scripts/measure_timer_profiles_local.py \
+  --binary target/release/nanofaas-control-plane --composition core \
+  --functions 64 --repeats 3 --profiles basic
+```
