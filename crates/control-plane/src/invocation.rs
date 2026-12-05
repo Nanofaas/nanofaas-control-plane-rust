@@ -4353,7 +4353,9 @@ async fn reserve_managed<T>(
             .wake_up_target(generation)
             .is_some_and(|(desired, pending)| desired == 0 || pending.is_some())
     {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = tokio::time::Instant::now()
+            .checked_add(shared.config.deployment_wake_up_timeout)
+            .ok_or(ManagedReplicaError::WakeUpTimeout)?;
         return tokio::time::timeout_at(deadline, async {
             catalog
                 .wake_up(generation, deadline)
@@ -4382,7 +4384,14 @@ async fn reserve_managed<T>(
                         return Ok(replica);
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                tokio::time::sleep(
+                    shared
+                        .config
+                        .deployment_wake_up_poll_interval
+                        .min(remaining),
+                )
+                .await;
             }
         })
         .await

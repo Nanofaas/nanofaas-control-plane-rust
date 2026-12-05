@@ -666,8 +666,16 @@ attende il vero intervallo di inattività. Conferma la sequenza `/scale`
 Per eseguirla, sostituire il filtro del comando precedente con
 `binary_kubernetes_scale_zero_round_trip -- --ignored`.
 
-Restano da verificare la readiness iniziale dopo ripristino, la condivisione delle letture
-concorrenti, la configurazione Java del risveglio, le metriche e `xtask`.
+Il timeout di risveglio e l'intervallo tra le letture usano
+`nanofaas.deployment.wakeup.timeout` e `nanofaas.deployment.wakeup.poll-interval`,
+con default di 30 s e 250 ms. La prova `binary_kubernetes_wake_up_uses_the_configured_deadline`
+osserva sia il polling rapido sia la scadenza senza dispatch. Rust rifiuta
+all'avvio durate non rappresentabili come nanosecondi con segno.
+[Issue Java #329](https://github.com/Nanofaas/nanofaas/issues/329) ·
+[Riproduzione locale](../tools/java-oracles/wake-up-duration-overflow/README.md).
+
+Restano da verificare la readiness iniziale dopo ripristino, la condivisione
+delle letture concorrenti, il limite di età delle osservazioni, le metriche e `xtask`.
 
 ### Offload one-shot
 

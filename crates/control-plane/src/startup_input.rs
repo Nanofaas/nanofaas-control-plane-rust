@@ -269,10 +269,20 @@ const CONTROLLER_INPUTS: &[(&str, &str)] = &[
 const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
 
 #[cfg(feature = "autoscaler")]
-const AUTOSCALER_INPUTS: &[(&str, &str)] = &[(
-    "nanofaas.scaling.poll-interval-ms",
-    "NANOFAAS_SCALING_POLLINTERVALMS",
-)];
+const AUTOSCALER_INPUTS: &[(&str, &str)] = &[
+    (
+        "nanofaas.scaling.poll-interval-ms",
+        "NANOFAAS_SCALING_POLLINTERVALMS",
+    ),
+    (
+        "nanofaas.deployment.wakeup.timeout",
+        "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
+    ),
+    (
+        "nanofaas.deployment.wakeup.poll-interval",
+        "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
+    ),
+];
 
 #[cfg(not(feature = "autoscaler"))]
 const AUTOSCALER_INPUTS: &[(&str, &str)] = &[];
@@ -437,11 +447,13 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
         area: "deployment provider modules (M4)",
     },
+    #[cfg(not(feature = "autoscaler"))]
     UnsupportedInput {
         property: "nanofaas.deployment.wakeup.timeout",
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
         area: "deployment provider modules (M4)",
     },
+    #[cfg(not(feature = "autoscaler"))]
     UnsupportedInput {
         property: "nanofaas.deployment.wakeup.poll-interval",
         env: "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
@@ -1116,6 +1128,22 @@ fn apply_canonical_value(
                 crate::config::DEFAULT_AUTOSCALER_POLL_INTERVAL_MS,
             )?;
             state.config.autoscaler_poll_interval = crate::config::controller_poll_duration(millis);
+        }
+        #[cfg(feature = "autoscaler")]
+        "nanofaas.deployment.wakeup.timeout" => {
+            state.config.deployment_wake_up_timeout = parse_positive_duration(
+                source,
+                value,
+                crate::config::DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT,
+            )?;
+        }
+        #[cfg(feature = "autoscaler")]
+        "nanofaas.deployment.wakeup.poll-interval" => {
+            state.config.deployment_wake_up_poll_interval = parse_positive_duration(
+                source,
+                value,
+                crate::config::DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL,
+            )?;
         }
         #[cfg(feature = "concurrency-control")]
         "nanofaas.concurrency-control.default-target-in-flight-per-pod" => {
@@ -3381,6 +3409,44 @@ mod tests {
             let error = parse_err(&[&format!("--{property}={value}")], &[]);
             assert!(error.contains(property), "{property}={value}: {error}");
         }
+    }
+
+    #[cfg(feature = "autoscaler")]
+    #[test]
+    fn wake_up_durations_accept_the_java_property_names() {
+        let defaults = parse_ok(&[], &[]);
+        assert_eq!(defaults.deployment_wake_up_timeout, Duration::from_secs(30));
+        assert_eq!(
+            defaults.deployment_wake_up_poll_interval,
+            Duration::from_millis(250)
+        );
+        let config = parse_ok(
+            &["--nanofaas.deployment.wakeup.timeout=PT2S"],
+            &[
+                ("NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT", "3s"),
+                ("NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL", "25ms"),
+            ],
+        );
+        assert_eq!(config.deployment_wake_up_timeout, Duration::from_secs(2));
+        assert_eq!(
+            config.deployment_wake_up_poll_interval,
+            Duration::from_millis(25)
+        );
+        for property in ["timeout", "poll-interval"] {
+            let property = format!("nanofaas.deployment.wakeup.{property}");
+            for value in ["0ms", "-1ns", "PT2562048H"] {
+                let error = parse_err(&[&format!("--{property}={value}")], &[]);
+                assert!(error.contains(&property), "{error}");
+            }
+        }
+        let largest = parse_ok(
+            &["--nanofaas.deployment.wakeup.timeout=9223372036854775807ns"],
+            &[],
+        );
+        assert_eq!(
+            largest.deployment_wake_up_timeout,
+            Duration::from_nanos(i64::MAX as u64)
+        );
     }
 
     #[cfg(feature = "concurrency-control")]

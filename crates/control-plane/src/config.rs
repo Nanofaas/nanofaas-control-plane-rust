@@ -68,6 +68,10 @@ pub const DEFAULT_RATE_MAX_PER_SECOND: i32 = 1_000_000;
 
 #[cfg(feature = "autoscaler")]
 pub(crate) const DEFAULT_AUTOSCALER_POLL_INTERVAL_MS: u64 = 5_000;
+#[cfg(feature = "autoscaler")]
+pub(crate) const DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(feature = "autoscaler")]
+pub(crate) const DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(feature = "concurrency-control")]
 pub const DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS: u64 = 5_000;
 #[cfg(feature = "concurrency-control")]
@@ -407,6 +411,10 @@ pub struct Config {
     pub concurrency_control_poll_interval_ms: u64,
     #[cfg(feature = "autoscaler")]
     pub autoscaler_poll_interval: Duration,
+    #[cfg(feature = "autoscaler")]
+    pub deployment_wake_up_timeout: Duration,
+    #[cfg(feature = "autoscaler")]
+    pub deployment_wake_up_poll_interval: Duration,
     /// `nanofaas.concurrency-control.default-target-in-flight-per-pod`,
     /// normalized to a positive value (default 2). This is the coordinator's
     /// adaptive fallback, not an initialization override.
@@ -555,6 +563,10 @@ impl Default for Config {
             concurrency_control_poll_interval_ms: DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
             #[cfg(feature = "autoscaler")]
             autoscaler_poll_interval: Duration::from_millis(DEFAULT_AUTOSCALER_POLL_INTERVAL_MS),
+            #[cfg(feature = "autoscaler")]
+            deployment_wake_up_timeout: DEFAULT_DEPLOYMENT_WAKE_UP_TIMEOUT,
+            #[cfg(feature = "autoscaler")]
+            deployment_wake_up_poll_interval: DEFAULT_DEPLOYMENT_WAKE_UP_POLL_INTERVAL,
             #[cfg(feature = "concurrency-control")]
             concurrency_control_default_target_in_flight_per_pod:
                 DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET,
@@ -669,7 +681,7 @@ impl fmt::Display for ConfigError {
             ),
             Self::DurationOutOfRange(name) => write!(
                 formatter,
-                "invalid duration {name}: exceeds the Java nanosecond range used by the execution store"
+                "invalid duration {name}: exceeds the Java nanosecond range"
             ),
             Self::InvalidRetryOrdering => write!(
                 formatter,
@@ -891,6 +903,25 @@ impl Config {
         // `RetryBackoff` works on seconds plus nanos and treats an
         // unrepresentable `Instant` as "never".
         let nanosecond_limit = i64::MAX as u128;
+        // Wake-up also uses Java's signed nanosecond range (#329).
+        #[cfg(feature = "autoscaler")]
+        for (name, value) in [
+            (
+                "nanofaas.deployment.wakeup.timeout",
+                self.deployment_wake_up_timeout,
+            ),
+            (
+                "nanofaas.deployment.wakeup.poll-interval",
+                self.deployment_wake_up_poll_interval,
+            ),
+        ] {
+            if value.is_zero() {
+                return Err(ConfigError::InvalidLimit(name));
+            }
+            if value.as_nanos() > nanosecond_limit {
+                return Err(ConfigError::DurationOutOfRange(name));
+            }
+        }
         for (name, value) in [
             ("ttl", self.ttl),
             ("sync_outcome_ttl", self.sync_outcome_ttl),

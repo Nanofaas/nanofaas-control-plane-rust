@@ -1443,18 +1443,32 @@ async fn run_management_cli(cli: &Path, api: SocketAddr, home: &Path, args: &[&s
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[tokio::test]
 async fn binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness() {
-    run_binary_kubernetes_wake(false).await;
+    run_binary_kubernetes_wake(KubernetesWakeCase::Readiness).await;
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[tokio::test]
 #[ignore = "uses the production autoscaler idle window"]
 async fn binary_kubernetes_scale_zero_round_trip() {
-    run_binary_kubernetes_wake(true).await;
+    run_binary_kubernetes_wake(KubernetesWakeCase::RoundTrip).await;
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
-async fn run_binary_kubernetes_wake(round_trip: bool) {
+#[tokio::test]
+async fn binary_kubernetes_wake_up_uses_the_configured_deadline() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::Timeout).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KubernetesWakeCase {
+    Readiness,
+    RoundTrip,
+    Timeout,
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     use http_pool_fixture::{Fixture as Runtime, Mode};
     use kubernetes_http_fixture::{Fixture as Kube, Gate, Reply};
     use std::sync::{Arc, atomic::AtomicUsize};
@@ -1466,11 +1480,17 @@ async fn run_binary_kubernetes_wake(round_trip: bool) {
     const PODS: &str = "/api/v1/namespaces/probe/pods";
     const IMAGE_CHECK: &str = "/api/v1/namespaces/probe/pods/validate-echo";
     const INVOKE: &str = "/v1/functions/echo:invoke";
+    let round_trip = case == KubernetesWakeCase::RoundTrip;
 
     let [_, a, b, c] = std::process::id().to_be_bytes();
+    let address_offset = match case {
+        KubernetesWakeCase::Readiness => 0x80,
+        KubernetesWakeCase::RoundTrip => 0x40,
+        KubernetesWakeCase::Timeout => 0x20,
+    };
     let runtime = Runtime::start_at(
         Mode::Normal,
-        SocketAddr::from(([127, a ^ 0x80, b, c], 8080)),
+        SocketAddr::from(([127, a ^ address_offset, b, c], 8080)),
     )
     .await;
     let kube = Kube::start().await;
@@ -1554,6 +1574,12 @@ async fn run_binary_kubernetes_wake(round_trip: bool) {
     let mut args = persistent_args(api, management, &catalog.path);
     let poll_ms = if round_trip { 500 } else { 60_000 };
     args.push(format!("--nanofaas.scaling.poll-interval-ms={poll_ms}"));
+    if case == KubernetesWakeCase::Timeout {
+        args.extend([
+            "--nanofaas.deployment.wakeup.timeout=750ms".into(),
+            "--nanofaas.deployment.wakeup.poll-interval=25ms".into(),
+        ]);
+    }
     let process = ServerProcess::spawn_binary(
         Path::new(common::process::BINARY),
         &args,
@@ -1580,6 +1606,11 @@ async fn run_binary_kubernetes_wake(round_trip: bool) {
     tokio::time::timeout(WAIT, gate.arrive_and_wait())
         .await
         .expect("wake-up requested one replica");
+    let minimum_reads = if case == KubernetesWakeCase::Timeout {
+        6
+    } else {
+        3
+    };
     tokio::time::timeout(WAIT, async {
         loop {
             let requests = kube.requests();
@@ -1589,7 +1620,7 @@ async fn run_binary_kubernetes_wake(round_trip: bool) {
             if after_scale
                 .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT)
                 .count()
-                >= 3
+                >= minimum_reads
             {
                 break;
             }
@@ -1599,6 +1630,25 @@ async fn run_binary_kubernetes_wake(round_trip: bool) {
     .await
     .expect("wake-up rejected stale readiness and polled again");
     assert!(runtime.paths().is_empty());
+
+    if case == KubernetesWakeCase::Timeout {
+        let response = tokio::time::timeout(Duration::from_secs(3), first)
+            .await
+            .expect("wake-up must use the configured timeout instead of the default")
+            .unwrap();
+        assert_eq!(
+            response.json()["error"]["code"],
+            "DEPLOYMENT_WAKE_UP_FAILED"
+        );
+        assert_eq!(
+            response.json()["error"]["message"],
+            "DEPLOYMENT_WAKE_UP_TIMEOUT"
+        );
+        assert!(runtime.paths().is_empty());
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
 
     let mut second = tokio::spawn(invoke());
     let premature = tokio::time::timeout(Duration::from_millis(600), &mut second).await;
