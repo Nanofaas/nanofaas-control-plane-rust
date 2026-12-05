@@ -269,3 +269,14 @@ This invokes the same versioned commands in either environment, requires no
 the bootstrap blocker is closed in the [independent review](../reviews/2026-12-04-bootstrap-single-snapshot-root-review.md).
 Optional deeper probes and their installation commands are in the tool evaluation.
 No remote application-test workflow is enabled by adding this entry point.
+
+When changing the Docker provider's dependency features, also compile its
+shipping binary directly. The package test build combines features from dev
+dependencies and previously hid the missing `tokio/process` edge needed by
+the CLI adapter.
+
+```sh
+cargo check --locked --offline -p nanofaas-control-plane \
+  --bin nanofaas-control-plane --no-default-features \
+  --features container-deployment-provider
+```

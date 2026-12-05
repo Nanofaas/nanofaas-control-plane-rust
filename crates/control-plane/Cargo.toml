@@ -42,7 +42,7 @@ k8s-deployment-provider = [
 ]
 # Optional local Docker Engine named-network provider. Reqwest is already
 # locked; it becomes a normal dependency only for this feature.
-container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest"]
+container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest", "tokio/process"]
 
 [build-dependencies]
 serde_json.workspace = true
