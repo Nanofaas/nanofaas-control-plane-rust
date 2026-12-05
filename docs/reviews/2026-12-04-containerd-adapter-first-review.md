@@ -616,3 +616,15 @@ The source gate passed the nine configured rules and reported 7,332
 unresolved references outside its verified scope. This proof covers
 the private ordinary PUT. Public composition, replica status GET
 and one-shot dispatch remain separate increments.
+
+### OCI cgroup mode
+
+The OCI path now uses the configured mode. In systemd mode, a slice
+becomes `slice:nanofaas:attempt-id`, matching the Java adapter's three-part
+format. In cgroupfs mode, the attempt remains a child of the configured
+directory. The attempt identity keeps replicas in distinct scopes.
+
+A focused test verifies both string formats. The native cgroupfs suite
+passed again in 63.90 seconds with the unchanged SDK. No native systemd
+launch was exercised by this suite. The nine source rules passed with
+7,332 unresolved references outside the verified scope.

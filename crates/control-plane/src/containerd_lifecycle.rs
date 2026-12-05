@@ -45,7 +45,7 @@ pub(crate) struct ContainerdConfig {
     pub(crate) registry_hosts: Option<PathBuf>,
     pub(crate) platform: Platform,
     pub(crate) runtime: RuntimeOptions,
-    /// Configured cgroupfs parent. Each attempt owns a distinct child.
+    /// Configured cgroupfs parent or systemd slice. Each attempt owns a distinct child.
     pub(crate) cgroups_path: Option<String>,
 }
 
@@ -726,10 +726,13 @@ impl PreparedAttempt {
     ) -> Result<StartedAttempt, LifecycleError> {
         let client = config.recovery_client(&self.record).await?;
         let identity = &self.record.identity;
-        let cgroups_path = config
-            .cgroups_path
-            .as_deref()
-            .map(|parent| format!("{}/{}", parent.trim_end_matches('/'), identity.container_id));
+        let cgroups_path = config.cgroups_path.as_deref().map(|parent| {
+            replica_cgroups_path(
+                parent,
+                &identity.container_id,
+                config.runtime.systemd_cgroup,
+            )
+        });
         let overrides = OciProcessOverrides {
             cgroups_path: cgroups_path.as_deref(),
             ..overrides
@@ -754,6 +757,31 @@ impl PreparedAttempt {
             .await
             .map_err(LifecycleError::Attempt)
     }
+}
+
+fn replica_cgroups_path(parent: &str, attempt: &str, systemd: bool) -> String {
+    if systemd {
+        format!("{parent}:nanofaas:{attempt}")
+    } else {
+        format!("{}/{attempt}", parent.trim_end_matches('/'))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn replica_cgroups_path_distinguishes_systemd_and_cgroupfs() {
+    assert_eq!(
+        replica_cgroups_path("user.slice", "nanofaas-replica1", true),
+        "user.slice:nanofaas:nanofaas-replica1"
+    );
+    assert_eq!(
+        replica_cgroups_path("user.slice", "nanofaas-replica2", true),
+        "user.slice:nanofaas:nanofaas-replica2"
+    );
+    assert_eq!(
+        replica_cgroups_path("/delegated/", "nanofaas-replica1", false),
+        "/delegated/nanofaas-replica1"
+    );
 }
 
 /// One exact owned replica recovered for ordinary admission. The immutable
