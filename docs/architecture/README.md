@@ -110,6 +110,10 @@ The Cargo manifests and build guards determine which artifacts can be built.
   deadline. The invocation rechecks the live generation and a positive target
   before reserving a replica. The weak edge keeps invocation retirement owned
   by the catalog without a strong ownership cycle.
+  The catalog's single pending scale marker distinguishes scaling from waiting
+  for readiness. Readiness from an invocation or a periodic observation clears
+  only the matching transition of the current registration. A provider write
+  acknowledgement alone leaves the readiness gate active for later arrivals.
 - Automatic scale-to-zero pauses dispatch under the capacity mutex only when
   no lease belongs to the sampled generation. The catalog then checks logical
   execution reservations. An owned pause spans the save and provider operation

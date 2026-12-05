@@ -1440,6 +1440,163 @@ async fn run_management_cli(cli: &Path, api: SocketAddr, home: &Path, args: &[&s
     output.stdout
 }
 
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness() {
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+    use kubernetes_http_fixture::{Fixture as Kube, Gate, Reply};
+    use std::sync::{Arc, atomic::AtomicUsize};
+
+    const DEPLOYMENTS: &str = "/apis/apps/v1/namespaces/probe/deployments";
+    const DEPLOYMENT: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-echo";
+    const SCALE: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-echo/scale";
+    const SERVICES: &str = "/api/v1/namespaces/probe/services";
+    const PODS: &str = "/api/v1/namespaces/probe/pods";
+    const IMAGE_CHECK: &str = "/api/v1/namespaces/probe/pods/validate-echo";
+    const INVOKE: &str = "/v1/functions/echo:invoke";
+
+    let [_, a, b, c] = std::process::id().to_be_bytes();
+    let runtime = Runtime::start_at(
+        Mode::Normal,
+        SocketAddr::from(([127, a ^ 0x80, b, c], 8080)),
+    )
+    .await;
+    let kube = Kube::start().await;
+    let catalog = TempCatalog::new("kubernetes-wake-up");
+    let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
+    let deployment = |generation, observed, desired, ready| {
+        json!({
+            "apiVersion":"apps/v1","kind":"Deployment",
+            "metadata":{"name":"fn-echo","namespace":"probe","generation":generation},
+            "spec":{"replicas":desired,"selector":{},"template":{"spec":{
+                "containers":[{"name":"function","image":"nanofaas/echo:1"}]
+            }}},
+            "status":{"readyReplicas":ready,"observedGeneration":observed}
+        })
+    };
+    let scale = |count| {
+        json!({
+            "apiVersion":"autoscaling/v1","kind":"Scale","metadata":{"name":"fn-echo","namespace":"probe"},
+            "spec":{"replicas":count},"status":{"replicas":count}
+        })
+    };
+    let image = json!({
+        "apiVersion":"v1","kind":"Pod","metadata":{"name":"validate-echo","namespace":"probe","uid":"image-check"},
+        "status":{"phase":"Running"}
+    });
+    kube.push("POST", PODS, Reply::Json(201, image.clone()));
+    kube.push("GET", IMAGE_CHECK, Reply::Json(200, image));
+    kube.push("DELETE", IMAGE_CHECK, Reply::Status(200));
+    kube.push("GET", DEPLOYMENT, Reply::Status(404));
+    kube.push("GET", &format!("{SERVICES}/fn-echo"), Reply::Status(404));
+    kube.push(
+        "POST",
+        DEPLOYMENTS,
+        Reply::Json(201, deployment(1, 1, 0, 0)),
+    );
+    kube.push("POST", SERVICES, Reply::Json(201, json!({
+        "apiVersion":"v1","kind":"Service","metadata":{"name":"fn-echo","namespace":"probe"},"spec":{"clusterIP":"None"}
+    })));
+    kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(1, 1, 0, 0)));
+    kube.push("GET", SCALE, Reply::Json(200, scale(0)));
+    let gate = Arc::new(Gate::new(2));
+    kube.push(
+        "PUT",
+        SCALE,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, scale(1))),
+        },
+    );
+    kube.set_contains("GET", "endpointslices?&labelSelector", Reply::Json(200, json!({
+        "apiVersion":"discovery.k8s.io/v1","kind":"EndpointSliceList","metadata":{"resourceVersion":"1"},
+        "items":[{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSlice",
+            "metadata":{"name":"echo","namespace":"probe","resourceVersion":"1","labels":{"kubernetes.io/service-name":"fn-echo"}},
+            "addressType":"IPv4","ports":[],"endpoints":[{"addresses":[runtime.addr.ip().to_string()],"conditions":{"ready":true}}]
+        }]
+    })));
+    kube.set_contains(
+        "GET",
+        "watch=true",
+        Reply::Watch {
+            events: vec![],
+            hold: Some(Arc::new(AtomicUsize::new(0))),
+        },
+    );
+
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.push("--nanofaas.scaling.poll-interval-ms=60000".into());
+    let process = ServerProcess::spawn_binary(
+        Path::new(common::process::BINARY),
+        &args,
+        &[
+            ("KUBECONFIG", kubeconfig.to_str().unwrap()),
+            ("NANOFAAS_K8S_NAMESPACE", "probe"),
+        ],
+    );
+    wait_until_ready(management).await;
+    let added = post_function(
+        api,
+        &json!({
+            "name":"echo","image":"nanofaas/echo:1","executionMode":"DEPLOYMENT","maxRetries":0,
+            "scalingConfig":{"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3}
+        }),
+    )
+    .await;
+    assert_eq!(added.status, 201, "{added:?}");
+    let invoke = move || async move {
+        request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await
+    };
+    let first = tokio::spawn(invoke());
+    kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 1, 1, 1)));
+    tokio::time::timeout(WAIT, gate.arrive_and_wait())
+        .await
+        .expect("wake-up requested one replica");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let requests = kube.requests();
+            let after_scale = requests
+                .iter()
+                .skip_while(|r| r.method != "PUT" || r.path() != SCALE);
+            if after_scale
+                .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT)
+                .count()
+                >= 3
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("wake-up rejected stale readiness and polled again");
+    assert!(runtime.paths().is_empty());
+
+    let mut second = tokio::spawn(invoke());
+    let premature = tokio::time::timeout(Duration::from_millis(600), &mut second).await;
+    assert!(
+        premature.is_err(),
+        "later invocation escaped while readiness was stale: {premature:?}"
+    );
+    assert!(runtime.paths().is_empty());
+    kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+    for result in [first, second] {
+        let response = tokio::time::timeout(WAIT, result).await.unwrap().unwrap();
+        assert_eq!(response.json()["status"], "success", "{response:?}");
+    }
+    assert_eq!(runtime.paths(), ["/invoke", "/invoke"]);
+    let puts: Vec<_> = kube
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "PUT" && r.path() == SCALE)
+        .collect();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].json()["spec"]["replicas"], 1);
+    stop(process).await;
+    kube.shutdown().await;
+}
+
 #[cfg(feature = "k8s-deployment-provider")]
 #[tokio::test]
 async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {

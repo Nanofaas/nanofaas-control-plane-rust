@@ -160,6 +160,53 @@ pub(crate) enum ScaleSource {
     Autoscaler {
         scale_up: bool,
     },
+    #[cfg(feature = "autoscaler")]
+    WakeUp(WakeUpTransition),
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WakeUpTransition {
+    Scaling(u64),
+    AwaitingReady(u64),
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+impl ScaleSource {
+    pub(crate) fn wake_up(self) -> Option<WakeUpTransition> {
+        match self {
+            Self::WakeUp(transition) => Some(transition),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+impl WakeUpTransition {
+    pub(crate) fn awaiting_ready(self) -> bool {
+        matches!(self, Self::AwaitingReady(_))
+    }
 }
 
 impl RegisteredFunction {
@@ -230,8 +277,22 @@ impl AutoscaleTarget {
             Some(ScaleSource::Autoscaler { scale_up }) => {
                 self.desired_replicas.map(|desired| (desired, scale_up))
             }
+            #[cfg(feature = "autoscaler")]
+            Some(ScaleSource::WakeUp(WakeUpTransition::Scaling(_))) => {
+                self.desired_replicas.map(|desired| (desired, true))
+            }
             _ => None,
         }
+    }
+
+    #[cfg(feature = "autoscaler")]
+    pub(crate) fn pending_wake_up(&self) -> Option<WakeUpTransition> {
+        self.pending_scale.and_then(ScaleSource::wake_up)
+    }
+
+    #[cfg(feature = "autoscaler")]
+    pub(crate) fn starts_from_zero(&self) -> bool {
+        self.desired_replicas == Some(0) && self.scaling.min_replicas == Some(0)
     }
 
     pub(crate) fn matches(&self, record: &RegisteredFunction) -> bool {
@@ -856,10 +917,40 @@ impl Registry {
         feature = "container-deployment-provider"
     ))]
     pub(crate) fn complete_scale(&mut self, name: &str) {
-        self.functions
+        let record = self
+            .functions
             .get_mut(name)
-            .expect("serialized managed target")
-            .pending_scale = None;
+            .expect("serialized managed target");
+        #[cfg(feature = "autoscaler")]
+        if let Some(ScaleSource::WakeUp(WakeUpTransition::Scaling(id))) = record.pending_scale {
+            record.pending_scale = Some(ScaleSource::WakeUp(WakeUpTransition::AwaitingReady(id)));
+            return;
+        }
+        record.pending_scale = None;
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn confirm_wake_up(
+        &mut self,
+        target: &crate::generation::FunctionGeneration,
+        wake: WakeUpTransition,
+    ) {
+        if let Some(record) = self.functions.get_mut(&target.function)
+            && record.is_available()
+            && !record.pending_update
+            && record.generation == target.id
+            && wake.awaiting_ready()
+            && record.pending_scale == Some(ScaleSource::WakeUp(wake))
+        {
+            record.pending_scale = None;
+        }
     }
 
     #[cfg(any(

@@ -37,6 +37,15 @@ use crate::deployment_result::ImageValidationError;
 use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
+#[cfg(all(
+    feature = "autoscaler",
+    any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    )
+))]
+use crate::registry::WakeUpTransition;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 #[cfg(any(
     test,
@@ -609,10 +618,24 @@ impl CatalogCoordinator {
         replicas: i32,
         scale_up: bool,
     ) -> Result<(), MutationError> {
+        if observed
+            .retry()
+            .is_some_and(|expected| expected != (replicas, scale_up))
+        {
+            return Err(MutationError::Provider);
+        }
+        let source = ScaleSource::Autoscaler { scale_up };
+        #[cfg(feature = "autoscaler")]
+        let source = match observed.pending_wake_up() {
+            Some(wake) if !wake.awaiting_ready() => ScaleSource::WakeUp(wake),
+            Some(_) => return Err(MutationError::Provider),
+            None if observed.starts_from_zero() && replicas > 0 => Self::new_wake_up_source()?,
+            None => source,
+        };
         self.submit(Mutation::Scale {
             name: observed.generation.function.clone(),
             replicas,
-            source: ScaleSource::Autoscaler { scale_up },
+            source,
             observed: Some(Box::new(observed)),
         })
         .await?;
@@ -627,7 +650,10 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider"
         )
     ))]
-    pub(crate) fn wake_up_target(&self, target: &FunctionGeneration) -> Option<(i32, bool)> {
+    pub(crate) fn wake_up_target(
+        &self,
+        target: &FunctionGeneration,
+    ) -> Option<(i32, Option<WakeUpTransition>)> {
         use nanofaas_protocol::ScalingStrategy;
 
         let registry = self.lock_registry();
@@ -641,9 +667,32 @@ impl CatalogCoordinator {
             return None;
         }
         let desired = record.entry.deployment_metadata.desired_replicas?;
-        let pending_wake_up = desired == 1
-            && record.pending_scale == Some(ScaleSource::Autoscaler { scale_up: true });
-        Some((desired, pending_wake_up))
+        Some((desired, record.pending_scale.and_then(ScaleSource::wake_up)))
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    fn new_wake_up_source() -> Result<ScaleSource, MutationError> {
+        let id = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
+        Ok(ScaleSource::WakeUp(WakeUpTransition::Scaling(id)))
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
+    pub(crate) fn confirm_wake_up(&self, target: &FunctionGeneration, wake: WakeUpTransition) {
+        self.lock_registry().confirm_wake_up(target, wake);
     }
 
     #[cfg(all(
@@ -965,10 +1014,7 @@ impl CatalogCoordinator {
             }
             #[cfg(any(test, feature = "autoscaler"))]
             if let Some(observed) = observed
-                && (!observed.matches(self.lock_registry().replica_target(name)?)
-                    || observed.retry().is_some_and(|(desired, scale_up)| {
-                        desired != *replicas || *source != ScaleSource::Autoscaler { scale_up }
-                    }))
+                && !observed.matches(self.lock_registry().replica_target(name)?)
             {
                 return Err(MutationError::Provider);
             }
@@ -1001,7 +1047,7 @@ impl CatalogCoordinator {
         ))]
         if let Mutation::WakeUp { target, deadline } = &mutation {
             let (desired, pending) = self.wake_up_target(target).ok_or(MutationError::Provider)?;
-            if desired > 0 && !pending {
+            if desired > 0 && pending.is_none_or(|wake| wake.awaiting_ready()) {
                 let response = self
                     .lock_registry()
                     .replica_target(&target.function)?
@@ -1018,13 +1064,12 @@ impl CatalogCoordinator {
             {
                 return Err(MutationError::Provider);
             }
+            let source = match pending {
+                Some(wake) => ScaleSource::WakeUp(wake),
+                None => Self::new_wake_up_source()?,
+            };
             return self
-                .run_scale(
-                    &target.function,
-                    1,
-                    ScaleSource::Autoscaler { scale_up: true },
-                    Some(*deadline),
-                )
+                .run_scale(&target.function, desired.max(1), source, Some(*deadline))
                 .await;
         }
         #[cfg(any(

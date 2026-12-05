@@ -734,10 +734,17 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
+        pull_response(),
+        create_response("wake-one"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("wake-two"),
+        ResponseSpec::empty(204),
     ])
     .await;
     let runtime = Fixture::start().await;
-    for _ in 0..2 {
+    for _ in 0..4 {
         runtime.push("GET", "/health", Reply::Status(200));
     }
     let config = Config {
@@ -771,7 +778,7 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     let deadline = || Instant::now() + Duration::from_secs(2);
     state.register_function(function).await.unwrap();
     let old = generation_of(&state, "echo");
-    assert_eq!(catalog.wake_up_target(&old), Some((0, false)));
+    assert_eq!(catalog.wake_up_target(&old), Some((0, None)));
     state.remove_function("echo").await.unwrap();
     state.register_function(replacement).await.unwrap();
     assert!(catalog.wake_up(&old, deadline()).await.is_err());
@@ -832,6 +839,21 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     );
     assert_eq!(fake.requests().len(), 9);
     drop(admitted);
+
+    catalog.wake_up(&current, deadline()).await.unwrap();
+    let first = catalog.wake_up_target(&current).unwrap().1.unwrap();
+    assert!(first.awaiting_ready());
+    // Two wakes of the same registration can have identical replica counts.
+    state.scale_function("echo", 0).await.unwrap();
+    catalog.wake_up(&current, deadline()).await.unwrap();
+    let second = catalog.wake_up_target(&current).unwrap().1.unwrap();
+    assert!(second.awaiting_ready());
+    assert_ne!(first, second);
+    catalog.confirm_wake_up(&current, first);
+    assert_eq!(catalog.wake_up_target(&current), Some((1, Some(second))));
+    catalog.confirm_wake_up(&current, second);
+    assert_eq!(catalog.wake_up_target(&current), Some((1, None)));
+    assert_eq!(fake.requests().len(), 16);
 
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();

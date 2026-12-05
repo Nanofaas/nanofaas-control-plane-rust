@@ -4351,7 +4351,7 @@ async fn reserve_managed<T>(
     if let Some(catalog) = shared.wake_up_catalog.get().and_then(Weak::upgrade)
         && catalog
             .wake_up_target(generation)
-            .is_some_and(|(desired, pending)| desired == 0 || pending)
+            .is_some_and(|(desired, pending)| desired == 0 || pending.is_some())
     {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         return tokio::time::timeout_at(deadline, async {
@@ -4363,14 +4363,24 @@ async fn reserve_managed<T>(
                 if shared.is_closed() || !active() {
                     return Err(ManagedReplicaError::WakeUpUnavailable);
                 }
-                if wake_up_provider_ready(shared, generation).await
+                let (desired, pending) = catalog
+                    .wake_up_target(generation)
+                    .ok_or(ManagedReplicaError::WakeUpUnavailable)?;
+                if desired > 0
+                    && pending.is_none_or(|wake| wake.awaiting_ready())
+                    && wake_up_provider_ready(shared, generation).await
                     && active()
-                    && catalog
-                        .wake_up_target(generation)
-                        .is_some_and(|(desired, pending)| desired > 0 && !pending)
-                    && let Some(replica) = acquire()
                 {
-                    return Ok(replica);
+                    if let Some(wake) = pending {
+                        catalog.confirm_wake_up(generation, wake);
+                    }
+                    if catalog
+                        .wake_up_target(generation)
+                        .is_some_and(|(desired, pending)| desired > 0 && pending.is_none())
+                        && let Some(replica) = acquire()
+                    {
+                        return Ok(replica);
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }

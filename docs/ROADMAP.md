@@ -645,9 +645,24 @@ la finestra. La prova `binary_docker_scale_zero_round_trip` usa il tempo
 reale del binario e la stessa composizione Docker della prova a target
 positivi. Verifica la rimozione dell'ID precedente e il successivo risveglio.
 
-Restano da verificare il percorso sul processo Kubernetes simulato,
-la condivisione completa delle attese concorrenti, la configurazione Java
-del risveglio, le metriche e la composizione `xtask`.
+Sul binario Kubernetes con API simulata, due invocazioni restano in attesa
+quando l'EndpointSlice appare pronto ma il Deployment riporta ancora la
+generazione precedente. Entrambe partono dopo la conferma della generazione
+corrente e una sola scrittura raggiunge `/scale`. Il registro conserva lo
+stesso marcatore dopo la conferma della scrittura e lo rimuove solo per una
+verifica di readiness dello stesso risveglio. Una conferma tardiva non può
+rimuovere il marcatore di un risveglio successivo della stessa registrazione.
+Prova locale:
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features autoscaler,sync-queue,k8s-deployment-provider --test catalog_restart \
+  binary_kubernetes_wake_up_fences_later_invocations_until_current_readiness
+```
+
+Restano da verificare il ciclo completo fino a zero sul processo Kubernetes
+simulato, la readiness iniziale dopo ripristino, la condivisione delle letture
+concorrenti, la configurazione Java del risveglio, le metriche e `xtask`.
 
 ### Offload one-shot
 

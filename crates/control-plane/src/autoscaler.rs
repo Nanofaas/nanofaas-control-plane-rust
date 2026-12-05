@@ -178,6 +178,16 @@ async fn evaluate(
             history.idle_since = None;
             continue;
         };
+        if let Some(wake) = target.pending_wake_up() {
+            if wake.awaiting_ready()
+                && desired > 0
+                && ready > 0
+                && let Some(catalog) = &state.inner.catalog
+            {
+                catalog.confirm_wake_up(generation, wake);
+            }
+            continue;
+        }
         let counts = state
             .inner
             .invocation
