@@ -32,10 +32,17 @@ impl std::fmt::Debug for ActuationError {
 
 pub(crate) struct EpochActuation {
     readiness: Readiness,
-    changes: BTreeMap<String, PreparedOneShot>,
+    changes: BTreeMap<String, ReplicaChange>,
     draft: Option<PreparedRouting>,
     router: Option<PlanRouter>,
     local_fallback: bool,
+    retiring: bool,
+}
+
+struct ReplicaChange {
+    target: FunctionGeneration,
+    replicas: i32,
+    prepared: Option<PreparedOneShot>,
 }
 
 impl EpochActuation {
@@ -46,6 +53,7 @@ impl EpochActuation {
             draft: None,
             router: None,
             local_fallback: false,
+            retiring: false,
         }
     }
 
@@ -70,7 +78,8 @@ impl EpochActuation {
         local_fallback: bool,
     ) -> Result<(), ActuationError> {
         let epoch = self.readiness.context().0;
-        if self.router.is_some()
+        if self.retiring
+            || self.router.is_some()
             || auction.status() != RoundStatus::Finalized
             || !same_epoch(&auction.envelope("", ""), epoch)
         {
@@ -93,12 +102,12 @@ impl EpochActuation {
                     ActuationError::Routing(RoutingError::InvalidObservation(row.function.into()))
                 })?;
             if let Some(change) = self.changes.get(row.function) {
-                if change.target() != &target
-                    || change.status.desired_replicas != row.desired_replicas
-                {
+                if change.target != target || change.replicas != row.desired_replicas {
                     return Err(ActuationError::Phase);
                 }
-                continue;
+                if change.prepared.is_some() {
+                    continue;
+                }
             }
             let current = state
                 .one_shot_desired_replicas(&target)
@@ -108,12 +117,22 @@ impl EpochActuation {
         // Free the memory of shrinking functions before starting any growth.
         work.sort_by_key(|(grows, _, _)| *grows);
         for (_, target, count) in work {
-            let change = state
-                .prepare_one_shot_replicas(target, epoch.epoch, count)
-                .await
-                .map_err(ActuationError::Mutation)?;
-            self.changes
-                .insert(change.target().function.clone(), change);
+            // The owned catalog command can outlive this waiter, so record the
+            // retirement target before submitting it.
+            let change = self
+                .changes
+                .entry(target.function.clone())
+                .or_insert_with(|| ReplicaChange {
+                    target: target.clone(),
+                    replicas: count,
+                    prepared: None,
+                });
+            change.prepared = Some(
+                state
+                    .prepare_one_shot_replicas(target, epoch.epoch, count)
+                    .await
+                    .map_err(ActuationError::Mutation)?,
+            );
         }
         let observations = self
             .changes
@@ -123,8 +142,13 @@ impl EpochActuation {
                     name.as_str(),
                     ReplicaObservation {
                         // This id was checked against the auction's i64 identity.
-                        generation: change.target().id as i64,
-                        ready: change.status.ready_replicas,
+                        generation: change.target.id as i64,
+                        ready: change
+                            .prepared
+                            .as_ref()
+                            .expect("prepared resize")
+                            .status
+                            .ready_replicas,
                     },
                 )
             })
@@ -148,7 +172,7 @@ impl EpochActuation {
             .ok_or(ActuationError::Phase)?;
         for change in self.changes.values() {
             state
-                .publish_one_shot_replicas(change.clone())
+                .publish_one_shot_replicas(change.prepared.clone().expect("staged resize"))
                 .await
                 .map_err(ActuationError::Mutation)?;
         }
@@ -172,5 +196,26 @@ impl EpochActuation {
         self.readiness.close();
         self.draft = None;
         Ok(())
+    }
+
+    /// Withdraw routing before draining all replica ownership for this epoch.
+    pub(crate) async fn retire(&mut self, state: &AppState) -> Result<(), ActuationError> {
+        self.retiring = true;
+        self.router = None;
+        self.draft = None;
+        self.readiness.close();
+        let epoch = self.readiness.context().0.epoch;
+        let mut result = Ok(());
+        for change in self.changes.values() {
+            let released = state
+                .release_one_shot_replicas(change.target.clone(), epoch)
+                .await
+                .map_err(ActuationError::Mutation);
+            result = result.and(released);
+        }
+        if result.is_ok() {
+            self.changes.clear();
+        }
+        result
     }
 }

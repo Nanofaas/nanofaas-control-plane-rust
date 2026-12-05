@@ -153,7 +153,10 @@ enum Mutation {
     #[cfg(all(test, unix))]
     PublishOneShot(Box<PreparedOneShot>),
     #[cfg(all(test, unix))]
-    ReleaseOneShot(Box<PreparedOneShot>),
+    ReleaseOneShot {
+        target: FunctionGeneration,
+        plan_epoch: i64,
+    },
     Remove {
         name: String,
     },
@@ -188,19 +191,13 @@ pub(crate) struct PreparedOneShot {
 }
 
 #[cfg(all(test, unix))]
-impl PreparedOneShot {
-    pub(crate) fn target(&self) -> &FunctionGeneration {
-        &self.target
-    }
-}
-
-#[cfg(all(test, unix))]
 struct OneShotTransition {
     target: FunctionGeneration,
     plan_epoch: i64,
     replicas: i32,
     epoch: u64,
     phase: OneShotPhase,
+    retired_through: Option<i64>,
 }
 
 #[cfg(all(test, unix))]
@@ -607,10 +604,11 @@ impl CatalogCoordinator {
     #[cfg(all(test, unix))]
     pub(crate) async fn release_one_shot(
         self: &Arc<Self>,
-        change: PreparedOneShot,
+        target: FunctionGeneration,
+        plan_epoch: i64,
     ) -> Result<(), MutationError> {
         match self
-            .submit(Mutation::ReleaseOneShot(Box::new(change)))
+            .submit(Mutation::ReleaseOneShot { target, plan_epoch })
             .await?
         {
             MutationOutcome::ReleasedOneShot => Ok(()),
@@ -835,7 +833,9 @@ impl CatalogCoordinator {
                     .await;
             }
             Mutation::PublishOneShot(change) => return self.run_publish_one_shot(change),
-            Mutation::ReleaseOneShot(change) => return self.run_release_one_shot(change).await,
+            Mutation::ReleaseOneShot { target, plan_epoch } => {
+                return self.run_release_one_shot(target, *plan_epoch).await;
+            }
             _ => {}
         }
         #[cfg(any(
@@ -896,7 +896,7 @@ impl CatalogCoordinator {
             #[cfg(all(test, unix))]
             Mutation::PrepareOneShot { .. }
             | Mutation::PublishOneShot(_)
-            | Mutation::ReleaseOneShot(_) => {
+            | Mutation::ReleaseOneShot { .. } => {
                 unreachable!("handled under the serial lock")
             }
             #[cfg(any(
@@ -925,7 +925,7 @@ impl CatalogCoordinator {
                 #[cfg(all(test, unix))]
                 Mutation::PrepareOneShot { .. }
                 | Mutation::PublishOneShot(_)
-                | Mutation::ReleaseOneShot(_) => {
+                | Mutation::ReleaseOneShot { .. } => {
                     unreachable!("handled under the serial lock")
                 }
                 Mutation::Register(spec) => Planned::Function(candidate.register(
@@ -1129,6 +1129,10 @@ impl CatalogCoordinator {
         if plan_epoch < 0
             || self.lock_inner().one_shot.get(name).is_some_and(|phase| {
                 phase.plan_epoch > plan_epoch
+                    || (phase.plan_epoch < plan_epoch
+                        && phase
+                            .retired_through
+                            .is_some_and(|epoch| plan_epoch <= epoch))
                     || phase.phase == OneShotPhase::Releasing
                     || (phase.plan_epoch == plan_epoch
                         && (phase.replicas != replicas
@@ -1144,16 +1148,24 @@ impl CatalogCoordinator {
         if !self.capacity.set_replica_dispatch_paused(target, true) {
             return Err(MutationError::Provider);
         }
-        self.lock_inner().one_shot.insert(
-            name.clone(),
-            OneShotTransition {
-                target: target.clone(),
-                plan_epoch,
-                replicas,
-                epoch,
-                phase: OneShotPhase::Applying,
-            },
-        );
+        {
+            let mut inner = self.lock_inner();
+            let retired_through = inner
+                .one_shot
+                .get(name)
+                .and_then(|phase| phase.retired_through);
+            inner.one_shot.insert(
+                name.clone(),
+                OneShotTransition {
+                    target: target.clone(),
+                    plan_epoch,
+                    replicas,
+                    epoch,
+                    phase: OneShotPhase::Applying,
+                    retired_through,
+                },
+            );
+        }
         provider
             .pause_one_shot_admission(name)
             .ok_or(MutationError::Provider)?;
@@ -1247,32 +1259,46 @@ impl CatalogCoordinator {
     #[cfg(all(test, unix))]
     async fn run_release_one_shot(
         &self,
-        change: &PreparedOneShot,
+        target: &FunctionGeneration,
+        plan_epoch: i64,
     ) -> Result<MutationOutcome, MutationError> {
-        let target = &change.target;
         let name = &target.function;
-        let owns = self.lock_inner().one_shot.get(name).is_some_and(|phase| {
-            phase.target == *target
-                && phase.epoch == change.epoch
-                && matches!(
-                    phase.phase,
-                    OneShotPhase::Ready(_) | OneShotPhase::Published | OneShotPhase::Releasing
-                )
-        });
-        if !owns {
+        if plan_epoch < 0 {
             return Err(MutationError::Provider);
         }
-        let configured = {
+        let (configured, pending_update) = {
             let registry = self.lock_registry();
+            if registry.generation(name) != Some(target.id) {
+                return Ok(MutationOutcome::ReleasedOneShot);
+            }
             let record = registry.replica_target(name)?;
-            if record.generation != target.id
-                || record.pending_update
-                || !DockerLifecycle::has_one_shot_profile(&record.entry.spec)
-            {
+            if !DockerLifecycle::has_one_shot_profile(&record.entry.spec) {
                 return Err(MutationError::Provider);
             }
-            record.response.concurrency
+            (record.response.concurrency, record.pending_update)
         };
+        {
+            let mut inner = self.lock_inner();
+            // Retirement can run ahead of an accepted prepare whose caller was
+            // cancelled. Record its fence without disturbing a different owner.
+            let transition =
+                inner
+                    .one_shot
+                    .entry(name.clone())
+                    .or_insert_with(|| OneShotTransition {
+                        target: target.clone(),
+                        plan_epoch,
+                        replicas: 0,
+                        epoch: 0,
+                        phase: OneShotPhase::Released,
+                        retired_through: None,
+                    });
+            transition.retired_through = transition.retired_through.max(Some(plan_epoch));
+            if transition.plan_epoch != plan_epoch || transition.phase == OneShotPhase::Released {
+                return Ok(MutationOutcome::ReleasedOneShot);
+            }
+            transition.phase = OneShotPhase::Releasing;
+        }
         let provider = self
             .managed_container
             .as_ref()
@@ -1280,18 +1306,14 @@ impl CatalogCoordinator {
         if !self.capacity.set_replica_dispatch_paused(target, true) {
             return Err(MutationError::Provider);
         }
-        self.lock_inner()
-            .one_shot
-            .get_mut(name)
-            .expect("serial transition")
-            .phase = OneShotPhase::Releasing;
         provider
             .pause_one_shot_admission(name)
             .ok_or(MutationError::Provider)?;
-        if self
-            .capacity
-            .generation_state(target)
-            .is_none_or(|state| state.in_flight != 0)
+        if pending_update
+            || self
+                .capacity
+                .generation_state(target)
+                .is_none_or(|state| state.in_flight != 0)
         {
             return Err(MutationError::Provider);
         }

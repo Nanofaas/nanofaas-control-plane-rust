@@ -18,11 +18,27 @@ waiter cannot cancel the owned mutation. A replay neither changes capacity
 again nor revives a superseded generation or epoch. The draft and picker share
 the immutable local plan until the final picker is built.
 
+The actuator records each function generation before submitting a resize.
+Retirement first withdraws routing and READY, then releases every attempted
+resize through the catalog, including a failed preparation with no ready
+receipt. The catalog waits for logical attempts to drain, persists zero as the
+desired count, and confirms Docker removal before releasing capacity. For
+each generation, a retirement records the highest retired epoch. That
+fences delayed prepares without resetting a different active epoch. Repeating
+a retirement completes pending cleanup or returns success without changing
+capacity again.
+
+The Docker fixture covers retirement after a failed scale, retry by the
+current owner after a later epoch was retired, rejection of delayed prepares,
+and acquisition by a subsequent epoch. The catalog fixture separately
+verifies that retirement waits for an occupied slot and rejects stale
+publication after release.
+
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --lib docker_engine_tests
 cargo test --locked --offline -p nanofaas-control-plane --lib offload_
 sh scripts/check_architecture.sh
 ```
 
-The actuator is compiled only in Unix tests. Production scheduling, lease
-expiry and retirement after a partially applied resize remain to be wired.
+The actuator is compiled only in Unix tests. Production scheduling and
+automatic lease expiry remain to be wired.

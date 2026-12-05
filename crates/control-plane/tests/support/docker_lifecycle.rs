@@ -1484,7 +1484,7 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
     let held = capacity.try_acquire_direct("echo", 2).unwrap();
     assert!(
         state
-            .release_one_shot_replicas(retry.clone())
+            .release_one_shot_replicas(target.clone(), 1)
             .await
             .is_err()
     );
@@ -1493,14 +1493,148 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
     drop(held);
 
     state
-        .release_one_shot_replicas(retry.clone())
+        .release_one_shot_replicas(target.clone(), 1)
         .await
         .unwrap();
     assert!(capacity.can_dispatch(&target));
-    assert!(state.release_one_shot_replicas(retry).await.is_err());
+    state
+        .release_one_shot_replicas(target.clone(), 1)
+        .await
+        .unwrap();
+    assert!(state.publish_one_shot_replicas(retry).await.is_err());
     assert!(state.prepare_one_shot_replicas(target, 1, 2).await.is_err());
     state.scale_function("echo", 0).await.unwrap();
     let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+        0
+    );
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
+    use crate::offload_actuation::EpochActuation;
+    use crate::{AppState, Config};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(500, r#"{"message":"image unavailable"}"#),
+        ResponseSpec::json(500, r#"{"message":"image still unavailable"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    installed_runtime(&runtime, "process-a");
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let path = fake.socket().with_extension("json");
+    let config = Config {
+        catalog_path: path.clone(),
+        ..Config::default()
+    };
+    let mut function = spec("echo", true);
+    function.concurrency = Some(2);
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    let (auction, readiness) = finalized_echo_auction(target.id, 2);
+    let forecasts = BTreeMap::from([("echo", 2.0)]);
+    let mut epoch = EpochActuation::new(readiness);
+    assert!(
+        epoch
+            .stage_local(&state, &auction, &forecasts, false)
+            .await
+            .is_err()
+    );
+    assert!(!capacity.can_dispatch(&target));
+    assert!(provider.acquire("echo", "blocked", 1).is_none());
+    assert_eq!(fake.requests().len(), 5);
+
+    // A future retirement must not reset the older owner's active fence.
+    state
+        .release_one_shot_replicas(target.clone(), 2)
+        .await
+        .unwrap();
+    assert!(!capacity.can_dispatch(&target));
+    assert_eq!(fake.requests().len(), 5);
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 2, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        epoch
+            .stage_local(&state, &auction, &forecasts, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(fake.requests().len(), 6, "the current owner could retry");
+
+    epoch.retire(&state).await.unwrap();
+    assert!(epoch.router().is_none());
+    assert!(epoch.readiness().is_none());
+    assert!(capacity.can_dispatch(&target));
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(requests[6].method, "DELETE");
+    assert_eq!(
+        state
+            .observe_docker_replicas(&target)
+            .await
+            .unwrap()
+            .ready_replicas,
+        0
+    );
+    assert!(
+        epoch
+            .stage_local(&state, &auction, &forecasts, false)
+            .await
+            .is_err()
+    );
+    epoch.retire(&state).await.unwrap();
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 1, 2)
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 2, 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(fake.requests().len(), 7);
+
+    state
+        .release_one_shot_replicas(target.clone(), 3)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 3, 1)
+            .await
+            .is_err()
+    );
+    state.scale_function("echo", 0).await.unwrap();
+    let newer = state
+        .prepare_one_shot_replicas(target.clone(), 4, 0)
+        .await
+        .unwrap();
+    assert_eq!(newer.status.ready_replicas, 0);
+    state.release_one_shot_replicas(target, 4).await.unwrap();
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
         0

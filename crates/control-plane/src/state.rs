@@ -915,13 +915,14 @@ impl AppState {
     #[cfg(all(test, unix))]
     pub(crate) async fn release_one_shot_replicas(
         &self,
-        change: crate::catalog_coordinator::PreparedOneShot,
+        target: FunctionGeneration,
+        plan_epoch: i64,
     ) -> Result<(), MutationError> {
         self.inner
             .catalog
             .as_ref()
             .ok_or(MutationError::Provider)?
-            .release_one_shot(change)
+            .release_one_shot(target, plan_epoch)
             .await
     }
 
