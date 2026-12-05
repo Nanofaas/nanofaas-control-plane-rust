@@ -13,7 +13,8 @@ use crate::containerd_lifecycle::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
     classify_startup, cleanup_catalog_attempt, cleanup_catalog_removal, prepare,
-    publish_catalog_replacement, recover_desired_membership, recover_single_member,
+    prune_catalog_departures, publish_catalog_replacement, recover_desired_membership,
+    recover_single_member,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
@@ -2804,7 +2805,36 @@ async fn reconcile_containerd_catalog(
 
     let mut changed = false;
     let mut pending_admissions = Vec::new();
-    for ((name, mut entry), phase) in entries.into_iter().zip(classified) {
+    for ((name, mut entry), mut phase) in entries.into_iter().zip(classified) {
+        let mut pruned = false;
+        if matches!(phase, DesiredEmpty | DesiredMulti | Published | Replacing) {
+            let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
+            let Ok(desired) = u32::try_from(desired) else {
+                registry.mark_restore_failed(
+                    &name,
+                    "invalid containerd desired replica count".to_owned(),
+                );
+                continue;
+            };
+            match prune_catalog_departures(
+                provider,
+                &mut entry.deployment_metadata.deployment_objects,
+                desired,
+                limits.max_bytes,
+            )
+            .await
+            {
+                Ok(Some(current)) => {
+                    phase = current;
+                    pruned = true;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    registry.mark_restore_failed(&name, error.to_string());
+                    continue;
+                }
+            }
+        }
         let objects = &entry.deployment_metadata.deployment_objects;
         let unavailable = match phase {
             Unowned => "legacy containerd record has no owned attempt".to_owned(),
@@ -2822,7 +2852,7 @@ async fn reconcile_containerd_catalog(
                 Err(error) => error.to_string(),
             },
             DesiredEmpty if entry.deployment_metadata.desired_replicas == Some(0) => {
-                changed |= entry.spec.endpoint_url.take().is_some();
+                changed |= pruned | entry.spec.endpoint_url.take().is_some();
                 changed |= entry
                     .deployment_metadata
                     .effective_endpoint_url
@@ -2852,7 +2882,7 @@ async fn reconcile_containerd_catalog(
                                 .first()
                                 .map(|replica| replica.endpoint.clone())
                                 .expect("index 1 is observed before membership");
-                            changed |= update_containerd_endpoint(&mut entry, endpoint);
+                            changed |= pruned | update_containerd_endpoint(&mut entry, endpoint);
                             let configured_concurrency = entry.spec.concurrency;
                             registry
                                 .replace_entry(&name, entry, max_registry_bytes)
@@ -2878,7 +2908,8 @@ async fn reconcile_containerd_catalog(
                             .map_err(|error| AppStateError::Catalog(error.to_string()))?;
                             changed = true;
                         }
-                        changed |= update_containerd_endpoint(&mut entry, member.endpoint.clone());
+                        changed |= pruned
+                            | update_containerd_endpoint(&mut entry, member.endpoint.clone());
                         let configured_concurrency = entry.spec.concurrency;
                         registry
                             .replace_entry(&name, entry, max_registry_bytes)

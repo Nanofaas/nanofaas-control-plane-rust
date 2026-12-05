@@ -1763,14 +1763,7 @@ pub(crate) async fn verify_pending_startup(
         .await
         .unwrap();
     prepared
-        .launch(
-            &config,
-            OciProcessOverrides {
-                cgroups_path: config.cgroups_path.as_deref(),
-                ..OciProcessOverrides::default()
-            },
-            None,
-        )
+        .launch(&config, OciProcessOverrides::default(), None)
         .await
         .unwrap();
     owner.join().await.unwrap();

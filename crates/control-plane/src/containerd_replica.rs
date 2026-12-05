@@ -1342,14 +1342,7 @@ async fn product_launch_on_native_daemon() {
     );
 
     let started = prepared
-        .launch(
-            &config,
-            OciProcessOverrides {
-                cgroups_path: cgroup.as_deref(),
-                ..OciProcessOverrides::default()
-            },
-            None,
-        )
+        .launch(&config, OciProcessOverrides::default(), None)
         .await
         .unwrap();
     assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);

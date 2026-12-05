@@ -45,6 +45,7 @@ pub(crate) struct ContainerdConfig {
     pub(crate) registry_hosts: Option<PathBuf>,
     pub(crate) platform: Platform,
     pub(crate) runtime: RuntimeOptions,
+    /// Configured cgroupfs parent. Each attempt owns a distinct child.
     pub(crate) cgroups_path: Option<String>,
 }
 
@@ -414,7 +415,6 @@ impl PreparedAttempt {
                         .as_deref()
                         .filter(|command| !command.is_empty()),
                     environment: &environment,
-                    cgroups_path: config.cgroups_path.as_deref(),
                     ..OciProcessOverrides::default()
                 },
                 spec.resources.as_ref(),
@@ -431,6 +431,14 @@ impl PreparedAttempt {
     ) -> Result<StartedAttempt, LifecycleError> {
         let client = config.recovery_client(&self.record).await?;
         let identity = &self.record.identity;
+        let cgroups_path = config
+            .cgroups_path
+            .as_deref()
+            .map(|parent| format!("{}/{}", parent.trim_end_matches('/'), identity.container_id));
+        let overrides = OciProcessOverrides {
+            cgroups_path: cgroups_path.as_deref(),
+            ..overrides
+        };
         let network = config.network(identity);
         let request = LaunchRequest {
             namespace: &self.record.location.namespace,
@@ -698,6 +706,46 @@ pub(crate) async fn cleanup_catalog_removal(
     Ok(remaining)
 }
 
+/// Resume the removal side of a saved shrink before rebuilding admission.
+/// Keep the original record if any cleanup fails so a restart can retry its
+/// exact identities, including already removed attempts.
+pub(crate) async fn prune_catalog_departures(
+    config: &ContainerdConfig,
+    objects: &mut BTreeMap<String, String>,
+    desired: u32,
+    max_bytes: usize,
+) -> Result<Option<StartupAttempt>, LifecycleError> {
+    let mut record = catalog_record(objects, max_bytes)?;
+    if record.intent != AttemptIntent::Desired
+        || !record
+            .attempts
+            .last_key_value()
+            .is_some_and(|(index, _)| *index > desired)
+    {
+        return Ok(None);
+    }
+    for attempt in record.attempts.values() {
+        attempt
+            .verify_location(&config.location)
+            .map_err(LifecycleError::Record)?;
+    }
+    while record
+        .attempts
+        .last_key_value()
+        .is_some_and(|(index, _)| *index > desired)
+    {
+        let (_, attempt) = record
+            .attempts
+            .pop_last()
+            .expect("a departing index was observed");
+        cleanup(config, &attempt).await?;
+    }
+    let phase = desired_startup_kind(&record);
+    crate::containerd_recovery::store(objects, &record, max_bytes)
+        .map_err(LifecycleError::Record)?;
+    Ok(Some(phase))
+}
+
 /// Startup classification for one recognized containerd catalog entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartupAttempt {
@@ -747,17 +795,8 @@ pub(crate) fn classify_startup<'a>(
                     StartupAttempt::Invalid
                 } else if record.intent == AttemptIntent::Cleanup {
                     StartupAttempt::Cleanup
-                } else if record.attempts.is_empty() {
-                    StartupAttempt::DesiredEmpty
                 } else {
-                    match record.single_attempt() {
-                        Ok(attempt) => match attempt.phase {
-                            AttemptPhase::Replacing => StartupAttempt::Replacing,
-                            AttemptPhase::Published => StartupAttempt::Published,
-                            AttemptPhase::Pending => StartupAttempt::Unsupported,
-                        },
-                        Err(_) => StartupAttempt::DesiredMulti,
-                    }
+                    desired_startup_kind(&record)
                 };
                 owned.extend(record.attempts.into_values());
                 state
@@ -772,6 +811,20 @@ pub(crate) fn classify_startup<'a>(
     }
     crate::containerd_recovery::validate_unique(&owned).map_err(LifecycleError::Record)?;
     Ok(classified)
+}
+
+fn desired_startup_kind(record: &AttemptsRecord) -> StartupAttempt {
+    if record.attempts.is_empty() {
+        return StartupAttempt::DesiredEmpty;
+    }
+    match record.single_attempt() {
+        Ok(attempt) => match attempt.phase {
+            AttemptPhase::Replacing => StartupAttempt::Replacing,
+            AttemptPhase::Published => StartupAttempt::Published,
+            AttemptPhase::Pending => StartupAttempt::Unsupported,
+        },
+        Err(_) => StartupAttempt::DesiredMulti,
+    }
 }
 
 /// Prepare the durable cleanup intent before retiring any live resources.

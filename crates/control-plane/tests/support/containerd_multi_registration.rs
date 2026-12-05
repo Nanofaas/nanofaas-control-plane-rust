@@ -12,8 +12,8 @@ use tower::ServiceExt;
 
 use crate::{
     AppState, Config,
-    catalog::{Catalog, CatalogLimits},
-    containerd_lifecycle::{ContainerdConfig, cleanup, recover_desired_membership},
+    catalog::{Catalog, CatalogEntry, CatalogLimits},
+    containerd_lifecycle::{ContainerdConfig, recover_desired_membership},
     containerd_recovery::{AttemptIntent, AttemptPhase, read},
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     registry::DispatchLookup,
@@ -351,8 +351,87 @@ pub(crate) async fn verify_multi_registration(
     );
 
     shutdown(state).await;
-    cleanup(&config, first).await.unwrap();
-    cleanup(&config, second).await.unwrap();
+    let first_task = Task::new(&namespace, &first.identity.container_id).unwrap();
+    let second_task = Task::new(&namespace, &second.identity.container_id).unwrap();
+    let retained = first_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    let departing = second_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    let cgroup = |pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    assert_ne!(
+        cgroup(retained.pid),
+        cgroup(departing.pid),
+        "replicas must have separate cgroups before their lifecycle can diverge"
+    );
+    let restart = async || {
+        AppState::new_with_containerd_provider(
+            Config {
+                experimental_in_memory: false,
+                catalog_path: two_path.clone(),
+                ..Config::default()
+            },
+            Arc::clone(&config),
+        )
+        .await
+        .unwrap()
+    };
+
+    // Interrupt a shrink after saving the desired count but before removing
+    // the departing task. The next process must use that saved exact identity.
+    let mut shrinking = entry.clone();
+    shrinking.deployment_metadata.desired_replicas = Some(1);
+    catalog.save(&[shrinking], LIMITS).unwrap();
+    let shrunk = restart().await;
+    let [mut smaller]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let smaller_record = read(
+        &smaller.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        smaller_record.attempts.keys().copied().collect::<Vec<_>>(),
+        [1],
+        "startup must finish the saved shrink"
+    );
+    assert_eq!(smaller_record.attempts[&1].identity, first.identity);
+    assert_eq!(
+        first_task.observe(&client, config.timeout).await.unwrap(),
+        Some(retained)
+    );
+    assert!(
+        second_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        invoke(&crate::api::router(shrunk.clone()), name, 65).await["output"],
+        65
+    );
+    shutdown(shrunk).await;
+
+    smaller.deployment_metadata.desired_replicas = Some(0);
+    catalog.save(&[smaller], LIMITS).unwrap();
+    let empty = restart().await;
+    let [empty_entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let empty_record = read(
+        &empty_entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(empty_record.intent, AttemptIntent::Desired);
+    assert!(empty_record.attempts.is_empty());
+    assert!(empty.get_function(name).unwrap().endpoint_url.is_none());
+    shutdown(empty).await;
     for attempt in [first, second] {
         let task = Task::new(&namespace, &attempt.identity.container_id).unwrap();
         assert!(

@@ -537,3 +537,30 @@ nel percorso riservato e verifica che la compensazione lo rimuova.
 La suite del profilo containerd ha superato 1.199 test e le nove regole
 della scansione sorgente sono passate. Il coordinatore deve ancora
 salvare e ripristinare l’intento nelle registrazioni ordinarie.
+
+### Interrupted scale-down and cgroup ownership
+
+The native fixture saves a desired count of one while both original SDK
+tasks are still live. The first run reproduced the startup gap, leaving
+indices 1 and 2 in the catalog. Resuming the exact removal then exposed a
+second Rust defect. Both tasks had been launched in the configured cgroup
+itself and removing index 2 stopped index 1. The pinned Java adapter
+already selects a separate cgroup leaf for each instance.
+
+The prepared runtime launch now uses the configured cgroupfs parent and
+derives a child from the exact attempt identity. Startup checks ownership
+before any daemon operation, resumes removals above the saved desired
+count from highest index down and keeps the original durable identities
+if cleanup fails. After successful cleanup, it saves the remaining
+membership before admitting requests.
+
+The native suite passed in 62.17 seconds with local containerd and crun,
+a delegated cgroup and the unchanged Rust SDK. It verifies separate
+cgroups, the same PID and attempt identity for surviving index 1, an
+invocation on that task after restart, and a second restart that shrinks
+to zero while the function remains registered. The source check passed
+all nine configured rules and reported 7,306 unresolved references
+outside its verified scope.
+
+The containerd-feature library suite passed 1,211 tests with three
+ignored native cases. The native run above was enabled separately.
