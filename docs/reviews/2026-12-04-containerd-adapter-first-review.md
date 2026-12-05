@@ -651,3 +651,14 @@ and 1/0 after partial cleanup stops the last tracked task. The library
 suite passed 1,212 tests with three native cases ignored by default.
 All nine source rules passed with 7,344 unresolved references outside
 the verified scope.
+
+
+### Independent readiness and CNI deadlines
+
+The private facade takes separate values for the CNI plugin deadline,
+readiness deadline and readiness polling interval. The native fixture
+uses the pinned Java defaults for these three settings (30 s, 20 s and
+250 ms) with its existing 8 s RPC budget. The delegated cgroupfs daemon
+test passed in 65.10 seconds with the original SDK fixture. Public
+configuration and the Java stop and availability settings remain to
+be wired at their respective call sites.

@@ -37,7 +37,11 @@ pub(crate) struct ContainerdConfig {
     pub(crate) plugin_directory: PathBuf,
     pub(crate) config_directory: PathBuf,
     pub(crate) network_name: String,
+    /// Bounded RPC and management observation timeout.
     pub(crate) timeout: Duration,
+    pub(crate) cni_plugin_timeout: Duration,
+    pub(crate) readiness_timeout: Duration,
+    pub(crate) readiness_poll_interval: Duration,
     pub(crate) max_conflist_bytes: usize,
     pub(crate) max_receipt_bytes: usize,
     pub(crate) max_account_bytes: usize,
@@ -71,7 +75,7 @@ impl ContainerdConfig {
             config_directory: &self.config_directory,
             network_name: &self.network_name,
             interface: "eth0",
-            timeout: self.timeout,
+            timeout: self.cni_plugin_timeout,
             max_conflist_bytes: self.max_conflist_bytes,
             max_receipt_bytes: self.max_receipt_bytes,
         }
@@ -1449,7 +1453,11 @@ async fn ready_endpoint(
     let base = host_url(address, FUNCTION_PORT);
     let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
     if !probe
-        .wait_ready(&base, config.timeout, Duration::from_millis(250))
+        .wait_ready(
+            &base,
+            config.readiness_timeout,
+            config.readiness_poll_interval,
+        )
         .await
     {
         return Err(LifecycleError::Unready);
