@@ -52,6 +52,7 @@ pub(crate) enum CniError {
     ReadConfiguration(io::Error),
     NamespaceIo(io::Error),
     NamespaceBind(PluginFailure),
+    NamespaceUnmount(PluginFailure),
     InvalidTarget(&'static str),
     MissingNamespace,
     AddFailed {
@@ -338,6 +339,36 @@ impl CniTarget {
             .map(drop)
             .map_err(CniError::NamespaceBind)
     }
+
+    /// Releases an owned namespace after the task has stopped and CNI DEL
+    /// succeeded. A failed bind can leave a plain file; an interrupted release
+    /// can leave no file at all.
+    pub(crate) async fn remove_namespace(&self) -> Result<(), CniError> {
+        let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
+        match unlink_namespace(path.clone()).await {
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {}
+            result => return result.map_err(CniError::NamespaceIo),
+        }
+        let mut spec = CommandSpec::new(
+            "umount",
+            vec!["--no-canonicalize".into(), "--".into(), path.clone().into()],
+        );
+        spec.timeout = self.timeout;
+        run_command(&spec, "umount")
+            .await
+            .map_err(CniError::NamespaceUnmount)?;
+        unlink_namespace(path).await.map_err(CniError::NamespaceIo)
+    }
+}
+
+async fn unlink_namespace(path: PathBuf) -> io::Result<()> {
+    match tokio::task::spawn_blocking(move || fs::remove_file(path))
+        .await
+        .map_err(io::Error::other)?
+    {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 impl CniError {
@@ -371,12 +402,17 @@ impl fmt::Display for CniError {
             Self::ReadConfiguration(error) => {
                 write!(formatter, "cannot read CNI configuration: {error}")
             }
-            Self::NamespaceIo(error) => write!(formatter, "cannot reserve namespace path: {error}"),
+            Self::NamespaceIo(error) => write!(formatter, "cannot access namespace path: {error}"),
             Self::NamespaceBind(failure) => {
                 write!(formatter, "cannot bind network namespace: {failure}")
             }
+            Self::NamespaceUnmount(failure) => {
+                write!(formatter, "cannot unmount network namespace: {failure}")
+            }
             Self::InvalidTarget(reason) => write!(formatter, "invalid CNI target: {reason}"),
-            Self::MissingNamespace => formatter.write_str("ADD requires an attachment namespace"),
+            Self::MissingNamespace => {
+                formatter.write_str("CNI operation requires an attachment namespace")
+            }
             Self::AddFailed { failure, .. } => {
                 write!(formatter, "plugin {} ADD failed: {failure}", failure.plugin)
             }
@@ -401,7 +437,9 @@ impl std::error::Error for CniError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::ReadConfiguration(error) | Self::NamespaceIo(error) => Some(error),
-            Self::AddFailed { failure, .. } | Self::NamespaceBind(failure) => failure
+            Self::AddFailed { failure, .. }
+            | Self::NamespaceBind(failure)
+            | Self::NamespaceUnmount(failure) => failure
                 .command
                 .as_ref()
                 .map(|error| error as &(dyn std::error::Error + 'static)),
@@ -881,6 +919,17 @@ exit {exit}\n",
     }
 
     #[tokio::test]
+    async fn removes_a_reserved_namespace_path_and_accepts_repeated_cleanup() {
+        let directory = TempDir::new("remove-namespace");
+        let path = directory.path().join("netns");
+        let target = target(directory.path().join("plugins"), Some(path.clone()));
+        fs::write(&path, []).unwrap();
+        target.remove_namespace().await.unwrap();
+        assert!(!path.exists());
+        target.remove_namespace().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn refuses_to_replace_an_existing_namespace_path() {
         let fixture = TempDir::new("existing-netns");
         let netns = fixture.path().join("namespace");
@@ -1028,5 +1077,10 @@ exit {exit}\n",
             !data_dir.join("nanofaas-test").join("10.90.10.2").exists(),
             "host-local lease was not released"
         );
+        target
+            .remove_namespace()
+            .await
+            .expect("release the namespace mount after CNI DEL");
+        assert!(!target.netns.as_ref().unwrap().exists());
     }
 }

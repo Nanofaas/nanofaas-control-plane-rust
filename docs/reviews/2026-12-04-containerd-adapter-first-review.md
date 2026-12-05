@@ -188,3 +188,28 @@ proteggere lo snapshot necessario all’avvio. Il catalogo resta il proprietario
 designato della persistenza e dei retry. Containerd non offre un confronto
 atomico nel rilascio, quindi il lifecycle deve serializzare le mutazioni
 della stessa identità.
+
+## Composizione del task e identità della rete
+
+Il lancio privato del control plane usa lo stesso snapshot per leggere
+l’account dell’immagine e creare il task. Il test locale con UID e GID
+subordinati verifica UID 1000, GID 1001 e gruppo supplementare 1002. Un
+account mancante restituisce un errore, smonta il rootfs e lascia assenti
+i metadati del container e il task.
+
+Le impostazioni OCI per comando, ambiente, namespace, `cgroupsPath` e
+`cpuset` passano dallo stesso compositore. Con cgroup v2 delegati, containerd
+2.2.2 e crun 1.8.1 il test usa il percorso generato da Rust e verifica nel
+kernel quota e peso CPU, riserva e limite di memoria. La maschera CPU e il
+flag protobuf `systemd_cgroup` sono verificati in serializzazione. La prova
+delegata usa cgroupfs.
+[Fixture dei cgroup](../../tools/containerd-transport-probe/tests/native-delegated.sh)
+
+Il runner carica la rete per nome dichiarato, con precedenza alle
+`.conflist` ordinate e fallback a `.conf` e `.json`. Può ricostruire gli
+input dei plugin dal conflist effettivo anche dopo la rimozione del file
+operativo. La chiave del catalogo identifica il tentativo. Il record privato
+CNI conserva la configurazione originale e l’eventuale risultato di ADD.
+L’accettazione richiede ancora l’uso di entrambi nella registrazione e nel
+recupero dopo un arresto prima della pubblicazione.
+[Confini del catalogo e piano di accettazione](../superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance)
