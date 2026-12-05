@@ -200,6 +200,31 @@ both deployments alone. A Java catalog without a namespace requires an
 explicit compatibility decision before enabling adoption. This is separate
 from Docker's namespace handling. [Java issue #317](https://github.com/Nanofaas/nanofaas/issues/317) · [Local original-source probe](../../../tools/java-oracles/containerd-namespace-recovery/README.md)
 
+### Native runtime progress and remaining lifecycle
+
+The standalone test now exercises native Transfer, platform image config,
+leased overlayfs preparation, task creation and exit with `crun`, and
+ordered removal. The optional CNI fixture attaches `bridge`, `firewall`
+and `loopback`, confirms task-to-gateway HTTP and verifies the IPAM lease
+is released. [Reproducible runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun)
+
+Use the existing serialized catalog lifecycle for desired state and
+ownership. Before mutation or adoption, bind a replica attempt to its daemon
+namespace, container ID, snapshot key and CNI attachment. Containerd owns
+task state. Persist the attachment identity and the plugin configuration
+needed for `DEL` before admitting work that could survive a restart.
+Keep the namespace available until task stop and network cleanup succeed.
+A failed `ADD` can leave resources and must preserve enough information for
+reverse-order `DEL`. Reuse the existing bounded CLI runner and direct-child
+owner for plugin execution when wiring the provider. Keep process protocol,
+OCI construction and durable catalog effects in their respective owners.
+
+Before exposing the provider, verify both HTTP directions, restart recovery,
+concurrent lifecycle fencing, ordinary and one-shot dispatch, and a
+failure after task or CNI creation. Keep the existing provider conflict
+rules and add the containerd dependency graph to the architecture checks
+when it becomes a shipped feature.
+
 ### Local named-network process fixture
 
 The binary can exercise a named-network replica using ordinary system
