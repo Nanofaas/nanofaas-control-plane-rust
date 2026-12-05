@@ -453,7 +453,7 @@ mod tests {
     fn node(
         name: &str,
         session: Option<&str>,
-        load: f64,
+        load: Option<f64>,
         generation: i64,
         solver: &LocalReplicaSolver<impl Fn() -> i64>,
         limits: &SolveLimits,
@@ -463,7 +463,7 @@ mod tests {
             memory_capacity_mib: 2,
             functions: vec![Function {
                 id: "f".into(),
-                load,
+                load: load.unwrap_or(0.0),
                 demand_seconds: 1.0,
                 utilization: 1.0,
                 memory_mib: 1,
@@ -476,7 +476,6 @@ mod tests {
                 inbound: 0.0,
             }],
         };
-        let initial = solver.solve(&problem, limits);
         let epoch = AuctionEpoch {
             node: name.into(),
             incarnation: format!("{name}-run"),
@@ -490,16 +489,16 @@ mod tests {
             .filter(|peer| *peer != name)
             .map(|peer| (peer.into(), format!("{peer}-run")))
             .collect::<BTreeMap<_, _>>();
-        let auction = AuctionState::open(
-            epoch,
-            peers.into(),
-            problem,
-            vec![FunctionVersion {
-                version: "v1".into(),
-                generation,
-            }],
-            &initial,
-        )
+        let identities = vec![FunctionVersion {
+            version: "v1".into(),
+            generation,
+        }];
+        let auction = if load.is_some() {
+            let initial = solver.solve(&problem, limits);
+            AuctionState::open(epoch, peers.into(), problem, identities, &initial)
+        } else {
+            AuctionState::open_local_fallback(epoch, peers.into(), problem, identities)
+        }
         .unwrap();
         let origin = Instant::now();
         EpochCoordinator::open(
@@ -524,6 +523,96 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    fn exchange_two_rounds(
+        nodes: &mut BTreeMap<&str, EpochCoordinator>,
+        solver: &LocalReplicaSolver<impl Fn() -> i64>,
+        limits: &SolveLimits,
+    ) {
+        for position in [
+            (0, Phase::Hello),
+            (0, Phase::Offers),
+            (0, Phase::Bids),
+            (0, Phase::Grants),
+            (0, Phase::Check),
+            (1, Phase::Offers),
+            (1, Phase::Bids),
+            (1, Phase::Grants),
+            (1, Phase::Check),
+        ] {
+            for sender in NODES {
+                assert_eq!(nodes[sender].position(), position);
+                assert_eq!(
+                    nodes.get_mut(sender).unwrap().advance(true, solver, limits),
+                    Progress::Waiting
+                );
+                for peer in NODES.into_iter().filter(|peer| *peer != sender) {
+                    let bytes = nodes[sender].request(peer).unwrap().unwrap();
+                    let reply = nodes
+                        .get_mut(peer)
+                        .unwrap()
+                        .receive(sender, &bytes, 0, true);
+                    assert_eq!(
+                        reply,
+                        Receipt::Accepted,
+                        "{sender} -> {peer} at {position:?}"
+                    );
+                    assert_eq!(
+                        nodes
+                            .get_mut(peer)
+                            .unwrap()
+                            .receive(sender, &bytes, 0, true),
+                        reply
+                    );
+                    assert!(!nodes.get_mut(sender).unwrap().acknowledge(
+                        peer,
+                        (99, position.1),
+                        &reply.wire()
+                    ));
+                    assert!(nodes.get_mut(sender).unwrap().acknowledge(
+                        peer,
+                        position,
+                        &reply.wire()
+                    ));
+                    assert!(nodes[sender].request(peer).unwrap().is_none());
+                }
+            }
+            let outcome = if position == (1, Phase::Check) {
+                Progress::Completed
+            } else {
+                Progress::Advanced
+            };
+            for coordinator in nodes.values_mut() {
+                assert_eq!(coordinator.advance(true, solver, limits), outcome);
+            }
+        }
+    }
+
+    #[test]
+    fn forecast_fallback_completes_barriers_without_trading_with_normal_nodes() {
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        let mut nodes = [("a", Some(7.0)), ("b", None), ("c", Some(0.0))]
+            .into_iter()
+            .map(|(name, load)| {
+                (
+                    name,
+                    node(name, Some("session-a"), load, 3, &solver, &limits),
+                )
+            })
+            .collect();
+        exchange_two_rounds(&mut nodes, &solver, &limits);
+        assert!(nodes["b"].auction().local_fallback());
+        assert_eq!(
+            nodes["b"].auction().desired_replicas().next(),
+            Some(("f", 2))
+        );
+        assert!(nodes["b"].auction().assignments().is_empty());
+        let buyer = nodes["a"].auction();
+        assert_eq!(buyer.assignments().len(), 1);
+        assert_eq!(buyer.assignments()[0].seller, "c");
+        assert_eq!(buyer.assignments()[0].quantity, 2);
     }
 
     fn check_route(name: &str, plan: &RoutingPlan) {
@@ -558,70 +647,11 @@ mod tests {
                 .map(|(name, load, generation)| {
                     (
                         name,
-                        node(name, session, load, generation, &solver, &limits),
+                        node(name, session, Some(load), generation, &solver, &limits),
                     )
                 })
                 .collect();
-            for position in [
-                (0, Phase::Hello),
-                (0, Phase::Offers),
-                (0, Phase::Bids),
-                (0, Phase::Grants),
-                (0, Phase::Check),
-                (1, Phase::Offers),
-                (1, Phase::Bids),
-                (1, Phase::Grants),
-                (1, Phase::Check),
-            ] {
-                for sender in NODES {
-                    assert_eq!(nodes[sender].position(), position);
-                    assert_eq!(
-                        nodes
-                            .get_mut(sender)
-                            .unwrap()
-                            .advance(true, &solver, &limits),
-                        Progress::Waiting
-                    );
-                    for peer in NODES.into_iter().filter(|peer| *peer != sender) {
-                        let bytes = nodes[sender].request(peer).unwrap().unwrap();
-                        let reply = nodes
-                            .get_mut(peer)
-                            .unwrap()
-                            .receive(sender, &bytes, 0, true);
-                        assert_eq!(
-                            reply,
-                            Receipt::Accepted,
-                            "{sender} -> {peer} at {position:?}"
-                        );
-                        assert_eq!(
-                            nodes
-                                .get_mut(peer)
-                                .unwrap()
-                                .receive(sender, &bytes, 0, true),
-                            reply
-                        );
-                        assert!(!nodes.get_mut(sender).unwrap().acknowledge(
-                            peer,
-                            (99, position.1),
-                            &reply.wire()
-                        ));
-                        assert!(nodes.get_mut(sender).unwrap().acknowledge(
-                            peer,
-                            position,
-                            &reply.wire()
-                        ));
-                        assert!(nodes[sender].request(peer).unwrap().is_none());
-                    }
-                }
-                let outcome = if position == (1, Phase::Check) {
-                    Progress::Completed
-                } else {
-                    Progress::Advanced
-                };
-                for coordinator in nodes.values_mut() {
-                    assert_eq!(coordinator.advance(true, &solver, &limits), outcome);
-                }
-            }
+            exchange_two_rounds(&mut nodes, &solver, &limits);
             assert_eq!(
                 nodes["a"]
                     .auction()
@@ -762,10 +792,10 @@ mod tests {
     fn phase_needs_both_incoming_closures_and_outgoing_receipts() {
         let solver = LocalReplicaSolver::new(|| 0);
         let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
-        let mut a = node("a", None, 0.0, 3, &solver, &limits);
+        let mut a = node("a", None, Some(0.0), 3, &solver, &limits);
         let mut peers = [
-            node("b", None, 0.0, 7, &solver, &limits),
-            node("c", None, 0.0, 9, &solver, &limits),
+            node("b", None, Some(0.0), 7, &solver, &limits),
+            node("c", None, Some(0.0), 9, &solver, &limits),
         ];
         for (coordinator, neighbors) in [(&mut a, ["b", "c"]), (&mut peers[0], ["a", "c"])] {
             for peer in neighbors {
@@ -808,8 +838,8 @@ mod tests {
             (None, 0, false, Progress::PeerChanged),
         ] {
             clock.set(0);
-            let mut local = node("a", session, 0.0, 3, &solver, &limits);
-            let peer = node("b", session, 0.0, 7, &solver, &limits);
+            let mut local = node("a", session, Some(0.0), 3, &solver, &limits);
+            let peer = node("b", session, Some(0.0), 7, &solver, &limits);
             let bytes = peer.request("a").unwrap().unwrap();
             clock.set(now);
             assert_eq!(local.advance(viable, &solver, &limits), expected);

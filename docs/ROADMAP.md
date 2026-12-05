@@ -881,10 +881,12 @@ restituisce il piano e i conteggi dal risultato conservato dal
 servizio. Il client può ripetere la richiesta dopo una disconnessione
 senza riavviare l’attivazione. Le prove locali esercitano la
 sequenza config, prepare e activate e il rifiuto dopo un cambio
-dei peer. Con forecast indisponibile la preparazione restituisce
-ancora un errore. Rimane il percorso Java che alloca capacità
-locale entro il budget e partecipa alle fasi d’asta senza scambi.
-Restano inoltre il trasporto operativo, la diagnostica per
+dei peer. Con forecast operativo mancante o scaduto, il piano usa
+il round-robin Java per allocare capacità locale entro il budget
+di memoria. Il nodo partecipa alle fasi d’asta senza scambiare
+capacità, e il piano attivo prova il locale prima del cloud.
+Un Oracle incompleto resta un errore. Restano il trasporto
+operativo, la diagnostica per
 assegnazione, lo stato e le modalità V1 e pianificata.
 
 I payload numerici che eccedono il range finito di binary64 sono

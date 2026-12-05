@@ -1369,6 +1369,17 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[tokio::test]
 async fn docker_one_shot_prepares_and_activates_from_http() {
+    exercise_one_shot_http(crate::config::ForecastProvider::Oracle).await;
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[tokio::test]
+async fn docker_one_shot_uses_local_fallback_when_ewma_has_no_samples() {
+    exercise_one_shot_http(crate::config::ForecastProvider::Ewma).await;
+}
+
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+async fn exercise_one_shot_http(forecast_provider: crate::config::ForecastProvider) {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
     use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs};
@@ -1403,7 +1414,7 @@ async fn docker_one_shot_prepares_and_activates_from_http() {
         forecasting: ForecastingConfig {
             enabled: true,
             node_id: "edge".into(),
-            provider: ForecastProvider::Oracle,
+            provider: forecast_provider,
             window: Duration::from_secs(1),
             max_age: Duration::from_secs(60),
             ..Default::default()
@@ -1508,7 +1519,8 @@ async fn docker_one_shot_prepares_and_activates_from_http() {
     settings["negotiation"]["maxAuctionFraction"] = 0.25.into();
     settings["negotiation"]["maxRounds"] = 2.into();
     settings["maxOperationalFraction"] = 0.5.into();
-    settings["memoryCapacityMiB"] = 8.into();
+    let local_fallback = forecast_provider == ForecastProvider::Ewma;
+    settings["memoryCapacityMiB"] = if local_fallback { 1 } else { 8 }.into();
     settings["flowQuantum"] = 0.1.into();
     settings["functions"]["f"]["generation"] = generation.into();
     assert_eq!(
@@ -1567,7 +1579,23 @@ async fn docker_one_shot_prepares_and_activates_from_http() {
     let activated = data(post(0, "activate", Value::Null).await.unwrap()).await;
     assert_eq!(activated["status"], "PREPARED");
     assert_eq!(activated["plan"]["revision"], 1);
+    assert_eq!(activated["plan"]["localFallback"], local_fallback);
     assert_eq!(activated["readyReplicas"]["f"], 1);
+    if local_fallback {
+        assert_eq!(
+            service.route_view().select(
+                "f",
+                i64::try_from(generation).unwrap(),
+                crate::offload_router::Origin::Original,
+                0.0,
+                &BTreeMap::new(),
+                Some(1),
+            ),
+            Ok(Some(
+                crate::offload_epoch_lifecycle::InvocationRoute::LocalThenCloud(0)
+            ))
+        );
+    }
 
     let staged = data(post(1, "prepare", window(1)).await.unwrap()).await;
     assert_eq!(staged["status"], "NEGOTIATED");

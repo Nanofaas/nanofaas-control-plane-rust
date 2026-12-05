@@ -9,7 +9,7 @@ use aws_lc_rs::digest::{Context, SHA256};
 
 use crate::java_text::java_is_blank;
 use crate::offload_auction_memory::{
-    MemoryDemand, MemoryError, remaining_memory, reserve_replicas,
+    MemoryDemand, MemoryError, local_fallback_replicas, remaining_memory, reserve_replicas,
 };
 use crate::offload_bids::{
     Bid, BidError, BidOptions, BidProposal, Demand, MAX_EXACT_UNITS, MAX_MESSAGES, Offer,
@@ -135,6 +135,7 @@ pub(crate) struct AuctionState {
     assignments: Vec<Assignment>,
     status: RoundStatus,
     round_changed: bool,
+    local_fallback: bool,
 }
 
 impl AuctionState {
@@ -146,12 +147,48 @@ impl AuctionState {
         initial: &LocalSolution,
     ) -> Result<Self, AuctionError> {
         let count = problem.functions.len();
-        if count == 0
-            || count != identities.len()
-            || count != initial.replicas().len()
-            || count != initial.local().len()
+        if count != initial.local().len()
             || count != initial.offload().len()
             || initial.status() != SolveStatus::Optimal
+        {
+            return Err(AuctionError::InvalidInitialPlan);
+        }
+        for (index, row) in problem.functions.iter_mut().enumerate() {
+            row.fixed_local = initial.local()[index];
+            row.fixed_offload = initial.offload()[index];
+        }
+        Self::open_with_counts(epoch, peers, problem, identities, initial.replicas(), false)
+    }
+
+    pub(crate) fn open_local_fallback(
+        epoch: AuctionEpoch,
+        peers: Arc<BTreeMap<String, String>>,
+        mut problem: LocalProblem,
+        identities: Vec<FunctionVersion>,
+    ) -> Result<Self, AuctionError> {
+        let costs: Vec<_> = problem.functions.iter().map(|row| row.memory_mib).collect();
+        let replicas = local_fallback_replicas(problem.memory_capacity_mib, &costs)
+            .map_err(AuctionError::Memory)?;
+        for row in &mut problem.functions {
+            row.fixed_local = 0.0;
+            row.fixed_offload = 0.0;
+            row.inbound = 0.0;
+        }
+        Self::open_with_counts(epoch, peers, problem, identities, &replicas, true)
+    }
+
+    fn open_with_counts(
+        epoch: AuctionEpoch,
+        peers: Arc<BTreeMap<String, String>>,
+        problem: LocalProblem,
+        identities: Vec<FunctionVersion>,
+        replicas: &[i32],
+        local_fallback: bool,
+    ) -> Result<Self, AuctionError> {
+        let count = problem.functions.len();
+        if count == 0
+            || count != identities.len()
+            || count != replicas.len()
             || identities
                 .iter()
                 .any(|id| id.generation < 1 || java_is_blank(&id.version))
@@ -169,16 +206,12 @@ impl AuctionState {
                 .functions
                 .iter()
                 .map(|row| row.memory_mib)
-                .zip(initial.replicas().iter().copied()),
+                .zip(replicas.iter().copied()),
         )
         .map_err(AuctionError::Memory)?;
-        for (index, row) in problem.functions.iter_mut().enumerate() {
-            row.fixed_local = initial.local()[index];
-            row.fixed_offload = initial.offload()[index];
-        }
         let functions = identities
             .into_iter()
-            .zip(initial.replicas())
+            .zip(replicas)
             .map(|(identity, &replicas)| FunctionState {
                 identity,
                 replicas,
@@ -197,7 +230,12 @@ impl AuctionState {
             assignments: Vec::new(),
             status: RoundStatus::Negotiating,
             round_changed: false,
+            local_fallback,
         })
+    }
+
+    pub(crate) fn local_fallback(&self) -> bool {
+        self.local_fallback
     }
 
     pub(crate) fn peers(&self) -> &Arc<BTreeMap<String, String>> {
@@ -248,6 +286,9 @@ impl AuctionState {
     }
 
     pub(crate) fn local_offers(&self) -> Vec<Offer> {
+        if self.local_fallback {
+            return Vec::new();
+        }
         let spare_memory = remaining_memory(
             self.problem.memory_capacity_mib,
             self.problem
@@ -302,7 +343,10 @@ impl AuctionState {
         } else {
             self.peers.get(&envelope.sender)
         };
-        self.seen.len() < MAX_MESSAGES * 4 + 1
+        // The inbox still validates and acknowledges whole batches in fallback.
+        // Their trading records cannot change the local-only allocation.
+        !self.local_fallback
+            && self.seen.len() < MAX_MESSAGES * 4 + 1
             && envelope.target == self.epoch.node
             && envelope.epoch == self.epoch.epoch
             && envelope.round == self.round
@@ -341,6 +385,9 @@ impl AuctionState {
         function: &str,
         options: BidOptions,
     ) -> Result<Vec<BidProposal>, BidError> {
+        if self.local_fallback {
+            return Ok(Vec::new());
+        }
         let index = self
             .function_index(function)
             .ok_or(BidError::InvalidDemand)?;
@@ -476,6 +523,10 @@ impl AuctionState {
         if self.status != RoundStatus::Negotiating {
             return Ok(Vec::new());
         }
+        if self.local_fallback {
+            self.status = RoundStatus::Closed;
+            return Ok(Vec::new());
+        }
         let mut traffic: Vec<_> = self
             .bids
             .iter()
@@ -591,6 +642,10 @@ impl AuctionState {
         solver: &LocalReplicaSolver<C>,
         limits: &SolveLimits,
     ) -> bool {
+        if self.local_fallback {
+            self.status = RoundStatus::Finalized;
+            return true;
+        }
         let solution = solver.solve(&self.restricted(&self.commitments(&[])), limits);
         if solution.status() != SolveStatus::Optimal {
             self.status = RoundStatus::Solver(solution.status());

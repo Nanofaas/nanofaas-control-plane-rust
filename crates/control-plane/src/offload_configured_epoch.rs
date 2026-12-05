@@ -108,16 +108,6 @@ impl ConfiguredEpoch {
             nanos: i64::try_from(negotiation.solver_budget.as_nanos())
                 .map_err(|_| StartError::Invalid)?,
         };
-        let limits = budget
-            .limits(solver.now(), deadline)
-            .ok_or(StartError::Invalid)?;
-        let initial = solver.solve(&input.problem, &limits);
-        if solver.now() >= deadline {
-            return Err(StartError::Expired);
-        }
-        if initial.status() != SolveStatus::Optimal {
-            return Err(StartError::Solver(initial.status()));
-        }
         let mut versions = Vec::with_capacity(input.identities.len());
         let mut forecasts = BTreeMap::new();
         for identity in input.identities {
@@ -128,21 +118,33 @@ impl ConfiguredEpoch {
             });
             forecasts.insert(identity.generation.function, identity.forecast_rate);
         }
-        let auction = AuctionState::open(
-            AuctionEpoch {
-                node: input.forecast_node,
-                incarnation,
-                epoch,
-                start: starts_at,
-                end: ends_at,
-                revision: snapshot.revision,
-            },
-            peers,
-            input.problem,
-            versions,
-            &initial,
-        )
+        let identity = AuctionEpoch {
+            node: input.forecast_node,
+            incarnation,
+            epoch,
+            start: starts_at,
+            end: ends_at,
+            revision: snapshot.revision,
+        };
+        let auction = if input.local_fallback {
+            AuctionState::open_local_fallback(identity, peers, input.problem, versions)
+        } else {
+            let limits = budget
+                .limits(solver.now(), deadline)
+                .ok_or(StartError::Invalid)?;
+            let initial = solver.solve(&input.problem, &limits);
+            if solver.now() >= deadline {
+                return Err(StartError::Expired);
+            }
+            if initial.status() != SolveStatus::Optimal {
+                return Err(StartError::Solver(initial.status()));
+            }
+            AuctionState::open(identity, peers, input.problem, versions, &initial)
+        }
         .map_err(|_| StartError::Invalid)?;
+        if solver.now() >= deadline {
+            return Err(StartError::Expired);
+        }
         let coordinator = EpochCoordinator::open_timed(
             auction,
             round,

@@ -127,6 +127,15 @@ negoziazione, senza preparazioni residue, non modifica Docker.
 test prepara poi il successore e cambia la vista peer prima di
 attivarlo. La risposta è `FAILED` e conta gli stessi comandi Docker.
 
+`docker_one_shot_uses_local_fallback_when_ewma_has_no_samples`
+usa la stessa sequenza HTTP con EWMA senza campioni. Verifica
+il bit `localFallback`, la replica pronta e la scelta locale
+prima del cloud. La prova d’asta mista mantiene le ricevute delle
+fasi per due round: il nodo in fallback mantiene le proprie
+repliche mentre gli altri due scambiano capacità fra loro.
+I test dell’allocatore esercitano costi eterogenei e il limite
+del numero di repliche. Un Oracle incompleto resta un errore.
+
 La prova `docker_one_shot_driver_keeps_routes_until_successor_activation`
 legge il vecchio piano dopo la preparazione del successore. Durante
 il salvataggio del nuovo piano osserva la rotta di coda locale per

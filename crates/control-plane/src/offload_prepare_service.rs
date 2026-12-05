@@ -181,7 +181,8 @@ impl Owner {
             .final_allocations()
             .map(|row| (row.function.to_owned(), row.desired_replicas))
             .collect();
-        self.install_stage(coordinator, forecasts, false, Some(snapshot))
+        let local_fallback = coordinator.auction().local_fallback();
+        self.install_stage(coordinator, forecasts, local_fallback, Some(snapshot))
             .await
             .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
         self.slot.as_mut().expect("installed activation slot").peers = Some(peers);

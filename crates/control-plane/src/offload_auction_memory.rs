@@ -33,6 +33,36 @@ pub(crate) fn remaining_memory(
     Ok(available)
 }
 
+/// Batch equal rounds in frozen catalog order, without iterating per replica.
+pub(crate) fn local_fallback_replicas(
+    capacity_mib: i64,
+    costs: &[i64],
+) -> Result<Vec<i32>, MemoryError> {
+    let mut remaining = remaining_memory(capacity_mib, costs.iter().map(|&cost| (cost, 0)))?;
+    let mut replicas = vec![0_i32; costs.len()];
+    loop {
+        let round_cost = costs
+            .iter()
+            .copied()
+            .filter(|&cost| cost <= remaining)
+            .try_fold(0_i64, i64::checked_add)
+            .ok_or(MemoryError::InvalidMemory)?;
+        if round_cost == 0 {
+            return Ok(replicas);
+        }
+        let rounds = (remaining / round_cost).max(1);
+        for (&cost, replicas) in costs.iter().zip(&mut replicas) {
+            if cost <= remaining / rounds {
+                let extra = i32::try_from(rounds).map_err(|_| MemoryError::ReplicaLimit)?;
+                *replicas = replicas
+                    .checked_add(extra)
+                    .ok_or(MemoryError::ReplicaLimit)?;
+                remaining -= rounds * cost;
+            }
+        }
+    }
+}
+
 /// Returns counts in the input order. The seller keeps its previous plan if
 /// allocating any part of the new plan fails.
 pub(crate) fn reserve_replicas(
@@ -100,6 +130,20 @@ pub(crate) fn reserve_replicas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_fallback_batches_equal_rounds_and_respects_frozen_order() {
+        assert_eq!(local_fallback_replicas(20, &[9, 4, 3]), Ok(vec![1, 2, 1]));
+        assert_eq!(local_fallback_replicas(11, &[6, 4, 3]), Ok(vec![1, 1, 0]));
+        assert_eq!(local_fallback_replicas(11, &[3, 4, 6]), Ok(vec![2, 1, 0]));
+        assert_eq!(local_fallback_replicas(3, &[4, 5]), Ok(vec![0, 0]));
+        let capacity = i64::from(i32::MAX);
+        assert_eq!(local_fallback_replicas(capacity, &[1]), Ok(vec![i32::MAX]));
+        assert_eq!(
+            local_fallback_replicas(capacity + 1, &[1]),
+            Err(MemoryError::ReplicaLimit)
+        );
+    }
 
     #[test]
     fn seller_replica_reservations_match_java() {

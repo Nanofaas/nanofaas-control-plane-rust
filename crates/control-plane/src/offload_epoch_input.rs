@@ -7,6 +7,7 @@ use nanofaas_protocol::{ConcurrencyControlMode, ExecutionMode, FunctionResponse,
 
 use crate::config::ForecastProvider;
 use crate::flow_units::{FlowUnits, Quantity};
+use crate::forecast_observations::ForecastStatus;
 use crate::forecasting::ForecastWindow;
 use crate::generation::FunctionGeneration;
 use crate::offload_settings::{OneShotFunction, OneShotSettings, Snapshot};
@@ -33,6 +34,7 @@ pub(crate) struct PreparedEpoch {
     pub(crate) profile_hash: String,
     pub(crate) forecast_provider: ForecastProvider,
     pub(crate) oracle_revision: Option<u64>,
+    pub(crate) local_fallback: bool,
     /// Same deterministic function order as `problem.functions`.
     pub(crate) identities: Vec<PreparedFunctionIdentity>,
     pub(crate) problem: LocalProblem,
@@ -112,6 +114,7 @@ pub(crate) fn prepare(
     let mut identities = Vec::with_capacity(measurements.len());
     let mut functions = Vec::with_capacity(measurements.len());
     let mut oracle_revision = None;
+    let mut local_fallback = false;
 
     for measured in measurements {
         let name = &measured.function;
@@ -121,13 +124,24 @@ pub(crate) fn prepare(
             function: name.clone(),
             id: registration.generation,
         };
-        let (quantity, forecast_rate) = predict(
+        let prediction = predict(
             forecasts,
             &grid,
             &generation,
             measured.service_seconds,
             &mut oracle_revision,
         )?;
+        let (quantity, forecast_rate) = match prediction {
+            Some(prediction) => prediction,
+            None => {
+                local_fallback = true;
+                (
+                    grid.convert(0.0, measured.service_seconds, false)
+                        .map_err(InputError::Grid)?,
+                    0.0,
+                )
+            }
+        };
         functions.push(Function {
             id: name.clone(),
             // FlowUnits fences this cast to the exactly representable integer range.
@@ -161,6 +175,7 @@ pub(crate) fn prepare(
         profile_hash: profile.content_hash.clone(),
         forecast_provider: forecasts.provider(),
         oracle_revision,
+        local_fallback,
         identities,
         problem: LocalProblem {
             model: Model::Lsp,
@@ -242,15 +257,18 @@ fn predict(
     generation: &FunctionGeneration,
     demand_seconds: f64,
     oracle_revision: &mut Option<u64>,
-) -> Result<(Quantity, f64), InputError> {
+) -> Result<Option<(Quantity, f64)>, InputError> {
     let unavailable = || InputError::UnavailableForecast(generation.function.clone());
     if forecasts.provider() != ForecastProvider::Oracle {
         let snapshot = forecasts.forecast(generation).ok_or_else(unavailable)?;
-        let rate = snapshot.rate.unwrap_or(0.0);
+        if snapshot.status != ForecastStatus::Available {
+            return Ok(None);
+        }
+        let rate = snapshot.rate.ok_or_else(unavailable)?;
         let quantity = grid
             .convert(rate, demand_seconds, false)
             .map_err(InputError::Grid)?;
-        return Ok((quantity, rate));
+        return Ok(Some((quantity, rate)));
     }
     let mut weighted = grid.oracle_grid();
     let (revision, _) = forecasts
@@ -270,7 +288,7 @@ fn predict(
             "oracle forecast is outside the rate range",
         ));
     }
-    Ok((quantity, rate))
+    Ok(Some((quantity, rate)))
 }
 
 #[cfg(test)]
@@ -393,6 +411,7 @@ mod tests {
             },
         )]);
         let prepared = prepare(&settings, &profile, &window, &catalog).unwrap();
+        assert!(!prepared.local_fallback);
         assert_eq!(prepared.identities[0].forecast_rate, 0.4);
         assert_eq!(prepared.configuration_revision, 1);
         assert_eq!(prepared.profile_revision, 1);
@@ -469,6 +488,7 @@ mod tests {
         let mut revision = None;
         assert_eq!(
             predict(&window, &pressure, &function, 1.0, &mut revision)
+                .unwrap()
                 .unwrap()
                 .0
                 .units,
