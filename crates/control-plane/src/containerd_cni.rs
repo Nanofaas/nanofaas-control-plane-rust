@@ -178,6 +178,27 @@ impl CniNetwork {
         })
     }
 
+    /// Captures the plugin configuration required by a later DEL, independent
+    /// of the operator's configuration directory.
+    pub(crate) fn effective_conflist(&self) -> Value {
+        let plugins: Vec<_> = self
+            .plugins
+            .iter()
+            .map(|plugin| {
+                let mut config = plugin.config.clone();
+                config.remove("name");
+                config.remove("cniVersion");
+                config.remove("prevResult");
+                Value::Object(config)
+            })
+            .collect();
+        serde_json::json!({
+            "name": self.name,
+            "cniVersion": self.cni_version,
+            "plugins": plugins,
+        })
+    }
+
     /// Runs the chain in list order and returns the final plugin result.
     ///
     /// On failure the error retains the last successful result when one exists,
@@ -566,6 +587,31 @@ exit {exit}\n",
             Duration::from_secs(5),
         )
         .expect("fixture target is valid")
+    }
+
+    #[test]
+    fn saved_conflist_reconstructs_plugin_inputs_without_the_operator_file() {
+        let directory = TempDir::new("recover-configuration");
+        let file = directory.path().join("network.conf");
+        fs::write(
+            &file,
+            br#"{"name":"edge","cniVersion":"1.0.0","type":"bridge",
+                 "bridge":"original","prevResult":{"stale":true},
+                 "ipam":{"type":"host-local","subnet":"10.90.10.0/24"}}"#,
+        )
+        .unwrap();
+        let original = CniNetwork::from_directory(directory.path(), "edge", 4096).unwrap();
+        let saved = original.effective_conflist();
+        assert_eq!(saved["plugins"][0]["bridge"], "original");
+        assert!(saved["plugins"][0].get("prevResult").is_none());
+        fs::remove_file(file).unwrap();
+
+        let recovered = CniNetwork::from_json(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let result = json!({"cniVersion":"1.0.0","ips":[{"address":"10.90.10.2/24"}]});
+        assert_eq!(
+            recovered.plugin_input(&recovered.plugins[0], Some(&result)),
+            original.plugin_input(&original.plugins[0], Some(&result))
+        );
     }
 
     #[tokio::test]
