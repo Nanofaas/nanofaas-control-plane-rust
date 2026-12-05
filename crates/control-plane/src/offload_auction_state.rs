@@ -1,4 +1,4 @@
-//! The seller owns accepted bids, provisional assignments and replica counts.
+//! One epoch owner tracks offers, bids, provisional assignments and replicas.
 //! A round stages changes until the restricted replica solve succeeds.
 
 use std::collections::{BTreeMap, HashSet};
@@ -10,17 +10,20 @@ use crate::java_text::java_is_blank;
 use crate::offload_auction_memory::{
     MemoryDemand, MemoryError, remaining_memory, reserve_replicas,
 };
-use crate::offload_bids::{Bid, MAX_EXACT_UNITS, MAX_MESSAGES, Offer};
+use crate::offload_bids::{
+    Bid, BidError, BidOptions, BidProposal, Demand, MAX_EXACT_UNITS, MAX_MESSAGES, Offer,
+};
 use crate::offload_solver::{
     LocalProblem, LocalReplicaSolver, LocalSolution, Model, SolveLimits, SolveStatus,
 };
 
-pub(crate) struct SellerEpoch {
+pub(crate) struct AuctionEpoch {
     pub(crate) node: String,
     pub(crate) incarnation: String,
     pub(crate) epoch: i64,
     pub(crate) start: i128,
     pub(crate) end: i128,
+    pub(crate) revision: i64,
 }
 
 pub(crate) struct FunctionVersion {
@@ -28,7 +31,8 @@ pub(crate) struct FunctionVersion {
     pub(crate) generation: i64,
 }
 
-pub(crate) struct ReceivedBid {
+#[derive(Clone)]
+pub(crate) struct RoundEnvelope {
     pub(crate) sender: String,
     pub(crate) incarnation: String,
     pub(crate) target: String,
@@ -37,6 +41,11 @@ pub(crate) struct ReceivedBid {
     pub(crate) epoch: i64,
     pub(crate) start: i128,
     pub(crate) end: i128,
+    pub(crate) revision: i64,
+}
+
+pub(crate) struct ReceivedBid {
+    pub(crate) envelope: RoundEnvelope,
     pub(crate) bid: Bid,
 }
 
@@ -54,6 +63,16 @@ pub(crate) struct Assignment {
     pub(crate) epoch: i64,
     pub(crate) quantity: i64,
     pub(crate) ready: bool,
+}
+
+impl Assignment {
+    fn confirmed(&self, quantity: i64) -> Option<Self> {
+        (0..=self.quantity).contains(&quantity).then(|| Self {
+            quantity,
+            ready: true,
+            ..self.clone()
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,21 +108,22 @@ struct FunctionState {
     price: f64,
 }
 
-pub(crate) struct SellerAuction {
-    epoch: SellerEpoch,
+pub(crate) struct AuctionState {
+    epoch: AuctionEpoch,
     peers: BTreeMap<String, String>,
     problem: LocalProblem,
     functions: Vec<FunctionState>,
     round: i32,
+    offers: BTreeMap<(String, String), Offer>,
     bids: Vec<(usize, ReceivedBid)>,
     seen: HashSet<(String, String)>,
     assignments: Vec<Assignment>,
     status: RoundStatus,
 }
 
-impl SellerAuction {
+impl AuctionState {
     pub(crate) fn open(
-        epoch: SellerEpoch,
+        epoch: AuctionEpoch,
         peers: BTreeMap<String, String>,
         mut problem: LocalProblem,
         identities: Vec<FunctionVersion>,
@@ -121,6 +141,7 @@ impl SellerAuction {
                 .any(|id| id.generation < 1 || java_is_blank(&id.version))
             || java_is_blank(&epoch.node)
             || java_is_blank(&epoch.incarnation)
+            || epoch.revision < 0
             || epoch.epoch < 0
             || epoch.start >= epoch.end
         {
@@ -154,6 +175,7 @@ impl SellerAuction {
             problem,
             functions,
             round: 0,
+            offers: BTreeMap::new(),
             bids: Vec::new(),
             seen: HashSet::new(),
             assignments: Vec::new(),
@@ -186,7 +208,7 @@ impl SellerAuction {
                 .zip(self.functions.iter().map(|f| f.replicas)),
         )
         .expect("committed counts fit the memory budget");
-        let incoming = self.incoming(&[]);
+        let committed = self.commitments(&[]);
         self.problem
             .functions
             .iter()
@@ -194,10 +216,11 @@ impl SellerAuction {
             .enumerate()
             .map(|(index, (row, state))| Offer {
                 seller_id: self.epoch.node.clone(),
+                incarnation: self.epoch.incarnation.clone(),
                 function: row.id.clone(),
                 version: state.identity.version.clone(),
                 generation: state.identity.generation,
-                quantity: spare_capacity(row, state.replicas, incoming[index]),
+                quantity: spare_capacity(row, state.replicas, committed[index]),
                 residual_memory_mib: spare_memory,
                 memory_mib: row.memory_mib,
                 demand_seconds: row.demand_seconds,
@@ -210,16 +233,89 @@ impl SellerAuction {
             .collect()
     }
 
+    pub(crate) fn envelope(&self, target: &str, message: &str) -> RoundEnvelope {
+        RoundEnvelope {
+            sender: self.epoch.node.clone(),
+            incarnation: self.epoch.incarnation.clone(),
+            target: target.into(),
+            round: self.round,
+            message: message.into(),
+            epoch: self.epoch.epoch,
+            start: self.epoch.start,
+            end: self.epoch.end,
+            revision: self.epoch.revision,
+        }
+    }
+
+    fn accepts(&self, envelope: &RoundEnvelope) -> bool {
+        let expected = if envelope.sender == self.epoch.node {
+            Some(&self.epoch.incarnation)
+        } else {
+            self.peers.get(&envelope.sender)
+        };
+        self.seen.len() < MAX_MESSAGES * 4 + 1
+            && envelope.target == self.epoch.node
+            && envelope.epoch == self.epoch.epoch
+            && envelope.round == self.round
+            && (envelope.start, envelope.end) == (self.epoch.start, self.epoch.end)
+            && expected == Some(&envelope.incarnation)
+            && envelope.revision >= 0
+            && !java_is_blank(&envelope.message)
+    }
+
+    fn remember(&mut self, envelope: &RoundEnvelope) -> bool {
+        // A sender has one expected incarnation for the entire epoch.
+        self.seen
+            .insert((envelope.sender.clone(), envelope.message.clone()))
+    }
+
+    pub(crate) fn receive_offer(&mut self, envelope: RoundEnvelope, offer: Offer) -> bool {
+        if self.status != RoundStatus::Negotiating
+            || !self.accepts(&envelope)
+            || !offer.is_valid()
+            || offer.seller_id != envelope.sender
+            || offer.incarnation != envelope.incarnation
+            || !self
+                .function_index(&offer.function)
+                .is_some_and(|index| self.functions[index].identity.version == offer.version)
+            || !self.remember(&envelope)
+        {
+            return false;
+        }
+        self.offers
+            .insert((offer.seller_id.clone(), offer.function.clone()), offer);
+        true
+    }
+
+    pub(crate) fn bids_for(
+        &self,
+        function: &str,
+        options: BidOptions,
+    ) -> Result<Vec<BidProposal>, BidError> {
+        let index = self
+            .function_index(function)
+            .ok_or(BidError::InvalidDemand)?;
+        let row = &self.problem.functions[index];
+        let identity = &self.functions[index].identity;
+        let outgoing = self.committed_for(function).outgoing;
+        options.define_bids(
+            Demand {
+                function,
+                version: &identity.version,
+                generation: identity.generation,
+                wanted: (row.fixed_offload as i64 - outgoing).max(0),
+                gamma: row.gamma,
+            },
+            self.offers.values(),
+        )
+    }
+
     pub(crate) fn receive_bid(&mut self, message: ReceivedBid) -> bool {
+        let envelope = &message.envelope;
         if self.status != RoundStatus::Negotiating
             || self.bids.len() == MAX_MESSAGES
-            || message.target != self.epoch.node
-            || message.epoch != self.epoch.epoch
-            || message.round != self.round
-            || (message.start, message.end) != (self.epoch.start, self.epoch.end)
-            || message.sender == self.epoch.node
-            || java_is_blank(&message.message)
-            || self.peers.get(&message.sender) != Some(&message.incarnation)
+            || envelope.sender == self.epoch.node
+            || !self.accepts(envelope)
         {
             return false;
         }
@@ -233,19 +329,76 @@ impl SellerAuction {
             || !bid.price.is_finite()
             || bid.memory_only != (bid.quantity == 0)
             || self.problem.functions[index].fixed_offload > 0.0
-        {
-            return false;
-        }
-        // Incarnations are fixed by the epoch below this owner. An ID is
-        // scoped by the sender, so delimiters in IDs need no special handling.
-        if !self
-            .seen
-            .insert((message.sender.clone(), message.message.clone()))
+            || !self.remember(envelope)
         {
             return false;
         }
         self.bids.push((index, message));
         true
+    }
+
+    fn addressed_assignment(&self, envelope: &RoundEnvelope, grant: &Assignment) -> Option<usize> {
+        let index = self.function_index(&grant.function)?;
+        let identity = &self.functions[index].identity;
+        (self.accepts(envelope)
+            && !java_is_blank(&grant.id)
+            && grant.quantity >= 0
+            && grant.epoch == self.epoch.epoch
+            && grant.seller == envelope.sender
+            && grant.seller_incarnation == envelope.incarnation
+            && grant.seller_generation > 0
+            && grant.buyer == self.epoch.node
+            && grant.buyer_incarnation == self.epoch.incarnation
+            && grant.buyer_generation == identity.generation
+            && grant.version == identity.version)
+            .then_some(index)
+    }
+
+    pub(crate) fn receive_grant(&mut self, envelope: RoundEnvelope, grant: Assignment) -> bool {
+        let Some(index) = self.addressed_assignment(&envelope, &grant) else {
+            return false;
+        };
+        let row = &self.problem.functions[index];
+        let committed = self.committed_for(&grant.function);
+        if grant.ready
+            || row.inbound + committed.incoming as f64 > 0.0
+            || grant.quantity > row.fixed_offload as i64 - committed.outgoing
+            || self
+                .assignments
+                .iter()
+                .any(|assignment| assignment.id == grant.id)
+            || !self.remember(&envelope)
+        {
+            return false;
+        }
+        self.assignments.push(grant);
+        true
+    }
+
+    pub(crate) fn receive_ready(&mut self, envelope: RoundEnvelope, grant: Assignment) -> bool {
+        if self.addressed_assignment(&envelope, &grant).is_none() || !grant.ready {
+            return false;
+        }
+        let Some(index) = self
+            .assignments
+            .iter()
+            .position(|assignment| assignment.id == grant.id)
+        else {
+            return false;
+        };
+        if self.assignments[index].confirmed(grant.quantity).as_ref() != Some(&grant)
+            || !self.remember(&envelope)
+        {
+            return false;
+        }
+        self.assignments[index] = grant;
+        true
+    }
+
+    pub(crate) fn confirmed_assignments(&self) -> impl Iterator<Item = &Assignment> {
+        self.assignments
+            .iter()
+            .filter(|assignment| assignment.ready)
     }
 
     pub(crate) fn next_round(&mut self) -> bool {
@@ -256,6 +409,7 @@ impl SellerAuction {
             return false;
         };
         self.round = round;
+        self.offers.clear();
         self.bids.clear();
         self.seen.clear();
         self.status = RoundStatus::Negotiating;
@@ -280,13 +434,13 @@ impl SellerAuction {
             self.status = RoundStatus::AssignmentLimit;
             return Ok(Vec::new());
         }
-        let old_inbound = self.incoming(&[]);
+        let old_commitments = self.commitments(&[]);
         let mut spare: Vec<_> = self
             .problem
             .functions
             .iter()
             .zip(&self.functions)
-            .zip(&old_inbound)
+            .zip(&old_commitments)
             .map(|((row, state), &incoming)| spare_capacity(row, state.replicas, incoming))
             .collect();
         let mut price_floor = vec![None; self.functions.len()];
@@ -296,7 +450,12 @@ impl SellerAuction {
                 .bid
                 .price
                 .total_cmp(&left.bid.price)
-                .then_with(|| left.sender.encode_utf16().cmp(right.sender.encode_utf16()))
+                .then_with(|| {
+                    left.envelope
+                        .sender
+                        .encode_utf16()
+                        .cmp(right.envelope.sender.encode_utf16())
+                })
                 .then_with(|| {
                     left.bid
                         .function
@@ -304,9 +463,10 @@ impl SellerAuction {
                         .cmp(right.bid.function.encode_utf16())
                 })
                 .then_with(|| {
-                    left.message
+                    left.envelope
+                        .message
                         .encode_utf16()
-                        .cmp(right.message.encode_utf16())
+                        .cmp(right.envelope.message.encode_utf16())
                 })
         });
         for (index, message) in traffic.iter().copied() {
@@ -323,11 +483,11 @@ impl SellerAuction {
                 spare[index] -= quantity;
             }
         }
-        let incoming = self.incoming(&grants);
+        let committed = self.commitments(&grants);
         let replicas = if traffic.is_empty() {
             self.memory_round().map_err(AuctionError::Memory)?
         } else {
-            let solution = solver.solve(&self.restricted(&incoming), limits);
+            let solution = solver.solve(&self.restricted(&committed), limits);
             if solution.status() != SolveStatus::Optimal {
                 self.status = RoundStatus::Solver(solution.status());
                 return Ok(Vec::new());
@@ -346,10 +506,11 @@ impl SellerAuction {
                 if capacity > 0.0 {
                     state.price = price
                         + prices.eta
-                            * ((row.fixed_local + row.inbound + incoming[index] as f64) / capacity
+                            * ((row.fixed_local + row.inbound + committed[index].incoming as f64)
+                                / capacity
                                 - 0.9);
                 }
-            } else if spare_capacity(row, state.replicas, old_inbound[index]) > 0 {
+            } else if spare_capacity(row, state.replicas, old_commitments[index]) > 0 {
                 state.price *= 1.0 - prices.zeta;
             }
             state.replicas = replicas[index];
@@ -360,13 +521,13 @@ impl SellerAuction {
     }
 
     pub(crate) fn confirm_ready(&mut self, id: &str, quantity: i64) -> Option<Assignment> {
-        let assignment = self.assignments.iter_mut().find(|grant| grant.id == id)?;
-        if !(0..=assignment.quantity).contains(&quantity) {
-            return None;
-        }
-        assignment.quantity = quantity;
-        assignment.ready = true;
-        Some(assignment.clone())
+        let assignment = self
+            .assignments
+            .iter_mut()
+            .find(|grant| grant.id == id && grant.seller == self.epoch.node)?;
+        let ready = assignment.confirmed(quantity)?;
+        *assignment = ready.clone();
+        Some(ready)
     }
 
     pub(crate) fn finalize<C: Fn() -> i64>(
@@ -374,7 +535,7 @@ impl SellerAuction {
         solver: &LocalReplicaSolver<C>,
         limits: &SolveLimits,
     ) -> bool {
-        let solution = solver.solve(&self.restricted(&self.incoming(&[])), limits);
+        let solution = solver.solve(&self.restricted(&self.commitments(&[])), limits);
         if solution.status() != SolveStatus::Optimal {
             self.status = RoundStatus::Solver(solution.status());
             return false;
@@ -411,23 +572,35 @@ impl SellerAuction {
         reserve_replicas(self.problem.memory_capacity_mib, &rows)
     }
 
-    fn incoming(&self, grants: &[Assignment]) -> Vec<i64> {
-        let mut incoming = vec![0_i64; self.functions.len()];
+    fn committed_for(&self, function: &str) -> CommittedFlows {
+        let mut flows = CommittedFlows::default();
+        for assignment in self
+            .assignments
+            .iter()
+            .filter(|assignment| assignment.function == function)
+        {
+            flows.record(&self.epoch.node, assignment);
+        }
+        flows
+    }
+
+    fn commitments(&self, grants: &[Assignment]) -> Vec<CommittedFlows> {
+        let mut flows = vec![CommittedFlows::default(); self.functions.len()];
         for grant in self.assignments.iter().chain(grants) {
             let index = self
                 .function_index(&grant.function)
                 .expect("assignments only name configured functions");
-            incoming[index] += grant.quantity;
+            flows[index].record(&self.epoch.node, grant);
         }
-        incoming
+        flows
     }
 
-    fn restricted(&self, incoming: &[i64]) -> LocalProblem {
+    fn restricted(&self, committed: &[CommittedFlows]) -> LocalProblem {
         let mut problem = self.problem.clone();
         problem.model = Model::LsPrX;
-        for (row, &incoming) in problem.functions.iter_mut().zip(incoming) {
-            row.inbound += incoming as f64;
-            row.fixed_offload = 0.0;
+        for (row, flows) in problem.functions.iter_mut().zip(committed) {
+            row.inbound += flows.incoming as f64;
+            row.fixed_offload = flows.outgoing as f64;
             row.price = 0.0;
         }
         problem
@@ -440,11 +613,11 @@ impl SellerAuction {
                 &self.epoch.incarnation,
                 &self.epoch.epoch.to_string(),
                 &self.round.to_string(),
-                &message.sender,
-                &message.message,
+                &message.envelope.sender,
+                &message.envelope.message,
             ]),
-            buyer: message.sender.clone(),
-            buyer_incarnation: message.incarnation.clone(),
+            buyer: message.envelope.sender.clone(),
+            buyer_incarnation: message.envelope.incarnation.clone(),
             seller: self.epoch.node.clone(),
             seller_incarnation: self.epoch.incarnation.clone(),
             function: message.bid.function.clone(),
@@ -458,12 +631,33 @@ impl SellerAuction {
     }
 }
 
-fn spare_capacity(row: &crate::offload_solver::Function, replicas: i32, incoming: i64) -> i64 {
-    if row.fixed_offload > 0.0 {
+#[derive(Clone, Copy, Default)]
+struct CommittedFlows {
+    incoming: i64,
+    outgoing: i64,
+}
+
+impl CommittedFlows {
+    fn record(&mut self, local_node: &str, grant: &Assignment) {
+        if grant.seller == local_node {
+            self.incoming += grant.quantity;
+        }
+        if grant.buyer == local_node {
+            self.outgoing += grant.quantity;
+        }
+    }
+}
+
+fn spare_capacity(
+    row: &crate::offload_solver::Function,
+    replicas: i32,
+    committed: CommittedFlows,
+) -> i64 {
+    if row.fixed_offload > 0.0 || committed.outgoing > 0 {
         return 0;
     }
     let capacity = f64::from(replicas) * (row.utilization / row.demand_seconds);
-    let used_inbound = row.inbound + incoming as f64;
+    let used_inbound = row.inbound + committed.incoming as f64;
     (capacity - row.fixed_local - used_inbound)
         .floor()
         .clamp(0.0, MAX_EXACT_UNITS as f64) as i64
@@ -487,7 +681,7 @@ mod tests {
     use super::*;
     use crate::offload_solver::Function;
 
-    fn seller() -> SellerAuction {
+    fn seller() -> AuctionState {
         let problem = LocalProblem {
             model: Model::Lsp,
             memory_capacity_mib: 256,
@@ -508,23 +702,27 @@ mod tests {
         };
         let (solver, limits) = solver();
         let initial = solver.solve(&problem, &limits);
-        let epoch = SellerEpoch {
+        let epoch = AuctionEpoch {
             node: "seller".into(),
             incarnation: "s-run".into(),
             epoch: 1,
             start: 0,
             end: 100,
+            revision: 1,
         };
         let peers = BTreeMap::from([("a".into(), "a-run".into()), ("b".into(), "b-run".into())]);
         let identities = vec![FunctionVersion {
             version: "v1".into(),
             generation: 7,
         }];
-        SellerAuction::open(epoch, peers, problem, identities, &initial).unwrap()
+        AuctionState::open(epoch, peers, problem, identities, &initial).unwrap()
     }
 
-    fn check_java(label: &str, values: String) {
-        let expected = include_str!("../../../tools/java-oracles/one-shot-auction/seller.tsv");
+    const SELLER_JAVA: &str =
+        include_str!("../../../tools/java-oracles/one-shot-auction/seller.tsv");
+    const FLOW_JAVA: &str = include_str!("../../../tools/java-oracles/one-shot-auction/flows.tsv");
+
+    fn check_java(expected: &str, label: &str, values: String) {
         let expected = expected
             .lines()
             .find(|line| line.split_once('\t').unwrap().0 == label)
@@ -541,14 +739,17 @@ mod tests {
 
     fn bid(round: i32, sender: &str, message: &str, quantity: i64, price: f64) -> ReceivedBid {
         ReceivedBid {
-            sender: sender.into(),
-            incarnation: format!("{sender}-run"),
-            target: "seller".into(),
-            round,
-            message: message.into(),
-            epoch: 1,
-            start: 0,
-            end: 100,
+            envelope: RoundEnvelope {
+                sender: sender.into(),
+                incarnation: format!("{sender}-run"),
+                target: "seller".into(),
+                round,
+                message: message.into(),
+                epoch: 1,
+                start: 0,
+                end: 100,
+                revision: 1,
+            },
             bid: Bid {
                 function: "f".into(),
                 version: "v1".into(),
@@ -576,6 +777,7 @@ mod tests {
         assert!(seller.assignments().is_empty());
         assert_eq!(seller.local_offers()[0].quantity, 2);
         check_java(
+            SELLER_JAVA,
             "memory",
             format!("{}\t0", seller.desired_replicas().next().unwrap().1),
         );
@@ -593,6 +795,7 @@ mod tests {
         );
         assert_eq!(seller.local_offers()[0].price, 0.02);
         check_java(
+            SELLER_JAVA,
             "grant",
             format!(
                 "{}\t{}\t{}\t{}\t{:016x}",
@@ -609,6 +812,7 @@ mod tests {
         assert_eq!((ready.quantity, ready.ready), (1, true));
         assert!(seller.finalize(&solver, &limits));
         check_java(
+            SELLER_JAVA,
             "final",
             format!(
                 "{}\t{}\t{}",
@@ -638,6 +842,7 @@ mod tests {
         );
         assert_eq!(seller.status(), RoundStatus::Solver(SolveStatus::Deadline));
         check_java(
+            SELLER_JAVA,
             "deadline",
             format!(
                 "SOLVER_DEADLINE\t0\t{}\t{:016x}",
@@ -654,7 +859,7 @@ mod tests {
     fn accepted_bids_are_bounded_and_ids_are_scoped_by_peer() {
         let mut seller = seller();
         let mut replaced = bid(0, "a", "same-id", 0, 0.0);
-        replaced.incarnation = "old-a".into();
+        replaced.envelope.incarnation = "old-a".into();
         assert!(!seller.receive_bid(replaced));
         assert!(seller.receive_bid(bid(0, "a", "same-id", 0, 0.0)));
         assert!(seller.receive_bid(bid(0, "b", "same-id", 0, 0.0)));
@@ -672,5 +877,184 @@ mod tests {
         );
         assert!(seller.next_round());
         assert!(seller.receive_bid(bid(1, "a", "same-id", 0, 0.0)));
+    }
+
+    #[test]
+    fn three_nodes_conserve_demand_after_ready_confirmations() {
+        let (solver, limits) = solver();
+        let options = crate::offload_bids::BidOptions::new(0.01, 0.0, 0.0, false).unwrap();
+        let prices = SellerPrices::new(0.0, 0.0).unwrap();
+        let mut nodes = BTreeMap::new();
+        for (node, load, generation) in [("a", 7.0, 3), ("b", 0.0, 7), ("c", 0.0, 9)] {
+            let problem = LocalProblem {
+                model: Model::Lsp,
+                memory_capacity_mib: 2,
+                functions: vec![Function {
+                    id: "f".into(),
+                    load,
+                    demand_seconds: 1.0,
+                    utilization: 1.0,
+                    memory_mib: 1,
+                    alpha: 1.0,
+                    delta: 0.9,
+                    gamma: 0.1,
+                    price: 0.0,
+                    fixed_local: 0.0,
+                    fixed_offload: 0.0,
+                    inbound: 0.0,
+                }],
+            };
+            let initial = solver.solve(&problem, &limits);
+            let epoch = AuctionEpoch {
+                node: node.into(),
+                incarnation: format!("{node}-run"),
+                epoch: 1,
+                start: 0,
+                end: 100,
+                revision: generation,
+            };
+            let peers = ["a", "b", "c"]
+                .into_iter()
+                .filter(|peer| *peer != node)
+                .map(|peer| (peer.into(), format!("{peer}-run")))
+                .collect();
+            nodes.insert(
+                node,
+                AuctionState::open(
+                    epoch,
+                    peers,
+                    problem,
+                    vec![FunctionVersion {
+                        version: "v1".into(),
+                        generation,
+                    }],
+                    &initial,
+                )
+                .unwrap(),
+            );
+        }
+        for round in 0..2 {
+            for seller in ["b", "c"] {
+                let offer = nodes[seller].local_offers().pop().unwrap();
+                let envelope = nodes[seller].envelope("a", "offer");
+                assert!(nodes.get_mut("a").unwrap().receive_offer(envelope, offer));
+            }
+            for (index, offer) in nodes["a"]
+                .bids_for("f", options)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+            {
+                let envelope = nodes["a"].envelope(&offer.target, &format!("bid{index}"));
+                assert!(
+                    nodes
+                        .get_mut(offer.target.as_str())
+                        .unwrap()
+                        .receive_bid(ReceivedBid {
+                            envelope,
+                            bid: offer.bid
+                        })
+                );
+            }
+            for seller in ["b", "c"] {
+                let grants = nodes
+                    .get_mut(seller)
+                    .unwrap()
+                    .close_round(&solver, &limits, prices)
+                    .unwrap();
+                for grant in grants {
+                    let envelope = nodes[seller].envelope("a", &format!("grant:{}", grant.id));
+                    let mut wrong_generation = grant.clone();
+                    wrong_generation.buyer_generation += 1;
+                    assert!(
+                        !nodes
+                            .get_mut("a")
+                            .unwrap()
+                            .receive_grant(envelope.clone(), wrong_generation)
+                    );
+                    assert!(
+                        nodes
+                            .get_mut("a")
+                            .unwrap()
+                            .receive_grant(envelope.clone(), grant.clone())
+                    );
+                    assert!(!nodes.get_mut("a").unwrap().receive_grant(envelope, grant));
+                }
+            }
+            nodes
+                .get_mut("a")
+                .unwrap()
+                .close_round(&solver, &limits, prices)
+                .unwrap();
+            if round == 0 {
+                for auction in nodes.values_mut() {
+                    assert!(auction.next_round());
+                }
+            }
+        }
+        assert_eq!(
+            nodes["a"]
+                .assignments()
+                .iter()
+                .map(|grant| grant.quantity)
+                .sum::<i64>(),
+            4
+        );
+        assert_eq!(nodes["a"].confirmed_assignments().count(), 0);
+        check_java(
+            FLOW_JAVA,
+            "provisional",
+            format!(
+                "{}\t{}",
+                nodes["a"]
+                    .assignments()
+                    .iter()
+                    .map(|grant| grant.quantity)
+                    .sum::<i64>(),
+                nodes["a"].confirmed_assignments().count()
+            ),
+        );
+        for (seller, quantity) in [("b", 1), ("c", 2)] {
+            let auction = nodes.get_mut(seller).unwrap();
+            let id = auction.assignments()[0].id.clone();
+            let ready = auction.confirm_ready(&id, quantity).unwrap();
+            let envelope = auction.envelope("a", &format!("ready:{id}"));
+            let mut expanded = ready.clone();
+            expanded.quantity = 3;
+            assert!(
+                !nodes
+                    .get_mut("a")
+                    .unwrap()
+                    .receive_ready(envelope.clone(), expanded)
+            );
+            assert!(
+                nodes
+                    .get_mut("a")
+                    .unwrap()
+                    .receive_ready(envelope.clone(), ready.clone())
+            );
+            assert!(!nodes.get_mut("a").unwrap().receive_ready(envelope, ready));
+        }
+        for seller in ["b", "c"] {
+            let quantity = nodes["a"]
+                .confirmed_assignments()
+                .find(|grant| grant.seller == seller)
+                .unwrap()
+                .quantity;
+            check_java(FLOW_JAVA, &format!("ready-{seller}"), quantity.to_string());
+        }
+        let buyer = nodes.get_mut("a").unwrap();
+        assert!(buyer.finalize(&solver, &limits));
+        let local = buyer.problem.functions[0].fixed_local as i64;
+        let edge = buyer
+            .confirmed_assignments()
+            .map(|grant| grant.quantity)
+            .sum::<i64>();
+        assert_eq!((local, edge, 7 - local - edge), (2, 3, 2));
+        check_java(
+            FLOW_JAVA,
+            "settled",
+            format!("{local}\t{edge}\t{}", 7 - local - edge),
+        );
     }
 }

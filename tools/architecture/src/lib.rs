@@ -41,7 +41,7 @@ pub enum RuleId {
     ConcurrencyPolicyBoundary,
     /// Numeric leaves may only use their named internal helpers.
     NumericLeafBoundary,
-    /// The local seller owns the round without reaching runtime services.
+    /// The local auction owner is independent of runtime services.
     AuctionStateBoundary,
 }
 
@@ -113,7 +113,7 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         id: RuleId::AuctionStateBoundary,
-        summary: "seller state may only reference auction calculations, the solver and Java text helpers",
+        summary: "auction state may only reference auction calculations, the solver and Java text helpers",
     },
 ];
 

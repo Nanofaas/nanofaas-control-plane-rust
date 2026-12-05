@@ -8,6 +8,7 @@ pub(crate) const MAX_EXACT_UNITS: i64 = (1 << 53) - 1;
 #[derive(Debug)]
 pub(crate) struct Offer {
     pub(crate) seller_id: String,
+    pub(crate) incarnation: String,
     pub(crate) function: String,
     pub(crate) version: String,
     pub(crate) generation: i64,
@@ -119,10 +120,10 @@ impl BidOptions {
         })
     }
 
-    pub(crate) fn define_bids(
+    pub(crate) fn define_bids<'a>(
         &self,
         demand: Demand<'_>,
-        offers: &[Offer],
+        offers: impl ExactSizeIterator<Item = &'a Offer>,
     ) -> Result<Vec<BidProposal>, BidError> {
         if demand.wanted < 0
             || demand.generation < 1
@@ -136,7 +137,6 @@ impl BidOptions {
             return Ok(Vec::new());
         }
         let mut compatible: Vec<_> = offers
-            .iter()
             .filter(|offer| {
                 offer.is_valid()
                     && offer.function == demand.function
@@ -225,6 +225,7 @@ mod tests {
     ) -> Offer {
         Offer {
             seller_id: seller.into(),
+            incarnation: "run".into(),
             function: "f".into(),
             version: "v1".into(),
             generation: 1,
@@ -269,8 +270,7 @@ mod tests {
         let units = BidOptions::new(0.01, 0.0, 0.0, true).unwrap();
         let costs = BidOptions::new(0.01, 0.5, 0.25, false).unwrap();
         let check = |label: &str, options: BidOptions, wanted: i64, offers: &[Offer]| {
-            let expected =
-                include_str!("../../../tools/java-oracles/one-shot-auction/bids.tsv");
+            let expected = include_str!("../../../tools/java-oracles/one-shot-auction/bids.tsv");
             let expected = expected
                 .lines()
                 .find(|line| line.split_once('\t').unwrap().0 == label)
@@ -282,7 +282,7 @@ mod tests {
                 wanted,
                 gamma: 0.1,
             };
-            let actual = match options.define_bids(demand, offers) {
+            let actual = match options.define_bids(demand, offers.iter()) {
                 Ok(bids) if bids.is_empty() => "none".into(),
                 Ok(bids) => bids
                     .into_iter()
@@ -340,7 +340,7 @@ mod tests {
             offer("b", 1, 0, f64::MAX / 2.0, 0.0),
         ];
         assert!(matches!(
-            options.define_bids(demand, &offers),
+            options.define_bids(demand, offers.iter()),
             Err(BidError::PriceOverflow)
         ));
     }

@@ -9,7 +9,8 @@ case "${1:-bids}" in
   bids) probe=AuctionBidsProbe ;;
   memory) probe=AuctionMemoryProbe ;;
   seller) probe=SellerRoundProbe ;;
-  *) printf 'Expected bids, memory or seller\n' >&2; exit 2 ;;
+  flows) probe=AuctionFlowProbe ;;
+  *) printf 'Expected bids, memory, seller or flows\n' >&2; exit 2 ;;
 esac
 javac -d "$probe_dir/classes" "$probe_dir/$source/auction/"*.java "$probe_dir/$source/solver/"*.java "tools/java-oracles/one-shot-auction/$probe.java"
 java -cp "$probe_dir/classes" "$probe"

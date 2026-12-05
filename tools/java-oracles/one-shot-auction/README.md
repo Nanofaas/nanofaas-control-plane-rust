@@ -15,6 +15,7 @@ The probes compile the original auction and solver classes at
 sh tools/java-oracles/one-shot-auction/run.sh bids | diff -u tools/java-oracles/one-shot-auction/bids.tsv -
 sh tools/java-oracles/one-shot-auction/run.sh memory | diff -u tools/java-oracles/one-shot-auction/memory.tsv -
 sh tools/java-oracles/one-shot-auction/run.sh seller | diff -u tools/java-oracles/one-shot-auction/seller.tsv -
+sh tools/java-oracles/one-shot-auction/run.sh flows | diff -u tools/java-oracles/one-shot-auction/flows.tsv -
 cargo test --locked --offline --no-default-features --features forecasting,runtime-config -p nanofaas-control-plane --lib offload_
 sh scripts/check_architecture.sh
 ```
@@ -29,7 +30,14 @@ The seller-round probe checks memory reservation without a traffic grant,
 price ordering, duplicate and old rounds, the SHA-256 assignment identity,
 reduced readiness and a deadline during replica recomputation. Rust keeps
 accepted bids and commitments in one owner. It stages both replica and
-price changes until the restricted solve succeeds. Buyer-side receipt of
-grants, confirmation exchange and transport are pending. The separate
+price changes until the restricted solve succeeds. The separate
 source rule exercises an intentionally forbidden invocation edge through a
 `cfg(test)` fixture.
+
+The three-node probe exercises the original Java solver, seller ledger and
+buyer transitions in a single process. Four provisional units become three
+confirmed units after the seller with fewer ready replicas reduces its
+promise. The Rust test delivers typed messages among three independent
+auction states, checks rejection of duplicates and incompatible identities,
+and compares local, confirmed peer and residual cloud demand with Java.
+Cloud dispatch, peer transport and physical replica activation remain pending.

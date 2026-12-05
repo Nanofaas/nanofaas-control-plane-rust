@@ -648,3 +648,11 @@ solo ridurre la quantità provvisoria. Il passo è verificato nei test sullo
 stesso scenario eseguito da Java. Restano ricezione lato compratore,
 scambio delle conferme e attuazione nei provider.
 [Prova del round](../tools/java-oracles/one-shot-auction/README.md)
+
+Lo stato d’asta di ogni nodo ora riceve offerte, assegnazioni provvisorie
+e conferme di readiness. Verifica le identità del compratore e del
+venditore prima di applicare i messaggi. Nella simulazione locale a tre
+nodi, le quattro unità provvisorie diventano tre confermate. Delle sette
+unità totali, due sono locali e due restano destinate al cloud, come in
+Java. La simulazione consegna i messaggi direttamente e non effettua
+dispatch di traffico. [Verifica a tre nodi](../tools/java-oracles/one-shot-auction/README.md)
