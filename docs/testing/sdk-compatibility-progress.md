@@ -255,3 +255,44 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
     --server-binary "$1" --java "$2" --classpath "$3"' \
   sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
 ```
+
+## Keyed retry workload with the original Python SDK
+
+The core release built from `376b534` ran with the original SDK at
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8` on local loopback. The workload
+ran twelve batches of forty distinct 1 KiB inputs, two seconds apart,
+with at most eight clients and function concurrency 32. The proxy returned
+503 on attempt 1 and forwarded attempt 2 to the SDK. It verified that
+both attempts preserved the execution ID, trace and input bytes. Each
+successful result was replayed with the same key and a different input.
+All 480 replays returned the original result, and all 480 SDK callbacks
+received HTTP 204 with attempt 2, the expected trace and the original
+output. The proxy observed 960 physical dispatches.
+
+The workload finished in 22.19 seconds. At the ends of the batches the
+largest observed retention was 79 keys and 79 outcomes. Both counts and
+all six live invocation and HTTP pool gauges were zero 2.37 seconds
+after the final batch. The core retention TTL was set to 2 seconds and
+retry backoff to 10 ms for this test. Linux reported a peak of 6,664,192
+bytes RSS for the Rust control-plane process alone. The fixture and SDK
+ran in separate processes.
+
+The test sets `NANOFAAS_MAX_CALLBACK_PAYLOAD_BYTES=8192` on the SDK for
+this workload. An initial run with the default 2 MiB reservation per
+pending callback hit the SDK's 16 MiB callback budget and returned 429.
+The 8 KiB limit covers these test payloads and leaves the SDK source and
+production defaults intact. The existing three-case SDK verification
+also passed with its default budgets.
+
+Compile a core release, then prepare the locked Python interpreter as
+in the SDK section above. `PYTHON` points to the environment interpreter
+and `SDK_ROOT` points to the original Python SDK directory extracted from
+the pinned commit. The test verifies the artifact manifest before starting.
+
+```sh
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/core.yaml --output "$ARTIFACT"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B scripts/check_sdk_python_keyed_load_local.py \
+    --artifact "$1" --python "$2" --sdk-root "$3"' sh "$ARTIFACT" "$PYTHON" "$SDK_ROOT"
+```

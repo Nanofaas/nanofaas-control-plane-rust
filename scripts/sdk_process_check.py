@@ -54,7 +54,7 @@ def child(command, environment, port, health):
 
 
 @contextmanager
-def callback_observer(api_port):
+def callback_observer(api_port, *, record_limit=32):
     """Forward actual SDK callbacks and record their control-plane acknowledgments."""
     records = []
     changed = threading.Condition()
@@ -85,7 +85,7 @@ def callback_observer(api_port):
             finally:
                 upstream.close()
             with changed:
-                if len(records) < 32:
+                if len(records) < record_limit:
                     records.append({
                         'path': self.path, 'status': status, 'body': json.loads(body),
                         'attempt': self.headers.get('X-Dispatch-Attempt'),
@@ -108,7 +108,7 @@ def callback_observer(api_port):
 
 
 @contextmanager
-def retry_proxy(function_port):
+def retry_proxy(function_port, *, record_limit=32):
     """Fail each execution's first dispatch, then forward to the unchanged SDK."""
     records = []
     lock = threading.Lock()
@@ -126,7 +126,7 @@ def retry_proxy(function_port):
             body = self.rfile.read(length)
             execution = self.headers.get('X-Execution-Id')
             with lock:
-                if len(records) >= 32:
+                if len(records) >= record_limit:
                     self.send_error(503)
                     return
                 first = not any(item['executionId'] == execution for item in records)

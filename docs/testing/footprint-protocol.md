@@ -29,7 +29,9 @@ has size `null` with a reason, never zero.
 
 Use core without optional modules, explicit experimental in-memory startup,
 EXTERNAL mode and `maxRetries: 0`. Keep retry and idempotent workloads for M2;
-M1 verifies their explicit refusal separately.
+M1 verifies their explicit refusal separately. The [keyed retry SDK workload](sdk-compatibility-progress.md#keyed-retry-workload-with-the-original-python-sdk)
+records a separate M2 measurement with real callbacks and a short configured
+retention window.
 
 - Three fresh-process trials; 60 seconds idle before each nominal load.
 - 100 offered requests/second for 600 seconds, client concurrency at most 16.
