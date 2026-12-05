@@ -290,6 +290,36 @@ attempt's cleanup, saving a new identity, then starting its replacement.
 An observation or ownership error leaves the function unavailable and
 preserves the recovery record.
 
+For the single-replica replacement, distinguish a durable replacement
+intent from a pending registration or deletion. The replacement intent
+keeps the function desired while storing the one identity that may own
+resources. Retain the old published identity until its cleanup completes.
+After the replacement intent is durable, the control plane may launch the
+new attempt. On startup, recover a ready replacement with its recorded
+identity. A missing task can still have an attachment, lease or snapshot.
+Confirm cleanup of that identity before saving and launching a fresh
+attempt. Save the published state before installing capacity and pool
+references. These steps belong to the catalog startup owner before
+listeners are bound.
+
+The local acceptance sequence includes an existing healthy task with
+unchanged PID, a stopped task replaced with a fresh token, and a resumed
+replacement intent whose healthy task survives publication. Verify from
+the catalog and daemon that the function name and desired capacity survive
+each recovery. A save error aborts startup. Before launching after a save
+whose outcome is uncertain, read the saved phase in a new startup.
+
+For the multi-replica follow-up, the catalog remains authoritative for
+desired count and owns attempts by replica index. Ready membership derives
+from verified observations. Reuse `ManagedReplicaPool` for ordinary
+admission and drain as Docker already does. Resolve a lease by exact
+attempt identity, since a replacement may reuse an IP. Keep pool state
+derived and leave the function generation in place during scale. Exercise
+zero replicas, growth to two, shrink with a retained request and startup
+with a gap in the indices. The zero-replica case keeps the function
+registered and has no task to adopt. Delay one-shot admission until it
+can require physical release for every departing replica.
+
 Resolve and unpack the image before saving the attempt. This populates
 containerd’s shared image cache and supplies the overlayfs parent chain ID.
 Persist that parent with the attempt before creating its lease, snapshot,
