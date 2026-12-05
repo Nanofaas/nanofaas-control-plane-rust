@@ -662,3 +662,49 @@ uses the pinned Java defaults for these three settings (30 s, 20 s and
 test passed in 65.10 seconds with the original SDK fixture. Public
 configuration and the Java stop and availability settings remain to
 be wired at their respective call sites.
+
+
+### Rootless systemd scope check
+
+On a Linux host with cgroup v2 and a running systemd user manager, crun
+1.8.1 started two rootless OCI bundles using the same cgroup path format
+as the Rust provider. The processes reported distinct scope paths
+ending in `nanofaas-nanofaas-probe-<attempt>.scope/container`. This check
+exercises scope placement by crun. The native containerd suite above
+uses cgroupfs.
+
+Run with `crun`, a static `busybox` and Python 3 on PATH. The test removes
+the cgroup namespace from the diagnostic process so it can report the
+actual host cgroup path.
+
+```sh
+set -eu
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+crun spec --rootless
+mkdir -p rootfs/bin
+cp "$(command -v busybox)" rootfs/bin/
+for attempt in "$$-first" "$$-second"; do
+  python3 - "$attempt" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+path = Path("config.json")
+doc = json.loads(path.read_text())
+doc["process"]["terminal"] = False
+doc["process"]["args"] = ["/bin/busybox", "cat", "/proc/self/cgroup"]
+doc["linux"]["namespaces"] = [
+    ns for ns in doc["linux"]["namespaces"] if ns["type"] != "cgroup"
+]
+doc["linux"]["cgroupsPath"] = f"user.slice:nanofaas:nanofaas-probe-{sys.argv[1]}"
+path.write_text(json.dumps(doc))
+PYTHON
+  actual=$(crun --root "$scratch/crun" --systemd-cgroup run "nano-$attempt")
+  case "$actual" in
+    */"nanofaas-nanofaas-probe-$attempt.scope/container") ;;
+    *) printf '%s\n' "$actual" >&2; exit 1 ;;
+  esac
+done
+```
