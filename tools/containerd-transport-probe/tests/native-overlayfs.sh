@@ -43,6 +43,13 @@ if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then
     test -n "${NANOFAAS_NATIVE_CNI-}"
     test -z "${NANOFAAS_NATIVE_CNI_INGRESS-}${NANOFAAS_NATIVE_STOP-}"
 fi
+if [ -n "${NANOFAAS_NATIVE_CONTROL_PLANE_BINARY-}" ]; then
+    test -x "$NANOFAAS_NATIVE_CONTROL_PLANE_BINARY"
+    test "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1
+    test -n "${NANOFAAS_NATIVE_ONE_SHOT_ROOTFS-}"
+    test -n "${NANOFAAS_NATIVE_CGROUP-}"
+    test "${NANOFAAS_NATIVE_RESTART-}" != 1
+fi
 fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
 registry_pid=
 daemon_pid=
@@ -148,6 +155,10 @@ start_daemon() {
     return 1
 }
 run_test() {
+    if [ -n "${NANOFAAS_NATIVE_CONTROL_PLANE_BINARY-}" ]; then
+        python3 "$test_dir/fixture_control_plane_process.py"
+        return
+    fi
     if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then
         cargo test --locked --offline --manifest-path "$workspace/../../Cargo.toml" \
             -p nanofaas-control-plane --no-default-features --features containerd-backend \

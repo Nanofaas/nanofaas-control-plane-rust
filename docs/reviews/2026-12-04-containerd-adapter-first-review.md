@@ -842,3 +842,28 @@ rules and 470 dependency profiles passed. The source analyzer reported
 7,468 unresolved references outside its verified scope.
 The delegated native regression suite passed in 75.26 seconds with
 the original SDK fixture.
+
+### Avvio dal binario reale
+
+La variante di processo riusa containerd, il registro locale, CNI e
+la rootfs SDK della fixture delegata. Esegue il binario con un catalogo
+proprio e verifica registrazione a zero repliche, scale a due,
+invocazione, riavvio del control plane con lo stesso daemon e le
+stesse identità, scale a una replica e cancellazione definitiva.
+Richiede Python 3 e i percorsi della fixture nativa descritti sopra.
+
+```sh
+cargo build --locked --offline -p nanofaas-control-plane \
+  --no-default-features --features containerd-backend --bin nanofaas-control-plane
+NANOFAAS_NATIVE_CONTROL_PLANE=1 NANOFAAS_NATIVE_RESTART=0 \
+  NANOFAAS_NATIVE_CONTROL_PLANE_BINARY="$binary" \
+  NANOFAAS_NATIVE_ONE_SHOT_ROOTFS="$rootfs" \
+  sh tools/containerd-transport-probe/tests/native-delegated.sh "$containerd"
+```
+
+`binary` è il percorso assoluto dell’eseguibile appena compilato.
+Il binario di `c53cfd0` fallisce prima di servire `/actuator/health`
+perché rifiuta `NANOFAAS_DEPLOYMENT_DEFAULTBACKEND=containerd`.
+La variante del router esistente passa in 74,09 secondi con lo stesso
+SDK. La verifica end-to-end del binario resta da completare con il
+collegamento del provider all’avvio.
