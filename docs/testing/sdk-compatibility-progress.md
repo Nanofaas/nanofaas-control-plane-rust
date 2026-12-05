@@ -124,3 +124,37 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
     --node "$2" --sdk-root "$3"' \
   sh "$SERVER_BINARY" "$(command -v node)" "$stage/sdks/javascript"
 ```
+
+## Unchanged Go SDK runtime
+
+Go 1.26.0 built a test function against the same pinned upstream baseline
+and its original dependency locks. The run against the Rust core release
+passed the same three handler statuses, request and response metadata
+checks, two-attempt dispatch, 204 callback with attempt 2, and replay with
+no further dispatch. The server and SDK process ran in a local Linux
+network namespace with only loopback.
+
+Use Go 1.26.0 from the [official Go downloads](https://go.dev/dl/), set
+`SERVER_BINARY` to an absolute path, and use a `TMPDIR` with room for
+the Go compiler cache.
+
+```sh
+set -eu
+fixture="$PWD/tests/fixtures/sdk_function_go.go"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
+git -C "${JAVA_CHECKOUT:-../nanofaas}" archive "$base" -- sdks/go |
+  tar -xf - -C "$stage"
+mkdir "$stage/tmp"
+(
+  cd "$stage/sdks/go"
+  export GOMODCACHE="$stage/modules" GOCACHE="$stage/cache" GOTMPDIR="$stage/tmp"
+  export GOTOOLCHAIN=local GOTELEMETRY=off CGO_ENABLED=0
+  go mod download
+  GOPROXY=off go build -mod=readonly -o "$stage/probe" "$fixture"
+)
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B scripts/check_sdk_go_local.py --server-binary "$1" \
+    --function-binary "$2"' sh "$SERVER_BINARY" "$stage/probe"
+```
