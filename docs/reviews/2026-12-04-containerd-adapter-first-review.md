@@ -38,3 +38,12 @@ Le configurazioni supportate e gli scenari già usati sono nel
 Sul sistema di test non è stato trovato un socket containerd utilizzabile.
 Resta versionata la [prova di trasporto in sola lettura](../../tools/containerd-transport-probe/README.md).
 Il codice sperimentale resta isolato finché non soddisfa i contratti sopra.
+
+## Aggiornamento del 5 dicembre
+
+Lo snapshot usa ora `Prepare` e restituisce i mount della risposta. Il
+padre proviene dal riferimento `overlayfs` sulla configurazione OCI già
+scompattata. L’operazione prende la lease dal chiamante e usa un token
+distinto per verificare la rimozione. Il futuro lifecycle resta responsabile
+della durata della lease e della sua persistenza in caso di errore.
+[Prove riproducibili su socket locale](../../tools/containerd-transport-probe/README.md)

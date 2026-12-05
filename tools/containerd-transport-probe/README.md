@@ -45,6 +45,18 @@ cargo tree --locked --offline --manifest-path tools/containerd-transport-probe/C
 ```
 
 Il prossimo incremento del provider deve verificare l'identità salvata
-prima di interrogare o rimuovere risorse. Creazione, avvio, CNI, snapshot e
-pulizia dopo un riavvio restano contratti da verificare separatamente.
+prima di interrogare o rimuovere risorse. La libreria del probe ora legge
+il riferimento allo snapshot padre dalla configurazione dell’immagine già
+scompattata. La prova distingue un padre vuoto previsto da un riferimento
+mancante. `Snapshots/Prepare` usa `overlayfs` e restituisce i mount da passare
+a `Tasks/Create`. La preparazione riceve una lease containerd attiva dal
+chiamante. [Riferimenti di garbage collection](https://github.com/containerd/containerd/blob/main/docs/garbage-collection.md)
+
+Prima di `Snapshots/Remove`, la libreria richiede che `Stat` confermi nome,
+padre, tipo attivo e il token dell’operazione. Le fixture sul socket Unix
+coprono un `AlreadyExists` con proprietario diverso. Il chiamante del
+futuro lifecycle dovrà conservare la stessa identità e gestire la lease
+fino alla creazione dei metadati del container. Le prove in questo progetto
+coprono il trasporto. L’integrazione col lifecycle, la rete CNI e l’avvio
+con `crun` restano aperti.
 [Piano del provider](../../docs/superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance)

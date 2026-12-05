@@ -1,0 +1,37 @@
+//! Native containerd operations exercised on a local Unix socket.
+
+use std::{future::Future, time::Duration};
+
+use containerd_client::tonic::{Request, Response, Status, metadata::AsciiMetadataValue};
+
+mod snapshot;
+
+pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
+
+fn request<T>(namespace: &AsciiMetadataValue, message: T, timeout: Duration) -> Option<Request<T>> {
+    // gRPC encodes timeouts as at most eight digits, with hours as the largest unit.
+    if timeout.is_zero() || timeout.as_secs() / 3600 > 99_999_999 {
+        return None;
+    }
+    let mut request = Request::new(message);
+    request
+        .metadata_mut()
+        .insert("containerd-namespace", namespace.clone());
+    request.set_timeout(timeout);
+    Some(request)
+}
+
+async fn receive<T>(
+    response: impl Future<Output = Result<Response<T>, Status>>,
+    timeout: Duration,
+) -> Result<T, Box<Status>> {
+    tokio::time::timeout(timeout, response)
+        .await
+        .map_err(|_| {
+            Box::new(Status::deadline_exceeded(
+                "local containerd RPC deadline exceeded",
+            ))
+        })?
+        .map(Response::into_inner)
+        .map_err(Box::new)
+}
