@@ -331,6 +331,20 @@ registration and accepted deletion. A desired deployment can have an
 empty replica map. Cleanup and readiness retain exact per-attempt
 identity and phase.
 
+The restart and live-scale slices share the saved desired count. Test
+both directions of an interrupted scale before public activation.
+
+| Saved state at process exit | Required observations after restart |
+| --- | --- |
+| Desired two, only index 2 ready | Preserve its PID and attempt identity, reserve a new identity for index 1 before launch, then route to both replicas. |
+| Desired one, indices 1 and 2 still owned | Preserve index 1 and clean up exactly the saved index 2. A cleanup error must retain index 2 in the catalog for retry. |
+| Desired zero, one or more attempts still owned | Keep the function registered, publish no invocation endpoint, and clean up the saved attempts or retain them for retry. |
+| An in-range attempt has unknown ownership or a failed readiness probe | Keep its identity and leave it out of admission. A failed observation cannot authorize a replacement. |
+
+Verify the next restart as well as the first one. A repair that succeeds
+once must publish the same identities it observed and launched, so the
+next startup can reuse them.
+
 For ordinary DELETE, validate the entire saved collection before touching
 the runtime. Save the function-level cleanup intent before closing the
 generation's admission. Let physical HTTP leases drain under one absolute
@@ -679,6 +693,25 @@ warnings denied and the source and dependency architecture checks passed.
 
 Public catalog wiring, live scaling, ordinary dispatch and real-runtime
 verification remain in the acceptance criteria above.
+
+For containerd, the catalog still owns exact attempt identities and
+`container_one_shot` owns the physical occupation of a verified runtime.
+Use the existing incarnation and receipt checks when connecting the
+lease to dispatch. The ordinary pool remains the hot path for unmarked
+functions. The shared one-shot baseline passed 32 local library tests
+before the containerd integration. The command can be run locally.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --lib one_shot
+```
+
+Containerd acceptance still requires its own live check with the
+unchanged SDK. With an ACTIVE receipt after the logical caller has ended,
+the SDK must receive no successor dispatch on that slot. Accept a matching
+RELEASED receipt, then prove reuse and verify the saved identity after
+restart. Also hold an ACTIVE receipt during scale-down and verify that
+the departing slot stays fenced while a retained replica continues to
+serve requests.
 
 ### Ordinary replica admission
 
