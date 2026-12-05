@@ -890,12 +890,13 @@ impl AppState {
         target: FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
+        expires_at: tokio::time::Instant,
     ) -> Result<crate::catalog_coordinator::PreparedOneShot, MutationError> {
         self.inner
             .catalog
             .as_ref()
             .ok_or(MutationError::Provider)?
-            .prepare_one_shot(target, plan_epoch, replicas)
+            .prepare_one_shot(target, plan_epoch, replicas, expires_at)
             .await
     }
 

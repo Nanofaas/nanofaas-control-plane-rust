@@ -34,6 +34,19 @@ and acquisition by a subsequent epoch. The catalog fixture separately
 verifies that retirement waits for an occupied slot and rejects stale
 publication after release.
 
+The catalog gives each epoch a monotonic deadline. A retry of the same epoch
+cannot extend it. A prepare that expires during the catalog save leaves the
+committed desired count pending and skips the Docker write. Publication
+requires an unexpired lease. After a successful publication the existing
+capacity and provider admission gates both reject new work at expiry while
+already acquired capacity can drain. Routing and READY are unavailable after
+the same deadline. A subsequent epoch cannot take over an expired lease
+until retirement succeeds.
+
+The local fixture advances Tokio's virtual clock across the deadline during
+a blocked catalog save, before publication and after publication. It checks
+Docker requests, queue capacity, physical admission and retirement.
+
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --lib docker_engine_tests
 cargo test --locked --offline -p nanofaas-control-plane --lib offload_
@@ -41,4 +54,4 @@ sh scripts/check_architecture.sh
 ```
 
 The actuator is compiled only in Unix tests. Production scheduling and
-automatic lease expiry remain to be wired.
+automatic invocation of retirement on expiry remain to be wired.

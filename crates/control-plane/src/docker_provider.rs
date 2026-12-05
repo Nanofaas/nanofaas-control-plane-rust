@@ -195,6 +195,21 @@ enum ObservedPhase {
 struct Admission {
     epoch: u64,
     paused: bool,
+    #[cfg(test)]
+    expires_at: Option<Instant>,
+}
+
+impl Admission {
+    fn is_open(self) -> bool {
+        #[cfg(test)]
+        if self
+            .expires_at
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            return false;
+        }
+        !self.paused
+    }
 }
 
 #[cfg(test)]
@@ -550,7 +565,7 @@ impl DockerProvider {
             return None;
         }
         let state = self.state();
-        if state.admission.paused || !matches!(state.phase, ObservedPhase::Ready { .. }) {
+        if !state.admission.is_open() || !matches!(state.phase, ObservedPhase::Ready { .. }) {
             return None;
         }
         // Finish the function-wide duplicate check before trying any slot.
@@ -1225,16 +1240,23 @@ impl DockerProvider {
         state.admission = Admission {
             epoch,
             paused: true,
+            expires_at: None,
         };
         Some(AdmissionPause { epoch, slots })
     }
 
     #[cfg(test)]
-    pub(crate) fn resume_admission(&self, token: &AdmissionPause, mode: ResumeAdmission) -> bool {
+    pub(crate) fn resume_admission(
+        &self,
+        token: &AdmissionPause,
+        mode: ResumeAdmission,
+        expires_at: Option<Instant>,
+    ) -> bool {
         let mut state = self.state();
         if !matches!(state.phase, ObservedPhase::Ready { .. })
             || !state.admission.paused
             || state.admission.epoch != token.epoch
+            || expires_at.is_some_and(|deadline| deadline <= Instant::now())
         {
             return false;
         }
@@ -1254,6 +1276,7 @@ impl DockerProvider {
             return false;
         }
         state.admission.paused = false;
+        state.admission.expires_at = expires_at;
         true
     }
 
@@ -1292,7 +1315,7 @@ impl DockerProvider {
             if !matches!(state.phase, ObservedPhase::Ready { .. }) {
                 return None;
             }
-            if state.admission.paused {
+            if !state.admission.is_open() {
                 return Some(ReplicaStatus {
                     desired_replicas,
                     ready_replicas: 0,
@@ -1319,11 +1342,12 @@ impl DockerProvider {
             .eq(snapshot.iter().map(Arc::as_ptr));
         (matches!(state.phase, ObservedPhase::Ready { .. })
             && same_slots
-            && admission == state.admission)
-            .then_some(ReplicaStatus {
-                desired_replicas,
-                ready_replicas,
-            })
+            && admission == state.admission
+            && admission.is_open())
+        .then_some(ReplicaStatus {
+            desired_replicas,
+            ready_replicas,
+        })
     }
 
     /// Fences observed admission and removes every tracked replica through the

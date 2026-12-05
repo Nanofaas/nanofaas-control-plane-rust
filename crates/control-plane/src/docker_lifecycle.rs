@@ -364,12 +364,19 @@ impl DockerLifecycle {
         mode: ResumeAdmission,
     ) -> bool {
         self.existing(function)
-            .is_some_and(|provider| provider.resume_admission(token, mode))
+            .is_some_and(|provider| provider.resume_admission(token, mode, None))
     }
 
     #[cfg(test)]
-    pub(crate) fn resume_one_shot_retained(&self, function: &str, token: &AdmissionPause) -> bool {
-        self.resume_one_shot_admission(function, token, ResumeAdmission::RetainOccupied)
+    pub(crate) fn resume_one_shot_retained(
+        &self,
+        function: &str,
+        token: &AdmissionPause,
+        expires_at: Option<tokio::time::Instant>,
+    ) -> bool {
+        self.existing(function).is_some_and(|provider| {
+            provider.resume_admission(token, ResumeAdmission::RetainOccupied, expires_at)
+        })
     }
 
     pub(crate) fn has_one_shot_profile(spec: &FunctionSpec) -> bool {

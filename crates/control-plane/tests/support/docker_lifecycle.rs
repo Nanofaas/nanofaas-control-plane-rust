@@ -836,19 +836,17 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     function.concurrency = Some(2);
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(
-        config,
-        Arc::new(manager(&fake, &runtime).await),
-        None,
-    )
-    .await
-    .unwrap();
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
     state.register_function(function).await.unwrap();
     let target = generation_of(&state, "echo");
     let generation = i64::try_from(target.id).unwrap();
     let capacity = state.invocation().capacity();
     let (auction, readiness) = finalized_echo_auction(target.id, 2);
-    let mut epoch = EpochActuation::new(readiness);
+    let deadline = lease_deadline();
+    let mut epoch = EpochActuation::new(readiness, deadline);
 
     assert!(epoch.router().is_none());
     assert!(epoch.readiness().is_none());
@@ -889,8 +887,111 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
             .route("echo", generation, 0, Origin::Original, 0.75, |_, _| false),
         Ok(Route::Cloud),
     );
+    let active = capacity.try_acquire_direct("echo", 2).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(deadline - tokio::time::Instant::now()).await;
+    assert!(epoch.router().is_none());
+    assert!(!capacity.can_dispatch(&target));
+    assert!(capacity.try_acquire_direct("echo", 2).is_none());
+    assert!(provider.acquire("echo", "expired", 1).is_none());
+    assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 1);
+    drop(active);
+    assert!(!capacity.can_dispatch(&target));
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_one_shot_expiry_during_catalog_save_keeps_admission_closed() {
+    use crate::catalog_coordinator::TestPause;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+    use tokio::time::Instant;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    installed_runtime(&runtime, "process-a");
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let function = crate::resolve::resolve(
+        spec("echo", true),
+        config.function_defaults,
+        config.max_lifetime,
+    )
+    .unwrap();
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let capacity = state.invocation().capacity();
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 1, 0, Instant::now())
+            .await
+            .is_err()
+    );
+    assert_eq!(fake.requests().len(), 4);
+    assert!(capacity.can_dispatch(&target));
+
+    let pause = TestPause::new();
+    state.arm_catalog_pause(Arc::clone(&pause));
+    tokio::time::pause();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let resize = {
+        let (state, target) = (state.clone(), target.clone());
+        tokio::spawn(async move {
+            state
+                .prepare_one_shot_replicas(target, 1, 0, deadline)
+                .await
+        })
+    };
+    while !pause.has_entered() {
+        assert!(!resize.is_finished(), "resize finished before catalog save");
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    pause.release();
+    assert!(resize.await.unwrap().is_err());
+    assert_eq!(fake.requests().len(), 4, "expired resize skipped Docker");
+    assert!(!capacity.can_dispatch(&target));
+    assert!(provider.acquire("echo", "expired", 1).is_none());
+    assert!(
+        state
+            .prepare_one_shot_replicas(target.clone(), 2, 0, lease_deadline())
+            .await
+            .is_err()
+    );
+    state
+        .release_one_shot_replicas(target.clone(), 1)
+        .await
+        .unwrap();
+    assert!(capacity.can_dispatch(&target));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let later = state
+        .prepare_one_shot_replicas(target.clone(), 2, 0, deadline)
+        .await
+        .unwrap();
+    assert_eq!(later.status.ready_replicas, 0);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(state.publish_one_shot_replicas(later).await.is_err());
+    state.release_one_shot_replicas(target, 2).await.unwrap();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+fn lease_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(60)
 }
 
 #[tokio::test]
@@ -1329,7 +1430,11 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
     state.arm_catalog_pause(Arc::clone(&pause));
     let submitting = {
         let (state, target) = (state.clone(), initial.clone());
-        tokio::spawn(async move { state.prepare_one_shot_replicas(target, 7, 2).await })
+        tokio::spawn(async move {
+            state
+                .prepare_one_shot_replicas(target, 7, 2, lease_deadline())
+                .await
+        })
     };
     tokio::time::timeout(Duration::from_secs(2), async {
         while !pause.has_entered() {
@@ -1346,7 +1451,7 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
     pause.release();
 
     let earlier = state
-        .prepare_one_shot_replicas(initial.clone(), 7, 2)
+        .prepare_one_shot_replicas(initial.clone(), 7, 2, lease_deadline())
         .await
         .unwrap();
     assert_eq!(earlier.status.desired_replicas, 2);
@@ -1365,13 +1470,13 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
     assert!(state.scale_function("echo", 1).await.is_err());
 
     let latest = state
-        .prepare_one_shot_replicas(initial.clone(), 8, 2)
+        .prepare_one_shot_replicas(initial.clone(), 8, 2, lease_deadline())
         .await
         .unwrap();
     assert!(state.publish_one_shot_replicas(earlier).await.is_err());
     assert!(
         state
-            .prepare_one_shot_replicas(initial.clone(), 7, 1)
+            .prepare_one_shot_replicas(initial.clone(), 7, 1, lease_deadline())
             .await
             .is_err()
     );
@@ -1389,13 +1494,13 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
     assert_eq!(capacity.effective_concurrency("echo"), 1);
     assert!(
         state
-            .prepare_one_shot_replicas(initial.clone(), 8, 2)
+            .prepare_one_shot_replicas(initial.clone(), 8, 2, lease_deadline())
             .await
             .is_err()
     );
 
     let zero = state
-        .prepare_one_shot_replicas(initial.clone(), 9, 0)
+        .prepare_one_shot_replicas(initial.clone(), 9, 0, lease_deadline())
         .await
         .unwrap();
     assert_eq!(zero.status.ready_replicas, 0);
@@ -1409,7 +1514,7 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
     assert!(state.publish_one_shot_replicas(latest).await.is_err());
     assert!(
         state
-            .prepare_one_shot_replicas(initial, 10, 0)
+            .prepare_one_shot_replicas(initial, 10, 0, lease_deadline())
             .await
             .is_err()
     );
@@ -1458,7 +1563,7 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
     let capacity = state.invocation().capacity();
     assert!(
         state
-            .prepare_one_shot_replicas(target.clone(), 1, 2)
+            .prepare_one_shot_replicas(target.clone(), 1, 2, lease_deadline())
             .await
             .is_err()
     );
@@ -1470,7 +1575,7 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
         2
     );
     let retry = state
-        .prepare_one_shot_replicas(target.clone(), 1, 2)
+        .prepare_one_shot_replicas(target.clone(), 1, 2, lease_deadline())
         .await
         .unwrap();
     assert_eq!(retry.status.ready_replicas, 2);
@@ -1502,7 +1607,12 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
         .await
         .unwrap();
     assert!(state.publish_one_shot_replicas(retry).await.is_err());
-    assert!(state.prepare_one_shot_replicas(target, 1, 2).await.is_err());
+    assert!(
+        state
+            .prepare_one_shot_replicas(target, 1, 2, lease_deadline())
+            .await
+            .is_err()
+    );
     state.scale_function("echo", 0).await.unwrap();
     let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
@@ -1549,7 +1659,7 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
     let capacity = state.invocation().capacity();
     let (auction, readiness) = finalized_echo_auction(target.id, 2);
     let forecasts = BTreeMap::from([("echo", 2.0)]);
-    let mut epoch = EpochActuation::new(readiness);
+    let mut epoch = EpochActuation::new(readiness, lease_deadline());
     assert!(
         epoch
             .stage_local(&state, &auction, &forecasts, false)
@@ -1569,7 +1679,7 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
     assert_eq!(fake.requests().len(), 5);
     assert!(
         state
-            .prepare_one_shot_replicas(target.clone(), 2, 1)
+            .prepare_one_shot_replicas(target.clone(), 2, 1, lease_deadline())
             .await
             .is_err()
     );
@@ -1605,13 +1715,13 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
     epoch.retire(&state).await.unwrap();
     assert!(
         state
-            .prepare_one_shot_replicas(target.clone(), 1, 2)
+            .prepare_one_shot_replicas(target.clone(), 1, 2, lease_deadline())
             .await
             .is_err()
     );
     assert!(
         state
-            .prepare_one_shot_replicas(target.clone(), 2, 1)
+            .prepare_one_shot_replicas(target.clone(), 2, 1, lease_deadline())
             .await
             .is_err()
     );
@@ -1623,13 +1733,13 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
         .unwrap();
     assert!(
         state
-            .prepare_one_shot_replicas(target.clone(), 3, 1)
+            .prepare_one_shot_replicas(target.clone(), 3, 1, lease_deadline())
             .await
             .is_err()
     );
     state.scale_function("echo", 0).await.unwrap();
     let newer = state
-        .prepare_one_shot_replicas(target.clone(), 4, 0)
+        .prepare_one_shot_replicas(target.clone(), 4, 0, lease_deadline())
         .await
         .unwrap();
     assert_eq!(newer.status.ready_replicas, 0);

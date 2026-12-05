@@ -1,6 +1,7 @@
 //! Apply a finalized one-shot auction through the owned catalog mutations.
 
 use std::collections::BTreeMap;
+use tokio::time::Instant;
 
 use crate::AppState;
 use crate::catalog_coordinator::{MutationError, PreparedOneShot};
@@ -37,6 +38,7 @@ pub(crate) struct EpochActuation {
     router: Option<PlanRouter>,
     local_fallback: bool,
     retiring: bool,
+    expires_at: Instant,
 }
 
 struct ReplicaChange {
@@ -46,7 +48,7 @@ struct ReplicaChange {
 }
 
 impl EpochActuation {
-    pub(crate) fn new(readiness: Readiness) -> Self {
+    pub(crate) fn new(readiness: Readiness, expires_at: Instant) -> Self {
         Self {
             readiness,
             changes: BTreeMap::new(),
@@ -54,14 +56,20 @@ impl EpochActuation {
             router: None,
             local_fallback: false,
             retiring: false,
+            expires_at,
         }
     }
 
     pub(crate) fn router(&self) -> Option<&PlanRouter> {
-        self.router.as_ref()
+        self.router
+            .as_ref()
+            .filter(|_| self.expires_at > Instant::now())
     }
 
     pub(crate) fn readiness(&mut self) -> Option<&mut Readiness> {
+        if self.expires_at <= Instant::now() {
+            return None;
+        }
         self.draft
             .as_ref()
             .filter(|draft| draft.advertised())
@@ -79,6 +87,7 @@ impl EpochActuation {
     ) -> Result<(), ActuationError> {
         let epoch = self.readiness.context().0;
         if self.retiring
+            || self.expires_at <= Instant::now()
             || self.router.is_some()
             || auction.status() != RoundStatus::Finalized
             || !same_epoch(&auction.envelope("", ""), epoch)
@@ -129,7 +138,7 @@ impl EpochActuation {
                 });
             change.prepared = Some(
                 state
-                    .prepare_one_shot_replicas(target, epoch.epoch, count)
+                    .prepare_one_shot_replicas(target, epoch.epoch, count, self.expires_at)
                     .await
                     .map_err(ActuationError::Mutation)?,
             );
@@ -157,6 +166,9 @@ impl EpochActuation {
             .map_err(ActuationError::Routing)?;
         let router = PlanRouter::new(draft.local_plan().clone(), local_fallback)
             .map_err(ActuationError::Route)?;
+        if self.expires_at <= Instant::now() {
+            return Err(ActuationError::Phase);
+        }
         self.draft = Some(draft);
         self.router = Some(router);
         self.local_fallback = local_fallback;
@@ -165,6 +177,9 @@ impl EpochActuation {
 
     /// Expose READY only after the installed plan's queue admissions open.
     pub(crate) async fn open_local(&mut self, state: &AppState) -> Result<(), ActuationError> {
+        if self.expires_at <= Instant::now() {
+            return Err(ActuationError::Phase);
+        }
         let draft = self
             .draft
             .as_mut()
@@ -176,6 +191,9 @@ impl EpochActuation {
                 .await
                 .map_err(ActuationError::Mutation)?;
         }
+        if self.expires_at <= Instant::now() {
+            return Err(ActuationError::Phase);
+        }
         draft
             .advertise(&mut self.readiness)
             .map_err(ActuationError::Routing)
@@ -183,6 +201,9 @@ impl EpochActuation {
 
     /// Atomically replace the local-only picker with one that includes ACKed grants.
     pub(crate) fn finish(&mut self, state: &AppState) -> Result<(), ActuationError> {
+        if self.expires_at <= Instant::now() {
+            return Err(ActuationError::Phase);
+        }
         let draft = self.draft.as_ref().ok_or(ActuationError::Phase)?;
         let plan = draft
             .publish(&self.readiness, |name, generation| {

@@ -251,6 +251,8 @@ struct CapacityState {
     dispatch_paused: bool,
     /// Replica lifecycle pause, independent of the temporary idle pause.
     replica_paused: bool,
+    #[cfg(test)]
+    replica_deadline: Option<tokio::time::Instant>,
     /// Five application scalar counters for this generation. Present in every
     /// build; reset only by a new generation install.
     application_counters: ApplicationCounters,
@@ -297,6 +299,8 @@ impl CapacityState {
             effective: configured,
             dispatch_paused: false,
             replica_paused: false,
+            #[cfg(test)]
+            replica_deadline: None,
             application_counters: ApplicationCounters::default(),
             queue_counters: QueueCounters::default(),
             #[cfg(feature = "sync-queue")]
@@ -329,6 +333,13 @@ impl CapacityState {
     }
 
     fn can_dispatch(&self) -> bool {
+        #[cfg(test)]
+        if self
+            .replica_deadline
+            .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+        {
+            return false;
+        }
         self.phase.admits_new_work()
             && !self.dispatch_paused
             && !self.replica_paused
@@ -1656,6 +1667,7 @@ impl CapacityRegistry {
         &self,
         generation: &FunctionGeneration,
         ready: i32,
+        expires_at: Option<tokio::time::Instant>,
     ) -> bool {
         let opened = {
             let mut entries = self.inner.entries();
@@ -1668,9 +1680,13 @@ impl CapacityRegistry {
             else {
                 return false;
             };
+            if expires_at.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+                return false;
+            }
             let was_dispatchable = current.can_dispatch();
             current.set_effective(ready);
             current.replica_paused = ready == 0;
+            current.replica_deadline = expires_at;
             !was_dispatchable && current.can_dispatch()
         };
         if opened {

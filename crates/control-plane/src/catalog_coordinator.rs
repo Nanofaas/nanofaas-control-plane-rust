@@ -56,6 +56,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use tokio::time::Instant;
 
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
 use crate::docker_lifecycle::{DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError};
@@ -149,6 +155,7 @@ enum Mutation {
         target: FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
+        expires_at: Instant,
     },
     #[cfg(all(test, unix))]
     PublishOneShot(Box<PreparedOneShot>),
@@ -198,6 +205,7 @@ struct OneShotTransition {
     epoch: u64,
     phase: OneShotPhase,
     retired_through: Option<i64>,
+    expires_at: Option<Instant>,
 }
 
 #[cfg(all(test, unix))]
@@ -573,12 +581,14 @@ impl CatalogCoordinator {
         target: FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
+        expires_at: Instant,
     ) -> Result<PreparedOneShot, MutationError> {
         match self
             .submit(Mutation::PrepareOneShot {
                 target,
                 plan_epoch,
                 replicas,
+                expires_at,
             })
             .await?
         {
@@ -827,9 +837,10 @@ impl CatalogCoordinator {
                 target,
                 plan_epoch,
                 replicas,
+                expires_at,
             } => {
                 return self
-                    .run_prepare_one_shot(target, *plan_epoch, *replicas)
+                    .run_prepare_one_shot(target, *plan_epoch, *replicas, *expires_at)
                     .await;
             }
             Mutation::PublishOneShot(change) => return self.run_publish_one_shot(change),
@@ -853,7 +864,7 @@ impl CatalogCoordinator {
             {
                 return Err(MutationError::Provider);
             }
-            return self.run_scale(name, *replicas).await;
+            return self.run_scale(name, *replicas, None).await;
         }
         #[cfg(any(
             test,
@@ -1071,7 +1082,12 @@ impl CatalogCoordinator {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    async fn run_scale(&self, name: &str, replicas: i32) -> Result<MutationOutcome, MutationError> {
+    async fn run_scale(
+        &self,
+        name: &str,
+        replicas: i32,
+        expires_at: Option<Instant>,
+    ) -> Result<MutationOutcome, MutationError> {
         let provider = self.managed_backend().ok_or_else(|| {
             MutationError::Unsupported("no managed provider is available for scaling".into())
         })?;
@@ -1086,6 +1102,9 @@ impl CatalogCoordinator {
             let snapshot = (changed && self.catalog.is_some()).then(|| registry.catalog_entries());
             (response, changed, snapshot, record.entry.spec.clone())
         };
+        if expires_at.is_some_and(|deadline| deadline <= Instant::now()) {
+            return Err(MutationError::Provider);
+        }
         if let Some(mut entries) = snapshot {
             let entry = entries
                 .iter_mut()
@@ -1096,6 +1115,9 @@ impl CatalogCoordinator {
         }
         if changed {
             self.lock_registry().stage_scale(name, replicas);
+        }
+        if expires_at.is_some_and(|deadline| deadline <= Instant::now()) {
+            return Err(MutationError::Provider);
         }
         provider.set_replicas(&spec, replicas).await?;
         self.lock_registry().complete_scale(name);
@@ -1108,6 +1130,7 @@ impl CatalogCoordinator {
         target: &FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
+        expires_at: Instant,
     ) -> Result<MutationOutcome, MutationError> {
         let provider = self
             .managed_container
@@ -1126,50 +1149,63 @@ impl CatalogCoordinator {
                 return Err(MutationError::Provider);
             }
         }
-        if plan_epoch < 0
-            || self.lock_inner().one_shot.get(name).is_some_and(|phase| {
-                phase.plan_epoch > plan_epoch
+        let now = Instant::now();
+        if plan_epoch < 0 || expires_at <= now {
+            return Err(MutationError::Provider);
+        }
+        let (retired_through, expires_at) = {
+            let inner = self.lock_inner();
+            if let Some(phase) = inner.one_shot.get(name) {
+                if phase.plan_epoch > plan_epoch
                     || (phase.plan_epoch < plan_epoch
                         && phase
                             .retired_through
                             .is_some_and(|epoch| plan_epoch <= epoch))
                     || phase.phase == OneShotPhase::Releasing
+                    || phase.expires_at.is_some_and(|deadline| deadline <= now)
                     || (phase.plan_epoch == plan_epoch
                         && (phase.replicas != replicas
                             || matches!(
                                 phase.phase,
                                 OneShotPhase::Published | OneShotPhase::Released
                             )))
-            })
-        {
-            return Err(MutationError::Provider);
-        }
+                {
+                    return Err(MutationError::Provider);
+                }
+                let expires_at = phase
+                    .expires_at
+                    .filter(|_| phase.plan_epoch == plan_epoch)
+                    .map_or(expires_at, |previous| previous.min(expires_at));
+                (phase.retired_through, expires_at)
+            } else {
+                (None, expires_at)
+            }
+        };
         let epoch = crate::generation::allocate().ok_or(MutationError::Provider)?;
         if !self.capacity.set_replica_dispatch_paused(target, true) {
             return Err(MutationError::Provider);
         }
-        {
-            let mut inner = self.lock_inner();
-            let retired_through = inner
-                .one_shot
-                .get(name)
-                .and_then(|phase| phase.retired_through);
-            inner.one_shot.insert(
-                name.clone(),
-                OneShotTransition {
-                    target: target.clone(),
-                    plan_epoch,
-                    replicas,
-                    epoch,
-                    phase: OneShotPhase::Applying,
-                    retired_through,
-                },
-            );
-        }
+        self.lock_inner().one_shot.insert(
+            name.clone(),
+            OneShotTransition {
+                target: target.clone(),
+                plan_epoch,
+                replicas,
+                epoch,
+                phase: OneShotPhase::Applying,
+                retired_through,
+                expires_at: Some(expires_at),
+            },
+        );
         provider
             .pause_one_shot_admission(name)
             .ok_or(MutationError::Provider)?;
-        let status = self.apply_physical_scale(provider, name, replicas).await?;
+        let status = self
+            .apply_physical_scale(provider, name, replicas, Some(expires_at))
+            .await?;
+        if expires_at <= Instant::now() {
+            return Err(MutationError::Provider);
+        }
         self.lock_inner()
             .one_shot
             .get_mut(name)
@@ -1188,14 +1224,15 @@ impl CatalogCoordinator {
         provider: &DockerLifecycle,
         name: &str,
         replicas: i32,
+        expires_at: Option<Instant>,
     ) -> Result<crate::deployment_result::ReplicaStatus, MutationError> {
-        self.run_scale(name, replicas).await?;
+        self.run_scale(name, replicas, expires_at).await?;
         // Resize supersedes the earlier pause capability. The logical queue
         // remains paused while the new physical membership is observed.
         let token = provider
             .pause_one_shot_admission(name)
             .ok_or(MutationError::Provider)?;
-        if !provider.resume_one_shot_retained(name, &token) {
+        if !provider.resume_one_shot_retained(name, &token, expires_at) {
             return Err(MutationError::Provider);
         }
         provider
@@ -1210,12 +1247,12 @@ impl CatalogCoordinator {
         change: &PreparedOneShot,
     ) -> Result<MutationOutcome, MutationError> {
         let name = &change.target.function;
-        let phase = self
+        let (phase, expires_at) = self
             .lock_inner()
             .one_shot
             .get(name)
             .filter(|phase| phase.target == change.target && phase.epoch == change.epoch)
-            .map(|phase| phase.phase)
+            .map(|phase| (phase.phase, phase.expires_at))
             .ok_or(MutationError::Provider)?;
         let registered = {
             let registry = self.lock_registry();
@@ -1231,7 +1268,7 @@ impl CatalogCoordinator {
                     == change.status.desired_replicas
                 && (0..=record.response.concurrency).contains(&change.status.ready_replicas)
         };
-        if !registered {
+        if !registered || expires_at.is_none_or(|deadline| deadline <= Instant::now()) {
             return Err(MutationError::Provider);
         }
         // The serialized mutation may have succeeded after its waiter was
@@ -1240,9 +1277,11 @@ impl CatalogCoordinator {
             return Ok(MutationOutcome::PublishedOneShot);
         }
         if phase != OneShotPhase::Ready(change.status.ready_replicas)
-            || !self
-                .capacity
-                .publish_replica_capacity(&change.target, change.status.ready_replicas)
+            || !self.capacity.publish_replica_capacity(
+                &change.target,
+                change.status.ready_replicas,
+                expires_at,
+            )
         {
             return Err(MutationError::Provider);
         }
@@ -1292,6 +1331,7 @@ impl CatalogCoordinator {
                         epoch: 0,
                         phase: OneShotPhase::Released,
                         retired_through: None,
+                        expires_at: None,
                     });
             transition.retired_through = transition.retired_through.max(Some(plan_epoch));
             if transition.plan_epoch != plan_epoch || transition.phase == OneShotPhase::Released {
@@ -1317,18 +1357,20 @@ impl CatalogCoordinator {
         {
             return Err(MutationError::Provider);
         }
-        let status = self.apply_physical_scale(provider, name, 0).await?;
-        if status.ready_replicas != 0 || !self.capacity.publish_replica_capacity(target, configured)
+        let status = self.apply_physical_scale(provider, name, 0, None).await?;
+        if status.ready_replicas != 0
+            || !self
+                .capacity
+                .publish_replica_capacity(target, configured, None)
         {
             return Err(MutationError::Provider);
         }
         // Keep only the epoch high-water mark so a late prepare cannot
         // reacquire a released epoch, while normal scaling is allowed again.
-        self.lock_inner()
-            .one_shot
-            .get_mut(name)
-            .expect("serial transition")
-            .phase = OneShotPhase::Released;
+        let mut inner = self.lock_inner();
+        let transition = inner.one_shot.get_mut(name).expect("serial transition");
+        transition.phase = OneShotPhase::Released;
+        transition.expires_at = None;
         Ok(MutationOutcome::ReleasedOneShot)
     }
 
