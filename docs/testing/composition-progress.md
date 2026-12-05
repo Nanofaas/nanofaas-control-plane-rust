@@ -455,3 +455,32 @@ NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
 cargo test --locked --offline --no-default-features --features "$features" \
   -p nanofaas-control-plane --test runtime_config
 ```
+
+### Combined Docker, queues and forecasting release
+
+The alternative nine-module release at `bb2b82e8f0693551aefa863dda58a0c3b886a14f`
+uses `container-deployment-provider` in place of `k8s-deployment-provider`.
+The artifact occupied 12,474,296 bytes on Linux x86_64 GNU, with SHA-256
+`f4fbe6dd4bbc83e088825f4514f0888fdfd23ca476c501ce77372b94b91f6c6c`.
+The smoke against a local Docker Engine socket verified the manifest revision
+and module set through `/modules/build-metadata`. It switched from `holt_wasm`
+to `ewma` and back, reached revision 2 and exited cleanly. The startup and
+hot-switch smoke peaked at 10,706,944 bytes of kernel-reported RSS.
+
+The same executable passed the native lifecycle with Docker Engine 20.10.24
+on a named bridge and with Podman 4.3.1 through its CLI adapter. Both used the
+original Rust SDK workload and checked registration, three invocations,
+physical release, recovery of the same replica after a control-plane restart,
+and deletion. Both runtimes were disposable and local.
+
+```sh
+features=async-queue,autoscaler,build-metadata,concurrency-control,container-deployment-provider,forecasting,forecasting-wasm,runtime-config,sync-queue
+cargo run --locked --offline -p xtask -- build --modules "$features" \
+  --profile release --output "$artifact_dir"
+python3 scripts/test-forecasting-wasm-release.py "$artifact_dir" --modules "$features" \
+  --docker-socket "$test_docker_socket"
+NANOFAAS_NATIVE_ONE_SHOT_BINARY="$workload" sh scripts/test-docker-native.sh \
+  "$test_docker_socket" "$artifact_dir/nanofaas-control-plane"
+NANOFAAS_NATIVE_ONE_SHOT_BINARY="$workload" sh scripts/test-docker-native.sh \
+  - "$artifact_dir/nanofaas-control-plane" "$podman_adapter"
+```

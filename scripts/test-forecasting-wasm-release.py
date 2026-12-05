@@ -17,10 +17,18 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("artifact", type=pathlib.Path)
 parser.add_argument("--modules", default=",".join(sorted(required)),
                     help="exact comma-separated module set expected in the artifact")
+parser.add_argument("--docker-socket", type=pathlib.Path,
+                    help="explicit disposable local Docker socket for a Docker profile")
 args = parser.parse_args()
 expected = sorted(args.modules.split(","))
 if not required.issubset(expected):
     parser.error("--modules must include forecasting, forecasting-wasm and runtime-config")
+environment = {"PATH": "/usr/bin:/bin", "LANG": "C"}
+docker_profile = "container-deployment-provider" in expected
+if docker_profile:
+    if args.docker_socket is None or not args.docker_socket.is_socket():
+        parser.error("the Docker profile requires --docker-socket pointing to a local socket")
+    environment["DOCKER_HOST"] = f"unix://{args.docker_socket.resolve()}"
 artifact = args.artifact.resolve()
 binary = artifact / "nanofaas-control-plane"
 manifest = json.loads((artifact / "artifact-manifest.json").read_text())
@@ -51,8 +59,10 @@ command = [
     "--nanofaas.forecasting.window=10s", "--nanofaas.forecasting.max-age=1m",
     "--nanofaas.forecasting.provider=holt_wasm", "--nanofaas.admin.runtime-config.enabled=true",
 ]
+if docker_profile:
+    command.append("--nanofaas.container-local.runtime-adapter=docker-java")
 with tempfile.TemporaryFile() as log:
-    child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+    child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
     try:
         deadline = time.monotonic() + 5
         while True:
