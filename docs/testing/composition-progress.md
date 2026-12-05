@@ -350,6 +350,32 @@ archive SHA 23b73634a6991f0a80910f37f9c887696736c445b49560256f85c4f56e0be95d
 ```
 
 
+### Baseline for the local image packager
+
+The release assembled at `2f9652d` uses the empty core module set and
+weighs 7,576,376 bytes on Linux x86_64 GNU. Its SHA-256 is
+`853dd65bdb9c3ad104987de54548da0dc2273b91fb30a6374eb7eb8c45bc6bbf`.
+The commands above reproduce the build and smoke workload. The fresh
+trial and the load/drain cycle each completed 20 loopback invocations
+with the expected result. The control-plane process peaked at 5,906,432
+bytes RSS in the trial and 5,898,240 bytes in the cycle. Both phases
+returned their tracked gauges to zero. This is the short smoke protocol.
+
+The existing image smoke passed on an isolated local Docker Engine
+20.10.24. It reported 9,939,681 image bytes and 9,960,448 archive bytes,
+verified the exact executable, and observed two HTTP 200 responses and
+a clean shutdown. The archive SHA-256 for this run was
+`9cb0aa47eb7a86cf8ff3a4526610ed42bde335fefabb6dacd490434dfd25e84c`.
+The disposable runner needs working `ldd` and `awk` when assembling the
+runtime libraries.
+
+NanoLab at `d9f768b3` validates the recipe hash, deployment tag, module set,
+image IDs and component identities. Its reader expects the Java recipe
+shape and a control-plane component with `sdk: java`. A Rust package
+report must identify itself as Rust. Compatibility through a future
+consumer integration needs its own acceptance test.
+
+
 ### Java recipe conversion
 
 `recipe convert` imports the name and exact module selection from Java
