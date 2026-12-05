@@ -198,14 +198,14 @@ impl Owner {
             return Err(PrepareError::Failed("PEER_CHANGED"));
         }
         let state = self.state.clone();
-        let mut configured = tokio::task::spawn_blocking(move || {
+        let configured = tokio::task::spawn_blocking(move || {
             let node = &state.config().forecasting.node_id;
             let input = state
                 .freeze_one_shot_inputs(&snapshot, node, labels.0, labels.1)
                 .map_err(|_| {
                     PrepareError::Invalid("incompatible calibration or unavailable forecast")
                 })?;
-            ConfiguredEpoch::begin(
+            Ok(ConfiguredEpoch::begin(
                 input,
                 &snapshot,
                 epoch,
@@ -213,15 +213,23 @@ impl Owner {
                 members,
                 started,
                 delay,
-            )
-            .map_err(|error| match error {
-                StartError::Invalid => PrepareError::Invalid("invalid logical auction inputs"),
-                StartError::Expired => PrepareError::Failed("AUCTION_EXPIRED"),
-                StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
-            })
+            ))
         })
         .await
         .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
+        if matches!(
+            &configured,
+            Ok(_) | Err(StartError::Solver(_) | StartError::AttemptExpired)
+        ) {
+            self.last_prepared_epoch = self.last_prepared_epoch.max(Some(epoch));
+        }
+        let mut configured = configured.map_err(|error| match error {
+            StartError::Invalid => PrepareError::Invalid("invalid logical auction inputs"),
+            StartError::Expired | StartError::AttemptExpired => {
+                PrepareError::Failed("AUCTION_EXPIRED")
+            }
+            StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
+        })?;
 
         let lifecycle = &mut self.lifecycle;
         let state = &self.state;

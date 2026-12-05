@@ -21,6 +21,7 @@ use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
 pub(crate) enum StartError {
     Invalid,
     Expired,
+    AttemptExpired,
     Solver(SolveStatus),
 }
 
@@ -134,7 +135,7 @@ impl ConfiguredEpoch {
                 .ok_or(StartError::Invalid)?;
             let initial = solver.solve(&input.problem, &limits);
             if solver.now() >= deadline {
-                return Err(StartError::Expired);
+                return Err(StartError::AttemptExpired);
             }
             if initial.status() != SolveStatus::Optimal {
                 return Err(StartError::Solver(initial.status()));
@@ -143,7 +144,7 @@ impl ConfiguredEpoch {
         }
         .map_err(|_| StartError::Invalid)?;
         if solver.now() >= deadline {
-            return Err(StartError::Expired);
+            return Err(StartError::AttemptExpired);
         }
         let coordinator = EpochCoordinator::open_timed(
             auction,

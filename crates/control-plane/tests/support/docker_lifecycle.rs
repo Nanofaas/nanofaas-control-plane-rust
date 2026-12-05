@@ -1527,12 +1527,32 @@ async fn exercise_one_shot_http(
         incarnation: "edge-run".into(),
         invocation_uri: Some("http://edge:8080".parse().unwrap()),
     };
+    let status_requested = Arc::new(tokio::sync::Notify::new());
+    let release_status = Arc::new(tokio::sync::Notify::new());
     let schedule = scheduled.then(|| {
         let scope = Arc::clone(&scope);
+        let status_requested = Arc::clone(&status_requested);
+        let release_status = Arc::clone(&release_status);
         ScheduleTransport::new(
             local.clone(),
             move || Arc::clone(&scope.read().unwrap()),
-            |_, _| std::future::ready(None),
+            move |peer, request| {
+                let status_requested = Arc::clone(&status_requested);
+                let release_status = Arc::clone(&release_status);
+                async move {
+                    let mut packet: Value = serde_json::from_slice(&request).ok()?;
+                    if packet["kind"] != "STATUS_REQUEST" {
+                        return None;
+                    }
+                    assert_eq!(peer, "neighbor");
+                    status_requested.notify_one();
+                    release_status.notified().await;
+                    packet["kind"] = "STATUS".into();
+                    packet["senderId"] = "neighbor".into();
+                    packet["incarnation"] = "neighbor-run".into();
+                    serde_json::to_vec(&packet).ok()
+                }
+            },
         )
     });
     let (_peer_sender, inbox) = tokio::sync::mpsc::channel(1);
@@ -1686,6 +1706,7 @@ async fn exercise_one_shot_http(
     );
     if scheduled {
         settings["scheduled"] = true.into();
+        settings["negotiation"]["peerTimeout"] = "PT3S".into();
         assert_eq!(
             put_config("1", &settings).await.unwrap().status(),
             StatusCode::OK
@@ -1837,6 +1858,50 @@ async fn exercise_one_shot_http(
         let events = data(get_events("0/events").await.unwrap()).await;
         assert_eq!(events["entries"][0]["event"]["status"], "NEGOTIATED");
         assert_eq!(events["entries"][1]["event"]["status"], "PREPARED");
+        *scope.write().unwrap() = Arc::new(BTreeMap::from([(
+            "neighbor".into(),
+            PeerContact {
+                incarnation: "neighbor-run".into(),
+                invocation_uri: None,
+            },
+        )]));
+        assert_eq!(
+            service
+                .receive_initiation("neighbor".into(), packet("PROPOSE", 3))
+                .await,
+            [1],
+        );
+        tokio::time::timeout(Duration::from_millis(500), status_requested.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            data(get_events("3/events").await.unwrap()).await["entries"],
+            json!([])
+        );
+        // The STATUS reply is held until the old commitment can drain.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        release_status.notify_one();
+        tokio::time::resume();
+        let recovered = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let page = data(get_events("3/events").await.unwrap()).await;
+                if let Some(first) = page["entries"].as_array().unwrap().first() {
+                    break first.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(recovered["event"]["status"], "CATCH_UP_SKIPPED_2");
+        assert_eq!(recovered["event"]["correlationId"], "unbound:3");
+        assert_eq!(recovered["event"]["censored"], true);
+        assert_eq!(recovered["operationalNanos"], 0);
+        assert_eq!(
+            data(get_status().await.unwrap()).await["activePlan"],
+            json!({})
+        );
         settings["scheduled"] = false.into();
         assert_eq!(
             put_config("2", &settings).await.unwrap().status(),

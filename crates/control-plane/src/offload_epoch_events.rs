@@ -4,6 +4,7 @@
 //! allocation, append and page snapshots.
 
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,14 +13,33 @@ use std::{
 use jiff::Timestamp;
 
 /// One observed phase outcome, supplied by the epoch owner.
+///
+/// Regular outcomes borrow their existing status literal; catch-up outcomes
+/// own one formatted status.
 pub(super) struct Sample {
     pub(super) epoch: i64,
     pub(super) node_id: Arc<str>,
     pub(super) incarnation: Arc<str>,
-    pub(super) status: &'static str,
+    pub(super) status: Cow<'static, str>,
     pub(super) censored: bool,
     pub(super) elapsed: Duration,
     pub(super) at: Timestamp,
+}
+
+impl Sample {
+    /// Record the epochs skipped before resuming at `epoch`.
+    pub(super) fn catch_up(epoch: i64, last_prepared: Option<i64>, at: Timestamp) -> Self {
+        let skipped = (i128::from(epoch) - i128::from(last_prepared.unwrap_or(-1)) - 1).max(0);
+        Self {
+            epoch,
+            node_id: Arc::from("unbound"),
+            incarnation: Arc::from("unbound"),
+            status: Cow::Owned(format!("CATCH_UP_SKIPPED_{skipped}")),
+            censored: true,
+            elapsed: Duration::ZERO,
+            at,
+        }
+    }
 }
 
 /// A retained sample together with its process-global cursor.
@@ -90,7 +110,7 @@ mod tests {
             epoch,
             node_id: Arc::from(node),
             incarnation: Arc::from("incarnation"),
-            status: "completed",
+            status: Cow::Borrowed("completed"),
             censored: false,
             elapsed: Duration::from_millis(1),
             at: Timestamp::UNIX_EPOCH,
@@ -131,5 +151,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["e", "g"]
         );
+    }
+
+    #[test]
+    fn offload_catch_up_records_the_gap_and_censors_the_sample() {
+        let at = Timestamp::new(1_700_000_000, 123_456_789).unwrap();
+        let sample = Sample::catch_up(5, Some(2), at);
+        assert_eq!(sample.epoch, 5);
+        assert_eq!(sample.status, "CATCH_UP_SKIPPED_2");
+        assert_eq!(sample.node_id.as_ref(), "unbound");
+        assert_eq!(sample.incarnation.as_ref(), "unbound");
+        assert!(sample.censored);
+        assert_eq!(sample.elapsed, Duration::ZERO);
+        assert_eq!(sample.at, at);
+
+        for (epoch, previous, expected) in [
+            (0, None, 0),
+            (5, None, 5),
+            (4, Some(3), 0),
+            (3, Some(10), 0),
+            (i64::MAX, None, i64::MAX),
+        ] {
+            assert_eq!(
+                Sample::catch_up(epoch, previous, at).status,
+                format!("CATCH_UP_SKIPPED_{expected}")
+            );
+        }
     }
 }

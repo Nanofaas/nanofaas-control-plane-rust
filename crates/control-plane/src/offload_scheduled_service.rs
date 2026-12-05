@@ -397,6 +397,13 @@ impl Owner {
             if (claim.catch_up || self.lifecycle.draining) && !self.drain_and_release().await {
                 return false;
             }
+            if claim.catch_up {
+                self.events.record(super::Sample::catch_up(
+                    claim.epoch,
+                    self.last_prepared_epoch.max(self.lifecycle.latest),
+                    jiff::Timestamp::now(),
+                ));
+            }
             self.prepare_work(work, send, peers_current).await.is_ok()
         })
         .await;

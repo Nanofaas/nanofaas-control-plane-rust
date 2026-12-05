@@ -218,6 +218,8 @@ impl LogicalEpochService {
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             events: Arc::clone(&events),
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            last_prepared_epoch: None,
+            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             scheduled,
         };
         Self {
@@ -349,6 +351,10 @@ struct Owner {
     node_id: Arc<str>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     events: Arc<EventLog>,
+    // Diagnostic watermark for negotiations that started, including failed
+    // exchanges. The lifecycle keeps the separate fence for staged work.
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    last_prepared_epoch: Option<i64>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     scheduled: Option<Scheduled>,
 }
@@ -507,7 +513,7 @@ impl Owner {
             epoch,
             node_id: Arc::clone(&self.node_id),
             incarnation: Arc::clone(incarnation),
-            status,
+            status: status.into(),
             censored,
             elapsed,
             at: jiff::Timestamp::now(),

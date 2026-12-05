@@ -326,9 +326,21 @@ Il canale di ingresso limitato a 16 elementi risponde con rifiuto
 quando è pieno. I duplicati e le richieste STATUS ricevono risposta
 anche mentre è in corso un’attesa dell’asta o del catalogo.
 
-Il recupero registra gli esiti di prepare e activate. Il conteggio
-Java delle epoche saltate nell’evento `CATCH_UP_SKIPPED_*` resta da
-esporre.
+Il recupero registra gli esiti di prepare e activate. Dopo un
+rilascio riuscito, prima della nuova preparazione, registra anche
+`CATCH_UP_SKIPPED_N` con identità `unbound`, campione censurato e
+durata zero. Il conteggio usa la precedente negoziazione ammessa
+dal coordinatore, anche se l’asta è poi fallita. Il suo watermark è
+diagnostico e il lifecycle conserva il proprio vincolo di staging.
+
+DeepSeek via Claude Code `--effort xhigh` ha preparato il formato
+del campione (SHA-256 del file originale
+`f8788e07c002393dc7076834a3e2412482d2785510ec2b6de5d5f642820e92a2`).
+Codex ha rivisto le prove, ha mantenuto gli altri stati come stringhe
+prese in prestito e ha collegato il campione al completamento del
+rilascio. La fixture attende il passaggio da 0 a 3, tiene sospesa la
+risposta STATUS fino alla scadenza del vecchio impegno e verifica
+`CATCH_UP_SKIPPED_2` nel log HTTP.
 
 Il riesame DeepSeek via Claude Code `--effort xhigh` ha evidenziato
 che un rilascio incompleto durante il recupero può bloccare le
