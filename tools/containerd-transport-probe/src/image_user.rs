@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, fmt};
 
 #[cfg(target_os = "linux")]
 use std::{
+    ffi::CString,
     fs::File,
     io::{self, Read},
     os::fd::AsRawFd,
@@ -11,10 +12,14 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
+use containerd_client::types::Mount;
+
+#[cfg(target_os = "linux")]
 use rustix::{
     fd::OwnedFd,
     fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2},
     io::Errno,
+    mount::{MountFlags, UnmountFlags, mount, unmount},
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -64,6 +69,115 @@ pub fn resolve_rootfs_user(
     let passwd = read_account_file(&root, "etc/passwd", max_account_bytes)?;
     let group = read_account_file(&root, "etc/group", max_account_bytes)?;
     resolve_image_user(user, &passwd, &group).map_err(io::Error::other)
+}
+
+/// A scratch mount used to read the prepared image rootfs. Account failures
+/// retain the explicit unmount outcome; a failed unmount is never ignored.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub enum MountedUserError {
+    /// The prepared snapshot is not the supported single overlayfs mount.
+    UnsupportedMounts,
+    /// A mount argument cannot be represented as a C string.
+    InvalidMountInput,
+    /// The scratch mount failed. No unmount was attempted.
+    Mount(io::Error),
+    /// Account lookup failed. `unmount` records the explicit cleanup outcome.
+    Resolve {
+        error: io::Error,
+        unmount: Result<(), io::Error>,
+    },
+    /// The account was resolved but the scratch mount could not be removed.
+    Unmount(io::Error),
+}
+
+#[cfg(target_os = "linux")]
+impl fmt::Display for MountedUserError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedMounts => {
+                out.write_str("prepared snapshot is not a single overlayfs mount")
+            }
+            Self::InvalidMountInput => {
+                out.write_str("overlayfs mount arguments contain a NUL byte")
+            }
+            Self::Mount(error) => write!(out, "overlayfs scratch mount failed ({error})"),
+            Self::Resolve { error, unmount } => {
+                write!(out, "image account lookup failed ({error})")?;
+                match unmount {
+                    Ok(()) => out.write_str("; scratch mount was unmounted"),
+                    Err(error) => write!(out, "; scratch unmount also failed ({error})"),
+                }
+            }
+            Self::Unmount(error) => {
+                write!(
+                    out,
+                    "image user resolved but scratch unmount failed ({error})"
+                )
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for MountedUserError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Mount(error) | Self::Unmount(error) => Some(error),
+            Self::Resolve { error, .. } => Some(error),
+            Self::UnsupportedMounts | Self::InvalidMountInput => None,
+        }
+    }
+}
+
+/// Mount one prepared overlayfs snapshot at the caller's owned scratch
+/// mountpoint, resolve the declared user from that same rootfs and explicitly
+/// unmount before returning. The caller creates and owns the mountpoint; this
+/// function never creates, removes or inspects other directories.
+///
+/// Run this synchronous function in one blocking task so dropping the caller's
+/// future cannot leave the mount behind between resolution and cleanup.
+#[cfg(target_os = "linux")]
+pub fn resolve_user_in_overlayfs_mount(
+    mounts: &[Mount],
+    mountpoint: &Path,
+    user: Option<&str>,
+    max_account_bytes: usize,
+) -> Result<ImageUser, MountedUserError> {
+    if user.is_none_or(str::is_empty) {
+        return Ok(ImageUser::default());
+    }
+    let [overlay] = mounts else {
+        return Err(MountedUserError::UnsupportedMounts);
+    };
+    if overlay.r#type != "overlay" {
+        return Err(MountedUserError::UnsupportedMounts);
+    }
+    let options =
+        CString::new(overlay.options.join(",")).map_err(|_| MountedUserError::InvalidMountInput)?;
+    mount(
+        overlay.source.as_str(),
+        mountpoint,
+        c"overlay",
+        MountFlags::RDONLY | MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
+        options.as_c_str(),
+    )
+    .map_err(|error| MountedUserError::Mount(error.into()))?;
+
+    let resolved = resolve_rootfs_user(mountpoint, user, max_account_bytes);
+    let unmounted = unmount(mountpoint, UnmountFlags::NOFOLLOW);
+    match (resolved, unmounted) {
+        (Ok(user), Ok(())) => Ok(user),
+        (Ok(_), Err(error)) => Err(MountedUserError::Unmount(error.into())),
+        (Err(error), Ok(())) => Err(MountedUserError::Resolve {
+            error,
+            unmount: Ok(()),
+        }),
+        (Err(error), Err(unmount)) => Err(MountedUserError::Resolve {
+            error,
+            unmount: Err(unmount.into()),
+        }),
+    }
 }
 
 #[cfg(target_os = "linux")]

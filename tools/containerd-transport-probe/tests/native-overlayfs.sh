@@ -41,7 +41,7 @@ if [ "${NANOFAAS_NATIVE_RESTART-}" = 1 ]; then
 fi
 if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then
     test -n "${NANOFAAS_NATIVE_CNI-}"
-    test -z "${NANOFAAS_NATIVE_CNI_INGRESS-}${NANOFAAS_NATIVE_STOP-}${NANOFAAS_NATIVE_SUBUIDS-}"
+    test -z "${NANOFAAS_NATIVE_CNI_INGRESS-}${NANOFAAS_NATIVE_STOP-}"
 fi
 fixture=$(mktemp -d /tmp/nanofaas-native-overlayfs.XXXXXX)
 registry_pid=

@@ -8,17 +8,19 @@
 //! resources that may exist after a failure so the caller can observe them
 //! with the probe's ownership-checked calls.
 //!
-//! The caller supplies the image process, its unpacked snapshot parent, the
-//! already-resolved image user and an existing CNI network namespace. Mounting
-//! the rootfs, resolving accounts and configuring CNI or DNS stay outside this
-//! increment.
+//! The caller supplies the image process, its unpacked snapshot parent, an
+//! owned scratch mountpoint in its private directory and an existing CNI
+//! network namespace. The launch mounts the prepared overlayfs snapshot at
+//! that scratch mountpoint, resolves the image accounts from the same rootfs,
+//! explicitly unmounts, and composes the OCI spec from those credentials.
+//! Configuring CNI or DNS stays outside this increment.
 
-use std::{fmt, io, time::Duration};
+use std::{fmt, io, path::Path, time::Duration};
 
 use nanofaas_containerd_transport_probe::{
-    Client, Container, ContainerRecord, ImageProcess, ImageUser, LeaseError, LeaseRecord,
-    MetadataError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
-    TaskError, compose_oci_spec_any,
+    Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
+    MountedUserError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
+    TaskError, compose_oci_spec_any, resolve_user_in_overlayfs_mount,
 };
 use nanofaas_protocol::ResourceSpec;
 
@@ -42,8 +44,11 @@ pub(crate) struct LaunchRequest<'a> {
     pub image_process: &'a ImageProcess,
     /// The unpacked overlayfs parent recorded by containerd.
     pub snapshot_parent: &'a str,
-    /// The image user already resolved against the caller-owned rootfs.
-    pub image_user: &'a ImageUser,
+    /// An owned, unique scratch mountpoint in the caller's private directory.
+    /// The launch mounts the prepared snapshot here only to read its accounts.
+    pub user_mountpoint: &'a Path,
+    /// Bound applied to each image account file read from the scratch mount.
+    pub max_account_bytes: usize,
     /// An existing CNI network namespace. `None` leaves it unset.
     pub network_namespace: Option<&'a str>,
     pub resources: Option<&'a ResourceSpec>,
@@ -76,6 +81,8 @@ pub(crate) enum LaunchFailure {
     Spec(io::Error),
     Lease(LeaseError),
     Snapshot(SnapshotError),
+    User(MountedUserError),
+    UserTask(io::Error),
     Metadata(MetadataError),
     TaskCreate(TaskError),
     TaskStart(TaskError),
@@ -106,6 +113,10 @@ impl fmt::Display for LaunchFailure {
             Self::Spec(error) => write!(out, "invalid OCI runtime specification ({error})"),
             Self::Lease(error) => write!(out, "lease operation failed ({error})"),
             Self::Snapshot(error) => write!(out, "snapshot operation failed ({error})"),
+            Self::User(error) => write!(out, "image user resolution failed ({error})"),
+            Self::UserTask(error) => {
+                write!(out, "image user resolution task failed ({error})")
+            }
             Self::Metadata(error) => write!(out, "container metadata operation failed ({error})"),
             Self::TaskCreate(error) => write!(out, "task create failed ({error})"),
             Self::TaskStart(error) => write!(out, "task start failed ({error})"),
@@ -123,6 +134,8 @@ impl std::error::Error for LaunchError {
             LaunchFailure::Spec(error) => Some(error),
             LaunchFailure::Lease(error) => Some(error),
             LaunchFailure::Snapshot(error) => Some(error),
+            LaunchFailure::User(error) => Some(error),
+            LaunchFailure::UserTask(error) => Some(error),
             LaunchFailure::Metadata(error) => Some(error),
             LaunchFailure::TaskCreate(error) | LaunchFailure::TaskStart(error) => Some(error),
             LaunchFailure::InvalidNamespace
@@ -135,8 +148,10 @@ impl std::error::Error for LaunchError {
 /// Launch one replica through the caller-owned containerd identities.
 ///
 /// RPC order mirrors the native probe: create the lease, prepare the overlayfs
-/// snapshot under that lease, create the owned container metadata, create the
-/// task from the prepared mounts, then start it. No cleanup happens here.
+/// snapshot under that lease, resolve the image user from that same prepared
+/// rootfs through the caller's scratch mount, create the owned container
+/// metadata, create the task from the prepared mounts, then start it. No
+/// cleanup happens here.
 pub(crate) async fn launch(
     client: &Client,
     request: LaunchRequest<'_>,
@@ -148,16 +163,6 @@ pub(crate) async fn launch(
 
     let resources = oci_resource_settings(request.resources)
         .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Resources(error)))?;
-    let spec = compose_oci_spec_any(
-        request.image_process,
-        request.image_user,
-        OciProcessOverrides {
-            network_namespace: request.network_namespace,
-            resources,
-            ..OciProcessOverrides::default()
-        },
-    )
-    .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Spec(error)))?;
 
     let lease = LeaseRecord::new(&namespace, request.lease_id, request.owner)
         .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Lease(error)))?;
@@ -206,6 +211,36 @@ pub(crate) async fn launch(
             )
         })?;
     owned.snapshot = true;
+
+    // Resolve the declared user against the exact prepared mounts handed to
+    // the task below. The synchronous mount, lookup and explicit unmount share
+    // one blocking task, so dropping this future cannot strand the mount.
+    let mountpoint = request.user_mountpoint.to_path_buf();
+    let declared_user = request.image_process.user.clone();
+    let account_limit = request.max_account_bytes;
+    let (image_user, mounts) = tokio::task::spawn_blocking(move || {
+        let user = resolve_user_in_overlayfs_mount(
+            &mounts,
+            &mountpoint,
+            declared_user.as_deref(),
+            account_limit,
+        )?;
+        Ok((user, mounts))
+    })
+    .await
+    .map_err(|error| LaunchError::new(owned, LaunchFailure::UserTask(io::Error::other(error))))?
+    .map_err(|error| LaunchError::new(owned, LaunchFailure::User(error)))?;
+
+    let spec = compose_oci_spec_any(
+        request.image_process,
+        &image_user,
+        OciProcessOverrides {
+            network_namespace: request.network_namespace,
+            resources,
+            ..OciProcessOverrides::default()
+        },
+    )
+    .map_err(|error| LaunchError::new(owned, LaunchFailure::Spec(error)))?;
 
     let container = Container {
         id: request.container_id.to_owned(),
@@ -304,9 +339,7 @@ fn task_create_may_exist(error: &TaskError) -> bool {
 #[tokio::test]
 #[ignore = "requires an isolated native containerd and registry fixture"]
 async fn product_launch_on_native_daemon() {
-    use nanofaas_containerd_transport_probe::{
-        Platform, load_image, pull_overlayfs, resolve_image_user,
-    };
+    use nanofaas_containerd_transport_probe::{Platform, load_image, pull_overlayfs};
     use std::{env, path::PathBuf};
     let dir = PathBuf::from(env::var_os("NANOFAAS_NATIVE_CONTAINERD_DIR").unwrap());
     let timeout = Duration::from_secs(8);
@@ -340,26 +373,34 @@ async fn product_launch_on_native_daemon() {
     let image = load_image(&client, namespace, image_id, &platform, 1_048_576, timeout)
         .await
         .unwrap();
-    let user = resolve_image_user(
-        image.process.user.as_deref(),
-        "task:x:0:0::/app:/bin/sh\n",
-        "root:x:0:\n",
-    )
-    .unwrap();
     let id = "product-launch-r1";
     let lease_id = "product-launch-lease";
     let network = env::var("NANOFAAS_NATIVE_NETNS").unwrap();
     let runtime = env::var("NANOFAAS_NATIVE_CRUN").unwrap();
-    let launch_request = |owner| LaunchRequest {
+    // Each attempt owns a private scratch mountpoint. The launch reads the
+    // fixture accounts from the same prepared snapshot it hands to the task.
+    let scratch = |owner: [u8; 16]| dir.join(format!("product-launch-rootfs-{}", owner[0]));
+    let owned_scratch = scratch([1; 16]);
+    let foreign_scratch = scratch([2; 16]);
+    std::fs::create_dir(&owned_scratch).unwrap();
+    std::fs::create_dir(&foreign_scratch).unwrap();
+    let invalid_scratch = scratch([3; 16]);
+    std::fs::create_dir(&invalid_scratch).unwrap();
+    let invalid_image = ImageProcess {
+        user: Some("missing-image-account".into()),
+        ..ImageProcess::default()
+    };
+    let launch_request = |owner, user_mountpoint, image_process| LaunchRequest {
         namespace,
         container_id: id,
         owner,
         snapshot_id: id,
         lease_id,
         image_reference: image_id,
-        image_process: &image.process,
+        image_process,
         snapshot_parent: &image.snapshot_parent,
-        image_user: &user,
+        user_mountpoint,
+        max_account_bytes: 65_536,
         network_namespace: Some(&network),
         resources: None,
         runtime: RuntimeOptions {
@@ -369,9 +410,19 @@ async fn product_launch_on_native_daemon() {
         },
         timeout,
     };
-    let launched = launch(&client, launch_request([1; 16])).await.unwrap();
+    let launched = launch(
+        &client,
+        launch_request([1; 16], &owned_scratch, &image.process),
+    )
+    .await
+    .unwrap();
     assert_ne!(launched, 0);
-    let foreign = launch(&client, launch_request([2; 16])).await.unwrap_err();
+    let foreign = launch(
+        &client,
+        launch_request([2; 16], &foreign_scratch, &image.process),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(foreign.detail, LaunchFailure::Lease(_)));
     assert_eq!(
         foreign.may_exist,
@@ -396,4 +447,41 @@ async fn product_launch_on_native_daemon() {
     snapshot.remove_checked(&client, timeout).await.unwrap();
     let lease = LeaseRecord::new(&metadata_namespace, lease_id, [1; 16]).unwrap();
     lease.release_checked(&client, timeout).await.unwrap();
+    let invalid = launch(
+        &client,
+        launch_request([3; 16], &invalid_scratch, &invalid_image),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        invalid.detail,
+        LaunchFailure::User(MountedUserError::Resolve {
+            unmount: Ok(()),
+            ..
+        })
+    ));
+    assert_eq!(
+        invalid.may_exist,
+        MayExist {
+            lease: true,
+            snapshot: true,
+            ..MayExist::default()
+        }
+    );
+    let invalid_record = ContainerRecord::new(&metadata_namespace, id, id, [3; 16]).unwrap();
+    assert!(
+        invalid_record
+            .observe_owned(&client, timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(task.observe(&client, timeout).await.unwrap().is_none());
+    std::fs::remove_dir(&invalid_scratch).unwrap();
+    let snapshot = Snapshot::new(namespace, id, &image.snapshot_parent, [3; 16]).unwrap();
+    snapshot.remove_checked(&client, timeout).await.unwrap();
+    let lease = LeaseRecord::new(&metadata_namespace, lease_id, [3; 16]).unwrap();
+    lease.release_checked(&client, timeout).await.unwrap();
+    std::fs::remove_dir(&owned_scratch).unwrap();
+    std::fs::remove_dir(&foreign_scratch).unwrap();
 }

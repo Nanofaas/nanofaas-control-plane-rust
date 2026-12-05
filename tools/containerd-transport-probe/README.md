@@ -176,25 +176,34 @@ Imposta anche `NANOFAAS_NATIVE_SUBUIDS=1` per verificare l’avvio come
 utente nominato non root. Questa modalità usa le mappe subordinate già
 assegnate all’utente Linux. Il fixture legge `/etc/passwd` e `/etc/group`
 dallo snapshot sintetico e il task verifica UID 1000, GID 1001 e gruppo
-supplementare 1002. Il resolver rifiuta nomi sconosciuti. Rimane da
-collegare il mount al lifecycle del provider. Il lettore usa `openat2`
-per confinare la risoluzione dei link e legge solo file regolari entro
-il limite fornito dal chiamante.
+supplementare 1002. Il resolver rifiuta nomi sconosciuti. Il branch di
+revisione del control plane collega il mount allo snapshot preparato per
+il task. Il lettore usa
+`openat2` per confinare la risoluzione dei link e legge solo file regolari
+entro il limite fornito dal chiamante.
 [Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337)
 
 ## Avvio dal control plane nel branch di revisione
 
 La feature interna `containerd-backend` esercita una singola sequenza di
 avvio del control plane. Il chiamante fornisce la rete già collegata,
-l’identità della replica e l’utente risolto. La sequenza usa le stesse
-operazioni per lease, snapshot, metadati e task del probe. Il test locale
-verifica l’uscita attesa, il conflitto con un token estraneo e la pulizia
-esplicita. La feature resta separata dalla composizione del provider.
+l’identità della replica e una directory di mount scratch di sua proprietà.
+Dopo `Snapshots/Prepare` la sequenza monta lo stesso snapshot overlayfs
+destinato al task, risolve le credenziali dell’immagine da quel rootfs e lo
+smonta esplicitamente prima di comporre la specifica OCI. Il mount accetta
+solo la forma a singolo mount overlayfs; gli errori di mount, risoluzione e
+smontaggio riportano l’esito esplicito della pulizia. Il test locale verifica
+l’uscita attesa, il conflitto con un token estraneo e la pulizia esplicita.
+Con le mappe subordinate, il task verifica anche UID 1000, GID 1001
+e gruppo supplementare 1002. Un secondo tentativo con account
+inesistente verifica lo smontaggio e l'assenza di metadati o task nuovi.
+La feature resta separata dalla composizione del provider.
 
 Per ripetere la prova, usa gli stessi binari e plugin della variante CNI
 e imposta `NANOFAAS_NATIVE_CONTROL_PLANE=1` quando avvii
-`tests/native-overlayfs.sh`. Le modalità ingress, stop e mappa UID
-subordinata hanno prove separate. Il profilo richiede `protoc` per il
+`tests/native-overlayfs.sh`. Aggiungi `NANOFAAS_NATIVE_SUBUIDS=1` se la
+macchina ha mappe subordinate per l'utente. Le modalità ingress e stop
+hanno prove separate. Il profilo richiede `protoc` per il
 client gRPC e lascia invariati i grafi di core, Docker e Kubernetes.
 
 ## Prova locale della catena CNI in Rust
