@@ -6,12 +6,10 @@ use std::fmt::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::digest::{SHA256, digest};
-use serde::de::{
-    Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer,
-};
+use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::value::RawValue;
 
+use crate::java_json::{JsonObject, finite_number, object};
 use crate::java_text::java_is_blank;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -60,14 +58,14 @@ pub(crate) struct CalibratedFunction {
     pub(crate) runtime: String,
     pub(crate) backend: String,
     pub(crate) input_hash: String,
-    #[serde(deserialize_with = "decimal")]
+    #[serde(deserialize_with = "finite_number")]
     pub(crate) cpu_quota: f64,
     #[serde(rename = "memoryMiB")]
     pub(crate) memory_mib: i64,
     replicas: i32,
     #[serde(deserialize_with = "bounded_list")]
     pub(crate) co_location: Vec<String>,
-    #[serde(deserialize_with = "decimal")]
+    #[serde(deserialize_with = "finite_number")]
     pub(crate) service_seconds: f64,
     #[serde(deserialize_with = "object")]
     statistics: Statistics,
@@ -81,11 +79,11 @@ pub(crate) struct CalibratedFunction {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Statistics {
     sample_count: i64,
-    #[serde(deserialize_with = "decimal")]
+    #[serde(deserialize_with = "finite_number")]
     mean_seconds: f64,
-    #[serde(deserialize_with = "decimal")]
+    #[serde(deserialize_with = "finite_number")]
     stddev_seconds: f64,
-    #[serde(deserialize_with = "decimal")]
+    #[serde(deserialize_with = "finite_number")]
     p95_seconds: f64,
 }
 
@@ -94,7 +92,7 @@ struct Statistics {
 pub(crate) struct Validity {
     pub(crate) min_replicas: i32,
     pub(crate) max_replicas: i32,
-    #[serde(deserialize_with = "decimal")]
+    #[serde(deserialize_with = "finite_number")]
     max_relative_capacity_error: f64,
 }
 
@@ -274,36 +272,6 @@ impl CalibratedFunction {
     }
 }
 
-// A named Serde struct also accepts a positional array by default. These
-// profiles use named JSON objects, including inside the function list.
-struct JsonObject<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
-    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        object(decoder).map(Self)
-    }
-}
-
-fn object<'de, D, T>(decoder: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct Object<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-        type Value = T;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a profile object with named fields")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, entries: A) -> Result<T, A::Error> {
-            T::deserialize(MapAccessDeserializer::new(entries))
-        }
-    }
-    decoder.deserialize_map(Object(std::marker::PhantomData))
-}
-
 fn bounded_objects<'de, D, T>(decoder: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -341,17 +309,6 @@ where
         }
     }
     decoder.deserialize_seq(List(std::marker::PhantomData))
-}
-
-fn decimal<'de, D: Deserializer<'de>>(decoder: D) -> Result<f64, D::Error> {
-    let raw = <&RawValue>::deserialize(decoder)?.get();
-    if raw.bytes().filter(u8::is_ascii_digit).take(65).count() > 64 {
-        return Err(D::Error::custom("profile number exceeds 64 digits"));
-    }
-    raw.parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| D::Error::custom("expected a finite profile number"))
 }
 
 fn valid_text(value: &str) -> bool {

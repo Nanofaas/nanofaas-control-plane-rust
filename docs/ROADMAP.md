@@ -656,3 +656,9 @@ nodi, le quattro unità provvisorie diventano tre confermate. Delle sette
 unità totali, due sono locali e due restano destinate al cloud, come in
 Java. La simulazione consegna i messaggi direttamente e non effettua
 dispatch di traffico. [Verifica a tre nodi](../tools/java-oracles/one-shot-auction/README.md)
+
+La configurazione one-shot valida gli schemi 1 e 2 e pubblica snapshot
+immutabili con la revisione attesa e le capacità correnti. La preparazione
+dell’epoca legge direttamente lo snapshot. Gli anchor numerici mantengono
+i nanosecondi del JSON, che il controller Java può perdere nella conversione
+intermedia. [Prove locali e issue Java #324](../tools/java-oracles/one-shot-settings/README.md)

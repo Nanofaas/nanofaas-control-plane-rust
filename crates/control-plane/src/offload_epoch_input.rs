@@ -9,31 +9,9 @@ use crate::config::ForecastProvider;
 use crate::flow_units::{FlowUnits, Quantity};
 use crate::forecasting::ForecastWindow;
 use crate::generation::FunctionGeneration;
+use crate::offload_settings::{OneShotFunction, OneShotSettings, Snapshot};
 use crate::offload_solver::{Function, LocalProblem, Model};
-use crate::service_profiles::{CalibratedFunction, ProfileError, Purpose, ServiceProfileStore};
-
-pub(crate) struct FunctionPolicy<'a> {
-    pub(crate) generation: u64,
-    pub(crate) image_digest: &'a str,
-    pub(crate) input_hash: &'a str,
-    pub(crate) utilization: f64,
-    pub(crate) alpha: f64,
-    pub(crate) delta: f64,
-    pub(crate) gamma: f64,
-}
-
-/// The fields of a validated configuration needed to prepare the local solve.
-pub(crate) struct PlanSettings<'a> {
-    pub(crate) revision: i64,
-    pub(crate) profile_id: &'a str,
-    pub(crate) fingerprint: &'a str,
-    pub(crate) purpose: Purpose,
-    pub(crate) allow_synthetic: bool,
-    pub(crate) period_nanos: i128,
-    pub(crate) memory_mib: i64,
-    pub(crate) quantum: f64,
-    pub(crate) functions: BTreeMap<&'a str, FunctionPolicy<'a>>,
-}
+use crate::service_profiles::{CalibratedFunction, ProfileError, ServiceProfileStore};
 
 pub(crate) struct ReplicaRegistration<'a> {
     pub(crate) function: &'a FunctionResponse,
@@ -71,24 +49,25 @@ pub(crate) enum InputError {
 }
 
 pub(crate) fn prepare(
-    settings: &PlanSettings<'_>,
+    snapshot: &Snapshot,
     profiles: &ServiceProfileStore,
     forecasts: &ForecastWindow<'_>,
     registered: &BTreeMap<&str, ReplicaRegistration<'_>>,
 ) -> Result<PreparedEpoch, InputError> {
-    if forecasts.duration_nanos() != Some(settings.period_nanos) {
+    let settings = &snapshot.settings;
+    if forecasts.duration_nanos() != Some(settings.period.as_nanos()) {
         return Err(InputError::PeriodMismatch);
     }
     let profile = profiles
         .compatible(
-            settings.profile_id,
-            settings.fingerprint,
+            &settings.profile_id,
+            &settings.environment_fingerprint,
             settings.purpose,
             settings.allow_synthetic,
-            settings.functions.keys().copied(),
+            settings.functions.keys().map(String::as_str),
         )
         .map_err(InputError::Profile)?;
-    let grid = FlowUnits::new(settings.quantum).map_err(InputError::Grid)?;
+    let grid = FlowUnits::new(settings.flow_quantum).map_err(InputError::Grid)?;
     let mut measurements: Vec<_> = profile.profile.functions.iter().collect();
     measurements.sort_unstable_by(|left, right| {
         left.function
@@ -136,11 +115,11 @@ pub(crate) fn prepare(
         });
         identities.push(PreparedFunctionIdentity {
             generation,
-            image_digest: policy.image_digest.into(),
+            image_digest: policy.image_digest.clone(),
         });
     }
     Ok(PreparedEpoch {
-        configuration_revision: settings.revision,
+        configuration_revision: snapshot.revision,
         profile_revision: profile.revision,
         profile_hash: profile.content_hash.clone(),
         forecast_provider: forecasts.provider(),
@@ -148,7 +127,7 @@ pub(crate) fn prepare(
         identities,
         problem: LocalProblem {
             model: Model::Lsp,
-            memory_capacity_mib: settings.memory_mib,
+            memory_capacity_mib: settings.memory_capacity_mib,
             functions,
         },
     })
@@ -156,8 +135,8 @@ pub(crate) fn prepare(
 
 fn matches_calibration(
     profile: &CalibratedFunction,
-    settings: &PlanSettings<'_>,
-    policy: &FunctionPolicy<'_>,
+    settings: &OneShotSettings,
+    policy: &OneShotFunction,
     registered: &ReplicaRegistration<'_>,
 ) -> bool {
     let function = registered.function;
@@ -181,8 +160,8 @@ fn matches_calibration(
         Some(RuntimeMode::File) => "FILE",
         None => return false,
     };
-    let max = settings.memory_mib / profile.memory_mib;
-    registered.generation == policy.generation
+    let max = settings.memory_capacity_mib / profile.memory_mib;
+    i64::try_from(registered.generation) == Ok(policy.generation)
         && registered.generation > 0
         && function.name == profile.function
         && registered.physical_control
@@ -192,7 +171,7 @@ fn matches_calibration(
         && (function.image == policy.image_digest
             || function
                 .image
-                .strip_suffix(policy.image_digest)
+                .strip_suffix(policy.image_digest.as_str())
                 .is_some_and(|repository| repository.ends_with('@')))
         && profile.input_hash == policy.input_hash
         && profile.runtime.eq_ignore_ascii_case(runtime)
@@ -257,13 +236,11 @@ mod tests {
     use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
     use crate::resolve::resolve;
     use nanofaas_protocol::FunctionSpec;
+    use std::sync::Arc;
     use std::time::Duration;
 
     const SECOND: i128 = 1_000_000_000;
     const IMAGE: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    const INPUT: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-    const FINGERPRINT: &str =
-        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const PROFILE: &str =
         include_str!("../../../tools/java-oracles/one-shot-service-profiles/profile.json");
     const PROFILE_HASH: &str =
@@ -297,29 +274,24 @@ mod tests {
         (response, registry.generation("f").unwrap())
     }
 
-    fn settings(generation: u64) -> PlanSettings<'static> {
-        PlanSettings {
-            revision: 3,
-            profile_id: "profile",
-            fingerprint: FINGERPRINT,
-            purpose: Purpose::WorkflowValidation,
-            allow_synthetic: false,
-            period_nanos: 2 * SECOND,
-            memory_mib: 8,
-            quantum: 0.1,
-            functions: BTreeMap::from([(
-                "f",
-                FunctionPolicy {
-                    generation,
-                    image_digest: IMAGE,
-                    input_hash: INPUT,
-                    utilization: 1.0,
-                    alpha: 2.0,
-                    delta: 1.0,
-                    gamma: 0.1,
-                },
-            )]),
-        }
+    fn settings(generation: u64) -> Arc<Snapshot> {
+        let mut body: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
+        ))
+        .unwrap();
+        body["period"] = "PT2S".into();
+        body["leadTime"] = "PT1S".into();
+        body["preparationBudget"] = "PT0.5S".into();
+        body["memoryCapacityMiB"] = 8.into();
+        body["flowQuantum"] = 0.1.into();
+        body["functions"]["f"]["generation"] = generation.into();
+        body["functions"]["f"]["utilization"] = 1.0.into();
+        body["functions"]["f"]["alpha"] = 2.0.into();
+        body["functions"]["f"]["delta"] = 1.0.into();
+        let settings = OneShotSettings::decode(&serde_json::to_vec(&body).unwrap()).unwrap();
+        crate::offload_settings::OneShotConfigurationStore::default()
+            .replace(0, settings, true, true)
+            .unwrap()
     }
 
     #[test]
@@ -375,7 +347,7 @@ mod tests {
             },
         )]);
         let prepared = prepare(&settings, &profile, &window, &catalog).unwrap();
-        assert_eq!(prepared.configuration_revision, 3);
+        assert_eq!(prepared.configuration_revision, 1);
         assert_eq!(prepared.profile_revision, 1);
         assert_eq!(prepared.profile_hash, PROFILE_HASH);
         assert_eq!(prepared.oracle_revision, Some(2));

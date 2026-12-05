@@ -105,6 +105,12 @@ mod offload_epoch_input;
 mod service_profiles;
 
 #[cfg(test)]
+mod java_json;
+
+#[cfg(test)]
+mod offload_settings;
+
+#[cfg(test)]
 mod scaling_decision;
 
 #[cfg(test)]

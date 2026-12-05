@@ -1,0 +1,17 @@
+v1	ok	1	null	300000000000	2026-10-04T10:00:00Z	http://cloud:8080
+v1_null	ok	1	null	300000000000	2026-10-04T10:00:00Z	http://cloud:8080
+v2	ok	2	s1	300000000000	2026-10-04T10:00:00Z	http://cloud:8080
+v2_missing	invalid
+v2_blank	invalid
+duration_numeric	ok	1	null	300000000000	2026-10-04T10:00:00Z	http://cloud:8080
+duration_fractional	ok	1	null	300000000001	2026-10-04T10:00:00Z	http://cloud:8080
+duration_signed_component	ok	1	null	59900000000	2026-10-04T10:00:00Z	http://cloud:8080
+duration_trailing_t	invalid
+duration_spaces	ok	1	null	300000000000	2026-10-04T10:00:00Z	http://cloud:8080
+anchor_numeric	ok	1	null	300000000000	2026-10-04T10:00:00.123456700Z	http://cloud:8080
+anchor_numeric_direct	ok	1	null	300000000000	2026-10-04T10:00:00.123456789Z	http://cloud:8080
+anchor_negative	ok	1	null	300000000000	1969-12-31T23:59:59.500Z	http://cloud:8080
+cloud_preserve	ok	1	null	300000000000	2026-10-04T10:00:00Z	http://CLOUD:80/fn/../cloud
+cloud_malformed_authority	invalid
+cloud_query	invalid
+too_many_peers_for_queue	invalid
