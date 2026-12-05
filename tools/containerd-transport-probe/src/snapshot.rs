@@ -12,7 +12,7 @@ use containerd_client::{
     types::Mount,
 };
 
-use crate::SNAPSHOTTER;
+use crate::{SNAPSHOTTER, is_sha256};
 const OWNER_LABEL: &str = "io.nanofaas.snapshot-owner";
 const OVERLAYFS_PARENT_LABEL: &str = "containerd.io/gc.ref.snapshot.overlayfs";
 
@@ -198,15 +198,6 @@ pub async fn unpacked_overlayfs_parent(
         return Err(SnapshotError::InvalidImageConfig);
     }
     Ok(parent.clone())
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.strip_prefix("sha256:").is_some_and(|digest| {
-        digest.len() == 64
-            && digest
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
 }
 
 #[cfg(test)]

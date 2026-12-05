@@ -70,3 +70,20 @@ dello snapshot nella lease restituita dal daemon. La rimozione con token
 diverso è rifiutata. La rimozione con il token corretto può essere ripetuta.
 Il fixture gestisce la lease e fornisce il digest della configurazione.
 La release richiede ancora che il lifecycle assuma queste responsabilità.
+
+## Lettura della configurazione OCI
+
+La lettura limitata `Content/Read` è stata implementata da DeepSeek via
+Claude Code con `--effort xhigh`. La revisione ha riusato la validazione del
+digest già presente per gli snapshot e verificato namespace, timeout unico,
+offset e lunghezza sul socket Unix. Il resolver usa i descrittori come
+autorità per il tipo di media. Il test locale con containerd 2.2.2 verifica
+un manifest diretto e un indice multiarch per lo stesso image config,
+inclusi `Entrypoint`, `Cmd`, `Env`, `User` e `WorkingDir`.
+
+Il resolver Java di `containerd-java` 0.25.0 rifiuta i manifest senza
+`mediaType` nel corpo, anche con descrittore valido. Rust accetta l’omissione
+prevista dal formato OCI. La verifica Java usa stub gRPC locali. Il test
+Rust usa il daemon e il registry sintetico.
+[Issue Java #336](https://github.com/Nanofaas/nanofaas/issues/336) ·
+[Oracolo Java riproducibile](../../tools/java-oracles/containerd-oci-media-type/README.md)

@@ -87,5 +87,15 @@ Il test verifica pull, chain ID atteso, mount dello snapshot, associazione
 alla lease, rifiuto della rimozione con token diverso e rimozione idempotente.
 Il riferimento usa `registry.invalid`, raggiungibile solo grazie al
 `hosts.toml` indicato nella richiesta.
-L'immagine contiene un solo layer. Avvio dei task, `crun`, CNI, accesso a
+Il registry espone un manifest diretto e un indice multiarch con una
+piattaforma estranea in prima posizione. I manifest omettono `mediaType`
+nel JSON. `load_image` usa il tipo del descrittore e verifica il digest
+della configurazione scelta, i valori di processo e il padre dello snapshot.
+[Difetto Java #336](https://github.com/Nanofaas/nanofaas/issues/336)
+
+Il lettore gRPC riceve dal chiamante il limite di byte e applica una sola
+scadenza a ogni stream. Le fixture su socket verificano offset contigui,
+lettura troncata e dati oltre la dimensione dichiarata. Il resolver attuale
+gestisce manifest diretti e indici a un livello con piattaforme dichiarate.
+La prova reale usa un solo layer. Avvio dei task, `crun`, CNI, accesso a
 registry autenticati e ripristino dopo riavvio restano da verificare.

@@ -1,4 +1,4 @@
-"""A read-only OCI registry with one synthetic layer and no credentials."""
+"""A read-only registry with a multiarch index and one synthetic layer."""
 
 import gzip
 import hashlib
@@ -19,6 +19,10 @@ def encode(value):
     return json.dumps(value, separators=(",", ":")).encode()
 
 
+def descriptor(media_type, body):
+    return {"mediaType": media_type, "digest": digest(body), "size": len(body)}
+
+
 directory = Path(sys.argv[1])
 architecture = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 uncompressed = io.BytesIO()
@@ -29,27 +33,49 @@ with tarfile.open(fileobj=uncompressed, mode="w") as archive:
     archive.addfile(marker, io.BytesIO(b"fixture"))
 layer = gzip.compress(uncompressed.getvalue(), mtime=0)
 diff_id = digest(uncompressed.getvalue())
-config = encode(
-    {"architecture": architecture, "os": "linux",
-     "rootfs": {"type": "layers", "diff_ids": [diff_id]}, "config": {}}
-)
 config_type = "application/vnd.oci.image.config.v1+json"
 layer_type = "application/vnd.oci.image.layer.v1.tar+gzip"
 manifest_type = "application/vnd.oci.image.manifest.v1+json"
-manifest = encode(
-    {"schemaVersion": 2, "mediaType": manifest_type,
-     "config": {"mediaType": config_type, "digest": digest(config), "size": len(config)},
-     "layers": [{"mediaType": layer_type, "digest": digest(layer), "size": len(layer)}]}
-)
-directory.joinpath("config-digest").write_text(digest(config))
-directory.joinpath("diff-id").write_text(diff_id)
+index_type = "application/vnd.oci.image.index.v1+json"
+base = "/v2/nanofaas/probe"
 objects = {
     "/v2/": ("application/json", b"{}"),
-    "/v2/nanofaas/probe/manifests/fixture": (manifest_type, manifest),
-    "/v2/nanofaas/probe/manifests/" + digest(manifest): (manifest_type, manifest),
-    "/v2/nanofaas/probe/blobs/" + digest(config): (config_type, config),
-    "/v2/nanofaas/probe/blobs/" + digest(layer): (layer_type, layer),
+    base + "/blobs/" + digest(layer): (layer_type, layer),
 }
+
+
+def image(arch):
+    target = {"architecture": arch, "os": "linux"}
+    if arch == "arm64":
+        target["variant"] = "v8"
+    config = encode({
+        **target,
+        "rootfs": {"type": "layers", "diff_ids": [diff_id]},
+        "config": {
+            "Entrypoint": ["/fixture"], "Cmd": [arch],
+            "Env": ["MODE=fixture"], "WorkingDir": "/app", "User": "1000:1000",
+        },
+    })
+    config_descriptor = descriptor(config_type, config)
+    manifest = encode({
+        "schemaVersion": 2,
+        "config": config_descriptor,
+        "layers": [descriptor(layer_type, layer)],
+    })
+    objects[base + "/blobs/" + digest(config)] = (config_type, config)
+    objects[base + "/manifests/" + digest(manifest)] = (manifest_type, manifest)
+    return {**descriptor(manifest_type, manifest), "platform": target}, digest(config)
+
+
+foreign, foreign_digest = image("arm64" if architecture == "amd64" else "amd64")
+native, native_digest = image(architecture)
+index = encode({"schemaVersion": 2, "mediaType": index_type, "manifests": [foreign, native]})
+objects[base + "/manifests/fixture"] = (index_type, index)
+objects[base + "/manifests/" + digest(index)] = (index_type, index)
+objects[base + "/manifests/single"] = objects[base + "/manifests/" + native["digest"]]
+directory.joinpath("config-digest").write_text(native_digest)
+directory.joinpath("foreign-config-digest").write_text(foreign_digest)
+directory.joinpath("diff-id").write_text(diff_id)
 
 
 class Registry(BaseHTTPRequestHandler):

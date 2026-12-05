@@ -6,9 +6,11 @@ use containerd_client::{
     tonic::Request,
     types::Platform,
 };
-use nanofaas_containerd_transport_probe::{Snapshot, pull_overlayfs, unpacked_overlayfs_parent};
+use nanofaas_containerd_transport_probe::{Snapshot, load_image, pull_overlayfs};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
+const IMAGE: &str = "registry.invalid/nanofaas/probe:fixture";
+const SINGLE_IMAGE: &str = "registry.invalid/nanofaas/probe:single";
 
 // Run through tests/native-overlayfs.sh, which owns the daemon and registry.
 #[tokio::test]
@@ -35,9 +37,9 @@ async fn pulls_and_prepares_an_owned_overlayfs_snapshot() {
     pull_overlayfs(
         &client,
         &namespace,
-        "registry.invalid/nanofaas/probe:fixture",
+        IMAGE,
         Some(&dir.join("registry-hosts")),
-        platform,
+        platform.clone(),
         TIMEOUT,
     )
     .await
@@ -45,10 +47,51 @@ async fn pulls_and_prepares_an_owned_overlayfs_snapshot() {
 
     let digest = std::fs::read_to_string(dir.join("config-digest")).unwrap();
     let diff_id = std::fs::read_to_string(dir.join("diff-id")).unwrap();
-    let parent = unpacked_overlayfs_parent(&client, "nanofaas-test", &digest, TIMEOUT)
-        .await
-        .unwrap();
-    assert_eq!(parent, diff_id);
+    let image = load_image(
+        &client,
+        "nanofaas-test",
+        IMAGE,
+        &platform,
+        1024 * 1024,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(image.config_digest, digest);
+    assert_ne!(
+        image.config_digest,
+        std::fs::read_to_string(dir.join("foreign-config-digest")).unwrap()
+    );
+    assert_eq!(image.snapshot_parent, diff_id);
+    assert_eq!(image.process.entrypoint, ["/fixture"]);
+    assert_eq!(image.process.command, [arch]);
+    assert_eq!(image.process.environment, ["MODE=fixture"]);
+    assert_eq!(image.process.working_dir.as_deref(), Some("/app"));
+    assert_eq!(image.process.user.as_deref(), Some("1000:1000"));
+    let parent = image.snapshot_parent;
+
+    pull_overlayfs(
+        &client,
+        &namespace,
+        SINGLE_IMAGE,
+        Some(&dir.join("registry-hosts")),
+        platform.clone(),
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    let direct = load_image(
+        &client,
+        "nanofaas-test",
+        SINGLE_IMAGE,
+        &platform,
+        1024 * 1024,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(direct.config_digest, digest);
+    assert_eq!(direct.snapshot_parent, parent);
 
     let lease_id = "nanofaas-fixture-lease";
     let mut lease = Request::new(CreateRequest {

@@ -4,9 +4,13 @@ use std::{future::Future, time::Duration};
 
 use containerd_client::tonic::{Request, Response, Status, metadata::AsciiMetadataValue};
 
+mod content;
+mod image_config;
 mod image_transfer;
 mod snapshot;
 
+pub use content::{ContentError, read_image_blob};
+pub use image_config::{ImageConfigError, ImageProcess, LoadedImage, load_image};
 pub use image_transfer::{TransferError, pull_overlayfs};
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 
@@ -38,4 +42,13 @@ async fn receive<T>(
         })?
         .map(Response::into_inner)
         .map_err(Box::new)
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
