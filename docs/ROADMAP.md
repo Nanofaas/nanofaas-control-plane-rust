@@ -662,3 +662,10 @@ immutabili con la revisione attesa e le capacità correnti. La preparazione
 dell’epoca legge direttamente lo snapshot. Gli anchor numerici mantengono
 i nanosecondi del JSON, che il controller Java può perdere nella conversione
 intermedia. [Prove locali e issue Java #324](../tools/java-oracles/one-shot-settings/README.md)
+
+
+Il codec dell’asta Rust legge e riscrive i batch Java V1 e le sessioni
+logiche V2 con limiti di 1 MiB e 1.000 messaggi. Nei test un bid
+decodificato raggiunge il motore dell’asta e il duplicato non cambia la
+prenotazione. Restano da collegare trasporto, ricevute e attuazione del
+piano. [Fixture e comando locale](../tools/java-oracles/one-shot-auction-codec/README.md)

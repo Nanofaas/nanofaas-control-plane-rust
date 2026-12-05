@@ -17,5 +17,27 @@ sh tools/java-oracles/one-shot-auction-codec/run.sh "$JACKSON_CLASSPATH" inspect
 ```
 
 The `inspect` cases verify strict decoding of fields, phases, price types
-and null payload slots. The results are reference inputs for the pending
-Rust transport codec.
+and null payload slots. Rust tests consume these fixtures and compare
+the re-encoded JSON value, including exact nanosecond instants and the
+sign bit of a negative-zero price. The tests also exercise the 1 MiB
+and 1,000 message limits and deliver a decoded bid to the real auction
+state twice. The auction accepts it once and reserves the expected
+replicas when the round closes.
+
+```sh
+cargo test --locked --no-default-features --features forecasting,runtime-config \
+  -p nanofaas-control-plane --lib offload_auction_codec
+```
+
+The codec and its state adapter are currently compiled in Rust unit tests.
+The fixture test verifies JSON values for messages emitted by the pinned
+Java probe. It does not exercise network receipt handling. The caller
+must authenticate the sender and verify the peer incarnation, session,
+phase and window before applying an accepted batch, and use the original
+bytes when checking retransmissions. The phase adapter delivers only
+offers, bids and grants. READY and READY_ACK are validated as wire records
+and belong to the separate actuation exchange. Rust uses the timestamp range of
+Jiff, as in the one-shot settings parser. The existing auction state
+source rule checks dependency direction from the state, including named
+references in Rust test modules. The codec's full set of outgoing
+dependencies is covered by code review.
