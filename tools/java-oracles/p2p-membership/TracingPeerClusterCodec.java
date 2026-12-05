@@ -11,11 +11,13 @@ import java.util.HexFormat;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 
 final class TracingPeerClusterCodec implements MessageCodec {
     private static final Set<String> OBSERVATIONS = ConcurrentHashMap.newKeySet();
     private static final Set<String> CONTROL_SAMPLES = ConcurrentHashMap.newKeySet();
     private static final boolean CAPTURE_CONTROL = Boolean.getBoolean("nanofaas.oracle.captureControl");
+    static volatile CountDownLatch mismatchedMetadata;
     private final PeerClusterCodec delegate = new PeerClusterCodec();
 
     @Override public Message deserialize(InputStream input) throws Exception {
@@ -26,6 +28,14 @@ final class TracingPeerClusterCodec implements MessageCodec {
 
     @Override public void serialize(Message message, OutputStream output) throws Exception {
         String qualifier = message.qualifier();
+        CountDownLatch mismatch = mismatchedMetadata;
+        if (mismatch != null && "sc/metadata/resp".equals(qualifier)) {
+            var rewritten = Message.withHeaders(message.headers())
+                    .correlationId("unexpected-" + message.correlationId()).data(message.data()).build();
+            delegate.serialize(rewritten, output);
+            mismatch.countDown();
+            return;
+        }
         if (CAPTURE_CONTROL && qualifier != null && qualifier.startsWith("sc/") && CONTROL_SAMPLES.add(qualifier)) {
             var bytes = new ByteArrayOutputStream();
             var tap = new FilterOutputStream(output) {

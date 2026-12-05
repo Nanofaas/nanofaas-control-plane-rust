@@ -87,3 +87,27 @@ qualifiers and decode the dynamic fields when checking new captures.
 The checked-in bytes give a stable input for the typed Rust codecs.
 This sample covers the join and the observed direct detector exchanges.
 It does not cover indirect failure detection or partition recovery.
+
+## Metadata correlation gates admission
+
+Run the same Java oracle with `TRACE_MEMBERSHIP=1` and
+`PEER_PROBE=PeerMetadataProbe`. Its test codec rewrites only the `cid` of
+outgoing `sc/metadata/resp` frames, preserving the valid payload and sender.
+The probe waits for one rewritten frame and observes the anchor for 3.5
+seconds, beyond ScalaCube's default 3-second metadata timeout. The anchor
+emits no `ADDED` event and its member list excludes the joining peer.
+After restoring normal serialization, the same join is admitted and the
+reported member address matches the joining endpoint. Three isolated
+loopback runs passed. The normal join, address reuse and process-loss
+probes also passed with metadata rewriting disabled.
+
+The metadata request carries the target `Member`. The pinned ScalaCube
+implementation compares the target's ID to the local member's ID, then
+returns the local member and metadata, using the request's `cid` and
+sending to its `sender` address. The captured production response contains
+a five-byte serialized null (`aced000570`). At the pinned NanoFaaS revision
+`PeerCluster` uses the default ScalaCube metadata configuration. NanoFaaS
+publishes its application-level node information on the separate
+[`nanofaas.node-info.v1` exchange](../p2p-node-information/README.md).
+The Rust join needs the correlated control exchange and the default
+response. Application data stays on its existing typed topic.

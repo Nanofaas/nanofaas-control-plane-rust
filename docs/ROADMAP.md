@@ -1192,6 +1192,11 @@ diretto. Una prova separata termina il peer senza shutdown e verifica che sparis
 dalla membership. Restano da riprodurre il ciclo e la rimozione per guasto
 fra un peer Java e un peer Rust.
 [Prova Java e tipi osservati](../tools/java-oracles/p2p-membership/README.md)
+Il [test sullo scambio metadata](../tools/java-oracles/p2p-membership/README.md#metadata-correlation-gates-admission)
+verifica che Java pubblichi il peer solo dopo la risposta correlata. Il
+payload di default è il valore nullo serializzato da ScalaCube. Le
+informazioni NanoFaaS viaggiano sul topic applicativo separato.
+
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si
