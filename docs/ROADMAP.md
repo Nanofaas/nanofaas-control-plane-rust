@@ -61,8 +61,13 @@ identificare l’adattatore proprietario. Il test locale copre anche il
 rifiuto con catalogo privo di adattatore o con adattatore diverso.
 [Configurazione e prova sul binario](superpowers/plans/2026-12-04-local-container-providers.md#docker-cli-process-fixture)
 
-Il provider containerd e la verifica con daemon Docker e Podman reali
-restano aperti.
+Il probe containerd verifica in locale avvio, stop, risoluzione dell’utente
+dell’immagine e traffico CNI bidirezionale. La prova con cgroup delegato
+riavvia il daemon e verifica che la replica conservi PID, proprietà e
+raggiungibilità HTTP. Il prossimo incremento collega il trasporto al
+lifecycle del control plane e verifica le compensazioni con il catalogo.
+Restano aperte le prove con daemon Docker e Podman reali.
+[Comandi e perimetro del probe](../tools/containerd-transport-probe/README.md)
 
 ## Stato e responsabilità
 
