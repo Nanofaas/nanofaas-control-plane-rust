@@ -68,8 +68,18 @@ cargo build --locked --offline --no-default-features \
 sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane
 ```
 
-La sequenza osservata è stata HTTP 201, 200, 200 e 204. Il test confronta
-l’ID della replica prima e dopo il riavvio del control plane con catalogo
-persistente e verifica che la cancellazione la rimuova. La prova copre
-una funzione ordinaria via Docker Engine. Restano aperte le prove
-one-shot su daemon reale e quelle degli adattatori CLI e Podman.
+Per ripetere lo stesso scenario con la CLI Docker effettiva, usa un daemon
+di test con bridge predefinito e supporto alla pubblicazione su loopback.
+Il control plane gira nello stesso namespace di rete del daemon e usa
+le porte locali 28080 e 28081. Il percorso assoluto della CLI è registrato
+nel catalogo come identità dell’adattatore.
+
+```sh
+sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane /percorso/docker
+```
+
+Entrambe le varianti hanno risposto con HTTP 201, 200, 200 e 204.
+Il test confronta l’ID della replica prima e dopo il riavvio del control
+plane con catalogo persistente e verifica che la cancellazione la
+rimuova. La prova copre una funzione ordinaria. Restano aperte le prove
+one-shot su daemon reale e quelle con Podman.

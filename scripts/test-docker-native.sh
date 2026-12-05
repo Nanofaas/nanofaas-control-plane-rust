@@ -2,12 +2,17 @@
 # Ordinary NanoFaaS deployment against a disposable Linux Docker Engine.
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    printf '%s\n' "Usage: $0 /path/to/docker.sock /path/to/nanofaas-control-plane" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    printf '%s\n' "Usage: $0 /path/to/docker.sock /path/to/nanofaas-control-plane [/path/to/docker]" >&2
     exit 2
 fi
 socket=$(realpath "$1")
 binary=$(realpath "$2")
+adapter=
+if [ "$#" -eq 3 ]; then
+    adapter=$(realpath "$3")
+    test -x "$adapter"
+fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 test -S "$socket"
 test -x "$binary"
@@ -28,27 +33,44 @@ replicas() {
     docker_at ps "$@" --filter "label=io.nanofaas.managed=true" \
         --filter "label=io.nanofaas.function=$function_name"
 }
+stop_control_plane() {
+    if [ -n "$adapter" ]; then
+        kill "$control_plane"
+        wait "$control_plane"
+    else
+        docker_at stop --time 2 "$control_plane" >/dev/null &&
+            docker_at rm "$control_plane" >/dev/null
+    fi
+}
 cleanup() {
     code=$?
     if [ -n "$control_plane" ]; then
-        if [ "$code" -ne 0 ]; then
-            docker_at logs "$control_plane" || true
+        if [ -n "$adapter" ]; then
+            if [ "$code" -ne 0 ]; then
+                cat "$fixture/control-plane.log"
+            fi
+            if kill -0 "$control_plane" 2>/dev/null; then
+                stop_control_plane || code=1
+            fi
+        else
+            if [ "$code" -ne 0 ]; then
+                docker_at logs "$control_plane" || true
+            fi
+            docker_at rm -f "$control_plane" >/dev/null || code=1
         fi
-        docker_at rm -f "$control_plane" >/dev/null || code=1
     fi
-    if [ -n "$network_created" ]; then
-        # Match the generated function label even if a failed replica stopped
-        # before Docker attached it to the network.
+    if [ -n "$runtime_image" ]; then
+        # The generated label identifies even a stopped or detached replica.
         for replica in $(replicas -aq); do
             docker_at rm -f "$replica" >/dev/null || code=1
         done
+        docker_at image rm "$runtime_image" >/dev/null || code=1
+    fi
+    if [ -n "$network_created" ]; then
         docker_at network rm "$network" >/dev/null || code=1
     fi
     if [ -n "$product_image" ]; then
         docker_at image rm "$product_image" >/dev/null || code=1
-    fi
-    if [ -n "$runtime_image" ]; then
-        docker_at image rm "$runtime_image" >/dev/null || code=1
     fi
     rm -rf "$fixture"
     exit "$code"
@@ -72,30 +94,46 @@ install_binary() {
 }
 
 docker_at version --format 'Docker Engine {{.Server.Version}} API {{.Server.APIVersion}}'
-docker_at network create "$network" >/dev/null
-network_created=1
 install_binary "$fixture/runtime" fixture
 runtime_image=$(tar -C "$fixture/rootfs" -cf - . |
     docker_at import --change 'CMD ["/bin/fixture"]' -)
-install_binary "$binary" nanofaas
-cp /etc/ssl/certs/ca-certificates.crt "$fixture/rootfs/etc/ssl/certs/"
-product_image=$(tar -C "$fixture/rootfs" -cf - . | docker_at import -)
+if [ -z "$adapter" ]; then
+    docker_at network create "$network" >/dev/null
+    network_created=1
+    install_binary "$binary" nanofaas
+    cp /etc/ssl/certs/ca-certificates.crt "$fixture/rootfs/etc/ssl/certs/"
+    product_image=$(tar -C "$fixture/rootfs" -cf - . | docker_at import -)
+fi
 
 start_control_plane() {
-    control_plane=$(docker_at run --network "$network" -d \
-        --volume "$socket:/daemon.sock" --volume "$fixture/catalog:/data" \
-        --env DOCKER_HOST=unix:///daemon.sock \
-        "$product_image" /bin/nanofaas --listen 0.0.0.0:28080 --management-listen 0.0.0.0:28081 \
-        --catalog-path /data/catalog.json \
-        --nanofaas.container-local.runtime-adapter=docker-java \
-        "--nanofaas.container-local.network-name=$network")
-    ip=$(docker_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$control_plane")
+    if [ -n "$adapter" ]; then
+        env -i PATH="$PATH" DOCKER_HOST="unix://$socket" "$binary" \
+            --listen 127.0.0.1:28080 --management-listen 127.0.0.1:28081 \
+            --catalog-path "$fixture/catalog/catalog.json" \
+            "--nanofaas.container-local.runtime-adapter=$adapter" \
+            >>"$fixture/control-plane.log" 2>&1 &
+        control_plane=$!
+        ip=127.0.0.1
+    else
+        control_plane=$(docker_at run --network "$network" -d \
+            --volume "$socket:/daemon.sock" --volume "$fixture/catalog:/data" \
+            --env DOCKER_HOST=unix:///daemon.sock \
+            "$product_image" /bin/nanofaas --listen 0.0.0.0:28080 --management-listen 0.0.0.0:28081 \
+            --catalog-path /data/catalog.json \
+            --nanofaas.container-local.runtime-adapter=docker-java \
+            "--nanofaas.container-local.network-name=$network")
+        ip=$(docker_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$control_plane")
+    fi
     api="http://$ip:28080/v1/functions"
     for attempt in $(seq 1 50); do
+        if [ -n "$adapter" ]; then
+            kill -0 "$control_plane"
+        else
+            test "$(docker_at inspect --format '{{.State.Running}}' "$control_plane")" = true
+        fi
         if curl --noproxy '*' --silent --fail --max-time 1 "http://$ip:28081/actuator/health" >/dev/null; then
             return
         fi
-        test "$(docker_at inspect --format '{{.State.Running}}' "$control_plane")" = true
         sleep 0.1
     done
     return 1
@@ -123,8 +161,7 @@ before=$(replicas -q)
 test -n "$before"
 call_api 200 -H 'content-type: application/json' --data '{"input":1}' "$api/$function_name:invoke"
 grep -q '"from":"docker"' "$fixture/body"
-docker_at stop --time 2 "$control_plane" >/dev/null
-docker_at rm "$control_plane" >/dev/null
+stop_control_plane
 control_plane=
 start_control_plane
 test "$(replicas -q)" = "$before"

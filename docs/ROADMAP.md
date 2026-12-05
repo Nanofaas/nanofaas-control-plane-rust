@@ -66,11 +66,11 @@ dell’immagine e traffico CNI bidirezionale. La prova con cgroup delegato
 riavvia il daemon e verifica che la replica conservi PID, proprietà e
 raggiungibilità HTTP. Il prossimo incremento collega il trasporto al
 lifecycle del control plane e verifica le compensazioni con il catalogo.
-Con Docker Engine reale è verificato il ciclo della funzione ordinaria su
-rete nominata, incluso il riavvio del control plane e il riuso della stessa
-replica. Restano aperte le prove CLI con Docker e Podman reali.
+Con Docker reale sono verificati riavvio e riuso della stessa replica per
+una funzione ordinaria, sia con Engine su rete nominata sia con CLI e
+pubblicazione su loopback. Restano aperte le prove one-shot e Podman reali.
 [Probe containerd](../tools/containerd-transport-probe/README.md) ·
-[Prova Docker Engine](testing/m4-docker-release-preview.md#prova-locale-con-docker-engine-reale)
+[Prove Engine e CLI](testing/m4-docker-release-preview.md#prova-locale-con-docker-engine-reale)
 
 ## Stato e responsabilità
 
