@@ -425,6 +425,14 @@ def check_cli(binary, root, cli):
         register(api, port)
         env = {k: v for k, v in os.environ.items() if not k.startswith('NANOFAAS_')}
         env['HOME'] = str(root)
+        fake_bin = root / 'fake-bin'
+        fake_bin.mkdir()
+        docker = fake_bin / 'docker'
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$NANOFAAS_TEST_DOCKER_LOG"\n')
+        docker.chmod(0o700)
+        docker_log = root / 'docker-args.txt'
+        env['NANOFAAS_TEST_DOCKER_LOG'] = str(docker_log)
+        env['PATH'] = str(fake_bin)
 
         def run(*args, data=None):
             output = subprocess.run([str(cli), '--endpoint', f'http://127.0.0.1:{api}', *args],
@@ -446,8 +454,10 @@ def check_cli(binary, root, cli):
         patch.write_text(json.dumps({
             'name': 'work', 'image': 'unused', 'executionMode': 'EXTERNAL',
             'timeoutMs': 40000,
+            'x-cli': {'build': {'context': '.', 'push': False}},
         }))
-        assert run('fn', 'apply', '-f', str(patch)) == ''
+        assert run('deploy', '-f', str(patch)) == ''
+        assert docker_log.read_text().splitlines()[:5] == ['buildx', 'build', '--load', '--tag', 'unused']
         assert json.loads(run('fn', 'get', 'work'))['timeoutMs'] == 40000
         assert run('fn', 'apply', '-f', str(patch)) == ''
 
@@ -464,7 +474,7 @@ def check_cli(binary, root, cli):
         assert completed['status'] == 'success' and completed['output'] == {'seen': {'job': 42}}, completed
         until(lambda: drained(management))
         assert count[0] == 1, count
-        return {'case': 'cli-enqueue-and-get', 'status': completed['status'],
+        return {'case': 'cli-deploy-enqueue-and-get', 'status': completed['status'],
                 'upstreamCalls': count[0], 'buildMetadata': info['capabilities']['buildMetadata']}
 
 

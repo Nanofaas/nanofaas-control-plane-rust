@@ -49,6 +49,144 @@ paths:
     put: {}
 ";
 
+#[cfg(unix)]
+#[test]
+fn deploy_uses_manifest_paths_and_ordered_arguments_before_applying() {
+    let home = TempDir::new();
+    write_runtime_fixture(&home, "docker");
+    let recipe = home.write(
+        "manifests/function.yaml",
+        r#"name: echo
+image: example/echo:1
+executionMode: EXTERNAL
+endpointUrl: http://127.0.0.1:1/echo
+concurrency: 2
+x-cli:
+  build:
+    context: ../src/../context space
+    dockerfile: files/../Containerfile
+    push: false
+    platform: linux/amd64
+    buildArgs:
+      Z_LAST: "literal $(exit 19)"
+      A_FIRST: true
+"#,
+    );
+    let existing = function_details("echo", "example/echo:1");
+    let server = FakeServer::start(vec![
+        FakeResponse::new(409),
+        FakeResponse::json(200, existing.clone()),
+        FakeResponse::json(200, existing),
+    ]);
+    let (run, args) = run_deploy(&home, &recipe, "docker", &server, "0");
+    assert_exit(&run, 0);
+    assert_eq!(run.stdout, "runtime output\n");
+    let context = home.path().join("context space");
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "buildx",
+            "build",
+            "--load",
+            "--tag",
+            "example/echo:1",
+            "--platform",
+            "linux/amd64",
+            "-f",
+            context.join("Containerfile").to_str().unwrap(),
+            "--build-arg",
+            "Z_LAST=literal $(exit 19)",
+            "--build-arg",
+            "A_FIRST=true",
+            context.to_str().unwrap()
+        ]
+    );
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "PATCH"]
+    );
+    assert!(requests[0].json().get("x-cli").is_none());
+    assert_eq!(requests[2].json(), json!({"concurrency":2}));
+}
+
+#[cfg(unix)]
+#[test]
+fn deploy_respects_build_failure_and_podman_push_policy() {
+    let home = TempDir::new();
+    write_runtime_fixture(&home, "docker");
+    write_runtime_fixture(&home, "podman");
+    let manifest = "name: echo\nimage: example/echo:1\nx-cli:\n  build:\n    context: .\n";
+    let recipe = home.write("function.yaml", manifest);
+    let server = FakeServer::start(vec![]);
+    let (run, args) = run_deploy(&home, &recipe, "docker", &server, "17");
+    assert_exit(&run, 70);
+    assert!(run.stderr.contains("exit code 17"), "{}", run.stderr);
+    assert!(args.starts_with("buildx\nbuild\n--push\n"));
+    let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0");
+    assert_exit(&run, 70);
+    assert!(run.stderr.contains("--push is not supported with podman"));
+    assert!(args.is_empty());
+    assert_eq!(server.request_count(), 0);
+
+    let recipe = home.write("function.yaml", &format!("{manifest}    push: false\n"));
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0");
+    assert_exit(&run, 0);
+    assert!(args.starts_with("build\n--tag\nexample/echo:1\n-f\n"));
+    assert_eq!(server.requests()[0].method, "POST");
+}
+
+#[cfg(unix)]
+fn write_runtime_fixture(home: &TempDir, runtime: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = home.write(
+        &format!("bin/{runtime}"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$COMMAND_LOG\"\nprintf 'runtime output\\n'\nexit \"$COMMAND_EXIT\"\n",
+    );
+    std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn run_deploy(
+    home: &TempDir,
+    file: &Path,
+    runtime: &str,
+    server: &FakeServer,
+    exit: &str,
+) -> (RunResult, String) {
+    let fixture_bin = home.path().join("bin");
+    let log = home.write("argv.txt", "");
+    let endpoint = server.url();
+    let mut args = vec![
+        "deploy",
+        "-f",
+        file.to_str().unwrap(),
+        "--endpoint",
+        &endpoint,
+    ];
+    if runtime != "docker" {
+        args.extend(["--runtime", runtime]);
+    }
+    let run = run_cli(
+        &args,
+        &[
+            ("PATH", fixture_bin.to_str()),
+            ("COMMAND_LOG", log.to_str()),
+            ("COMMAND_EXIT", Some(exit)),
+        ],
+        None,
+        home.path(),
+    );
+    (run, std::fs::read_to_string(log).unwrap())
+}
+
 #[test]
 fn control_plane_contract_prints_the_original_bytes() {
     let home = TempDir::new();
@@ -1008,11 +1146,7 @@ fn unknown_flag_is_a_usage_error() {
 #[test]
 fn unknown_command_is_a_usage_error() {
     let home = TempDir::new();
-    for args in [
-        vec!["deploy"],
-        vec!["controlplane", "info"],
-        vec!["exec", "watch"],
-    ] {
+    for args in [vec!["controlplane", "info"], vec!["exec", "watch"]] {
         let run = run_cli(&args, &[], None, home.path());
         assert_exit(&run, 2);
         assert!(

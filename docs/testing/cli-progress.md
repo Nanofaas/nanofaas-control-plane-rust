@@ -106,7 +106,7 @@ NANOFAAS_CLI_BINARY="$PWD/target/debug/nanofaas" \
 
 The initial M1 slice rejected the following as invalid CLI usage (exit 2):
 
-- Unsupported commands (`deploy`, `controlplane`, `fn update`,
+- Unsupported commands (`controlplane`, `fn update`,
   `fn test`, `fn replicas`, `exec watch`, …).
 - Any unknown option or extra positional argument.
 
@@ -152,6 +152,20 @@ replica count and reports which step succeeded. If contacting the server or deco
 the replacement response fails, it reports an unconfirmed outcome without
 starting a restore. The replacement and restore cases use a fake HTTP server.
 The real local CLI process check exercises mutable apply and repeat apply.
+
+## Image builds and deploy
+
+`nanofaas deploy -f <function.yaml>` builds the image declared in the
+function spec and then runs the same apply workflow. Build options live in
+`x-cli.build`. The context is relative to the recipe directory and the
+Dockerfile is relative to that context by default. Docker uses Buildx and
+pushes by default. Set `push: false` for Docker's load mode or to use
+`--runtime podman`. The optional `--replace` has the same behavior as for
+`fn apply`.
+
+The local process check invokes a fake Docker executable and a real Rust
+control plane. The CLI suite also covers the Podman command, build-argument
+order and a failed build before any request to the server.
 
 Note that M2 Task 2b implements bounded retry scheduling for EXTERNAL
 functions, so an effective `maxRetries > 0` (including the Java default 3) is

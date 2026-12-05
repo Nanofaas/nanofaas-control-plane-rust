@@ -1,5 +1,6 @@
 mod client;
 mod config;
+mod deploy;
 mod execution;
 mod function_management;
 mod input;
@@ -20,6 +21,7 @@ Commands:
   invoke   Invoke a function synchronously.
   enqueue  Invoke a function asynchronously.
   exec     Inspect executions.
+  deploy   Build a function image and apply its spec.
   control-plane  Administer control-plane runtime configuration.
 
 Options:
@@ -48,6 +50,13 @@ Options:
   -f, --file <path>   Function YAML/JSON spec (required).
   --replace           Allow deletion and re-registration if immutable fields change.
   -h, --help          Show this help.
+";
+
+const HELP_DEPLOY: &str = "\
+Usage: nanofaas deploy -f <path> [--runtime docker|podman] [--replace]
+
+Builds the image using x-cli.build in the function spec, then applies the spec.
+Docker uses --push by default. Set x-cli.build.push to false for Podman.
 ";
 
 const HELP_LIST: &str = "\
@@ -160,6 +169,7 @@ enum State {
     Root,
     Fn,
     FnApply,
+    Deploy,
     FnList,
     FnGet,
     FnDelete,
@@ -192,6 +202,11 @@ enum Command {
     Version,
     FnApply {
         file: PathBuf,
+        replace: bool,
+    },
+    Deploy {
+        file: PathBuf,
+        runtime: String,
         replace: bool,
     },
     FnList,
@@ -252,14 +267,13 @@ fn run() -> Result<i32, CliError> {
             Ok(0)
         }
         Command::FnApply { file, replace } => {
-            let desired = spec::parse_spec(&file)?;
-            run_http(&globals, |client| async move {
-                function_management::apply(&client, &desired, replace)
-                    .await
-                    .map(|()| 0)
-                    .map_err(ClientError::into_cli)
-            })
+            apply_spec(&globals, spec::parse_spec(&file)?, replace)
         }
+        Command::Deploy {
+            file,
+            runtime,
+            replace,
+        } => apply_spec(&globals, deploy::build(&file, &runtime)?, replace),
         Command::FnList => run_http(&globals, |client| async move {
             let functions = client
                 .list_functions()
@@ -395,6 +409,19 @@ fn run() -> Result<i32, CliError> {
     }
 }
 
+fn apply_spec(
+    globals: &GlobalOptions,
+    desired: spec::Spec,
+    replace: bool,
+) -> Result<i32, CliError> {
+    run_http(globals, |client| async move {
+        function_management::apply(&client, &desired, replace)
+            .await
+            .map(|()| 0)
+            .map_err(ClientError::into_cli)
+    })
+}
+
 fn run_http<F, Fut>(globals: &GlobalOptions, operation: F) -> Result<i32, CliError>
 where
     F: FnOnce(ControlPlaneClient) -> Fut,
@@ -414,6 +441,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut state = State::Root;
     let mut file: Option<PathBuf> = None;
     let mut replace = false;
+    let mut runtime = "docker".to_owned();
     let mut data: Option<String> = None;
     let mut timeout_ms: Option<i64> = None;
     let mut trace_id: Option<String> = None;
@@ -452,6 +480,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
                 match argument.as_str() {
                     "fn" => state = State::Fn,
+                    "deploy" => state = State::Deploy,
                     "invoke" => state = State::Invoke,
                     "enqueue" => state = State::Enqueue,
                     "exec" => state = State::Exec,
@@ -478,6 +507,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
             }
             State::FnApply
+            | State::Deploy
             | State::FnUpdate
             | State::RuntimeConfigValidate
             | State::RuntimeConfigPatch => {
@@ -489,15 +519,23 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     file = Some(PathBuf::from(value));
                 } else if let Some(value) = argument.strip_prefix("-f=") {
                     file = Some(PathBuf::from(value));
-                } else if argument == "--replace" && matches!(state, State::FnApply) {
+                } else if argument == "--replace" && matches!(state, State::FnApply | State::Deploy)
+                {
                     replace = true;
-                } else if matches!(state, State::FnApply) && argument.starts_with("--replace=") {
+                } else if matches!(state, State::FnApply | State::Deploy)
+                    && argument.starts_with("--replace=")
+                {
                     replace = argument["--replace=".len()..].parse().map_err(|_| {
                         CliError::Usage(format!("Invalid value for '--replace': '{argument}'"))
                     })?;
+                } else if matches!(state, State::Deploy) && argument == "--runtime" {
+                    runtime = take_value(args, &mut index, argument)?;
+                    continue;
+                } else if matches!(state, State::Deploy) && argument.starts_with("--runtime=") {
+                    runtime = argument["--runtime=".len()..].to_string();
                 } else if argument.starts_with('-') {
                     return Err(unknown_option(argument));
-                } else if !matches!(state, State::FnApply) && name.is_none() {
+                } else if !matches!(state, State::FnApply | State::Deploy) && name.is_none() {
                     name = Some(argument.clone());
                 } else {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
@@ -656,7 +694,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
         | State::Exec
         | State::ControlPlane
         | State::RuntimeConfig => Err(CliError::Usage("Missing required subcommand".to_string())),
-        State::FnApply | State::FnUpdate => {
+        State::FnApply | State::FnUpdate | State::Deploy => {
             let Some(file) = file else {
                 return Err(CliError::Usage(
                     "Missing required option: '--file'".to_string(),
@@ -664,13 +702,22 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             };
             Ok(Parsed {
                 globals,
-                command: if matches!(state, State::FnApply) {
-                    Command::FnApply { file, replace }
-                } else {
-                    let name = name.ok_or_else(|| {
-                        CliError::Usage("Missing required parameter: '<name>'".to_owned())
-                    })?;
-                    Command::FunctionManagement(function_management::Command::Update { name, file })
+                command: match state {
+                    State::FnApply => Command::FnApply { file, replace },
+                    State::Deploy => Command::Deploy {
+                        file,
+                        runtime,
+                        replace,
+                    },
+                    _ => {
+                        let name = name.ok_or_else(|| {
+                            CliError::Usage("Missing required parameter: '<name>'".to_owned())
+                        })?;
+                        Command::FunctionManagement(function_management::Command::Update {
+                            name,
+                            file,
+                        })
+                    }
                 },
             })
         }
@@ -839,6 +886,7 @@ fn help_for(state: State) -> &'static str {
         State::Root => HELP_ROOT,
         State::Fn => HELP_FN,
         State::FnApply => HELP_APPLY,
+        State::Deploy => HELP_DEPLOY,
         State::FnList => HELP_LIST,
         State::FnGet => HELP_GET,
         State::FnDelete => HELP_DELETE,
