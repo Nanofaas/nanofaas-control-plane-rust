@@ -535,6 +535,20 @@ mod tests {
             assert_eq!(plan.functions["f"].memory_mib, 1);
             assert_eq!(plan.functions["f"].forecast_rate, 7.2);
             assert!(plan.valid_at(99));
+            let router = crate::offload_router::PlanRouter::new(plan, false).unwrap();
+            let route = router.route(
+                "f",
+                3,
+                10,
+                crate::offload_router::Origin::Original,
+                0.5,
+                |peer, incarnation| match peer {
+                    "b" => incarnation == "b-run",
+                    "c" => incarnation == "c-run",
+                    _ => false,
+                },
+            );
+            assert!(matches!(route, Ok(crate::offload_router::Route::Peer(_))));
         }
     }
 

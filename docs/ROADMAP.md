@@ -710,3 +710,10 @@ piano usa quella lettura reale con Engine e runtime simulati.
 Una risposta tardiva della funzione eliminata non contribuisce alla
 capacità della funzione registrata con lo stesso nome.
 [Prove del provider](testing/one-shot-docker-observation.md)
+
+
+Il selettore dei percorsi one-shot riproduce l’estrazione pesata Java
+e verifica l’incarnazione del peer scelto. Un peer non più attivo
+porta una richiesta originale al cloud. Il traffico già inoltrato
+può essere ammesso in locale o rifiutato, senza un secondo hop.
+[Confronto con il selettore Java](../tools/java-oracles/one-shot-route-picker/README.md)

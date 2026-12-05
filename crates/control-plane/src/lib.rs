@@ -114,6 +114,9 @@ mod offload_readiness;
 mod offload_routing_plan;
 
 #[cfg(test)]
+mod offload_router;
+
+#[cfg(test)]
 #[path = "../tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 

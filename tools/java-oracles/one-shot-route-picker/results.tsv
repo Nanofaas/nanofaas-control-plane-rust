@@ -1,0 +1,17 @@
+routing	2.0	3.0	2.2	0.0	local
+routing	2.0	3.0	2.2	0.27777777777777773	local
+routing	2.0	3.0	2.2	0.2777777777777778	peer
+routing	2.0	3.0	2.2	0.5	peer
+routing	2.0	3.0	2.2	0.6944444444444443	peer
+routing	2.0	3.0	2.2	0.6944444444444444	cloud
+routing	2.0	3.0	2.2	0.9999999999999999	cloud
+no-peer	2.0	0.0	3.0	-0.0	local
+no-peer	2.0	0.0	3.0	0.39999999999999997	local
+no-peer	2.0	0.0	3.0	0.4	cloud
+no-peer	2.0	0.0	3.0	0.9999999999999999	cloud
+local-only	1.0	0.0	0.0	0.0	local
+local-only	1.0	0.0	0.0	0.9999999999999999	local
+single-peer	0.0	2.0	0.0	0.0	peer
+single-peer	0.0	2.0	0.0	0.5	peer
+underflow	4.9E-324	0.0	1.7976931348623157E308	0.0	cloud
+underflow	4.9E-324	0.0	1.7976931348623157E308	0.9999999999999999	cloud

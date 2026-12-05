@@ -1,0 +1,26 @@
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+final class Probe {
+    static void routes(String name, double local, double peer, double cloud, double... draws) {
+        var weights = new LinkedHashMap<String, Double>();
+        weights.put("local", local);
+        weights.put("peer", peer);
+        weights.put("cloud", cloud);
+        var picker = new WeightedPicker(weights);
+        for (double draw : draws) {
+            System.out.printf("%s\t%s\t%s\t%s\t%s\t%s%n",
+                    name, local, peer, cloud, draw, picker.next(draw));
+        }
+    }
+
+    public static void main(String[] args) {
+        routes("routing", 2, 3, 2.2, 0, Math.nextDown(2 / 7.2), 2 / 7.2,
+                0.5, Math.nextDown(2 / 7.2 + 3 / 7.2), 2 / 7.2 + 3 / 7.2, Math.nextDown(1.0));
+        routes("no-peer", 2, 0, 3, -0.0, Math.nextDown(0.4), 0.4, Math.nextDown(1.0));
+        routes("local-only", 1, 0, 0, 0, Math.nextDown(1.0));
+        routes("single-peer", 0, 2, 0, 0, 0.5);
+        routes("underflow", Double.MIN_VALUE, 0, Double.MAX_VALUE, 0, Math.nextDown(1.0));
+    }
+
+    // run.sh appends the original WeightedPicker class verbatim.
