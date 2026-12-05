@@ -26,10 +26,6 @@ test -x "$binary"
 command -v awk >/dev/null
 workload=${NANOFAAS_NATIVE_ONE_SHOT_BINARY-}
 if [ -n "$workload" ]; then
-    if [ -n "$adapter" ]; then
-        printf '%s\n' 'The SDK one-shot fixture requires the Docker Engine named-network mode' >&2
-        exit 2
-    fi
     workload=$(realpath "$workload")
     test -x "$workload"
     command -v python3 >/dev/null
@@ -228,10 +224,15 @@ with open(sys.argv[1]) as f:
 assert result["output"] == int(sys.argv[2]), result
 print(result["executionId"])
 ' "$fixture/body" "$seed")
-    replica_ip=$(runtime_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$before")
+    if [ -n "$adapter" ]; then
+        replica_endpoint=$(runtime_at port "$before" 8080/tcp)
+    else
+        replica_ip=$(runtime_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$before")
+        replica_endpoint="$replica_ip:8080"
+    fi
     for attempt in $(seq 1 50); do
         if curl --noproxy '*' --silent --fail --max-time 1 \
-            "http://$replica_ip:8080/runtime/executions/$execution" |
+            "http://$replica_endpoint/runtime/executions/$execution" |
             python3 -c '
 import json, sys
 try:
@@ -268,7 +269,7 @@ start_control_plane
 test "$(replicas -q)" = "$before"
 invoke_fixture 3
 if [ -n "$workload" ]; then
-    curl --noproxy '*' --silent --fail --max-time 2 "http://$replica_ip:8080/metrics" |
+    curl --noproxy '*' --silent --fail --max-time 2 "http://$replica_endpoint/metrics" |
         grep -Fx 'nanofaas_runtime_invocations_total{status="success"} 3'
 fi
 call_api 204 -X DELETE "$api/$function_name"

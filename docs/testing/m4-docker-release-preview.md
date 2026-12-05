@@ -102,7 +102,9 @@ La prova registra la funzione, invoca due volte la stessa replica,
 riavvia il control plane, verifica il riuso dell’ID e invoca di nuovo.
 Controlla output, ricevute `RELEASED` del runtime originale, esattamente
 tre handler con esito positivo e la rimozione della replica al DELETE.
-Il profilo eseguibile è debug e la modalità della prova è Engine.
+Lo stesso test passa con Docker CLI 20.10.24 e Podman 4.3.1.
+Per le CLI il control plane e il client di test raggiungono il runtime
+alla porta pubblicata su loopback. La prova usa il binario debug.
 
 ```sh
 set -eu
@@ -117,4 +119,14 @@ cargo build --locked --offline --no-default-features \
   --features container-deployment-provider -p nanofaas-control-plane
 NANOFAAS_NATIVE_ONE_SHOT_BINARY="$sources/target/debug/one-shot-workload" \
   sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane
+```
+
+
+Per le CLI usa lo stesso workload e il socket o l’adattatore della
+prova ordinaria.
+
+```sh
+export NANOFAAS_NATIVE_ONE_SHOT_BINARY="$sources/target/debug/one-shot-workload"
+sh scripts/test-docker-native.sh /percorso/docker.sock target/debug/nanofaas-control-plane /percorso/docker
+sh scripts/test-docker-native.sh - target/debug/nanofaas-control-plane /percorso/podman
 ```

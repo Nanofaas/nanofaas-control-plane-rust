@@ -63,8 +63,8 @@ rifiuto con catalogo privo di adattatore o con adattatore diverso.
 
 Il riavvio e il riuso della stessa replica per una funzione ordinaria sono
 verificati con Docker Engine su rete nominata e con le CLI Docker e Podman
-su loopback. Docker Engine passa anche la prova one-shot con l’SDK Rust
-originale, inclusi rilascio fisico e riuso dopo il riavvio.
+su loopback. Engine e le due CLI passano anche la prova one-shot con
+l’SDK Rust originale, inclusi rilascio fisico e riuso dopo il riavvio.
 [Prove Engine, Docker CLI e Podman](testing/m4-docker-release-preview.md#prova-locale-con-docker-engine-reale)
 
 ## Candidato containerd
