@@ -185,9 +185,14 @@ entro il limite fornito dal chiamante.
 
 ## Avvio dal control plane nel branch di revisione
 
-La feature interna `containerd-backend` esercita una singola sequenza di
-avvio del control plane. Il chiamante fornisce la rete già collegata,
-l’identità della replica e una directory di mount scratch di sua proprietà.
+La fixture del control plane fornisce la configurazione CNI e una
+directory privata. Con `containerd-backend`, Rust crea il namespace,
+esegue ADD e avvia il task dal percorso restituito. L’uscita 42 conferma
+la chiamata del task al gateway del registry. Dopo l’arresto il test
+libera il collegamento usando la configurazione salvata e rimuove
+metadati, snapshot e lease. Verifica anche che la pulizia lasci attiva
+l’allocazione di un secondo tentativo.
+
 Dopo `Snapshots/Prepare` la sequenza monta lo stesso snapshot overlayfs
 destinato al task, risolve le credenziali dell’immagine da quel rootfs e lo
 smonta esplicitamente prima di comporre la specifica OCI. Il mount accetta
@@ -201,7 +206,9 @@ La feature resta separata dalla composizione del provider.
 
 Per ripetere la prova, usa gli stessi binari e plugin della variante CNI
 e imposta `NANOFAAS_NATIVE_CONTROL_PLANE=1` quando avvii
-`tests/native-overlayfs.sh`. Aggiungi `NANOFAAS_NATIVE_SUBUIDS=1` se la
+`tests/native-overlayfs.sh`. La fixture esporta
+`NANOFAAS_NATIVE_CNI_CONFIG` e `NANOFAAS_NATIVE_CNI_STATE`.
+Aggiungi `NANOFAAS_NATIVE_SUBUIDS=1` se la
 macchina ha mappe subordinate per l'utente. Le modalità ingress e stop
 hanno prove separate. Il profilo richiede `protoc` per il
 client gRPC e lascia invariati i grafi di core, Docker e Kubernetes.

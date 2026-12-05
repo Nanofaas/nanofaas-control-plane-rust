@@ -524,8 +524,11 @@ fn task_create_may_exist(error: &TaskError) -> bool {
 #[tokio::test]
 #[ignore = "requires an isolated native containerd and registry fixture"]
 async fn product_launch_on_native_daemon() {
+    use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
+    use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
     use nanofaas_containerd_transport_probe::{Platform, load_image, pull_overlayfs};
     use std::{env, path::PathBuf};
+
     let dir = PathBuf::from(env::var_os("NANOFAAS_NATIVE_CONTAINERD_DIR").unwrap());
     let timeout = Duration::from_secs(8);
     let namespace = "nanofaas-test";
@@ -560,8 +563,73 @@ async fn product_launch_on_native_daemon() {
         .unwrap();
     let id = "product-launch-r1";
     let lease_id = "product-launch-lease";
-    let network = env::var("NANOFAAS_NATIVE_NETNS").unwrap();
+    let plugin_directory = PathBuf::from(
+        env::var_os("NANOFAAS_NATIVE_CNI")
+            .expect("the control-plane fixture must supply the CNI plugin directory"),
+    );
+    let state_directory = PathBuf::from(
+        env::var_os("NANOFAAS_NATIVE_CNI_STATE")
+            .expect("the control-plane fixture must supply a private CNI state directory"),
+    );
+    let config_directory = PathBuf::from(
+        env::var_os("NANOFAAS_NATIVE_CNI_CONFIG")
+            .expect("the control-plane fixture must supply the synthetic CNI configuration"),
+    );
     let cgroup = env::var("NANOFAAS_NATIVE_CGROUP").ok();
+
+    // The control plane owns the attachment: create the namespace and run ADD
+    // through the product lifecycle, then launch the task from that exact path.
+    let request = NetworkRequest {
+        namespace,
+        container_id: id,
+        token: [1; 16],
+        state_directory: &state_directory,
+        plugin_directory: &plugin_directory,
+        config_directory: &config_directory,
+        network_name: "nanofaas-test",
+        interface: "eth0",
+        timeout,
+        max_conflist_bytes: 4096,
+        max_receipt_bytes: 4096,
+    };
+    let attached = attach(&request)
+        .await
+        .expect("the control plane attaches the task network through Rust");
+    assert_eq!(attached.address.to_string(), "10.90.10.2");
+    assert_eq!(attached.namespace_path, request.namespace_path());
+    assert!(attached.namespace_path.is_file());
+    let network = attached.namespace_path.to_str().unwrap().to_owned();
+
+    // A release with an unrelated daemon namespace or container prefix must be
+    // rejected before any mutation, leaving this attempt's namespace intact.
+    for (foreign_namespace, foreign_container) in
+        [("another-daemon", id), (namespace, "unrelated-prefix-r1")]
+    {
+        let foreign = NetworkRequest {
+            namespace: foreign_namespace,
+            container_id: foreign_container,
+            ..request
+        };
+        assert!(matches!(
+            release(&foreign).await,
+            Err(NetworkError::Receipt(CniAttachmentError::IdentityMismatch))
+        ));
+        assert!(attached.namespace_path.is_file());
+    }
+
+    let peer = NetworkRequest {
+        namespace: "unrelated-daemon",
+        container_id: "unrelated-prefix-r1",
+        token: [9; 16],
+        ..request
+    };
+    let peer_attachment = attach(&peer).await.unwrap();
+    let ipam_directory = dir.join("ipam/nanofaas-test");
+    let own_allocation = ipam_directory.join(attached.address.to_string());
+    let peer_allocation = ipam_directory.join(peer_attachment.address.to_string());
+    assert!(own_allocation.exists() && peer_allocation.exists());
+    let store = CniAttachmentStore::new(&state_directory, 4096);
+
     let quiesce_request = |owner| CleanupRequest {
         namespace,
         container_id: id,
@@ -578,6 +646,7 @@ async fn product_launch_on_native_daemon() {
     std::fs::create_dir(&owned_scratch).unwrap();
     std::fs::create_dir(&foreign_scratch).unwrap();
     let invalid_scratch = scratch([3; 16]);
+    let live_scratch = scratch([4; 16]);
     std::fs::create_dir(&invalid_scratch).unwrap();
     let invalid_image = ImageProcess {
         user: Some("missing-image-account".into()),
@@ -595,7 +664,7 @@ async fn product_launch_on_native_daemon() {
         user_mountpoint,
         max_account_bytes: 65_536,
         overrides: OciProcessOverrides {
-            network_namespace: Some(&network),
+            network_namespace: Some(network.as_str()),
             cgroups_path: cgroup.as_deref(),
             ..OciProcessOverrides::default()
         },
@@ -638,6 +707,8 @@ async fn product_launch_on_native_daemon() {
             .is_some()
     );
     let task = Task::new(&metadata_namespace, id).unwrap();
+    // Exit 42 proves the image process also reached the fixture registry
+    // through the CNI gateway at 10.90.10.1:5284.
     assert_eq!(task.wait(&client, timeout).await.unwrap(), 42);
     // A foreign token must be refused before any task mutation. The owned task
     // is still present and stopped after the refusal.
@@ -667,7 +738,30 @@ async fn product_launch_on_native_daemon() {
             .unwrap()
             .is_some()
     );
-    let release = |owner| {
+
+    // Remove the operator's conflist before release. The durable receipt is
+    // the only source for the reverse-order DEL, so the saved original
+    // configuration must still release the host-local lease.
+    let config_path = config_directory.join("10-nanofaas.conflist");
+    let conflist_bytes = std::fs::read(&config_path).unwrap();
+    std::fs::remove_file(&config_path).unwrap();
+    release(&request)
+        .await
+        .expect("release uses the receipt's original conflist after the operator file is gone");
+    assert!(
+        !own_allocation.exists(),
+        "host-local lease was not released"
+    );
+    assert!(!attached.namespace_path.exists());
+    assert!(matches!(
+        store.read_owned(&request.attempt_key(), namespace, id),
+        Err(CniAttachmentError::Missing)
+    ));
+    assert!(peer_allocation.exists() && peer_attachment.namespace_path.is_file());
+    release(&peer).await.unwrap();
+    assert!(!peer_allocation.exists());
+
+    let release_artifacts = |owner| {
         release_runtime_artifacts(
             &client,
             quiesce_request(owner),
@@ -676,10 +770,12 @@ async fn product_launch_on_native_daemon() {
         )
     };
     assert!(matches!(
-        release([2; 16]).await,
+        release_artifacts([2; 16]).await,
         Err(CleanupFailure::Metadata(MetadataError::OwnershipMismatch))
     ));
-    release([1; 16]).await.unwrap();
+    // Metadata, snapshot and lease are released in that order after the
+    // network is gone.
+    release_artifacts([1; 16]).await.unwrap();
     assert!(
         record
             .observe_owned(&client, timeout)
@@ -688,28 +784,39 @@ async fn product_launch_on_native_daemon() {
             .is_none()
     );
     if cgroup.is_some() {
+        std::fs::write(&config_path, &conflist_bytes).unwrap();
+        let live_request = NetworkRequest {
+            token: [4; 16],
+            ..request
+        };
+        let reattached = attach(&live_request).await.unwrap();
+        std::fs::create_dir(&live_scratch).unwrap();
         let sleep = ["/bin/busybox".into(), "sleep".into(), "60".into()];
-        let mut running = launch_request([1; 16], &owned_scratch, &image.process);
+        let mut running = launch_request(live_request.token, &live_scratch, &image.process);
         running.overrides.command = Some(&sleep);
+        running.overrides.network_namespace = Some(reattached.namespace_path.to_str().unwrap());
         let pid = launch(&client, running).await.unwrap();
         let observed = task.observe(&client, timeout).await.unwrap().unwrap();
         assert_eq!((observed.pid, observed.status), (pid, TaskStatus::Running));
-        quiesce_owned_task(&client, quiesce_request([1; 16]))
+        quiesce_owned_task(&client, quiesce_request(live_request.token))
             .await
             .unwrap();
         assert!(task.observe(&client, timeout).await.unwrap().is_none());
-        release([1; 16]).await.unwrap();
+        std::fs::remove_file(&config_path).unwrap();
+        release(&live_request).await.unwrap();
+        release_artifacts(live_request.token).await.unwrap();
+        std::fs::remove_dir(&live_scratch).unwrap();
     }
     quiesce_owned_task(&client, quiesce_request([1; 16]))
         .await
         .expect("repeated cleanup also succeeds after metadata removal");
-    release([1; 16]).await.unwrap();
-    let invalid = launch(
-        &client,
-        launch_request([3; 16], &invalid_scratch, &invalid_image),
-    )
-    .await
-    .unwrap_err();
+    release(&request)
+        .await
+        .expect("repeated network release is idempotent");
+    release_artifacts([1; 16]).await.unwrap();
+    let mut invalid_request = launch_request([3; 16], &invalid_scratch, &invalid_image);
+    invalid_request.overrides.network_namespace = None;
+    let invalid = launch(&client, invalid_request).await.unwrap_err();
     assert!(matches!(
         invalid.detail,
         LaunchFailure::User(MountedUserError::Resolve {
@@ -735,7 +842,7 @@ async fn product_launch_on_native_daemon() {
     );
     assert!(task.observe(&client, timeout).await.unwrap().is_none());
     std::fs::remove_dir(&invalid_scratch).unwrap();
-    release([3; 16]).await.unwrap();
+    release_artifacts([3; 16]).await.unwrap();
     std::fs::remove_dir(&owned_scratch).unwrap();
     std::fs::remove_dir(&foreign_scratch).unwrap();
 }

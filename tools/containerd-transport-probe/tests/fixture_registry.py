@@ -27,7 +27,10 @@ def descriptor(media_type, body):
 directory = Path(sys.argv[1])
 architecture = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 busybox = os.environ.get("NANOFAAS_NATIVE_BUSYBOX")
-netns = os.environ.get("NANOFAAS_NATIVE_NETNS")
+# The control-plane fixture lets Rust create the namespace, so the CNI plugin
+# directory is the stable signal that the task reaches the registry through the
+# CNI gateway.
+cni = os.environ.get("NANOFAAS_NATIVE_NETNS") or os.environ.get("NANOFAAS_NATIVE_CNI")
 uncompressed = io.BytesIO()
 with tarfile.open(fileobj=uncompressed, mode="w") as archive:
     marker = tarfile.TarInfo("fixture.txt")
@@ -104,7 +107,7 @@ if busybox:
         user = "app"
         command += ' && test "$(/bin/busybox id -u)" = 1000 && test "$(/bin/busybox id -g)" = 1001'
         command += ' && case " $(/bin/busybox id -G) " in *" 1002 "*) true;; *) false;; esac'
-    if netns:
+    if cni:
         command += ' && /bin/busybox wget -q -O /dev/null http://10.90.10.1:5284/v2/'
     stop_mode = os.environ.get("NANOFAAS_NATIVE_STOP")
     if stop_mode:
@@ -154,6 +157,6 @@ class Registry(BaseHTTPRequestHandler):
         self.respond(False)
 
 
-with HTTPServer(("0.0.0.0" if netns else "127.0.0.1", 5284), Registry) as server:
+with HTTPServer(("0.0.0.0" if cni else "127.0.0.1", 5284), Registry) as server:
     directory.joinpath("registry-ready").touch()
     server.serve_forever()

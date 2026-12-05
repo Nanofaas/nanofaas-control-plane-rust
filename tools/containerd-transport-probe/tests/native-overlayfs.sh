@@ -66,6 +66,13 @@ cleanup() {
         python3 "$test_dir/fixture_cni.py" del "$fixture" || status=1
         ip netns delete nanofaas-cni-check || status=1
     fi
+    if [ -d "$fixture/cni-state" ]; then
+        for path in "$fixture"/cni-state/*.netns; do
+            if [ -f "$path" ] && mountpoint -q "$path"; then
+                umount "$path" || status=1
+            fi
+        done
+    fi
     if [ -f "$fixture/run-mounted" ]; then
         if mountpoint -q /run/netns; then
             umount /run/netns || status=1
@@ -92,11 +99,21 @@ mount --bind "$fixture/run" /run
 touch "$fixture/run-mounted"
 ip link set lo up
 if [ -n "${NANOFAAS_NATIVE_CNI-}" ]; then
-    ip netns add nanofaas-cni-check
-    export NANOFAAS_NATIVE_NETNS=/run/netns/nanofaas-cni-check
-    cni_attempted=1
-    python3 "$test_dir/fixture_cni.py" add "$fixture"
-    export NANOFAAS_NATIVE_CNI_RESULT="$fixture/cni-result.json"
+    if [ "${NANOFAAS_NATIVE_CONTROL_PLANE-}" = 1 ]; then
+        # The Rust lifecycle owns the attachment. Supply only the operator
+        # configuration and a private state directory; the control-plane test
+        # creates the namespace and runs ADD itself.
+        mkdir -p "$fixture/cni-config" "$fixture/cni-state"
+        python3 "$test_dir/fixture_cni.py" configure "$fixture"
+        export NANOFAAS_NATIVE_CNI_CONFIG="$fixture/cni-config"
+        export NANOFAAS_NATIVE_CNI_STATE="$fixture/cni-state"
+    else
+        ip netns add nanofaas-cni-check
+        export NANOFAAS_NATIVE_NETNS=/run/netns/nanofaas-cni-check
+        cni_attempted=1
+        python3 "$test_dir/fixture_cni.py" add "$fixture"
+        export NANOFAAS_NATIVE_CNI_RESULT="$fixture/cni-result.json"
+    fi
 fi
 mkdir -p "$fixture/registry-hosts/registry.invalid"
 cat > "$fixture/registry-hosts/registry.invalid/hosts.toml" <<'TOML'

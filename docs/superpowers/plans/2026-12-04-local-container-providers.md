@@ -212,6 +212,11 @@ reachable address. The Rust address selector follows the CNI interface
 index and sandbox. The same fixture reproduces Java choosing a host-side
 address. [Runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun) · [Java issue #338](https://github.com/Nanofaas/nanofaas/issues/338)
 
+The native control-plane fixture joins the Rust network and task
+operations for one attempt and confirms that releasing it preserves a
+second attachment. The product catalog still needs to drive that
+sequence. [Native evidence](../../reviews/2026-12-04-containerd-adapter-first-review.md#avvio-del-task-con-la-rete-rust)
+
 Use the existing serialized catalog lifecycle for desired state and
 ownership. Before mutation or adoption, bind a replica attempt to its daemon
 namespace, container ID, snapshot key and CNI attachment. Containerd owns

@@ -272,3 +272,14 @@ il token del singolo tentativo, mantenendo namespace e ID containerd nel
 record di proprietà. La prova nativa collega due tentativi con lo stesso
 ID e verifica che la pulizia del primo lasci intatto l’IP del secondo.
 [Riproduzione Java](../../tools/java-oracles/containerd-cni-identity/README.md) · [Issue Java #342](https://github.com/Nanofaas/nanofaas/issues/342)
+
+
+## Avvio del task con la rete Rust
+
+La fixture fornisce la configurazione sintetica e una directory privata.
+Il test del control plane crea l’attachment, avvia il task nel namespace
+restituito e verifica la richiesta del task al gateway del registry.
+Dopo l’arresto libera la rete con il conflist salvato, poi rimuove
+metadati, snapshot e lease. Un secondo tentativo reale conserva la
+propria allocazione mentre il primo viene rimosso. I test rifiutano anche
+un rilascio con namespace containerd o ID della replica diversi.

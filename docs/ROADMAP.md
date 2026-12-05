@@ -74,8 +74,10 @@ del task e degli artefatti. La prova con cgroup delegato riavvia il daemon
 e conferma che la replica conserva PID e raggiungibilità HTTP. Il
 lifecycle CNI del control plane recupera dal record durevole la
 configurazione di ADD e libera l’indirizzo anche dopo una modifica dei
-file CNI. La prova integrata di task e rete e il recupero dal catalogo
-nelle normali registrazioni restano condizioni per esporre il provider.
+file CNI. La fixture integrata avvia il task nel namespace preparato
+da Rust e verifica la richiesta HTTP verso il registry. Il recupero
+dal catalogo e il dispatch nelle normali registrazioni restano
+condizioni per esporre il provider.
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
 

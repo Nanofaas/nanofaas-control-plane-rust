@@ -44,7 +44,13 @@ def call(command, plugin, result):
     return json.loads(response.stdout) if command == "ADD" else None
 
 
-if action == "add":
+if action == "configure":
+    (directory / "cni-config" / "10-nanofaas.conflist").write_text(json.dumps({
+        "cniVersion": "1.0.0",
+        "name": "nanofaas-test",
+        "plugins": chain,
+    }))
+elif action == "add":
     result = None
     for plugin in chain:
         result = call("ADD", plugin, result)
