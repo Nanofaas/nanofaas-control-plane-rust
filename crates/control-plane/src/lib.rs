@@ -5,6 +5,7 @@ pub(crate) mod boot_duration;
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;
+mod atomic_file;
 pub(crate) mod catalog;
 pub(crate) mod catalog_coordinator;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]

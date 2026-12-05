@@ -41,7 +41,8 @@ fn a_temporary_is_private_at_creation_before_any_chmod() {
             .as_nanos()
     ));
     fs::create_dir(&parent).unwrap();
-    let (path, file) = create_temporary(&parent).unwrap();
+    let (path, file) =
+        crate::atomic_file::create_temporary(&parent, TEMP_PREFIX, TEMP_SUFFIX).unwrap();
     let initial_mode = file.metadata().unwrap().permissions().mode();
     drop(file);
     fs::remove_file(path).unwrap();
