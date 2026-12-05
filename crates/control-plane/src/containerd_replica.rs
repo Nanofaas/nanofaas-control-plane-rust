@@ -1240,6 +1240,7 @@ async fn product_launch_on_native_daemon() {
         plugin_directory,
         config_directory,
         network_name: "nanofaas-test".to_owned(),
+        callback_url: None,
         timeout,
         stop_timeout: Duration::from_secs(10),
         cni_plugin_timeout: Duration::from_secs(30),

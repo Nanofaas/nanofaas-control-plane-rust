@@ -39,11 +39,13 @@ pub(crate) fn supports_ordinary_dispatch(spec: &FunctionSpec) -> bool {
     !crate::container_one_shot::enabled_for(spec)
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct ContainerdConfig {
     pub(crate) location: RecoveryLocation,
     pub(crate) plugin_directory: PathBuf,
     pub(crate) config_directory: PathBuf,
     pub(crate) network_name: String,
+    pub(crate) callback_url: Option<String>,
     /// Bounded RPC and management observation timeout.
     pub(crate) timeout: Duration,
     pub(crate) stop_timeout: Duration,
@@ -710,7 +712,7 @@ impl PreparedAttempt {
         config: &ContainerdConfig,
         spec: &FunctionSpec,
     ) -> Result<String, LifecycleError> {
-        let environment: Vec<_> = runtime_environment(spec, None)
+        let environment: Vec<_> = runtime_environment(spec, config.callback_url.as_deref())
             .into_iter()
             .map(|(key, value)| format!("{key}={value}"))
             .collect();

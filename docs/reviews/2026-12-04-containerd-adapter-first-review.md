@@ -762,3 +762,17 @@ configures the control-plane API listener. The containerd deployment
 uses the observed CNI address for each function endpoint. This keeps
 listener ownership with the server and replica addressing with the
 provider. [Java issue #344](https://github.com/Nanofaas/nanofaas/issues/344)
+
+### Callback injection at replica launch
+
+The containerd facade passes its configured callback base URL through
+the shared function runtime environment builder. The reserved
+`CALLBACK_URL` submitted with a function cannot override the provider
+setting.
+
+The BusyBox process in the native registration fixture checks the
+environment before starting its readiness endpoint. Before wiring the
+setting, the fixture timed out awaiting the final catalog save. With
+the configured value injected, the delegated native suite passed in
+85.68 seconds, including the original SDK fixture. No callback delivery
+was required for this environment check.

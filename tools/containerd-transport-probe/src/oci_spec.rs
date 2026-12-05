@@ -15,7 +15,7 @@ const OCI_SPEC_TYPE_URL: &str = "types.containerd.io/opencontainers/runtime-spec
 const RUNC_OPTIONS_TYPE_URL: &str = "containerd.runc.v1.Options";
 
 /// Options for the `io.containerd.runc.v2` runtime.
-#[derive(Message)]
+#[derive(Clone, Message)]
 pub struct RuntimeOptions {
     #[prost(bool, tag = "2")]
     pub no_new_keyring: bool,

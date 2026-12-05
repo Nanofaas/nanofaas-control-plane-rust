@@ -443,6 +443,12 @@ pub(crate) async fn verify_registration(
     config: Arc<ContainerdConfig>,
     image: &str,
 ) {
+    const CALLBACK_URL: &str = "http://127.0.0.1:12345/v1/internal/executions";
+    let config = Arc::new(ContainerdConfig {
+        callback_url: Some(CALLBACK_URL.to_owned()),
+        ..config.as_ref().clone()
+    });
+
     assert!(matches!(
         recover_ready_endpoint(&config, &Default::default(), LIMITS.max_bytes).await,
         Err(LifecycleError::MissingRecord)
@@ -487,7 +493,10 @@ pub(crate) async fn verify_registration(
             "image": image,
             "executionMode": "DEPLOYMENT",
             "scalingConfig": {"minReplicas": replicas, "maxReplicas": replicas},
-            "command": ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/app"],
+            "env": {"CALLBACK_URL": "http://127.0.0.1:23456"},
+            "command": ["/bin/busybox", "sh", "-ec",
+                r#"test "$CALLBACK_URL" = "$1"; exec /bin/busybox httpd -f -p 8080 -h /app"#,
+                "verify-callback-url", CALLBACK_URL],
         }));
         let register = tokio::spawn({
             let owner = Arc::clone(&owner);
