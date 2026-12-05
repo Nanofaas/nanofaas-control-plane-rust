@@ -21,7 +21,8 @@ use crate::{
         ContainerdConfig, LifecycleError, cleanup_catalog_attempt, recover_ready_endpoint,
     },
     containerd_recovery::{
-        AttemptIdentity, AttemptPhase, AttemptRecord, RecordError, RecoveryLocation, read, store,
+        AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, RecordError, RecoveryLocation,
+        read_single, store_single,
     },
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
@@ -178,7 +179,7 @@ pub(crate) async fn verify_pending_catalog(fixture: &Path, config: &ContainerdCo
             .iter()
             .find(|entry| entry.spec.name.as_deref() == Some(pending.name.as_str()))
             .unwrap();
-        let record = read(
+        let record = read_single(
             &entry.deployment_metadata.deployment_objects,
             LIMITS.max_bytes,
         )
@@ -348,7 +349,7 @@ pub(crate) async fn verify_http_dispatch(
         Some(endpoint),
         "the published catalog must retain the endpoint dispatch used"
     );
-    let published = read(
+    let published = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -400,7 +401,7 @@ pub(crate) async fn verify_http_dispatch(
     assert_eq!(partial["error"], "FUNCTION_REMOVAL_PENDING");
     let [pending]: [crate::catalog::CatalogEntry; 1] =
         catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let pending = read(
+    let pending = read_single(
         &pending.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -506,7 +507,7 @@ pub(crate) async fn verify_registration(
         ));
         let [entry]: [crate::catalog::CatalogEntry; 1] =
             catalog.load(LIMITS).unwrap().try_into().unwrap();
-        let pending = read(
+        let pending = read_single(
             &entry.deployment_metadata.deployment_objects,
             LIMITS.max_bytes,
         )
@@ -542,7 +543,7 @@ pub(crate) async fn verify_registration(
             assert!(!owner.is_failed());
         } else {
             let [entry]: [crate::catalog::CatalogEntry; 1] = entries.try_into().unwrap();
-            let published = read(
+            let published = read_single(
                 &entry.deployment_metadata.deployment_objects,
                 LIMITS.max_bytes,
             )
@@ -700,7 +701,7 @@ pub(crate) async fn verify_published_startup(
 
     let catalog = Catalog::new(catalog_path.clone());
     let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let published = read(
+    let published = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -724,9 +725,21 @@ pub(crate) async fn verify_published_startup(
         .unwrap();
     assert_eq!(before.status, TaskStatus::Running);
 
-    // A control-plane restart leaves the owned daemon task in place.
+    // Reopen a catalog written in the original single-attempt format.
     drop(router);
     drop(state);
+    let mut legacy = entry;
+    legacy.deployment_metadata.deployment_objects.insert(
+        CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(),
+        json!({
+            "version": 1,
+            "phase": published.phase,
+            "location": published.location,
+            "identity": &identity,
+        })
+        .to_string(),
+    );
+    catalog.save(&[legacy], LIMITS).unwrap();
 
     let restarted = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
         .await
@@ -741,7 +754,7 @@ pub(crate) async fn verify_published_startup(
     ));
 
     let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let record = read(
+    let record = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -883,7 +896,7 @@ pub(crate) async fn verify_replacement_startup(
     assert_eq!(status.as_u16(), 201, "{}", String::from_utf8_lossy(&body));
 
     let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let published = read(
+    let published = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -923,7 +936,7 @@ pub(crate) async fn verify_replacement_startup(
         DispatchLookup::Available(..)
     ));
     let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let replacement = read(
+    let replacement = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -955,8 +968,9 @@ pub(crate) async fn verify_replacement_startup(
     let mut replacing_entry = entry.clone();
     let mut replacing = replacement.clone();
     replacing.phase = AttemptPhase::Replacing;
-    store(
+    store_single(
         &mut replacing_entry.deployment_metadata.deployment_objects,
+        AttemptIntent::Desired,
         &replacing,
         LIMITS.max_bytes,
     )
@@ -991,7 +1005,7 @@ pub(crate) async fn verify_replacement_startup(
         .await
         .unwrap();
     let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let resumed_record = read(
+    let resumed_record = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -1021,8 +1035,9 @@ pub(crate) async fn verify_replacement_startup(
     // Lose the task after a durable replacement intent. The previous network
     // and snapshot can still be present even though no task is observable.
     let mut entry = entry;
-    store(
+    store_single(
         &mut entry.deployment_metadata.deployment_objects,
+        AttemptIntent::Desired,
         &replacing,
         LIMITS.max_bytes,
     )
@@ -1056,7 +1071,7 @@ pub(crate) async fn verify_replacement_startup(
         DispatchLookup::Available(..)
     ));
     let [entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let recovered = read(
+    let recovered = read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -1136,7 +1151,7 @@ pub(crate) async fn verify_pending_startup(
     owner.join().await.unwrap();
 
     let [pending_entry]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
-    let pending = read(
+    let pending = read_single(
         &pending_entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )
@@ -1180,7 +1195,13 @@ pub(crate) async fn verify_pending_startup(
             token: [0x11; 16],
         },
     );
-    store(&mut mismatched_objects, &mismatched, LIMITS.max_bytes).unwrap();
+    store_single(
+        &mut mismatched_objects,
+        AttemptIntent::Cleanup,
+        &mismatched,
+        LIMITS.max_bytes,
+    )
+    .unwrap();
     entries.push(deployment_entry("startup-mismatched", mismatched_objects));
 
     entries.push(deployment_entry(
@@ -1189,27 +1210,45 @@ pub(crate) async fn verify_pending_startup(
     ));
     let mut duplicate = pending_entry;
     duplicate.spec.name = Some("startup-duplicate".to_owned());
-    entries.push(duplicate);
-    catalog.save(&entries, LIMITS).unwrap();
+    let mut duplicate_inside_record = duplicate.clone();
+    duplicate_inside_record
+        .deployment_metadata
+        .deployment_objects
+        .insert(
+            CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(),
+            json!({
+                "version": 2,
+                "intent": "cleanup",
+                "attempts": { "1": &pending, "2": &pending },
+            })
+            .to_string(),
+        );
+    for conflicting_entry in [duplicate, duplicate_inside_record] {
+        entries.push(conflicting_entry);
+        catalog.save(&entries, LIMITS).unwrap();
 
-    let ambiguous =
-        crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config)).await;
-    assert!(matches!(
-        ambiguous,
-        Err(crate::state::AppStateError::Catalog(message))
-            if message.contains("duplicate containerd attempt token")
-    ));
-    assert_eq!(
-        task.observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        TaskStatus::Running
-    );
-    assert_eq!(catalog.load(LIMITS).unwrap().len(), entries.len());
+        let ambiguous =
+            crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config)).await;
+        assert!(
+            matches!(
+                ambiguous,
+                Err(crate::state::AppStateError::Catalog(message))
+                    if message.contains("duplicate containerd attempt token")
+            ),
+            "duplicate ownership must fence all runtime calls"
+        );
+        assert_eq!(
+            task.observe(&client, config.timeout)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            TaskStatus::Running
+        );
+        assert_eq!(catalog.load(LIMITS).unwrap().len(), entries.len());
+        entries.pop();
+    }
 
-    entries.pop();
     catalog.save(&entries, LIMITS).unwrap();
     let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
         .await

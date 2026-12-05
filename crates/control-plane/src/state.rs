@@ -9,7 +9,7 @@ use crate::config::{Config, ConfigError};
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdConfig,
-    StartupAttempt::{Invalid, Pending, Published, Replacing, Unowned},
+    StartupAttempt::{Cleanup, DesiredEmpty, Invalid, Published, Replacing, Unowned, Unsupported},
     classify_startup, cleanup_catalog_attempt, prepare, publish_catalog_replacement,
     recover_ready_endpoint,
 };
@@ -2798,7 +2798,7 @@ async fn reconcile_containerd_catalog(
         let unavailable = match phase {
             Unowned => "legacy containerd record has no owned attempt".to_owned(),
             Invalid => "invalid containerd attempt or recovery location".to_owned(),
-            Pending => match cleanup_catalog_attempt(provider, objects, limits.max_bytes).await {
+            Cleanup => match cleanup_catalog_attempt(provider, objects, limits.max_bytes).await {
                 Ok(()) => {
                     registry.detach(&name);
                     changed = true;
@@ -2806,6 +2806,10 @@ async fn reconcile_containerd_catalog(
                 }
                 Err(error) => error.to_string(),
             },
+            DesiredEmpty => "containerd desired deployment has no attempts".to_owned(),
+            Unsupported => {
+                "containerd multi-attempt deployment is not supported by startup".to_owned()
+            }
             Published | Replacing => {
                 match recover_ready_endpoint(provider, objects, limits.max_bytes).await {
                     Ok(Some(endpoint)) => {

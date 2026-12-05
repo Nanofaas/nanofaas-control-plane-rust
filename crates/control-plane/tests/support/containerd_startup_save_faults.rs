@@ -9,7 +9,7 @@ use crate::{
     AppState, Config,
     catalog::{Catalog, CatalogLimits, test_hooks::FaultPoint},
     containerd_lifecycle::ContainerdConfig,
-    containerd_recovery::{AttemptPhase, AttemptRecord, read},
+    containerd_recovery::{AttemptPhase, AttemptRecord, read_single},
     state::{AppStateError, with_containerd_startup_save_fault},
 };
 
@@ -24,7 +24,7 @@ fn attempt(catalog: &Catalog) -> AttemptRecord {
         panic!("one function must remain in the catalog");
     };
     assert_eq!(entry.deployment_metadata.desired_replicas, Some(1));
-    read(
+    read_single(
         &entry.deployment_metadata.deployment_objects,
         LIMITS.max_bytes,
     )

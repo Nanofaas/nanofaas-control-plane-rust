@@ -757,7 +757,7 @@ async fn product_launch_on_native_daemon() {
     use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, attach, release};
     use crate::containerd_lifecycle::{ContainerdConfig, LifecycleError, cleanup, prepare};
     use crate::containerd_recovery::{
-        AttemptPhase, RecordError, RecoveryLocation, read, store as save_record,
+        AttemptIntent, AttemptPhase, RecordError, RecoveryLocation, read_single, store_single,
     };
     use nanofaas_containerd_transport_probe::{
         Platform, connect_version, first_task_address, load_image, pull_overlayfs,
@@ -1313,8 +1313,14 @@ async fn product_launch_on_native_daemon() {
     let receipt_count = std::fs::read_dir(&receipt_directory).unwrap().count();
     let prepared = prepare(&config, image_id).await.unwrap();
     let mut objects = std::collections::BTreeMap::new();
-    save_record(&mut objects, prepared.record(), 4096).unwrap();
-    let persisted = read(&objects, 4096).unwrap().unwrap();
+    store_single(
+        &mut objects,
+        AttemptIntent::Cleanup,
+        prepared.record(),
+        4096,
+    )
+    .unwrap();
+    let persisted = read_single(&objects, 4096).unwrap().unwrap();
     let identity = &persisted.identity;
     let metadata = ContainerRecord::new(
         &metadata_namespace,

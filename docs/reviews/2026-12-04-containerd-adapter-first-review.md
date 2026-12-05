@@ -368,6 +368,28 @@ identità. L’avvio successivo legge la fase effettivamente scritta e
 mantiene la replica e il PID già presenti. Dopo il recupero, DELETE
 rimuove la replica e restituisce 204 in tutti i casi.
 
+### Formato di catalogo per repliche indicizzate
+
+Il formato privato v2 usa la stessa chiave del catalogo, un intento
+della funzione e gli identificativi dei tentativi per indice da 1.
+Il numero desiderato resta nei metadati del catalogo. L’intento di
+pulizia rende esplicito che l’avvio non può riadottare le risorse.
+Una mappa vuota con intento di mantenere la funzione non la cancella.
+
+Il lettore importa i record v1 come replica di indice 1. La fixture
+nativa riapre un catalogo v1 e verifica la stessa identità, lo stesso
+PID e una nuova invocazione tramite l’SDK Rust originale. Le fixture
+del codec provano mappe vuote e sparse, indici duplicati o non validi e
+identità duplicate. Prima di interagire con containerd il recupero
+confronta anche le identità decodificabili dei record che poi rifiuta.
+La fixture con un task in esecuzione verifica che un conflitto fra
+record o all’interno di un singolo record lasci task e catalogo intatti.
+
+Il percorso d’avvio e le mutazioni usano ancora la proiezione di una
+sola replica per questa anteprima. Le raccolte più ampie restano
+conservate nel catalogo fino all’integrazione dell’ammissione e dello
+scaling multi-replica.
+
 Il record CNI consegnato da DeepSeek è stato ridotto e riusa il
 serializzatore limitato del catalogo. Dopo la creazione, l’aggiornamento può
 salvare solo il risultato di ADD. Lettura, aggiornamento e cancellazione

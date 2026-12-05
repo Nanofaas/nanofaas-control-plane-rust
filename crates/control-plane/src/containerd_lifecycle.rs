@@ -19,7 +19,8 @@ use crate::container_readiness::ReadinessProbe;
 
 use crate::containerd_cni_lifecycle::NetworkRequest;
 use crate::containerd_recovery::{
-    AttemptIdentity, AttemptPhase, AttemptRecord, RecordError, RecoveryLocation,
+    AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, AttemptsRecord, RecordError,
+    RecoveryLocation,
 };
 use crate::containerd_replica::{
     AttemptError, CleanupRequest, LaunchRequest, StartedAttempt, begin_attempt, cleanup_attempt,
@@ -213,8 +214,13 @@ impl PreparedAttempt {
         objects: &mut BTreeMap<String, String>,
         max_bytes: usize,
     ) -> Result<(), LifecycleError> {
-        crate::containerd_recovery::store(objects, &self.record, max_bytes)
-            .map_err(LifecycleError::Record)
+        crate::containerd_recovery::store_single(
+            objects,
+            AttemptIntent::Cleanup,
+            &self.record,
+            max_bytes,
+        )
+        .map_err(LifecycleError::Record)
     }
 
     /// Encode the same attempt identity with the PUBLISHED phase. The identity
@@ -226,21 +232,38 @@ impl PreparedAttempt {
         let mut record = self.record.clone();
         record.phase = AttemptPhase::Published;
         let mut objects = BTreeMap::new();
-        crate::containerd_recovery::store(&mut objects, &record, max_bytes)
-            .map_err(LifecycleError::Record)?;
+        crate::containerd_recovery::store_single(
+            &mut objects,
+            AttemptIntent::Desired,
+            &record,
+            max_bytes,
+        )
+        .map_err(LifecycleError::Record)?;
         Ok(objects)
     }
 
     /// Encode the new identity while preserving other deployment objects.
+    /// A scalar replacement may only replace an existing single index-1
+    /// attempt; empty and multi-attempt records are left untouched.
     pub(crate) fn store_replacing(
         &self,
         objects: &mut BTreeMap<String, String>,
         max_bytes: usize,
     ) -> Result<(), LifecycleError> {
+        let existing = catalog_record(objects, max_bytes)?;
+        if existing.intent != AttemptIntent::Desired {
+            return Err(LifecycleError::PendingRecord);
+        }
+        existing.single_attempt().map_err(LifecycleError::Record)?;
         let mut record = self.record.clone();
         record.phase = AttemptPhase::Replacing;
-        crate::containerd_recovery::store(objects, &record, max_bytes)
-            .map_err(LifecycleError::Record)
+        crate::containerd_recovery::store_single(
+            objects,
+            AttemptIntent::Desired,
+            &record,
+            max_bytes,
+        )
+        .map_err(LifecycleError::Record)
     }
 
     /// Starts one task and returns its invocation endpoint after HTTP readiness.
@@ -309,15 +332,19 @@ pub(crate) async fn recover_ready_endpoint(
     max_bytes: usize,
 ) -> Result<Option<String>, LifecycleError> {
     let record = catalog_record(objects, max_bytes)?;
-    if record.phase == AttemptPhase::Pending {
+    if record.intent == AttemptIntent::Cleanup {
         return Err(LifecycleError::PendingRecord);
     }
-    let client = config.recovery_client(&record).await?;
-    let network = config.network(&record.identity);
-    let attempt = observe_running_attempt(&client, &network, config.attempt_request(&record))
+    let attempt = record.single_attempt().map_err(LifecycleError::Record)?;
+    if attempt.phase == AttemptPhase::Pending {
+        return Err(LifecycleError::PendingRecord);
+    }
+    let client = config.recovery_client(attempt).await?;
+    let network = config.network(&attempt.identity);
+    let observed = observe_running_attempt(&client, &network, config.attempt_request(attempt))
         .await
         .map_err(LifecycleError::Attempt)?;
-    match attempt {
+    match observed {
         Some(started) => ready_endpoint(config, started).await.map(Some),
         None => Ok(None),
     }
@@ -329,10 +356,18 @@ pub(crate) fn publish_catalog_replacement(
     max_bytes: usize,
 ) -> Result<(), LifecycleError> {
     let mut record = catalog_record(objects, max_bytes)?;
-    if record.phase != AttemptPhase::Replacing {
+    if record.intent != AttemptIntent::Desired {
         return Err(LifecycleError::PendingRecord);
     }
-    record.phase = AttemptPhase::Published;
+    {
+        let attempt = record
+            .single_attempt_mut()
+            .map_err(LifecycleError::Record)?;
+        if attempt.phase != AttemptPhase::Replacing {
+            return Err(LifecycleError::PendingRecord);
+        }
+        attempt.phase = AttemptPhase::Published;
+    }
     crate::containerd_recovery::store(objects, &record, max_bytes).map_err(LifecycleError::Record)
 }
 
@@ -343,7 +378,8 @@ pub(crate) async fn cleanup_catalog_attempt(
     max_bytes: usize,
 ) -> Result<(), LifecycleError> {
     let record = catalog_record(objects, max_bytes)?;
-    cleanup(config, &record).await
+    let attempt = record.single_attempt().map_err(LifecycleError::Record)?;
+    cleanup(config, attempt).await
 }
 
 /// Startup classification for one recognized containerd catalog entry.
@@ -352,9 +388,11 @@ pub(crate) enum StartupAttempt {
     /// No owned attempt record. Legacy records remain unavailable pending the
     /// migration decision and never authorize cleanup.
     Unowned,
-    /// A structurally valid PENDING attempt may be cleaned by its exact
-    /// durable identity.
-    Pending,
+    /// A cleanup intent with one exact index-1 attempt may be cleaned by its
+    /// durable identity and must not be readopted.
+    Cleanup,
+    /// A desired deployment with no attempts keeps the function registered.
+    DesiredEmpty,
     /// A structurally valid REPLACING attempt belongs to a function that is
     /// still desired. Its exact identity may be published when ready or
     /// cleaned and replaced when absent.
@@ -362,6 +400,9 @@ pub(crate) enum StartupAttempt {
     /// A structurally valid PUBLISHED attempt may be resumed after runtime
     /// readiness.
     Published,
+    /// A structurally valid multi-attempt or non-index-1 record that the
+    /// current single-replica startup paths must not mutate.
+    Unsupported,
     /// Malformed or locator-mismatched ownership cannot authorize cleanup or adoption.
     Invalid,
 }
@@ -376,21 +417,35 @@ pub(crate) fn classify_startup<'a>(
     let mut classified = Vec::new();
     let mut owned = Vec::new();
     for objects in entries {
-        let state = match crate::containerd_recovery::read(objects, max_bytes) {
+        let state = match crate::containerd_recovery::decode_for_startup(objects, max_bytes) {
             Ok(Some(record)) => {
-                let state = if record.verify_location(&config.location).is_err() {
+                let state = if record.validate().is_err()
+                    || record
+                        .attempts
+                        .values()
+                        .any(|attempt| attempt.verify_location(&config.location).is_err())
+                {
                     StartupAttempt::Invalid
+                } else if record.intent == AttemptIntent::Desired && record.attempts.is_empty() {
+                    StartupAttempt::DesiredEmpty
                 } else {
-                    match record.phase {
-                        AttemptPhase::Pending => StartupAttempt::Pending,
-                        AttemptPhase::Replacing => StartupAttempt::Replacing,
-                        AttemptPhase::Published => StartupAttempt::Published,
+                    match record.single_attempt() {
+                        Ok(_) if record.intent == AttemptIntent::Cleanup => StartupAttempt::Cleanup,
+                        Ok(attempt) => match attempt.phase {
+                            AttemptPhase::Replacing => StartupAttempt::Replacing,
+                            AttemptPhase::Published => StartupAttempt::Published,
+                            AttemptPhase::Pending => StartupAttempt::Unsupported,
+                        },
+                        Err(_) => StartupAttempt::Unsupported,
                     }
                 };
-                owned.push(record);
+                owned.extend(record.attempts.into_values());
                 state
             }
             Ok(None) => StartupAttempt::Unowned,
+            Err(error @ (RecordError::DuplicateIndex | RecordError::InvalidIndex)) => {
+                return Err(LifecycleError::Record(error));
+            }
             Err(_) => StartupAttempt::Invalid,
         };
         classified.push(state);
@@ -407,19 +462,26 @@ pub(crate) fn prepare_catalog_cleanup(
     max_bytes: usize,
 ) -> Result<String, LifecycleError> {
     let mut record = catalog_record(objects, max_bytes)?;
-    record
-        .verify_location(&config.location)
-        .map_err(LifecycleError::Record)?;
-    record.phase = AttemptPhase::Pending;
+    let id = {
+        let attempt = record
+            .single_attempt_mut()
+            .map_err(LifecycleError::Record)?;
+        attempt
+            .verify_location(&config.location)
+            .map_err(LifecycleError::Record)?;
+        attempt.phase = AttemptPhase::Pending;
+        attempt.identity.container_id.clone()
+    };
+    record.intent = AttemptIntent::Cleanup;
     crate::containerd_recovery::store(objects, &record, max_bytes)
         .map_err(LifecycleError::Record)?;
-    Ok(record.identity.container_id)
+    Ok(id)
 }
 
 fn catalog_record(
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
-) -> Result<AttemptRecord, LifecycleError> {
+) -> Result<AttemptsRecord, LifecycleError> {
     crate::containerd_recovery::read(objects, max_bytes)
         .map_err(LifecycleError::Record)?
         .ok_or(LifecycleError::MissingRecord)
