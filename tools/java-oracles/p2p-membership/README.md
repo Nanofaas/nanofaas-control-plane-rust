@@ -467,8 +467,8 @@ set `nanofaas.p2p.external-host` to an explicit advertised hostname or IP.
 The port defaults to 0 and the actual bound port is advertised.
 `nanofaas.p2p.node-id` and the comma-separated `nanofaas.p2p.seeds` are optional.
 The preview uses a shared internal capacity of 16 for membership and transport
-work. The core profile excludes the preview, and recipe assembly continues
-to require the remaining public P2P capabilities.
+work. The core profile excludes this runtime. The public `p2p-discovery`
+feature selects the same runtime and adds its administrative OpenAPI fragment.
 
 With the pinned Java fixture classpath described above, the following builds
 the preview and tests it in a loopback-only namespace.
@@ -713,3 +713,33 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features p2p-membership-preview --test p2p_membership_process \
   participation_state_route_orders_projections_departure_and_rejoin
 ```
+
+## Public release recipe
+
+```sh
+cargo run --locked --offline -p xtask -- recipe validate --recipe recipes/p2p-discovery.yaml
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/p2p-discovery.yaml --output artifacts/p2p-discovery
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-discovery --test m3_openapi_composition --test openapi_routes \
+  --test p2p_membership_process
+```
+
+The Linux x86-64 release from `2d79789` weighs 10,887,960 bytes. SHA-256
+`7c0658919c22bc19a37e34d0cacf229864ee1eca6b6921e82d3fdb59139f4bc1`.
+The artifact manifest lists only `p2p-discovery`. Compared to the core,
+its served OpenAPI adds nine operations across seven paths. The artifact
+probe exercised activation, rebind conflict and reentry on loopback.
+The largest RSS observed so far in the single-node startup probe was
+6,744 KiB for the P2P binary and 5,316 KiB for the core. These are startup
+and HTTP smoke measurements before membership traffic at scale.
+
+The dependency check confirms that the public feature resolves the same
+normal and build package graph as the private membership preview on Linux.
+The shared YAML parser is limited to P2P and the existing Kubernetes and
+offload preview users. A renamed dependency in a generated Cargo fixture
+verifies rejection when the parser enters a core build. The check covered
+1,253 feature profiles on `x86_64-unknown-linux-gnu`. The source check passed
+its ten declared rules and reported 8,598 unresolved references outside its
+verified rule coverage. See the [architecture verification scope](../../../docs/architecture/README.md) for what source
+checks cover.
