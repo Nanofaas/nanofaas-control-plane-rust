@@ -233,17 +233,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
     async fn java_seed_admits_and_removes_a_rust_peer_over_tcp() {
-        use std::{sync::Arc, time::Duration};
+        use std::time::Duration;
 
         use tokio::io::{AsyncBufReadExt, BufReader};
 
         use crate::p2p_membership_service::MembershipService;
-        use crate::p2p_membership_sync::{
-            Member, MemberStatus, MembershipRecord,
-            gossip::{self, Gossip, MembershipGossip},
-        };
-        use crate::p2p_transport;
-
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe";
         let mut java = start_java_membership_probe(CLASS, &["", "localhost"]);
         let mut lines = BufReader::new(java.child().stdout.take().unwrap()).lines();
@@ -258,7 +252,7 @@ mod tests {
             let local = membership_probe_member("rust-probe");
             let service = MembershipService::start(
                 "127.0.0.1:0".parse().unwrap(),
-                local.clone(),
+                local,
                 vec![anchor.into()],
                 4,
             )
@@ -281,32 +275,14 @@ mod tests {
                 .expect("no Java membership event");
             assert_eq!(result, format!("ADDED {address}"));
 
-            let leaving = gossip::encode(&MembershipGossip {
-                sender: address.clone(),
-                from: local.id.clone(),
-                entries: vec![Gossip {
-                    gossiper_id: local.id.clone(),
-                    sequence: 0,
-                    record: Arc::new(MembershipRecord {
-                        member: Arc::new(Member {
-                            address: address.clone(),
-                            ..local
-                        }),
-                        status: MemberStatus::Leaving,
-                        incarnation: 1,
-                    }),
-                }],
-            })
-            .unwrap();
-            p2p_transport::send(anchor, &leaving).await.unwrap();
-            let result = lines
-                .next_line()
+            service.close().await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
                 .await
+                .expect("Java did not observe an orderly Rust departure")
                 .unwrap()
                 .expect("no Java removal event");
             assert_eq!(result, format!("REMOVED {address}"));
             assert!(java.wait().await.unwrap().success());
-            service.close().await.unwrap();
         })
         .await;
         if exchange.is_err() {
