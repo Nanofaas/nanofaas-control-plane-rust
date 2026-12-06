@@ -11,6 +11,7 @@ use crate::{
     p2p_membership_admission::{MembershipAdmission, namespaces_related},
     p2p_membership_sync::{
         Member, MemberStatus, MembershipRecord, MembershipSync, SyncKind,
+        gossip::Gossip,
         metadata::{MetadataEnvelope, Payload},
     },
 };
@@ -20,7 +21,7 @@ const JAVA_NULL_METADATA: [u8; 5] = [0xac, 0xed, 0, 5, 0x70];
 
 pub(crate) enum MetadataOutcome {
     Reply(MetadataEnvelope),
-    Admitted(Arc<MembershipRecord>),
+    Admitted(Arc<MembershipRecord>, Option<Gossip>),
 }
 
 struct IncomingSync {
@@ -52,6 +53,10 @@ impl MembershipBootstrap {
 
     pub(crate) fn local_member(&self) -> &Arc<Member> {
         &self.local.member
+    }
+
+    pub(crate) fn local_record(&self) -> &Arc<MembershipRecord> {
+        &self.local
     }
 
     pub(crate) fn departure(&self) -> Arc<MembershipRecord> {
@@ -215,13 +220,13 @@ impl MembershipBootstrap {
         acknowledgement.chain(seed_slot).min()
     }
 
-    pub(crate) fn request_metadata(
+    pub(crate) fn request_gossip_metadata(
         &mut self,
-        record: Arc<MembershipRecord>,
+        entry: Gossip,
         current: Option<&MembershipRecord>,
         now: Instant,
     ) -> Option<MetadataEnvelope> {
-        self.admission.request(record, current, now)
+        self.admission.request_gossip(entry, current, now)
     }
 
     pub(crate) fn discard_metadata(&mut self, id: &str) {
@@ -250,7 +255,7 @@ impl MembershipBootstrap {
                 let previous = current.get(&member.id).map(Arc::as_ref);
                 self.admission
                     .confirm(message, previous, now)
-                    .map(MetadataOutcome::Admitted)
+                    .map(|(record, gossip)| MetadataOutcome::Admitted(record, gossip))
             }
         }
     }
@@ -323,7 +328,8 @@ mod tests {
                 bytes: vec![0xac, 0xed, 0, 5, 0x70],
             },
         };
-        let Some(MetadataOutcome::Admitted(record)) = bootstrap.metadata(response, &current, next)
+        let Some(MetadataOutcome::Admitted(record, _)) =
+            bootstrap.metadata(response, &current, next)
         else {
             panic!("expected confirmed membership");
         };
@@ -408,7 +414,8 @@ mod tests {
                 bytes: JAVA_NULL_METADATA.to_vec(),
             },
         };
-        let Some(MetadataOutcome::Admitted(peer)) = bootstrap.metadata(reply, &current, now) else {
+        let Some(MetadataOutcome::Admitted(peer, _)) = bootstrap.metadata(reply, &current, now)
+        else {
             panic!("expected admitted peer");
         };
         current.insert(peer.member.id.clone(), peer);

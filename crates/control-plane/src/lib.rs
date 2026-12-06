@@ -157,6 +157,8 @@ mod p2p_file_format;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_frame;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+mod p2p_gossip_rounds;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_java_wire;
 #[cfg(test)]
 mod p2p_latency;

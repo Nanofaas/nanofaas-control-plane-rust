@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Restano composizione pubblica, scambio applicativo, API, persistenza e produzione periodica del gossip. |
+| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Restano composizione pubblica, scambio applicativo, API e persistenza. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1245,8 +1245,7 @@ chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i
 riferimenti condivisi e le sequenze a 64 bit. Nella prova TCP, la chiusura
 esplicita di Rust invia `LEAVING` e fa emettere `REMOVED` al seed Java.
-Restano la composizione pubblica e la diffusione periodica degli
-aggiornamenti locali. La precedenza dei record con lo stesso ID
+Restano la composizione pubblica e lo scambio dei messaggi applicativi. La precedenza dei record con lo stesso ID
 coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
 del tipo. Il servizio nei test risponde al ping ScalaCube con
 `DEST_OK` per l'identità corrente e `DEST_GONE` per un'identità
@@ -1281,6 +1280,13 @@ applicato a peer confermati. L’origine e la sequenza rimangono nel
 frame inoltrato. Una prova a tre servizi Rust osserva l’uscita anche dal
 nodo a cui il mittente non ha inviato l’annuncio direttamente.
 [Prova a tre nodi](../tools/java-oracles/p2p-membership/README.md#membership-gossip-relay)
+
+I round periodici diffondono le ammissioni confermate, le refutazioni
+e le transizioni prodotte dal failure detector. Ogni round parte ogni
+200 ms quando c’è lavoro e seleziona fino a tre peer. La coda conserva
+un aggiornamento recente per identità entro il limite della membership
+e riusa le connessioni già limitate dal task.
+[Prova della diffusione periodica](../tools/java-oracles/p2p-membership/README.md#originated-membership-gossip)
 
 Il binario privato `p2p-membership-preview` avvia il task dal normale
 lifecycle del server quando `nanofaas.p2p.enabled` è attivo. La prova

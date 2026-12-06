@@ -20,6 +20,7 @@ use crate::{
     java_text::java_is_blank,
     p2p_failure_probe::{FailureProbe, PROBE_INTERVAL, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
+    p2p_gossip_rounds::{FANOUT, GossipRounds},
     p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome},
     p2p_membership_sync::{
         self as membership, MAX_RECORDS, Member, MemberStatus, MembershipRecord, MembershipSync,
@@ -100,6 +101,7 @@ impl MembershipService {
             bootstrap: MembershipBootstrap::new(local, capacity),
             relay: FailureRelay::new(capacity),
             probes: FailureProbe::new(Instant::now()),
+            gossip: GossipRounds::new(capacity),
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
@@ -145,6 +147,7 @@ struct Owner {
     bootstrap: MembershipBootstrap,
     relay: FailureRelay,
     probes: FailureProbe,
+    gossip: GossipRounds,
     confirmed: BTreeMap<String, Arc<MembershipRecord>>,
     suspicions: BTreeMap<String, Instant>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
@@ -175,6 +178,10 @@ impl Owner {
                     self.next_control_message(&seeds, &mut initial_seeds, &mut next_sync, now)
                 });
                 let Some((address, message)) = next else {
+                    outgoing.extend(self.next_gossip_round(now));
+                    if !outgoing.is_empty() {
+                        continue;
+                    }
                     match self
                         .probes
                         .poll(self.bootstrap.local_member(), &self.confirmed, now)
@@ -221,6 +228,7 @@ impl Owner {
                 .next_deadline(!initial_seeds.is_empty())
                 .into_iter()
                 .chain(self.probes.deadline(!self.confirmed.is_empty()))
+                .chain(self.gossip.deadline())
                 .chain(
                     (initial_seeds.is_empty() && (!seeds.is_empty() || !self.confirmed.is_empty()))
                         .then_some(next_sync),
@@ -255,7 +263,7 @@ impl Owner {
         departure.and(listener)
     }
 
-    async fn announce_departure(&self, attempted_seeds: &[String]) -> io::Result<()> {
+    async fn announce_departure(&mut self, attempted_seeds: &[String]) -> io::Result<()> {
         let confirmed = self
             .confirmed
             .values()
@@ -273,17 +281,10 @@ impl Owner {
             return Ok(());
         }
         let record = self.bootstrap.departure();
-        let bytes: Arc<[u8]> = gossip::encode(&MembershipGossip {
-            sender: record.member.address.clone(),
-            from: record.member.id.clone(),
-            entries: vec![Gossip {
-                gossiper_id: record.member.id.clone(),
-                // This is the service's only locally originated gossip.
-                sequence: 0,
-                record,
-            }],
-        })?
-        .into();
+        let entry = self
+            .gossip
+            .originate(&self.bootstrap.local_member().id, record);
+        let bytes = self.encode_gossip(vec![entry])?;
         let mut sends = JoinSet::new();
         // Every send shares the same encoded frame.
         for destination in destinations {
@@ -331,10 +332,12 @@ impl Owner {
 
     fn receive(&mut self, frame: &[u8], now: Instant) -> VecDeque<Outbound> {
         if let Ok(sync) = membership::decode(frame) {
+            let previous_incarnation = self.bootstrap.local_record().incarnation;
             let requests = match sync.kind {
                 SyncKind::Sync => self.bootstrap.receive_sync(sync, &self.confirmed, now),
                 SyncKind::Ack => self.bootstrap.acknowledge(sync, &self.confirmed, now),
             };
+            self.gossip_refutation(previous_incarnation, now);
             // Multiple records about one peer can supersede an earlier request in this batch.
             let mut latest = BTreeMap::new();
             for request in requests {
@@ -354,7 +357,14 @@ impl Owner {
                 Some(MetadataOutcome::Reply(reply)) => {
                     return VecDeque::from([(sender, Message::Metadata(reply))]);
                 }
-                Some(MetadataOutcome::Admitted(record)) => self.publish(record),
+                Some(MetadataOutcome::Admitted(record, source)) => {
+                    if self.publish(Arc::clone(&record)) {
+                        match source {
+                            Some(entry) => self.queue_gossip(entry, now),
+                            None => self.queue_local_gossip(record, now),
+                        }
+                    }
+                }
                 None => {}
             }
         } else if let Ok(message) = detector::decode(frame) {
@@ -401,8 +411,10 @@ impl Owner {
     }
 
     fn receive_gossip(&mut self, message: MembershipGossip, now: Instant) -> VecDeque<Outbound> {
+        let previous_incarnation = self.bootstrap.local_record().incarnation;
         self.bootstrap
             .refute_local(message.entries.iter().map(|entry| &entry.record));
+        self.gossip_refutation(previous_incarnation, now);
         let mut metadata = BTreeMap::new();
         let mut accepted = Vec::new();
         let mut visible_changed = false;
@@ -411,14 +423,14 @@ impl Owner {
             let id = &record.member.id;
             let previous = self.confirmed.get(id);
             if record.status == MemberStatus::Alive {
-                if let Some(request) = self.bootstrap.request_metadata(
-                    Arc::clone(record),
-                    previous.map(Arc::as_ref),
-                    now,
-                ) {
+                let target = Arc::clone(&record.member);
+                if let Some(request) =
+                    self.bootstrap
+                        .request_gossip_metadata(entry, previous.map(Arc::as_ref), now)
+                {
                     metadata.insert(
-                        id.clone(),
-                        (record.member.address.clone(), Message::Metadata(request)),
+                        target.id.clone(),
+                        (target.address.clone(), Message::Metadata(request)),
                     );
                 }
                 continue;
@@ -461,6 +473,7 @@ impl Owner {
                 }
                 _ => continue,
             }
+            self.gossip.discard(id);
             accepted.push(entry);
         }
         if visible_changed {
@@ -474,7 +487,6 @@ impl Owner {
     }
 
     fn forward_gossip(&self, sender: &str, from: &str, entries: Vec<Gossip>) -> Vec<Outbound> {
-        let local = self.bootstrap.local_member();
         let destinations: BTreeSet<_> = self
             .confirmed
             .values()
@@ -488,18 +500,69 @@ impl Owner {
         if destinations.is_empty() {
             return Vec::new();
         }
-        let Ok(bytes) = gossip::encode(&MembershipGossip {
-            sender: local.address.clone(),
-            from: local.id.clone(),
-            entries,
-        }) else {
+        let Ok(bytes) = self.encode_gossip(entries) else {
             return Vec::new();
         };
-        let bytes: Arc<[u8]> = bytes.into();
         destinations
             .into_iter()
             .map(|address| (address.clone(), Message::Gossip(Arc::clone(&bytes))))
             .collect()
+    }
+
+    fn encode_gossip(&self, entries: Vec<Gossip>) -> io::Result<Arc<[u8]>> {
+        let local = self.bootstrap.local_member();
+        gossip::encode(&MembershipGossip {
+            sender: local.address.clone(),
+            from: local.id.clone(),
+            entries,
+        })
+        .map(Arc::from)
+    }
+
+    fn gossip_refutation(&mut self, previous_incarnation: i32, now: Instant) {
+        let local = self.bootstrap.local_record();
+        if local.incarnation != previous_incarnation {
+            self.queue_local_gossip(Arc::clone(local), now);
+        }
+    }
+
+    fn queue_gossip(&mut self, entry: Gossip, now: Instant) {
+        self.gossip.enqueue(entry, now, self.confirmed.len() + 1);
+    }
+
+    fn queue_local_gossip(&mut self, record: Arc<MembershipRecord>, now: Instant) {
+        let entry = self
+            .gossip
+            .originate(&self.bootstrap.local_member().id, record);
+        self.queue_gossip(entry, now);
+    }
+
+    fn next_gossip_round(&mut self, now: Instant) -> Vec<Outbound> {
+        let entries = self.gossip.poll(now);
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let destinations: BTreeSet<_> = self
+            .confirmed
+            .values()
+            .filter(|record| record.status != MemberStatus::Leaving)
+            .map(|record| &record.member.address)
+            .collect();
+        let destinations = destinations.into_iter().sample(&mut rand::rng(), FANOUT);
+        // Keep batches below the frame limit even with large Java UTF fields.
+        // Each entry has at most five u16-sized UTF values.
+        const ENTRIES_PER_FRAME: usize = 4;
+        let mut outgoing = Vec::new();
+        for batch in entries.chunks(ENTRIES_PER_FRAME) {
+            if let Ok(bytes) = self.encode_gossip(batch.to_vec()) {
+                outgoing.extend(
+                    destinations
+                        .iter()
+                        .map(|address| ((*address).clone(), Message::Gossip(Arc::clone(&bytes)))),
+                );
+            }
+        }
+        outgoing
     }
 
     fn mark_with_deadline(&mut self, record: Arc<MembershipRecord>, now: Instant) {
@@ -529,7 +592,7 @@ impl Owner {
         }
         match (result.status, record.status) {
             (MemberStatus::Dead, _) => {
-                if self.withdraw(id) {
+                if self.retire_locally(&record, now) {
                     self.publish_members();
                 }
             }
@@ -538,7 +601,8 @@ impl Owner {
                     status: MemberStatus::Suspect,
                     ..(*record).clone()
                 });
-                self.mark_with_deadline(suspected, now);
+                self.mark_with_deadline(Arc::clone(&suspected), now);
+                self.queue_local_gossip(suspected, now);
             }
             (MemberStatus::Alive, MemberStatus::Suspect) => {
                 let sync = self.bootstrap.sync(&self.confirmed, now)?;
@@ -549,32 +613,43 @@ impl Owner {
         None
     }
 
+    fn retire_locally(&mut self, record: &MembershipRecord, now: Instant) -> bool {
+        let visible = self.withdraw(&record.member.id);
+        self.queue_local_gossip(
+            Arc::new(MembershipRecord {
+                status: MemberStatus::Dead,
+                ..record.clone()
+            }),
+            now,
+        );
+        visible
+    }
+
     fn expire_suspicions(&mut self, now: Instant) {
+        let expired: Vec<_> = self
+            .suspicions
+            .iter()
+            .filter(|(_, deadline)| now >= **deadline)
+            .filter_map(|(id, _)| self.confirmed.get(id).cloned())
+            .collect();
         let mut removed = false;
-        self.suspicions.retain(|id, deadline| {
-            if now < *deadline {
-                return true;
-            }
-            self.bootstrap.discard_metadata(id);
-            removed |= self
-                .confirmed
-                .remove(id)
-                .is_some_and(|record| record.status != MemberStatus::Leaving);
-            false
-        });
+        for record in expired {
+            removed |= self.retire_locally(&record, now);
+        }
         if removed {
             self.publish_members();
         }
     }
 
-    fn publish(&mut self, record: Arc<MembershipRecord>) {
+    fn publish(&mut self, record: Arc<MembershipRecord>) -> bool {
         if self.confirmed.len() == self.capacity && !self.confirmed.contains_key(&record.member.id)
         {
-            return;
+            return false;
         }
         self.suspicions.remove(&record.member.id);
         self.confirmed.insert(record.member.id.clone(), record);
         self.publish_members();
+        true
     }
 
     fn publish_members(&self) {
@@ -640,6 +715,7 @@ mod tests {
             bootstrap: MembershipBootstrap::new(record, 4),
             relay: FailureRelay::new(4),
             probes: FailureProbe::new(now),
+            gossip: GossipRounds::new(4),
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
@@ -764,6 +840,7 @@ mod tests {
             bootstrap: MembershipBootstrap::new(record, 1),
             relay: FailureRelay::new(1),
             probes: FailureProbe::new(now),
+            gossip: GossipRounds::new(4),
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
@@ -1416,6 +1493,7 @@ mod tests {
             bootstrap: MembershipBootstrap::new(Arc::clone(&observer_record), 4),
             relay: FailureRelay::new(4),
             probes: FailureProbe::new(now),
+            gossip: GossipRounds::new(4),
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,

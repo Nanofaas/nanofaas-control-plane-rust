@@ -8,7 +8,7 @@ const REQUEST: &str = "sc/gossip/req";
 const MEMBERSHIP: &str = "sc/membership/gossip";
 use std::{io, sync::Arc};
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Gossip {
     pub(crate) gossiper_id: String,
     pub(crate) sequence: i64,

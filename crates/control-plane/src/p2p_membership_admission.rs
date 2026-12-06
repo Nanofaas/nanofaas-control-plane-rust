@@ -10,6 +10,7 @@ use crate::{
     generation::format_uuid_v4,
     p2p_membership_sync::{
         Member, MemberStatus, MembershipRecord,
+        gossip::Gossip,
         metadata::{MetadataEnvelope, Payload},
     },
 };
@@ -18,6 +19,7 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct Pending {
     record: Arc<MembershipRecord>,
+    gossip: Option<Gossip>,
     correlation: String,
     deadline: Instant,
 }
@@ -41,6 +43,25 @@ impl MembershipAdmission {
     pub(crate) fn request(
         &mut self,
         record: Arc<MembershipRecord>,
+        current: Option<&MembershipRecord>,
+        now: Instant,
+    ) -> Option<MetadataEnvelope> {
+        self.request_inner(record, None, current, now)
+    }
+
+    pub(crate) fn request_gossip(
+        &mut self,
+        entry: Gossip,
+        current: Option<&MembershipRecord>,
+        now: Instant,
+    ) -> Option<MetadataEnvelope> {
+        self.request_inner(Arc::clone(&entry.record), Some(entry), current, now)
+    }
+
+    fn request_inner(
+        &mut self,
+        record: Arc<MembershipRecord>,
+        gossip: Option<Gossip>,
         current: Option<&MembershipRecord>,
         now: Instant,
     ) -> Option<MetadataEnvelope> {
@@ -70,6 +91,7 @@ impl MembershipAdmission {
             target.id.clone(),
             Pending {
                 record,
+                gossip,
                 correlation: correlation.clone(),
                 deadline,
             },
@@ -108,7 +130,7 @@ impl MembershipAdmission {
         response: MetadataEnvelope,
         current: Option<&MembershipRecord>,
         now: Instant,
-    ) -> Option<Arc<MembershipRecord>> {
+    ) -> Option<(Arc<MembershipRecord>, Option<Gossip>)> {
         let Payload::Response { member, .. } = response.payload else {
             return None;
         };
@@ -126,7 +148,7 @@ impl MembershipAdmission {
             return None;
         }
         let request = self.pending.remove(&member.id)?;
-        can_fetch(&request.record, current).then_some(request.record)
+        can_fetch(&request.record, current).then_some((request.record, request.gossip))
     }
 }
 
@@ -227,7 +249,9 @@ mod tests {
         assert_ne!(first.correlation, next.correlation);
         assert!(admission.confirm(reply(&first), None, now).is_none());
         assert_eq!(
-            admission.confirm(reply(&next), None, now),
+            admission
+                .confirm(reply(&next), None, now)
+                .map(|(record, _)| record),
             Some(replacement)
         );
         assert!(admission.confirm(reply(&next), None, now).is_none());
@@ -264,7 +288,9 @@ mod tests {
             .request(Arc::clone(&newer), Some(&original), deadline)
             .unwrap();
         assert_eq!(
-            admission.confirm(reply(&retry), Some(&original), deadline),
+            admission
+                .confirm(reply(&retry), Some(&original), deadline)
+                .map(|(record, _)| record),
             Some(newer)
         );
     }
@@ -284,6 +310,11 @@ mod tests {
             .request(Arc::clone(&other), None, deadline)
             .unwrap();
         assert!(admission.confirm(reply(&pending), None, deadline).is_none());
-        assert_eq!(admission.confirm(reply(&next), None, deadline), Some(other));
+        assert_eq!(
+            admission
+                .confirm(reply(&next), None, deadline)
+                .map(|(record, _)| record),
+            Some(other)
+        );
     }
 }

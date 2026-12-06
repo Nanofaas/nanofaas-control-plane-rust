@@ -429,7 +429,34 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --lib p2p_membership_gossip_shares_admission_and_expires_a_departure_once
 ```
 
-Local, periodic gossip origination and public module composition remain open.
+## Originated membership gossip
+
+The owner queues a new gossip sequence for a metadata-confirmed admission
+learned through SYNC, a refutation, a locally detected suspicion, or a death.
+When ALIVE came from gossip, the correlated metadata request retains its
+origin and sequence until confirmation. Graceful shutdown uses the same
+local sequence as the regular gossip rounds.
+
+Rounds sample up to three confirmed destinations at 200 ms intervals while
+updates are pending. The retransmission window follows ScalaCube's default
+multiplier of three and retains at most one update per member ID, within the
+service's capacity. Superseding a record removes the older scheduled version.
+A round shares encoded chunks through the existing send slots. Updates can
+expire while those slots are busy. Public module composition remains open.
+
+The local witness joins through metadata, answers ordinary probes, and
+receives the locally generated `SUSPECT` and `DEAD` gossip after a third peer
+drops its handle. Those are gossip messages on the wire, separate from the
+periodic SYNC records. The test checks both the originating ID and the
+sequence. A scheduler test also checks expiry, coalescing, and the next
+sequence for a graceful departure.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib p2p_membership_gossips_locally_detected_suspicion_and_death
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib replacements_keep_the_latest_event_and_departure_uses_the_same_sequence
+```
 
 ## Local binary membership preview
 
@@ -458,10 +485,14 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
 The check covers disabled startup, joining a Java seed with fixed and
 ephemeral ports, a graceful departure and closure of the listening socket.
 
-The x86-64 Linux release built with `cargo build --release --no-default-features`
+The first x86-64 Linux preview release built with `cargo build --release --no-default-features`
 weighed 7,576,232 bytes for core and 8,002,760 bytes with the preview. The
 preview binary SHA-256 was
 `171c8b44cb71a79a8c9742c300f5a6fa87527669fac5b9a3a00b9b22cd2e22e4`.
 Sampling the Rust process's `VmHWM` before shutdown during this same smoke
 gave 5,496 KiB when disabled, 5,628 KiB with a fixed port and 5,528 KiB with
 an ephemeral port. The check used one seed and only loopback traffic.
+
+Repeating the binary smoke with originated gossip enabled gave an
+8,035,560-byte release (SHA-256 `66b3fec789483097d3e708744c462fc4e004bb9792647ee04080acdca522dfb0`).
+The largest observed Rust `VmHWM` before shutdown was 5,668 KiB.
