@@ -296,3 +296,17 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_python_keyed_load_local.py \
     --artifact "$1" --python "$2" --sdk-root "$3"' sh "$ARTIFACT" "$PYTHON" "$SDK_ROOT"
 ```
+
+### Recheck on the isolated packaging cache
+
+The same workload was repeated on loopback with the original Python SDK
+from `8a681ff4a83badd28f8350f68f227737e8cb5ce8` and the core release
+assembled from `defbf0196a8377f0d05bf34f170771f190976856`.
+The artifact manifest matched binary SHA-256
+`3b9c5d056c3c96c28cf534b5eaa05a46f83a8efa45264a28096f09e092aa91d9`.
+
+All 480 keyed calls and all 480 replays succeeded. The proxy logged 960
+dispatches and 480 acknowledged callbacks. At the sampled checkpoints the
+largest retained key and outcome counts were both 79. Both counts and
+the live gauges drained to zero 2.35 seconds after the last batch. The
+Rust process reached a kernel-reported peak RSS of 6,606,848 bytes.
