@@ -58,12 +58,16 @@ pub(crate) struct LogicalEpochStart {
 pub(crate) struct LogicalEpochTiming {
     pub(crate) activation: Instant,
     pub(crate) expiry: Instant,
-    origin: Instant,
+    pub(crate) origin: Instant,
+}
+
+pub(crate) fn epoch_tick(origin: Instant, instant: Instant) -> i64 {
+    i64::try_from(instant.saturating_duration_since(origin).as_nanos()).unwrap_or(i64::MAX)
 }
 
 impl LogicalEpochTiming {
     pub(crate) fn tick(self, instant: Instant) -> i64 {
-        i64::try_from(instant.saturating_duration_since(self.origin).as_nanos()).unwrap_or(i64::MAX)
+        epoch_tick(self.origin, instant)
     }
 
     pub(crate) fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
