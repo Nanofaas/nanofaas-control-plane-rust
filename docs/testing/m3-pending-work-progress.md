@@ -58,7 +58,8 @@ No SDK/TLS/workspace runtime or footprint repeat for this cfg(test)-only increme
   and reports pending=-1. This is the separately labeled seventeenth diagnostic
   row, outside the inspected engine protocol. Native finish_submit ignores that
   illegal transition. It is not included in the 16 matching observations or
-  reported as a reachable production bug.
+  reported as a reachable production bug. The upstream report includes the
+  isolated reproduction. [Java issue #290](https://github.com/Nanofaas/nanofaas/issues/290).
 - There is no internal lock, callback, worker, timer, atomic gauge framework or
   persistence. The future engine serializes access; published outside-gate
   metrics/admission observations still need integration.
