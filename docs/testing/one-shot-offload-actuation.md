@@ -995,3 +995,37 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload,container-deployment-provider,forecasting,p2p-discovery,sync-queue \
   --lib offload_
 ```
+
+### Accettazione dell’API manuale e dello scheduler V1
+
+Il percorso manuale usa `POST /v1/admin/offload/one-shot/epochs/{epoch}/prepare`
+con `startsAt` e `endsAt`. Non richiede una sessione né una seconda
+richiesta di attivazione. La risposta di una preparazione riuscita
+ha il formato `PlanActivation`, con piano, repliche desiderate e
+pronte, data di preparazione e diagnostica. `FAILED` nel coordinatore
+resta una risposta `PlanActivation`, anche per clock indisponibile o
+finestra già iniziata. Un corpo non decodificabile produce HTTP 400.
+Una configurazione mancante o un conflitto di modalità produce HTTP
+409. La fixture HTTP
+deve usare una finestra fuori griglia e verificare che la risposta
+preceda l’apertura del dispatch. Il test di processo deve esercitare
+il percorso quando il profilo one-shot è abilitato.
+
+La configurazione schedulata V1 seleziona l’indice di griglia che
+contiene `UTC + leadTime` e lo usa solo se il suo inizio è ancora
+futuro. Se `UTC + leadTime` precede l’anchor, oppure l’inizio è già
+arrivato, il tick non si assegna una finestra. Per il passaggio da
+manuale a schedulato si usa la prima finestra futura come ripiego
+quando il tick ordinario non ha un candidato, allo scopo di
+verificare il limite imposto dall’ultimo epoch manuale. Un tick
+ripetuto non può preparare di nuovo un epoch già reclamato.
+
+Sono necessari almeno 20 campioni operativi `PREPARED` coerenti con
+la configurazione e la topologia corrente. Java conserva al più gli
+ultimi 128. Il doppio del p99 a rango intero superiore deve essere
+strettamente inferiore sia al lead sia alla frazione operativa del
+periodo. Le fixture devono coprire cambio di topologia o profilo,
+19 e 20 campioni, uguaglianza al limite, primo tick prima dell’anchor
+e passaggio a un epoch successivo senza ripetizioni. Questi controlli
+V1 restano nel proprietario del lifecycle e nei suoi input congelati.
+V2 mantiene il proprio avvio di sessione e l’attivazione esplicita.
