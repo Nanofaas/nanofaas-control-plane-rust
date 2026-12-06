@@ -268,7 +268,13 @@ cargo run -p xtask --locked -- recipe assemble --recipe recipes/core.yaml --outp
 
 La [ricetta Kubernetes con autoscaler](recipes/kubernetes-autoscaler.yaml)
 compone il provider, l'autoscaler interno e la coda sincrona in un artefatto
-release. È un'anteprima verificata con API Kubernetes simulate su loopback.
+release. Il collaudo usa API Kubernetes simulate su loopback. Il provider
+carica le credenziali del service account o del contesto selezionato nel
+kubeconfig. Esegue un eventuale comando `exec` del contesto quando è la
+sorgente selezionata. Un kubeconfig che seleziona il meccanismo legacy
+`auth-provider` riceve un errore esplicito all’avvio. Il
+[perimetro prodotto Kubernetes](docs/reviews/2026-12-04-kubernetes-product-scope.md)
+documenta le modalità effettivamente riscontrate nelle configurazioni del progetto.
 
 La [ricetta P2P](recipes/p2p-discovery.yaml) aggiunge la discovery al core.
 Per avviare la membership, imposta `--nanofaas.p2p.enabled=true` e
