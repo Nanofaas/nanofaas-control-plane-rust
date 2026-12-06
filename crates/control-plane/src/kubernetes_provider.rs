@@ -374,6 +374,18 @@ impl KubernetesProvider {
         spec.execution_mode == Some(ExecutionMode::Deployment)
     }
 
+    #[cfg(test)]
+    pub(crate) async fn node_image_inventory(
+        &self,
+        timeout: std::time::Duration,
+        limit: usize,
+    ) -> Result<
+        crate::deployment_result::PartialImageInventory,
+        crate::deployment_result::ImageInventoryError,
+    > {
+        self.resource_manager.image_inventory(timeout, limit).await
+    }
+
     pub(crate) async fn validate_registration_image(
         &self,
         spec: &FunctionSpec,

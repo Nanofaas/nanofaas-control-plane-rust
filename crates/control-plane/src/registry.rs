@@ -186,7 +186,10 @@ pub(crate) enum ScaleSource {
     },
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        all(feature = "autoscaler", any(test, feature = "container-deployment-provider"))
+        all(
+            feature = "autoscaler",
+            any(test, feature = "container-deployment-provider")
+        )
     ))]
     WakeUp(WakeUpTransition),
 }
@@ -971,7 +974,11 @@ impl Registry {
             .expect("serialized managed target");
         #[cfg(all(
             feature = "autoscaler",
-            any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")
+            any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
         ))]
         if let Some(ScaleSource::WakeUp(WakeUpTransition::Scaling(id))) = record.pending_scale {
             record.pending_scale = Some(ScaleSource::WakeUp(WakeUpTransition::AwaitingReady(id)));
@@ -1303,6 +1310,27 @@ impl Registry {
             .filter(|function| function.is_available())
             .map(|function| function.response.clone())
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn node_catalog_projection<T>(
+        &self,
+        limit: usize,
+        mut project: impl FnMut(&FunctionResponse) -> T,
+    ) -> Option<Vec<T>> {
+        let available = || {
+            self.functions
+                .values()
+                .filter(|function| function.is_available())
+        };
+        if available().take(limit.saturating_add(1)).count() > limit {
+            return None;
+        }
+        Some(
+            available()
+                .map(|function| project(&function.response))
+                .collect(),
+        )
     }
 
     /// One coherent list of the identities currently visible to callers.

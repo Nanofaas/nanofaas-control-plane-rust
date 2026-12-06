@@ -87,3 +87,27 @@ populated fixture and returns it in a correlated response. Java checks
 the reply headers and compares the decoded snapshot with the fixture.
 The test uses loopback TCP with an in-process Rust listener. Membership,
 peer discovery and the service lifecycle are outside this test.
+
+
+## Local collector
+
+The Rust collector reads the real catalog and active capacity counters.
+Its function projection copies only name, effective execution mode, image
+and backend. A disabled category skips its source and has no payload.
+The collector can reuse the configured Kubernetes provider for the node
+image cache. That observation is partial because Kubernetes does not report
+the cache age. Missing inventory is reported as unavailable.
+
+Resource observations include function workload and finite cgroup v2 memory
+readings when available. CPU and JVM fields stay absent in this increment.
+The collector runs in tests while application-message and administrative
+endpoint composition are being integrated.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib p2p_node_collector
+```
+
+The tests register real functions in the Rust state and check the encoded
+snapshot. A Kubernetes HTTP fixture on loopback confirms zero inventory
+requests while sharing is disabled and a partial image snapshot when enabled.

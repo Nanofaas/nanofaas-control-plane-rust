@@ -1286,6 +1286,34 @@ impl AppState {
         self.with_registry(|registry| registry.list())
     }
 
+    #[cfg(test)]
+    pub(crate) async fn node_image_inventory(
+        &self,
+        timeout: std::time::Duration,
+        limit: usize,
+    ) -> Option<(
+        &'static str,
+        Result<
+            crate::deployment_result::PartialImageInventory,
+            crate::deployment_result::ImageInventoryError,
+        >,
+    )> {
+        let provider = self.inner.invocation.managed_provider.as_ref()?;
+        Some((
+            provider.backend_id(),
+            provider.node_image_inventory(timeout, limit).await,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn node_catalog_projection<T>(
+        &self,
+        limit: usize,
+        project: impl FnMut(&FunctionResponse) -> T,
+    ) -> Option<Vec<T>> {
+        self.with_registry(|registry| registry.node_catalog_projection(limit, project))
+    }
+
     pub(crate) fn invocation(&self) -> &Arc<InvocationShared> {
         &self.inner.invocation
     }

@@ -1294,6 +1294,13 @@ locale usa un seed Java, verifica la porta fissa e quella effimera e
 aspetta l’annuncio all’arresto.
 [Anteprima del binario](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview)
 
+Il collector NodeInformation è verificato sul catalogo e sui contatori
+Rust e riusa l’inventario Kubernetes quando la categoria è condivisa.
+La proiezione delle funzioni include nome, modalità effettiva, immagine
+e backend. Le categorie disabilitate non interrogano le rispettive fonti.
+Il collegamento allo scambio tra peer e alle API amministrative resta aperto.
+[Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
+
 L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.
 L’identità riparte dal file salvo override esplicito, e gli indirizzi
 salvati si aggiungono ai seed di configurazione. Il writer riusa la

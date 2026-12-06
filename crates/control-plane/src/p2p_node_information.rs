@@ -83,7 +83,7 @@ pub(crate) struct Category<T> {
 }
 
 impl<T> Category<T> {
-    fn disabled() -> Self {
+    pub(crate) fn disabled() -> Self {
         Self {
             status: CategoryStatus::Disabled,
             collected_at: None,
@@ -95,7 +95,7 @@ impl<T> Category<T> {
         }
     }
 
-    fn unavailable(reason: &str) -> Self {
+    pub(crate) fn unavailable(reason: &str) -> Self {
         Self {
             status: CategoryStatus::Unavailable,
             collected_at: None,
