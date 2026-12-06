@@ -30,10 +30,12 @@ const REFRESH: Duration = Duration::from_secs(5);
 struct Sample<T> {
     category: Arc<Category<T>>,
     started: Instant,
+    enabled: bool,
+    epoch: u64,
 }
 
-impl<T: Clone> Sample<T> {
-    fn pending(enabled: bool, started: Instant) -> Self {
+impl<T> Sample<T> {
+    fn pending(enabled: bool, started: Instant, epoch: u64) -> Self {
         let category = if enabled {
             Category::unavailable("NOT_COLLECTED")
         } else {
@@ -42,9 +44,13 @@ impl<T: Clone> Sample<T> {
         Self {
             category: Arc::new(category),
             started,
+            enabled,
+            epoch,
         }
     }
+}
 
+impl<T: Clone> Sample<T> {
     fn aged(&self, now: Instant) -> Category<T> {
         self.category
             .aged(now.saturating_duration_since(self.started))
@@ -80,7 +86,9 @@ impl LocalInformationReader {
 }
 
 pub(crate) struct LocalNodeInformation {
+    state: AppState,
     reader: LocalInformationReader,
+    updates: watch::Sender<Samples>,
     stop: watch::Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
@@ -89,43 +97,75 @@ impl LocalNodeInformation {
     pub(crate) fn start(state: AppState, node_id: String, sharing: Sharing) -> Self {
         let now = Instant::now();
         let (updates, samples) = watch::channel(Samples {
-            functions: Sample::pending(sharing.functions, now),
-            images: Sample::pending(sharing.images, now),
-            resources: Sample::pending(sharing.resources, now),
+            functions: Sample::pending(sharing.functions, now, 0),
+            images: Sample::pending(sharing.images, now, 0),
+            resources: Sample::pending(sharing.resources, now, 0),
         });
-        let (stop, stopping) = watch::channel(());
-        let worker = (sharing != Sharing::default()).then(|| {
-            tokio::spawn(async move {
-                tokio::join!(
-                    refresh(
-                        sharing.functions,
-                        stopping.clone(),
-                        &updates,
-                        |s| &mut s.functions,
-                        || async { collect_functions(&state, Timestamp::now()) }
-                    ),
-                    refresh(
-                        sharing.images,
-                        stopping.clone(),
-                        &updates,
-                        |s| &mut s.images,
-                        || collect_images(&state)
-                    ),
-                    refresh(
-                        sharing.resources,
-                        stopping,
-                        &updates,
-                        |s| &mut s.resources,
-                        || collect_resources(&state)
-                    ),
-                );
-            })
-        });
-        Self {
+        let (stop, _) = watch::channel(());
+        let mut information = Self {
+            state,
             reader: LocalInformationReader { node_id, samples },
+            updates,
             stop,
-            worker,
+            worker: None,
+        };
+        information.ensure_worker(sharing);
+        information
+    }
+
+    /// Apply live Sharing flags to the existing sample authority. A category
+    /// whose flag changes starts a new epoch; unchanged categories retain
+    /// their current published sample.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn apply_sharing(&mut self, sharing: Sharing) {
+        let now = Instant::now();
+        self.updates.send_modify(|samples| {
+            apply(&mut samples.functions, sharing.functions, now);
+            apply(&mut samples.images, sharing.images, now);
+            apply(&mut samples.resources, sharing.resources, now);
+        });
+        self.ensure_worker(sharing);
+    }
+
+    fn ensure_worker(&mut self, sharing: Sharing) {
+        if self.worker.is_none() && sharing != Sharing::default() {
+            let worker = self.spawn_worker();
+            self.worker = Some(worker);
         }
+    }
+
+    fn spawn_worker(&self) -> JoinHandle<()> {
+        let state = self.state.clone();
+        let updates = self.updates.clone();
+        let stopping = self.stop.subscribe();
+        tokio::spawn(async move {
+            tokio::join!(
+                refresh(
+                    updates.subscribe(),
+                    stopping.clone(),
+                    &updates,
+                    |samples| &samples.functions,
+                    |samples| &mut samples.functions,
+                    || async { collect_functions(&state, Timestamp::now()) }
+                ),
+                refresh(
+                    updates.subscribe(),
+                    stopping.clone(),
+                    &updates,
+                    |samples| &samples.images,
+                    |samples| &mut samples.images,
+                    || collect_images(&state)
+                ),
+                refresh(
+                    updates.subscribe(),
+                    stopping,
+                    &updates,
+                    |samples| &samples.resources,
+                    |samples| &mut samples.resources,
+                    || collect_resources(&state)
+                ),
+            );
+        })
     }
 
     pub(crate) fn reader(&self) -> LocalInformationReader {
@@ -156,27 +196,89 @@ impl LocalNodeInformation {
     }
 }
 
+/// Replace a category's published sample when its enable flag changes. The
+/// epoch fences collectors started under an older flag value.
+fn apply<T>(sample: &mut Sample<T>, enabled: bool, now: Instant) {
+    if sample.enabled != enabled {
+        *sample = Sample::pending(enabled, now, sample.epoch.wrapping_add(1));
+    }
+}
+
 async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category<T>>>(
-    enabled: bool,
+    mut samples: watch::Receiver<Samples>,
     mut stop: watch::Receiver<()>,
     updates: &watch::Sender<Samples>,
-    slot: fn(&mut Samples) -> &mut Sample<T>,
+    slot: fn(&Samples) -> &Sample<T>,
+    slot_mut: fn(&mut Samples) -> &mut Sample<T>,
     collect: impl Fn() -> F,
 ) {
-    if !enabled {
-        return;
-    }
-    let mut ticks = interval(REFRESH);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        tokio::select! {
-            biased;
-            _ = stop.changed() => break,
-            _ = ticks.tick() => {}
+        // Wait for this category's current enable epoch.
+        let epoch = loop {
+            let enabled = {
+                let current = samples.borrow();
+                let sample = slot(&current);
+                sample.enabled.then_some(sample.epoch)
+            };
+            if let Some(epoch) = enabled {
+                break epoch;
+            }
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return,
+                changed = samples.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+        };
+        let mut ticks = interval(REFRESH);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return,
+                changed = samples.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let restart = {
+                        let current = samples.borrow();
+                        let sample = slot(&current);
+                        !sample.enabled || sample.epoch != epoch
+                    };
+                    if restart {
+                        break;
+                    }
+                }
+                _ = ticks.tick() => {
+                    {
+                        let current = samples.borrow();
+                        let sample = slot(&current);
+                        if !sample.enabled || sample.epoch != epoch {
+                            break;
+                        }
+                    }
+                    let started = Instant::now();
+                    let category = Arc::new(p2p_node_information::bounded_category(collect().await));
+                    updates.send_if_modified(|current| {
+                        let sample = slot_mut(current);
+                        if sample.enabled && sample.epoch == epoch {
+                            *sample = Sample {
+                                category,
+                                started,
+                                enabled: true,
+                                epoch,
+                            };
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+            }
         }
-        let started = Instant::now();
-        let category = Arc::new(p2p_node_information::bounded_category(collect().await));
-        updates.send_modify(|samples| *slot(samples) = Sample { category, started });
     }
 }
 
@@ -193,17 +295,18 @@ mod tests {
         let (stop, stopping) = watch::channel(());
         let now = Instant::now();
         let (updates, _samples) = watch::channel(Samples {
-            functions: Sample::pending(true, now),
-            images: Sample::pending(false, now),
-            resources: Sample::pending(false, now),
+            functions: Sample::pending(true, now, 0),
+            images: Sample::pending(false, now, 0),
+            resources: Sample::pending(false, now, 0),
         });
         let attempts = AtomicUsize::new(0);
         let started = Notify::new();
         let finish = Notify::new();
         let collecting = refresh(
-            true,
+            updates.subscribe(),
             stopping,
             &updates,
+            |samples| &samples.functions,
             |samples| &mut samples.functions,
             || async {
                 attempts.fetch_add(1, Ordering::Relaxed);
@@ -223,19 +326,82 @@ mod tests {
         assert_eq!(attempts.load(Ordering::Relaxed), 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn reenable_discards_a_sample_started_before_disable() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        let (stop, stopping) = watch::channel(());
+        let now = Instant::now();
+        let (updates, mut observed) = watch::channel(Samples {
+            functions: Sample::pending(true, now, 0),
+            images: Sample::pending(false, now, 0),
+            resources: Sample::pending(false, now, 0),
+        });
+        let attempts = AtomicUsize::new(0);
+        let started = Notify::new();
+        let finish = Notify::new();
+        let collecting = refresh(
+            updates.subscribe(),
+            stopping,
+            &updates,
+            |samples| &samples.functions,
+            |samples| &mut samples.functions,
+            || async {
+                let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+                started.notify_one();
+                finish.notified().await;
+                Category::unavailable(if attempt == 0 {
+                    "STALE_FIXTURE"
+                } else {
+                    "FRESH_FIXTURE"
+                })
+            },
+        );
+        let scenario = async {
+            started.notified().await;
+            updates.send_modify(|current| apply(&mut current.functions, false, Instant::now()));
+            assert_eq!(
+                observed.borrow().functions.category.status,
+                CategoryStatus::Disabled
+            );
+            updates.send_modify(|current| apply(&mut current.functions, true, Instant::now()));
+            finish.notify_one();
+            started.notified().await;
+            assert_eq!(
+                observed.borrow().functions.category.reason_code.as_deref(),
+                Some("NOT_COLLECTED")
+            );
+            finish.notify_one();
+            loop {
+                observed.changed().await.unwrap();
+                if observed.borrow().functions.category.reason_code.as_deref()
+                    == Some("FRESH_FIXTURE")
+                {
+                    break;
+                }
+            }
+            drop(stop);
+        };
+        tokio::join!(collecting, scenario);
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    }
+
     #[test]
     fn only_observations_age_using_the_monotonic_clock() {
         let start = Instant::now();
         let now = start + Duration::from_secs(31);
-        let pending = Sample::<Vec<FunctionInfo>>::pending(true, start).aged(now);
+        let pending = Sample::<Vec<FunctionInfo>>::pending(true, start, 0).aged(now);
         assert_eq!(pending.reason_code.as_deref(), Some("NOT_COLLECTED"));
         assert_eq!(pending.age_millis, 0);
-        let disabled = Sample::<Vec<FunctionInfo>>::pending(false, start).aged(now);
+        let disabled = Sample::<Vec<FunctionInfo>>::pending(false, start, 0).aged(now);
         assert_eq!(disabled.status, CategoryStatus::Disabled);
         assert_eq!(disabled.age_millis, 0);
 
         let sample = Sample {
             started: start,
+            enabled: true,
+            epoch: 0,
             category: Arc::new(Category {
                 status: CategoryStatus::Partial,
                 collected_at: Some(Timestamp::now()),
