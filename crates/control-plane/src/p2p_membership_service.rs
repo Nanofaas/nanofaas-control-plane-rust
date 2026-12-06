@@ -1,7 +1,7 @@
-//! Serialized startup membership on the owned ScalaCube TCP transport.
+//! Serialized membership on the owned ScalaCube TCP transport.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::pending,
     io,
     net::SocketAddr,
@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rand::seq::IteratorRandom;
 use tokio::{
     sync::{oneshot, watch},
     task::{JoinHandle, JoinSet},
@@ -28,6 +29,8 @@ use crate::{
     },
     p2p_transport::{self, PeerTransport},
 };
+
+const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 
 pub(crate) struct MembershipService {
     address: SocketAddr,
@@ -132,21 +135,19 @@ enum Message {
 type Outbound = (String, Message);
 
 impl Owner {
-    async fn run(
-        mut self,
-        mut seeds: VecDeque<String>,
-        mut stop: oneshot::Receiver<()>,
-    ) -> io::Result<()> {
+    async fn run(mut self, seeds: Vec<String>, mut stop: oneshot::Receiver<()>) -> io::Result<()> {
         let mut sends = JoinSet::new();
         let mut outgoing = VecDeque::new();
+        let mut initial_seeds = seeds.as_slice();
+        let mut next_sync = Instant::now() + SYNC_INTERVAL;
 
         loop {
             self.expire_suspicions(Instant::now());
             while sends.len() < self.capacity {
                 let now = Instant::now();
-                let next = outgoing
-                    .pop_front()
-                    .or_else(|| self.next_control_message(&mut seeds, now));
+                let next = outgoing.pop_front().or_else(|| {
+                    self.next_control_message(&seeds, &mut initial_seeds, &mut next_sync, now)
+                });
                 let Some((address, message)) = next else {
                     match self
                         .probes
@@ -188,9 +189,13 @@ impl Owner {
 
             let deadline = self
                 .bootstrap
-                .next_deadline(!seeds.is_empty())
+                .next_deadline(!initial_seeds.is_empty())
                 .into_iter()
                 .chain(self.probes.deadline(!self.confirmed.is_empty()))
+                .chain(
+                    (initial_seeds.is_empty() && (!seeds.is_empty() || !self.confirmed.is_empty()))
+                        .then_some(next_sync),
+                )
                 .min();
             let suspicion_deadline = self.suspicions.values().copied().min();
             tokio::select! {
@@ -216,16 +221,30 @@ impl Owner {
 
     fn next_control_message(
         &mut self,
-        seeds: &mut VecDeque<String>,
+        seeds: &[String],
+        initial_seeds: &mut &[String],
+        next_sync: &mut Instant,
         now: Instant,
     ) -> Option<Outbound> {
         if let Some((address, ack)) = self.bootstrap.take_sync_ack(&self.confirmed, now) {
             return Some((address, Message::Sync(ack)));
         }
-        let address = seeds.front()?.clone();
+        if let Some((address, remaining)) = initial_seeds.split_first() {
+            let sync = self.bootstrap.sync(&self.confirmed, now)?;
+            *initial_seeds = remaining;
+            return Some((address.clone(), Message::Sync(sync)));
+        }
+        if now < *next_sync {
+            return None;
+        }
+        *next_sync = now + SYNC_INTERVAL;
+        let addresses: BTreeSet<_> = seeds
+            .iter()
+            .chain(self.confirmed.values().map(|record| &record.member.address))
+            .collect();
+        let address = addresses.into_iter().choose(&mut rand::rng())?;
         let sync = self.bootstrap.sync(&self.confirmed, now)?;
-        seeds.pop_front();
-        Some((address, Message::Sync(sync)))
+        Some((address.clone(), Message::Sync(sync)))
     }
 
     fn receive(&mut self, frame: &[u8], now: Instant) -> VecDeque<Outbound> {
@@ -392,6 +411,60 @@ mod tests {
             address: String::new(),
             namespace: "default".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_periodic_sync_skips_full_slots_and_missed_rounds() {
+        let transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 1)
+            .await
+            .unwrap();
+        let now = Instant::now();
+        let record = Arc::new(MembershipRecord {
+            member: Arc::new(Member {
+                address: transport.address().to_string(),
+                ..local("local")
+            }),
+            status: MemberStatus::Alive,
+            incarnation: 0,
+        });
+        let (publisher, _) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
+        let mut owner = Owner {
+            transport,
+            bootstrap: MembershipBootstrap::new(record, 1),
+            relay: FailureRelay::new(1),
+            probes: FailureProbe::new(now),
+            confirmed: BTreeMap::new(),
+            suspicions: BTreeMap::new(),
+            publisher,
+            capacity: 1,
+        };
+        let seeds = ["127.0.0.1:7733".to_owned()];
+        let mut initial_seeds = seeds.as_slice();
+        let mut next_sync = now + SYNC_INTERVAL;
+        let mut poll_at = |offset| {
+            owner.next_control_message(
+                &seeds,
+                &mut initial_seeds,
+                &mut next_sync,
+                now + Duration::from_secs(offset),
+            )
+        };
+
+        assert!(poll_at(1).is_some());
+        assert!(poll_at(3).is_none());
+        assert!(poll_at(4).is_none());
+        let Some((address, Message::Sync(sync))) = poll_at(6) else {
+            panic!("periodic sync must resume once correlation capacity is available");
+        };
+        assert_eq!(address, seeds[0]);
+        assert_eq!(sync.records[0].member.id, "local");
+        assert!(poll_at(6).is_none());
+
+        assert!(poll_at(20).is_some());
+        assert!(poll_at(20).is_none());
+        assert!(poll_at(22).is_none());
+        assert!(poll_at(23).is_some());
+        owner.transport.close().await.unwrap();
     }
 
     #[tokio::test]

@@ -410,6 +410,71 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerLateSeedProbe classpath"]
+    async fn rust_rediscovers_a_late_java_seed_over_tcp() {
+        use std::time::Duration;
+
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        use crate::p2p_membership_service::MembershipService;
+
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerLateSeedProbe";
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let mut initial_listener = crate::p2p_transport::PeerTransport::bind(bind, 1)
+            .await
+            .unwrap();
+        let seed_address = initial_listener.address();
+        let joining = MembershipService::start(
+            bind,
+            membership_probe_member("rust-joining"),
+            vec![seed_address.to_string()],
+            2,
+        )
+        .await
+        .unwrap();
+
+        let initial_sync = tokio::time::timeout(Duration::from_secs(2), initial_listener.receive())
+            .await
+            .expect("startup must attempt its configured seed")
+            .unwrap();
+        let initial_sync = crate::p2p_membership_sync::decode(&initial_sync).unwrap();
+        assert_eq!(
+            initial_sync.kind,
+            crate::p2p_membership_sync::SyncKind::Sync
+        );
+        initial_listener.close().await.unwrap();
+
+        let joining_address = joining.address().to_string();
+        let mut java = start_java_membership_probe(
+            CLASS,
+            &[&seed_address.port().to_string(), &joining_address],
+        );
+        let mut stdout = BufReader::new(java.child().stdout.take().unwrap()).lines();
+        let observation = tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(
+                stdout.next_line().await.unwrap(),
+                Some(format!("READY {seed_address}"))
+            );
+            let mut members = joining.subscribe();
+            let peers = members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "java-late-seed"))
+                .await
+                .unwrap();
+            assert_eq!(peers[0].address, seed_address.to_string());
+            assert_eq!(
+                stdout.next_line().await.unwrap(),
+                Some(format!("ADDED {joining_address}"))
+            );
+        })
+        .await;
+
+        let _ = java.child().start_kill();
+        let _ = java.wait().await;
+        joining.close().await.unwrap();
+        observation.expect("periodic membership sync did not discover the late Java seed");
+    }
+
+    #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerJavaJoinProbe classpath"]
     async fn rust_seed_removes_a_failed_java_peer_over_tcp() {
         use std::time::Duration;

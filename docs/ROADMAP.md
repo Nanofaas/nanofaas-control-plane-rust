@@ -1,6 +1,6 @@
 # Milestone del porting Rust
 
-Stato aggiornato al 2026-12-05. La roadmap distingue incrementi accettati e lavoro ancora aperto. Ogni accettazione rimanda alle proprie prove. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
+Stato aggiornato al 2026-12-06. La roadmap distingue incrementi accettati e lavoro ancora aperto. Ogni accettazione rimanda alle proprie prove. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
 
 ## Supervisione architetturale dal 2026-12-04
 
@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Restano il servizio nel binario, la diffusione del gossip e il recupero dei guasti. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Scadenza dei sospetti e sincronizzazione periodica verificate sul TCP locale. Restano il servizio nel binario e la diffusione del gossip. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1245,8 +1245,8 @@ chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i
 riferimenti condivisi e le sequenze a 64 bit. Nella
 prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
-al seed Java. Restano il servizio Rust nel binario, la diffusione del
-gossip e la sincronizzazione periodica. La precedenza dei record con lo stesso ID
+al seed Java. Restano il servizio Rust nel binario e la diffusione del
+gossip. La precedenza dei record con lo stesso ID
 coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
 del tipo. Il servizio nei test risponde al ping ScalaCube con
 `DEST_OK` per l'identità corrente e `DEST_GONE` per un'identità
@@ -1263,6 +1263,12 @@ uno scambio SYNC consente al peer di aumentare la propria incarnazione.
 La conferma dei relativi metadata annulla la scadenza. La perdita di un
 peer Java è verificata sul TCP locale. Il servizio resta nel profilo di test.
 [Scadenza e recupero dei peer](../tools/java-oracles/p2p-membership/README.md#failure-suspicion-and-recovery)
+
+La sincronizzazione periodica usa un solo destinatario ogni tre secondi
+tra seed configurati e peer confermati. Riusa la finestra esistente per
+correlare le risposte e salta i giri che non può inviare. Nella prova mista
+Rust scopre un seed Java avviato dopo il primo tentativo senza risposta.
+[Prova di riallineamento](../tools/java-oracles/p2p-membership/README.md#periodic-sync)
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si

@@ -357,5 +357,24 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
     --no-default-features --lib rust_seed_removes_a_failed_java_peer_over_tcp -- --ignored'
 ```
 
-These probes run with the test-only membership service. Periodic sync,
-gossip dissemination and startup composition remain open.
+These probes run with the test-only membership service. Gossip
+dissemination and startup composition remain open.
+
+## Periodic sync
+
+The membership task sends an existing SYNC snapshot to one address from the
+deduplicated set of configured seeds and confirmed peers. It uses ScalaCube's
+default 3-second interval, the existing correlation slots and metadata admission.
+When the sender is saturated, it keeps no backlog of periodic rounds. The
+local Rust test also exercises a full correlation window and missed ticks.
+
+The mixed TCP test consumes the startup SYNC without replying, then starts
+a Java seed on the same address with an empty seed list. Both peers must
+publish each other after the periodic exchange. Set the membership classpath
+as above with the original codec and all Java fixtures compiled.
+
+```sh
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec cargo test --locked --offline -p nanofaas-control-plane \
+    --no-default-features --lib rust_rediscovers_a_late_java_seed_over_tcp -- --ignored'
+```
