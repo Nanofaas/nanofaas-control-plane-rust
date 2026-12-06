@@ -55,8 +55,8 @@ fn main() {
 
     write_profile_constants();
     guard_direct_cargo_features();
-    configure_offload();
-    compose_openapi();
+    let one_shot = configure_offload();
+    compose_openapi(one_shot);
 }
 
 /// The actual Cargo profile and optimization level are compile-time facts.
@@ -109,7 +109,7 @@ fn guard_direct_cargo_features() {
     }
 }
 
-fn configure_offload() {
+fn configure_offload() -> bool {
     println!("cargo:rustc-check-cfg=cfg(offload_one_shot)");
     println!("cargo:rustc-check-cfg=cfg(offload_profiles)");
     let one_shot_recipe = [
@@ -128,9 +128,10 @@ fn configure_offload() {
     if one_shot || env::var_os("CARGO_FEATURE_OFFLOAD_PROFILE_API").is_some() {
         println!("cargo:rustc-cfg=offload_profiles");
     }
+    one_shot
 }
 
-fn compose_openapi() {
+fn compose_openapi(one_shot: bool) {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let core_path = manifest_dir.join("src/openapi/core.json");
@@ -191,10 +192,19 @@ fn compose_openapi() {
         fragments.push(("p2p-discovery".to_string(), read_json(&fragment_path)));
     }
 
-    if env::var_os("CARGO_FEATURE_ORDINARY_OFFLOAD_PREVIEW").is_some() {
-        let fragment_path = manifest_dir.join("src/openapi/ordinary-offload.json");
+    // Both profiles describe the same invocation operation. The one-shot
+    // fragment includes the ordinary forwarding responses and adds its API.
+    let offload_fragment = if one_shot {
+        Some("offload-one-shot")
+    } else if env::var_os("CARGO_FEATURE_ORDINARY_OFFLOAD_PREVIEW").is_some() {
+        Some("ordinary-offload")
+    } else {
+        None
+    };
+    if let Some(fragment) = offload_fragment {
+        let fragment_path = manifest_dir.join(format!("src/openapi/{fragment}.json"));
         println!("cargo:rerun-if-changed={}", fragment_path.display());
-        fragments.push(("ordinary-offload".to_string(), read_json(&fragment_path)));
+        fragments.push((fragment.to_owned(), read_json(&fragment_path)));
     }
 
     let provider = if env::var_os("CARGO_FEATURE_K8S_DEPLOYMENT_PROVIDER").is_some() {

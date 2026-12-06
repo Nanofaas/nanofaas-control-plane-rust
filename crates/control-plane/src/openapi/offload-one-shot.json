@@ -33,7 +33,14 @@
             }
           },
           "504": {
-            "description": "The invocation was offloaded to a remote instance and that instance timed out.",
+            "description": "The forwarded invocation exceeded the remote execution budget.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationResponse"
+                }
+              }
+            },
             "headers": {
               "X-NanoFaaS-Offloaded": {
                 "schema": {

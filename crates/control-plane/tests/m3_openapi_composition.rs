@@ -586,6 +586,41 @@ fn embedded_p2p_operations_are_selected_only_by_the_public_feature() {
 }
 
 #[test]
+fn embedded_one_shot_operations_follow_the_runtime_profile() {
+    let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
+        .expect("valid embedded OpenAPI");
+    let fragment = read_json(&manifest_path("src/openapi/offload-one-shot.json"));
+    let one_shot = cfg!(offload_one_shot);
+    for (path, operations) in fragment["paths"].as_object().unwrap() {
+        assert_eq!(
+            document["paths"].get(path),
+            one_shot.then_some(operations),
+            "{path}"
+        );
+    }
+
+    let responses = &document["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"];
+    assert_eq!(
+        responses["200"]["headers"]
+            .get("X-NanoFaaS-Execution-Node")
+            .is_some(),
+        one_shot
+    );
+    if one_shot || cfg!(feature = "ordinary-offload-preview") {
+        assert_eq!(
+            responses["504"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/InvocationResponse"
+        );
+    }
+    if !one_shot && cfg!(feature = "ordinary-offload-preview") {
+        assert_eq!(
+            responses["200"]["headers"]["X-NanoFaaS-Offloaded"]["$ref"],
+            "#/components/headers/OffloadTarget"
+        );
+    }
+}
+
+#[test]
 fn pinned_offload_fragment_preserves_both_one_shot_admin_protocols() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let offload = read_json(&manifest_path("src/openapi/offload-one-shot.json"));
@@ -645,7 +680,7 @@ fn pinned_offload_fragment_preserves_both_one_shot_admin_protocols() {
 }
 
 #[test]
-fn embedded_ordinary_offload_documents_only_the_compiled_forwarding_capability() {
+fn embedded_offload_documents_only_the_compiled_forwarding_capability() {
     let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
         .expect("valid embedded OpenAPI");
     let invocation = &document["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"];
@@ -653,13 +688,8 @@ fn embedded_ordinary_offload_documents_only_the_compiled_forwarding_capability()
         let header = invocation[code]["headers"].get("X-NanoFaaS-Offloaded");
         assert_eq!(
             header.is_some(),
-            cfg!(feature = "ordinary-offload-preview"),
+            cfg!(any(offload_one_shot, feature = "ordinary-offload-preview")),
             "HTTP {code}"
         );
     }
-    assert!(
-        document["paths"]
-            .get("/v1/admin/offload/one-shot/status")
-            .is_none()
-    );
 }
