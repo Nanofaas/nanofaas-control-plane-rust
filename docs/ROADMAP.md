@@ -1317,6 +1317,12 @@ configurazione dei timer di misura, il salvataggio dei campioni e delle
 coordinate aggiornate, gli altri endpoint amministrativi e l'offload.
 [Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
 
+Il servizio P2P scambia gli annunci `nanofaas.endpoint.v1` con i vicini
+selezionati. Il roster interno conserva identità d’avvio e URI del peer
+per 15 secondi e rimuove le osservazioni quando il peer viene sostituito.
+L’offload deve ancora usare il roster durante la composizione.
+[Prove degli annunci](../tools/java-oracles/p2p-endpoint/README.md)
+
 L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.
 L’identità riparte dal file salvo override esplicito, e gli indirizzi
 salvati si aggiungono ai seed di configurazione. Il writer riusa la

@@ -17,6 +17,7 @@ use tokio::{
 
 use crate::{
     p2p_application_requests::ApplicationClient,
+    p2p_endpoint::{self, Endpoint},
     p2p_membership_sync::Member,
     p2p_neighbors::{PeerTable, PingTarget},
     p2p_node::P2pNode,
@@ -57,10 +58,17 @@ impl Observation {
 }
 
 #[derive(Clone)]
+struct AnnouncedEndpoint {
+    endpoint: Arc<Endpoint>,
+    received: Instant,
+}
+
+#[derive(Clone)]
 struct Peer {
     member: Arc<Member>,
     activation: Option<u64>,
     latest: Option<Observation>,
+    endpoint: Option<AnnouncedEndpoint>,
 }
 
 type Peers = BTreeMap<String, Peer>;
@@ -194,6 +202,13 @@ impl RemoteNodeInformation {
         )
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn endpoints(&self) -> Vec<Arc<Endpoint>> {
+        let peers = self.observations.borrow().clone();
+        let members = self.members.borrow().clone();
+        selected_endpoints(&peers, &members, Instant::now())
+    }
+
     pub(crate) async fn close(self) -> io::Result<()> {
         drop(self.stop);
         self.task.await.map_err(io::Error::other)
@@ -227,6 +242,84 @@ fn observe(peers: &mut Peers, ticket: &Ticket, bytes: &[u8], now: Instant) -> bo
     true
 }
 
+fn selected_endpoints(peers: &Peers, members: &Members, now: Instant) -> Vec<Arc<Endpoint>> {
+    let mut endpoints: Vec<_> = peers
+        .values()
+        .filter_map(|peer| {
+            let endpoint = peer.endpoint.as_ref()?;
+            if peer.activation.is_none()
+                || now.saturating_duration_since(endpoint.received) >= TTL
+                || !members
+                    .iter()
+                    .any(|member| Arc::ptr_eq(member, &peer.member))
+            {
+                return None;
+            }
+            Some(Arc::clone(&endpoint.endpoint))
+        })
+        .collect();
+    endpoints.sort_unstable_by(|left, right| {
+        left.node_id
+            .encode_utf16()
+            .cmp(right.node_id.encode_utf16())
+    });
+    endpoints
+}
+
+fn observe_endpoint(peers: &mut Peers, ticket: &Ticket, bytes: &[u8], now: Instant) -> bool {
+    let Some(peer) = ticket.current(peers) else {
+        return false;
+    };
+    let Some(endpoint) = Endpoint::decode(bytes, &ticket.member.id) else {
+        return false;
+    };
+    peer.endpoint = Some(AnnouncedEndpoint {
+        endpoint: Arc::new(endpoint),
+        received: now,
+    });
+    true
+}
+
+enum Work {
+    Information(Ticket),
+    Latency(PingTarget),
+    Endpoint(Ticket),
+}
+
+#[derive(Default)]
+struct Pending {
+    information: VecDeque<Ticket>,
+    latency: VecDeque<PingTarget>,
+    endpoints: VecDeque<Ticket>,
+    next: usize,
+}
+
+impl Pending {
+    fn pop(&mut self) -> Option<Work> {
+        for _ in 0..3 {
+            let item = match self.next {
+                0 => self.information.pop_front().map(Work::Information),
+                1 => self.latency.pop_front().map(Work::Latency),
+                _ => self.endpoints.pop_front().map(Work::Endpoint),
+            };
+            self.next = (self.next + 1) % 3;
+            if item.is_some() {
+                return item;
+            }
+        }
+        None
+    }
+}
+
+fn selected(peers: &Peers) -> impl Iterator<Item = Ticket> + '_ {
+    peers.values().filter_map(|peer| {
+        Some(Ticket {
+            member: Arc::clone(&peer.member),
+            activation: peer.activation?,
+        })
+    })
+}
+
 async fn poll(
     client: ApplicationClient,
     mut members: watch::Receiver<Members>,
@@ -242,46 +335,56 @@ async fn poll(
         &members.borrow_and_update().clone(),
     );
     publisher.send_replace(Arc::new(peers.clone()));
-    let mut targets = VecDeque::new();
-    let mut ping_targets = VecDeque::new();
+    let mut pending = Pending::default();
     let mut active = JoinSet::new();
     let mut pings = JoinSet::new();
+    let mut endpoints = JoinSet::new();
     let mut ticks = interval(POLL_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ping_ticks = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
-        while active.len() + pings.len() < MAX_IN_FLIGHT {
-            // Complete the observation round first when both queues have work.
-            if let Some(ticket) = targets.pop_front() {
-                let ticket: Ticket = ticket;
-                if ticket.current(&mut peers).is_none() {
-                    continue;
-                }
-                let client = client.clone();
-                active.spawn(async move {
-                    let result = client
-                        .request(&ticket.member.id, TOPIC, Vec::new(), REQUEST_TIMEOUT)
-                        .await;
-                    (ticket, result)
-                });
-            } else if let Some(target) = ping_targets.pop_front() {
-                let target: PingTarget = target;
-                if node.peers().ping_target(&target.id).as_ref() != Some(&target) {
-                    continue;
-                }
-                let client = client.clone();
-                let payload = node.ping_payload().to_vec();
-                pings.spawn(async move {
-                    let started = Instant::now();
-                    let result = client
-                        .request(&target.id, PING_TOPIC, payload, REQUEST_TIMEOUT)
-                        .await;
-                    (target, started.elapsed(), result)
-                });
-            } else {
+        while active.len() + pings.len() + endpoints.len() < MAX_IN_FLIGHT {
+            let Some(work) = pending.pop() else {
                 break;
+            };
+            let client = client.clone();
+            match work {
+                Work::Information(ticket) if ticket.current(&mut peers).is_some() => {
+                    active.spawn(async move {
+                        let result = client
+                            .request(&ticket.member.id, TOPIC, Vec::new(), REQUEST_TIMEOUT)
+                            .await;
+                        (ticket, result)
+                    });
+                }
+                Work::Latency(target)
+                    if node.peers().ping_target(&target.id).as_ref() == Some(&target) =>
+                {
+                    let payload = node.ping_payload().to_vec();
+                    pings.spawn(async move {
+                        let started = Instant::now();
+                        let result = client
+                            .request(&target.id, PING_TOPIC, payload, REQUEST_TIMEOUT)
+                            .await;
+                        (target, started.elapsed(), result)
+                    });
+                }
+                Work::Endpoint(ticket) if ticket.current(&mut peers).is_some() => {
+                    endpoints.spawn(async move {
+                        let result = client
+                            .request(
+                                &ticket.member.id,
+                                p2p_endpoint::TOPIC,
+                                Vec::new(),
+                                REQUEST_TIMEOUT,
+                            )
+                            .await;
+                        (ticket, result)
+                    });
+                }
+                _ => {}
             }
         }
         tokio::select! {
@@ -319,22 +422,29 @@ async fn poll(
                     }
                 }
             }
+            result = endpoints.join_next(), if !endpoints.is_empty() => {
+                if let Some(Ok((ticket, Ok(bytes)))) = result
+                    && observe_endpoint(&mut peers, &ticket, &bytes, Instant::now())
+                {
+                    publisher.send_replace(Arc::new(peers.clone()));
+                }
+            }
             _ = ping_ticks.tick() => {
-                if pings.is_empty() && ping_targets.is_empty() {
-                    ping_targets.extend(peers.keys().filter_map(|id| node.peers().ping_target(id)));
+                if pings.is_empty() && pending.latency.is_empty() {
+                    pending.latency.extend(peers.keys().filter_map(|id| node.peers().ping_target(id)));
+                }
+                if endpoints.is_empty() && pending.endpoints.is_empty() {
+                    pending.endpoints.extend(selected(&peers));
                 }
             }
             _ = ticks.tick() => {
-                if active.is_empty() && targets.is_empty() {
-                    targets.extend(peers.values().filter_map(|peer| Some(Ticket {
-                        member: Arc::clone(&peer.member),
-                        activation: peer.activation?,
-                    })));
+                if active.is_empty() && pending.information.is_empty() {
+                    pending.information.extend(selected(&peers));
                 }
             }
         }
     }
-    tokio::join!(active.shutdown(), pings.shutdown());
+    tokio::join!(active.shutdown(), pings.shutdown(), endpoints.shutdown());
 }
 
 fn reconcile(peers: &mut Peers, table: &mut PeerTable, members: &Members) {
@@ -355,6 +465,7 @@ fn reconcile(peers: &mut Peers, table: &mut PeerTable, members: &Members) {
                 member: Arc::clone(member),
                 activation: None,
                 latest: None,
+                endpoint: None,
             }
         });
     }
@@ -368,6 +479,7 @@ fn sync_activation(peers: &mut Peers, table: &PeerTable) -> bool {
         if peer.activation != activation {
             peer.activation = activation;
             peer.latest = None;
+            peer.endpoint = None;
             changed = true;
         }
     }
@@ -378,6 +490,45 @@ fn sync_activation(peers: &mut Peers, table: &PeerTable) -> bool {
 mod tests {
     use super::*;
     use crate::p2p_neighbors::NeighborSettings;
+
+    #[test]
+    fn endpoint_roster_requires_current_membership_and_expires_at_fifteen_seconds() {
+        let mut table = PeerTable::new(
+            NeighborSettings {
+                max_neighbors: None,
+                max_latency_ms: None,
+            },
+            2,
+        )
+        .unwrap();
+        let member = Arc::new(Member {
+            id: "peer".into(),
+            address: "127.0.0.1:4201".into(),
+            namespace: "default".into(),
+            alias: None,
+        });
+        let members: Members = Arc::from([Arc::clone(&member)]);
+        let mut peers = Peers::new();
+        reconcile(&mut peers, &mut table, &members);
+        let ticket = selected(&peers).next().unwrap();
+        let now = Instant::now();
+        let wire = b"1\npeer\nrun\nhttp://example.test/perform";
+        assert!(observe_endpoint(&mut peers, &ticket, wire, now));
+        assert!(!observe_endpoint(
+            &mut peers,
+            &ticket,
+            b"1\nother\nrun\nhttp://example.test/other",
+            now
+        ));
+        let current = selected_endpoints(&peers, &members, now + TTL - Duration::from_millis(1));
+        assert_eq!(current[0].encode(), wire);
+        assert!(selected_endpoints(&peers, &members, now + TTL).is_empty());
+        let replacement: Members = Arc::from([Arc::new(member.as_ref().clone())]);
+        assert!(selected_endpoints(&peers, &replacement, now).is_empty());
+        reconcile(&mut peers, &mut table, &replacement);
+        assert!(!observe_endpoint(&mut peers, &ticket, wire, now));
+        assert!(selected_endpoints(&peers, &replacement, now).is_empty());
+    }
 
     #[test]
     fn a_valid_ping_activates_a_measured_neighbor_under_the_configured_threshold() {

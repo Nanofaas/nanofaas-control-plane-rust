@@ -151,6 +151,8 @@ mod p2p_application_requests;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_bootstrap_policy;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+mod p2p_endpoint;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_failure_probe;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_failure_relay;

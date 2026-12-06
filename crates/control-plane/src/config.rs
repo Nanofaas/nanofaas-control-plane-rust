@@ -617,6 +617,7 @@ pub struct P2pMembershipConfig {
     pub node_id: Option<String>,
     pub seeds: Vec<String>,
     pub state_file: Option<PathBuf>,
+    pub invocation_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

@@ -19,6 +19,7 @@ use crate::{
     atomic_file::ReplaceError,
     generation::format_uuid_v4,
     p2p_bootstrap_policy::{StartupInput, resolve},
+    p2p_endpoint::{self, Endpoint},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
     p2p_membership_service::{ApplicationResponder, ApplicationRoute, MembershipService},
     p2p_membership_sync::Member,
@@ -125,6 +126,19 @@ impl MembershipRuntime {
         for (id, mode) in &file.state.peer_modes {
             neighbors.set_api_mode(id, Some(*mode));
         }
+        let local_endpoint = settings
+            .invocation_uri
+            .as_deref()
+            .map(|uri| {
+                let incarnation = format_uuid_v4(rand::random());
+                Endpoint::new(&id, &incarnation, uri).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid P2P invocation endpoint",
+                    )
+                })
+            })
+            .transpose()?;
         let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
         let reader = information.reader();
         let mut vivaldi = Vivaldi::default();
@@ -133,18 +147,28 @@ impl MembershipRuntime {
         let publication = RemotePublication::new(node.ping_payload());
         let ping_response = publication.ping_response();
         let selected = publication.selection();
+        let mut routes = vec![
+            ApplicationRoute::new(TOPIC, Some(0), move |member| {
+                selected(member).then(|| reader.encode().ok()).flatten()
+            }),
+            ApplicationRoute::new(PING_TOPIC, None, move |_| Some(ping_response())),
+        ];
+        if let Some(endpoint) = local_endpoint {
+            let wire = endpoint.encode();
+            let selected = publication.selection();
+            routes.push(ApplicationRoute::new(
+                p2p_endpoint::TOPIC,
+                Some(0),
+                move |member| selected(member).then(|| wire.clone()),
+            ));
+        }
         let service = MembershipService::start_with_host(
             SocketAddr::new(bind_ip, settings.port),
             local,
             resolved.seeds,
             PREVIEW_CAPACITY,
             Some(host),
-            Some(ApplicationResponder::new(vec![
-                ApplicationRoute::new(TOPIC, Some(0), move |member| {
-                    selected(member).then(|| reader.encode().ok()).flatten()
-                }),
-                ApplicationRoute::new(PING_TOPIC, None, move |_| Some(ping_response())),
-            ])),
+            Some(ApplicationResponder::new(routes)),
         )
         .await;
         let service = match service {
@@ -195,6 +219,11 @@ impl MembershipRuntime {
                 .route()
                 .merge(self.remote_information.route())
         })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn endpoints(&self) -> Vec<Arc<Endpoint>> {
+        self.remote_information.endpoints()
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {
@@ -307,6 +336,98 @@ async fn save_snapshot(store: &Arc<P2pStateFile>, state: FileState) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn runtime_roster_accepts_announced_endpoints_and_removes_departed_peers() {
+        use crate::config::{Config, P2pMembershipConfig};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let respond = Arc::new(AtomicBool::new(false));
+        let polled = Arc::new(tokio::sync::Notify::new());
+        let peer = MembershipService::start_with_host(
+            "127.0.0.1:0".parse().unwrap(),
+            Member {
+                id: "fixture".into(),
+                alias: None,
+                address: String::new(),
+                namespace: "default".into(),
+            },
+            vec![],
+            PREVIEW_CAPACITY,
+            None,
+            Some(ApplicationResponder::new(vec![ApplicationRoute::new(
+                p2p_endpoint::TOPIC,
+                Some(0),
+                {
+                    let respond = Arc::clone(&respond);
+                    let polled = Arc::clone(&polled);
+                    move |_| {
+                        let id = if respond.load(Ordering::Relaxed) {
+                            "fixture"
+                        } else {
+                            "another-peer"
+                        };
+                        polled.notify_one();
+                        Endpoint::new(id, "fixture-run", "http://127.0.0.1:8843/invoke")
+                            .map(|endpoint| endpoint.encode())
+                    }
+                },
+            )])),
+        )
+        .await
+        .unwrap();
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            p2p_membership: P2pMembershipConfig {
+                enabled: true,
+                external_host: Some("127.0.0.1".into()),
+                seeds: vec![peer.address().to_string()],
+                ..P2pMembershipConfig::default()
+            },
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let runtime = MembershipRuntime::start(&state).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(8), polled.notified())
+            .await
+            .unwrap();
+        assert!(runtime.endpoints().is_empty());
+
+        respond.store(true, Ordering::Relaxed);
+        let roster = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let roster = runtime.endpoints();
+                if !roster.is_empty() {
+                    break roster;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].node_id, "fixture");
+        assert_eq!(roster[0].incarnation, "fixture-run");
+        assert_eq!(
+            roster[0].invocation_url().as_str(),
+            "http://127.0.0.1:8843/invoke"
+        );
+
+        peer.close().await.unwrap();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(8),
+            runtime
+                .service
+                .subscribe()
+                .wait_for(|members| members.iter().all(|member| member.id != "fixture")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(runtime.endpoints().is_empty());
+        runtime.close().await.unwrap();
+    }
 
     #[test]
     fn membership_snapshot_preserves_metrics_and_removes_departed_confirmed_peers() {

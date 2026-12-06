@@ -87,6 +87,8 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.state-file", "NANOFAAS_P2P_STATEFILE"),
     #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.invocation-uri", "NANOFAAS_P2P_INVOCATIONURI"),
+    #[cfg(feature = "p2p-membership-preview")]
     (
         "nanofaas.p2p.share-resources",
         "NANOFAAS_P2P_SHARERESOURCES",
@@ -640,6 +642,12 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
     },
     #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
+        property: "nanofaas.p2p.invocation-uri",
+        env: "NANOFAAS_P2P_INVOCATIONURI",
+        area: "the private p2p-membership-preview feature",
+    },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
         property: "nanofaas.p2p.state-file",
         env: "NANOFAAS_P2P_STATEFILE",
         area: "the p2p-discovery module",
@@ -1140,6 +1148,18 @@ fn apply_canonical_value(
                 .filter(|seed| !seed.is_empty())
                 .map(str::to_owned)
                 .collect();
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.invocation-uri" => {
+            if java_is_blank(value) {
+                state.config.p2p_membership.invocation_uri = None;
+            } else if crate::p2p_endpoint::valid_invocation_uri(value) {
+                state.config.p2p_membership.invocation_uri = Some(value.to_owned());
+            } else {
+                return Err(format!(
+                    "{source} requires an explicit HTTP or HTTPS invocation URI"
+                ));
+            }
         }
         #[cfg(feature = "p2p-membership-preview")]
         "nanofaas.p2p.state-file" => {
