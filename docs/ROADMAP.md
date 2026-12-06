@@ -111,9 +111,11 @@ salva il nuovo gruppo. La riduzione attende solo le repliche in
 uscita prima di salvare il nuovo conteggio. A zero conserva la
 registrazione e la ricarica al riavvio. La composizione dei test può
 registrare una funzione direttamente a zero con il daemon assente
-e riattivarla con un PUT sia a caldo sia dopo il riavvio. Per one-shot
-restano il recupero delle transizioni interrotte, l’attivazione nel
-binario e l’esposizione nelle ricette pubbliche.
+e riattivarla con un PUT sia a caldo sia dopo il riavvio. Il recupero
+di una transizione interrotta verifica lo stato SDK di ogni task vivo
+prima di sostituire o rimuovere repliche. Conserva l’identità e il PID
+dei superstiti. Per one-shot restano l’attivazione nel binario e
+l’esposizione nelle ricette pubbliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

@@ -468,21 +468,6 @@ pub(crate) async fn prove_one_shot_membership(
     })
 }
 
-#[cfg(test)]
-pub(crate) async fn recover_one_shot_membership(
-    config: &ContainerdConfig,
-    objects: &BTreeMap<String, String>,
-    desired: u32,
-    max_bytes: usize,
-    admission: &ContainerdAdmission,
-) -> Result<ReadyMembership, LifecycleError> {
-    let members = recover_desired_membership(config, objects, desired, max_bytes).await?;
-    if members.is_empty() {
-        return Ok(members.into());
-    }
-    prove_one_shot_membership(members, admission).await
-}
-
 impl PreparedDeployment {
     pub(crate) async fn launch_for_registration(
         &self,
@@ -1843,6 +1828,28 @@ async fn observe_owned_attempt(
         .map_err(LifecycleError::Attempt)
 }
 
+#[cfg(test)]
+async fn observe_idle_owned_attempt(
+    config: &ContainerdConfig,
+    attempt: &AttemptRecord,
+    probe: &ReadinessProbe,
+) -> Result<Option<StartedAttempt>, LifecycleError> {
+    let owned = observe_owned_attempt(config, attempt).await?;
+    if let Some(task) = &owned {
+        let address = task.address.to_canonical();
+        if address.is_unspecified()
+            || address.is_loopback()
+            || probe
+                .idle_incarnation(&host_url(address, FUNCTION_PORT))
+                .await
+                .is_none()
+        {
+            return Err(LifecycleError::DrainPending);
+        }
+    }
+    Ok(owned)
+}
+
 async fn observe_ready_member(
     config: &ContainerdConfig,
     attempt: &AttemptRecord,
@@ -1924,8 +1931,37 @@ pub(crate) async fn plan_startup_restore(
             .map_err(|error| error.to_string())?;
     }
 
+    #[cfg(test)]
+    let one_shot_probe = if supports_ordinary_dispatch(spec) || record.attempts.is_empty() {
+        None
+    } else {
+        Some(ReadinessProbe::new().map_err(|error| error.to_string())?)
+    };
     let mut members = BTreeMap::new();
     for (&index, attempt) in &record.attempts {
+        // Read all live one-shot attempts, including retiring indexes, before
+        // either reserving a replacement or cleaning up an old identity.
+        #[cfg(test)]
+        if let Some(probe) = &one_shot_probe {
+            let owned = observe_idle_owned_attempt(config, attempt, probe)
+                .await
+                .map_err(|error| error.to_string())?;
+            if index <= desired
+                && let Some(started) = owned
+            {
+                let endpoint = ready_endpoint(config, started)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                members.insert(
+                    index,
+                    RecoveredReplica {
+                        attempt_id: attempt.identity.container_id.clone(),
+                        endpoint,
+                    },
+                );
+            }
+            continue;
+        }
         if index <= desired
             && let Some(member) = observe_ready_member(config, attempt)
                 .await
@@ -2066,18 +2102,7 @@ async fn drain_one_shot_attempts(
             {
                 continue;
             }
-            if let Some(task) = observe_owned_attempt(config, attempt).await? {
-                let address = task.address.to_canonical();
-                if address.is_unspecified()
-                    || address.is_loopback()
-                    || probe
-                        .idle_incarnation(&host_url(address, FUNCTION_PORT))
-                        .await
-                        .is_none()
-                {
-                    return Err(LifecycleError::DrainPending);
-                }
-            }
+            observe_idle_owned_attempt(config, attempt, &probe).await?;
         }
         Ok(())
     })

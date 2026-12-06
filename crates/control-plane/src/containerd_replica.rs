@@ -1311,6 +1311,7 @@ async fn product_launch_on_native_daemon() {
                 crate::containerd_one_shot_tests::verify_one_shot_admission,
                 sdk
             );
+            run_case!(crate::containerd_one_shot_tests::verify_one_shot_repair, sdk);
             run_case!(crate::containerd_scaling_tests::verify_scaling, sdk);
             run_case!(
                 crate::containerd_catalog_intent_tests::verify_published_startup,

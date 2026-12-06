@@ -15,6 +15,7 @@ use crate::{
     container_readiness::{ExecutionProof, ReadinessProbe},
     containerd_lifecycle::{ContainerdConfig, ContainerdLease, cleanup},
     containerd_recovery::{AttemptIntent, AttemptPhase, read},
+    state::{AppStateError, with_containerd_startup_save_fault},
 };
 
 const FUNCTION_TIMEOUT_MS: i32 = 30_000;
@@ -727,6 +728,194 @@ pub(crate) async fn verify_one_shot_admission(
     restarted.join_shutdown().await.unwrap();
 }
 
+pub(crate) async fn verify_one_shot_repair(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    let name = "one-shot-repair";
+    let catalog_path = fixture.join("one-shot-repair.json");
+    let start = || {
+        AppState::new_with_containerd_provider(
+            Config {
+                experimental_in_memory: false,
+                catalog_path: catalog_path.clone(),
+                ..Config::default()
+            },
+            Arc::clone(&config),
+        )
+    };
+    let state = start().await.unwrap();
+    let router = crate::api::router(state.clone());
+    let (status, registered) = register(
+        &router,
+        json!({
+            "name": name,
+            "image": image,
+            "executionMode": "DEPLOYMENT",
+            "timeoutMs": FUNCTION_TIMEOUT_MS,
+            "concurrency": 1,
+            "scalingConfig": {"minReplicas": 1, "maxReplicas": 2},
+            "env": {
+                "NANOFAAS_ONE_SHOT_PROFILE": "true",
+                "NANOFAAS_MAX_CONCURRENT_HANDLERS": "1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "{registered}");
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    drop(router);
+    drop(state);
+
+    let catalog = Catalog::new(catalog_path.clone());
+    let mut growing = catalog.load(LIMITS).unwrap();
+    let original = read(
+        &growing[0].deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    let attempt = &original.attempts[&1];
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let original_task = Task::new(&namespace, &attempt.identity.container_id).unwrap();
+    let original_pid = original_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap()
+        .pid;
+    let state_paths = fs::read_dir(&config.location.state_directory)
+        .unwrap()
+        .count();
+    let receipts = fs::read_dir(&config.location.receipt_directory)
+        .unwrap()
+        .count();
+
+    // A crash between saving the desired count and reserving the new attempt.
+    growing[0].deployment_metadata.desired_replicas = Some(2);
+    catalog.save(&growing, LIMITS).unwrap();
+    let saved = fs::read(&catalog_path).unwrap();
+    let failed = with_containerd_startup_save_fault(0, FaultPoint::AfterFileSync, start()).await;
+    assert!(
+        matches!(failed, Err(AppStateError::Catalog(message)) if message.contains("injected catalog fault"))
+    );
+    assert_eq!(fs::read(&catalog_path).unwrap(), saved);
+    assert_eq!(
+        fs::read_dir(&config.location.state_directory)
+            .unwrap()
+            .count(),
+        state_paths
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.receipt_directory)
+            .unwrap()
+            .count(),
+        receipts
+    );
+
+    let grown = start().await.unwrap();
+    let mut shrinking = catalog.load(LIMITS).unwrap();
+    let grown_record = read(
+        &shrinking[0].deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(grown_record.attempts.len(), 2);
+    assert_eq!(&grown_record.attempts[&1], attempt);
+    let new_attempt = &grown_record.attempts[&2];
+    assert_eq!(new_attempt.phase, AttemptPhase::Published);
+    let new_task = Task::new(&namespace, &new_attempt.identity.container_id).unwrap();
+    assert_eq!(
+        new_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    assert_eq!(
+        original_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .pid,
+        original_pid
+    );
+    grown.begin_shutdown();
+    grown.join_catalog_mutations().await.unwrap();
+    grown.join_shutdown().await.unwrap();
+    drop(grown);
+
+    // A crash after the drain and desired-count save, before exact cleanup.
+    shrinking[0].deployment_metadata.desired_replicas = Some(1);
+    catalog.save(&shrinking, LIMITS).unwrap();
+    let restored = start().await.unwrap();
+    let router = crate::api::router(restored.clone());
+    let restored_entries = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        restored_entries[0].deployment_metadata.desired_replicas,
+        Some(1)
+    );
+    assert_eq!(
+        read(
+            &restored_entries[0].deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        original
+    );
+    assert_eq!(
+        original_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .pid,
+        original_pid
+    );
+    assert!(
+        new_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.state_directory)
+            .unwrap()
+            .count(),
+        state_paths
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.receipt_directory)
+            .unwrap()
+            .count(),
+        receipts
+    );
+    let (status, invoked) = invoke(&router, name, 67).await;
+    assert_eq!(status, 200, "{invoked}");
+    assert_eq!(invoked["output"], 67);
+    let (status, reduced) = request_scale(&router, name, 0).await;
+    assert_eq!(status, 200, "{reduced}");
+    restored.begin_shutdown();
+    restored.join_catalog_mutations().await.unwrap();
+    restored.join_shutdown().await.unwrap();
+}
+
 pub(crate) async fn verify_missing_one_shot_proof(
     fixture: &Path,
     config: Arc<ContainerdConfig>,
@@ -800,6 +989,7 @@ pub(crate) async fn verify_missing_one_shot_proof(
     )
     .unwrap()
     .unwrap();
+    entries[0].deployment_metadata.desired_replicas = Some(2);
     catalog.save(&entries, LIMITS).unwrap();
     let saved = fs::read(&catalog_path).unwrap();
 

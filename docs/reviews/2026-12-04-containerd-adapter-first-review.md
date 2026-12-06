@@ -1003,3 +1003,22 @@ La fixture verifica entrambi i passaggi da zero a uno, una nuova
 identità fisica, la risposta dell’SDK originale, il PUT idempotente e
 il ritorno a zero. Verifica inoltre la registrazione vuota con socket
 del daemon assente e senza nuovi percorsi o ricevute CNI.
+
+
+### Recupero degli scaling one-shot interrotti
+
+La ripresa riusa il piano delle repliche a catalogo. Prima di
+rimuovere o sostituire identità, verifica l’inattività SDK di ogni
+task vivo della funzione, inclusi gli indici in uscita. Un task
+di proprietà incerta o privo di prova lascia l’intera funzione
+indisponibile e conserva le risorse. Un indice mancante o un task
+fermo può essere sostituito dopo la riserva durevole. La membership
+apre solo dopo la prova del gruppo e il salvataggio finale.
+
+La prova nativa parte da una crescita interrotta dopo la scrittura
+del conteggio e prima della riserva. Induce un errore al salvataggio
+della riserva e verifica che catalogo e risorse restino intatti.
+Al tentativo successivo ripristina entrambe le repliche con il PID
+originale ancora attivo. Una riduzione interrotta rimuove soltanto
+l’indice in eccesso. La fixture usa anche un task vivo senza prova
+SDK per verificare che una crescita mancata non inneschi riparazioni.
