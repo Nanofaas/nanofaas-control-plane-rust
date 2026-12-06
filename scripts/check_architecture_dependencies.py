@@ -196,6 +196,20 @@ class ViolationFixtures(unittest.TestCase):
         self.assertEqual(forbidden(packages, policy), packages)
         self.assertEqual(forbidden(packages, policy, ("k8s-deployment-provider",)), packages)
 
+    def test_public_containerd_requires_its_exact_provider_selection(self):
+        policy = json.loads(POLICY.read_text())
+        provider = "containerd-deployment-provider"
+        docker = "container-deployment-provider"
+        kubernetes = "k8s-deployment-provider"
+        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertIn((provider,), profiles)
+        self.assertFalse(any(provider in profile and {docker, kubernetes}.intersection(profile) for profile in profiles))
+        packages = ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"]
+        self.assertEqual(forbidden(packages, policy, (provider,)), [])
+        self.assertEqual(forbidden(packages, policy, (docker,)), sorted(packages[:2]))
+        self.assertEqual(forbidden(packages, policy, (kubernetes,)), sorted(packages))
+        self.assertEqual(forbidden(["kube", "bollard"], policy, (provider,)), ["bollard", "kube"])
+
     def test_forecasting_wasm_requires_forecasting_and_owns_its_runtime_graph(self):
         policy = json.loads(POLICY.read_text())
         wasm = "forecasting-wasm"

@@ -23,6 +23,8 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "concurrency-control",
     #[cfg(unix)]
     "container-deployment-provider",
+    #[cfg(target_os = "linux")]
+    "containerd-deployment-provider",
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
@@ -37,7 +39,6 @@ const FORBIDDEN_CORE_PACKAGES: &[&str] = &[
     "serde_yaml",
     "serde_yml",
     "bollard",
-    "containerd-client",
     "docker-api",
 ];
 
@@ -297,17 +298,25 @@ pub fn core_dependency_check(
     packages: &BTreeSet<String>,
     requested: &[String],
 ) -> Result<(), String> {
-    let provider_enabled = requested
+    let kubernetes_enabled = requested
         .iter()
         .any(|module| module == "k8s-deployment-provider");
+    let containerd_enabled = requested
+        .iter()
+        .any(|module| module == "containerd-deployment-provider");
     let found: Vec<&str> = packages
         .iter()
         .filter(|package| {
-            FORBIDDEN_CORE_PACKAGES.contains(&package.as_str())
-                || package.starts_with("containerd-")
-                || (!provider_enabled
-                    && (PROVIDER_PACKAGES.contains(&package.as_str())
-                        || package.starts_with("kube-")))
+            let name = package.as_str();
+            let reviewed_containerd = matches!(
+                name,
+                "containerd-client" | "nanofaas-containerd-transport-probe"
+            );
+            FORBIDDEN_CORE_PACKAGES.contains(&name)
+                || (reviewed_containerd && !containerd_enabled)
+                || (name.starts_with("containerd-") && !reviewed_containerd)
+                || (!kubernetes_enabled
+                    && (PROVIDER_PACKAGES.contains(&name) || name.starts_with("kube-")))
         })
         .map(String::as_str)
         .collect();
@@ -875,6 +884,42 @@ mod tests {
             let error = analyze_artifacts(&units, &[]).unwrap_err();
             assert!(error.contains("must not include"), "{error}");
         }
+    }
+
+    #[test]
+    fn only_the_selected_containerd_provider_allows_its_reviewed_packages() {
+        let module = "containerd-deployment-provider";
+        let requested = [module.to_string()];
+        let transport = ["containerd-client", "nanofaas-containerd-transport-probe"];
+        let mut packages: BTreeSet<_> = transport.into_iter().map(str::to_owned).collect();
+        assert!(core_dependency_check(&packages, &requested).is_ok());
+        for selection in [
+            Vec::new(),
+            vec!["container-deployment-provider".to_string()],
+            vec!["k8s-deployment-provider".to_string()],
+        ] {
+            let error = core_dependency_check(&packages, &selection).unwrap_err();
+            assert!(transport.into_iter().all(|package| error.contains(package)));
+        }
+
+        packages.insert("containerd-unreviewed".to_string());
+        packages.insert("kube-client".to_string());
+        let error = core_dependency_check(&packages, &requested).unwrap_err();
+        assert!(error.contains("containerd-unreviewed") && error.contains("kube-client"));
+
+        let compiler_output = [
+            artifact(transport[0], transport[0], &["lib"], &[], None),
+            artifact(transport[1], transport[1], &["lib"], &[], None),
+            server_artifact(&[module, "containerd-backend"]),
+        ]
+        .join("\n");
+        let units = parse_artifact_json(&compiler_output).unwrap();
+        assert_eq!(
+            analyze_artifacts(&units, &requested)
+                .unwrap()
+                .effective_modules,
+            requested
+        );
     }
 
     #[test]

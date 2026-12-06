@@ -117,7 +117,9 @@ prima di sostituire o rimuovere repliche. Conserva l’identità e il PID
 dei superstiti. Anche il binario Linux compilato con `containerd-backend`
 esegue il ciclo one-shot quando la funzione lo richiede. La prova a
 processo separato verifica ricevute SDK, PID dopo riavvio e inventario
-vuoto dopo DELETE. Resta l’esposizione nelle ricette pubbliche.
+vuoto dopo DELETE. La ricetta Linux `recipes/containerd.yaml`
+assembla questo binario con il solo modulo pubblico
+`containerd-deployment-provider`.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
@@ -163,7 +165,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `forecasting`, `forecasting-wasm` | Sì, WASM richiede `forecasting` | [Release locale e cambio provider a caldo](testing/forecasting-wasm-release.md) |
 | `container-deployment-provider` | Sì, alternativo a Kubernetes | [Engine, Docker CLI e Podman reali](testing/m4-docker-release-preview.md) |
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
-| `containerd-deployment-provider` | Integrazione privata | [Lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md). Avvio ordinario verificato nel binario. Registrazione one-shot nella composizione dei test. |
+| `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
 | `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md). Restano lifecycle nel binario e membership mista. |
 

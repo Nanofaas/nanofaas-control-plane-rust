@@ -12,6 +12,7 @@
     "build-metadata",
     "concurrency-control",
     "container-deployment-provider",
+    "containerd-deployment-provider",
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
@@ -25,6 +26,7 @@
   },
   "provider_packages": {
     "containerd-backend": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
+    "containerd-deployment-provider": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
     "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],

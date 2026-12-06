@@ -25,7 +25,8 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
 
     if cfg!(any(
         feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
+        feature = "container-deployment-provider",
+        feature = "containerd-deployment-provider"
     )) {
         let replicas = replicas.expect("provider profile includes replica operations");
         assert_eq!(replicas["get"]["operationId"], "getFunctionReplicaStatus");

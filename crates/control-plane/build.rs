@@ -28,6 +28,7 @@ const IMPLEMENTED_MODULES: &[&str] = &[
     "build-metadata",
     "concurrency-control",
     "container-deployment-provider",
+    "containerd-deployment-provider",
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
@@ -98,6 +99,11 @@ fn guard_direct_cargo_features() {
     modules::ensure_buildable(&validated, IMPLEMENTED_MODULES).unwrap_or_else(|error| {
         panic!("Cargo features select a module without an implementation: {error}")
     });
+    if env::var_os("CARGO_FEATURE_CONTAINERD_DEPLOYMENT_PROVIDER").is_some()
+        && env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+    {
+        panic!("containerd-deployment-provider requires a Linux target");
+    }
 }
 
 fn compose_openapi() {
@@ -157,6 +163,8 @@ fn compose_openapi() {
         Some("k8s-deployment-provider")
     } else if env::var_os("CARGO_FEATURE_CONTAINER_DEPLOYMENT_PROVIDER").is_some() {
         Some("container-deployment-provider")
+    } else if env::var_os("CARGO_FEATURE_CONTAINERD_DEPLOYMENT_PROVIDER").is_some() {
+        Some("containerd-deployment-provider")
     } else {
         None
     };

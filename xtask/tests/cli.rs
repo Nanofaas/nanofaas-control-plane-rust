@@ -82,6 +82,22 @@ fn rust_recipe_previews_the_same_feature_selection_as_a_build() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn containerd_recipe_selects_only_the_containerd_provider() {
+    let output = xtask(&[
+        "recipe",
+        "validate",
+        "--recipe",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/containerd.yaml"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "recipe: containerd\nprofile: release\narchitecturally valid: containerd-deployment-provider\nbuildable now: yes\n"
+    );
+}
+
 #[test]
 fn kubernetes_autoscaler_recipe_is_buildable() {
     let output = xtask(&[

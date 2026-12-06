@@ -42,11 +42,9 @@ k8s-deployment-provider = [
 ]
 # Optional local Docker Engine named-network provider.
 container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest", "tokio/process"]
-# Internal Linux-only containerd runtime and CNI lifecycle.
-# This is not a deployment-provider module and must never be advertised or
-# selected by a recipe, preset or the module composition tooling.
-# The existing optional Reqwest client supplies the ordinary readiness probe;
-# it becomes a normal dependency only for this private feature.
+# Public Linux provider module backed by the existing containerd feature.
+containerd-deployment-provider = ["containerd-backend"]
+# Linux-only containerd runtime and CNI lifecycle.
 containerd-backend = [
     "dep:nanofaas-containerd-transport-probe",
     "dep:reqwest",
@@ -118,7 +116,7 @@ wasmi = { version = "=2.0.5", default-features = false, features = ["std", "vali
 
 # Reuse the checked-in probe library rather than copying its transport or OCI
 # document code. The optional edge exists only on Linux and only when the
-# internal `containerd-backend` feature is selected, so `containerd-client`
+# optional `containerd-backend` feature is selected, so `containerd-client`
 # stays out of the core, Kubernetes and Docker normal/build graphs.
 [target.'cfg(target_os = "linux")'.dependencies]
 nanofaas-containerd-transport-probe = { path = "../../tools/containerd-transport-probe", optional = true }

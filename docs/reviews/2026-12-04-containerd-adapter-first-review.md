@@ -1038,3 +1038,22 @@ con la rootfs SDK originale e il probe di inventario. Verifica
 ID e PID dopo riavvio del control plane e inventario vuoto dopo
 DELETE. Senza la variabile la stessa fixture verifica il ciclo
 ordinario. La configurazione core continua a escludere containerd.
+
+
+### Ricetta containerd su Linux
+
+`recipes/containerd.yaml` compila il binario con il solo modulo
+`containerd-deployment-provider`. Il manifest identifica il modulo
+pubblico e Cargo attiva il trasporto attraverso `containerd-backend`.
+
+```sh
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/containerd.yaml --output dist-containerd
+```
+
+Per eseguirlo, imposta `NANOFAAS_DEPLOYMENT_DEFAULTBACKEND=containerd`,
+configura il socket containerd e la rete CNI e usa un catalogo
+persistente. Le opzioni sono descritte in
+[Avvio dal binario reale](#avvio-dal-binario-reale). La selezione
+esclude Docker e Kubernetes. Core e preset Java mantengono le
+rispettive selezioni.
