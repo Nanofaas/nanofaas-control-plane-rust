@@ -199,7 +199,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
     async fn java_seed_admits_and_removes_a_rust_peer_over_tcp() {
-        use std::{process::Stdio, sync::Arc, time::Duration};
+        use std::{
+            process::Stdio,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
 
         use tokio::{
             io::{AsyncBufReadExt, BufReader},
@@ -208,11 +212,13 @@ mod tests {
         };
 
         use crate::child_process::ChildProcess;
+        use crate::p2p_membership_admission::MembershipAdmission;
         use crate::p2p_membership_sync::{
             self as membership, Member, MemberStatus, MembershipRecord, MembershipSync, SyncKind,
             gossip::{self, Gossip, MembershipGossip},
             metadata::{self, MetadataEnvelope, Payload},
         };
+        use crate::p2p_neighbors::{NeighborSettings, PeerTable};
 
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe";
         let classpath = std::env::var_os("NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH")
@@ -227,7 +233,7 @@ mod tests {
                 "-cp",
             ])
             .arg(classpath)
-            .args([CLASS, &address])
+            .args([CLASS, &address, "localhost"])
             .stdout(Stdio::piped());
         let mut java = ChildProcess::spawn(command).unwrap();
         let mut lines = BufReader::new(java.child().stdout.take().unwrap()).lines();
@@ -260,9 +266,18 @@ mod tests {
             write_frame(&mut outbound, &sync).await.unwrap();
 
             let (mut inbound, _) = listener.accept().await.unwrap();
+            let mut admission = MembershipAdmission::new(Arc::clone(&local), 4);
+            let mut peers = PeerTable::new(
+                NeighborSettings {
+                    max_neighbors: None,
+                    max_latency_ms: None,
+                },
+                4,
+            )
+            .unwrap();
             let mut acknowledged = false;
             let mut responded = false;
-            while !(acknowledged && responded) {
+            while !(acknowledged && responded && peers.ping_target("java-anchor").is_some()) {
                 let frame = read_frame(&mut inbound)
                     .await
                     .unwrap()
@@ -271,29 +286,45 @@ mod tests {
                     assert_eq!(ack.kind, SyncKind::Ack);
                     assert_eq!(ack.sender, anchor);
                     assert_eq!(ack.correlation, "rust-join");
-                    assert!(
-                        ack.records
-                            .iter()
-                            .any(|record| record.member.id == "java-anchor")
-                    );
+                    let seed = ack
+                        .records
+                        .into_iter()
+                        .find(|record| record.member.id == "java-anchor")
+                        .expect("Java syncAck did not include the seed");
+                    let request = admission
+                        .request(seed, None, Instant::now())
+                        .expect("Java seed did not start admission");
+                    write_frame(&mut outbound, &metadata::encode(&request).unwrap())
+                        .await
+                        .unwrap();
+                    assert!(peers.ping_target("java-anchor").is_none());
                     acknowledged = true;
-                } else if let Ok(request) = metadata::decode(&frame) {
-                    let Payload::Request(target) = request.payload else {
-                        panic!("expected metadata request");
-                    };
-                    assert_eq!(target, local);
-                    assert_eq!(request.sender, anchor);
-                    let response = metadata::encode(&MetadataEnvelope {
-                        sender: address.clone(),
-                        correlation: request.correlation,
-                        payload: Payload::Response {
-                            member: Arc::clone(&local),
-                            bytes: vec![0xac, 0xed, 0, 5, 0x70],
-                        },
-                    })
-                    .unwrap();
-                    write_frame(&mut outbound, &response).await.unwrap();
-                    responded = true;
+                } else if let Ok(message) = metadata::decode(&frame) {
+                    match &message.payload {
+                        Payload::Request(target) => {
+                            assert_eq!(*target, local);
+                            assert_eq!(message.sender, anchor);
+                            let response = metadata::encode(&MetadataEnvelope {
+                                sender: address.clone(),
+                                correlation: message.correlation,
+                                payload: Payload::Response {
+                                    member: Arc::clone(&local),
+                                    bytes: vec![0xac, 0xed, 0, 5, 0x70],
+                                },
+                            })
+                            .unwrap();
+                            write_frame(&mut outbound, &response).await.unwrap();
+                            responded = true;
+                        }
+                        Payload::Response { .. } => {
+                            let peer = admission
+                                .confirm(message, None, Instant::now())
+                                .expect("Java metadata did not confirm the requested seed");
+                            assert_eq!(peer.member.id, "java-anchor");
+                            assert_eq!(peer.member.address, anchor);
+                            assert!(peers.upsert(&peer.member.id, &peer.member.address));
+                        }
+                    }
                 }
             }
 

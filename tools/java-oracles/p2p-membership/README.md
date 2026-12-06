@@ -206,18 +206,22 @@ cmp "$scratch/gossip-multiple.hex" "$fixture/gossip-multiple.hex"
 cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync::gossip
 ```
 
-## Admission and graceful departure at a Java seed
+## Mutual admission and graceful departure at a Java seed
 
 The optional Rust test starts the original Java `PeerCluster` as a seed.
 Rust sends `sync` with its local member, checks that Java's `syncAck`
 matches the request and advertises the seed, then answers the seed's
 metadata request with the returned correlation ID and serialized null.
 Java must emit `ADDED` for the Rust ID and report the address in its
-membership list. Rust then publishes a `LEAVING` membership record
-over gossip. Java must emit `REMOVED` and omit the Rust node from its
+membership list. Rust independently requests metadata from the Java seed,
+which advertises `localhost` as its host. The Rust neighbor table exposes
+the seed only after a response for the pending membership record.
+Rust then publishes a `LEAVING` membership record over gossip. Java must emit `REMOVED` and omit the Rust node from its
 visible membership. The Rust side uses the project codecs and TCP
-framing from the test composition. A running Rust membership service
-still needs its own lifecycle, failure detection and gossip scheduling.
+framing from the test composition. Separate unit tests exercise duplicate
+records, late replies after replacement, the three-second deadline and
+capacity reuse. A running Rust membership service still needs its own
+lifecycle, failure detection and gossip scheduling.
 
 With the pinned sources, jars and classes compiled as above, leave
 `TRACE_MEMBERSHIP` unset for the build and run the test in a loopback-only

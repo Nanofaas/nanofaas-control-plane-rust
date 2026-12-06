@@ -6,7 +6,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class PeerRustJoinProbe {
     public static void main(String[] args) throws Exception {
-        try (var anchor = new PeerCluster("java-anchor", 0, "127.0.0.1", List.of())) {
+        try (var anchor = new PeerCluster("java-anchor", 0, args[1], List.of())) {
             anchor.start().block(Duration.ofSeconds(8));
             var event = anchor.events().filter(item -> item.type() == PeerCluster.Type.ADDED
                 && item.id().equals("rust-probe")).next().toFuture();
