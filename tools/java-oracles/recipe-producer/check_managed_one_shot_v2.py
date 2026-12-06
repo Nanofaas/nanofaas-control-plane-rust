@@ -143,8 +143,17 @@ def main():
             assert status["activePlan"]["epoch"] == 0, status
 
     for name, host in nodes.items():
-        result = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke", obj={"input": PAYLOAD})
-        assert result["output"] == 42, result
+        keyed = {"Idempotency-Key": "one-shot-replay"}
+        different_input = {"input": dict(PAYLOAD, seed=43)}
+        rejected = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",
+                           400, different_input, keyed)
+        assert rejected["error"]["code"] == "INVALID_ONE_SHOT_INPUT", rejected
+        first = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",
+                        obj={"input": PAYLOAD}, headers=keyed)
+        replay = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",
+                         obj=different_input, headers=keyed)
+        assert first["output"] == replay["output"] == 42, (first, replay)
+        assert first["executionId"] == replay["executionId"], (first, replay)
         events = request(host, "GET", BASE + "/epochs/0/events")["entries"]
         assert [row["event"]["status"] for row in events] == ["NEGOTIATED", "PREPARED"], events
         print(f"{name} mode={mode} epoch=0 output=42 events=NEGOTIATED,PREPARED", flush=True)

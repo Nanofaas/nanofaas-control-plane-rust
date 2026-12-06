@@ -667,11 +667,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         Ok(input) => input,
                         Err(_) => return bad_request(),
                     };
-                    #[cfg(all(
-                        test,
-                        unix,
-                        feature = "forecasting",
-                        feature = "offload-profile-api"
+                    #[cfg(any(
+                        feature = "offload-runtime-preview",
+                        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
                     ))]
                     let dispatch_input = match planned_offload_input(
                         &state,
