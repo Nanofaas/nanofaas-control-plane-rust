@@ -477,6 +477,9 @@ pub(crate) async fn recover_one_shot_membership(
     admission: &ContainerdAdmission,
 ) -> Result<ReadyMembership, LifecycleError> {
     let members = recover_desired_membership(config, objects, desired, max_bytes).await?;
+    if members.is_empty() {
+        return Ok(members.into());
+    }
     prove_one_shot_membership(members, admission).await
 }
 
@@ -695,6 +698,27 @@ impl ScaleAttempts {
                     .get(&index)
                     .is_some_and(|attempt| attempt.phase == AttemptPhase::Published)
             })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn drain_one_shot_departures(
+        &self,
+        config: &ContainerdConfig,
+        function: &str,
+        desired: u32,
+        admission: &ContainerdAdmission,
+    ) -> Result<(), LifecycleError> {
+        if self
+            .record
+            .attempts
+            .range(..=desired)
+            .filter(|(_, attempt)| attempt.phase == AttemptPhase::Published)
+            .count()
+            != desired as usize
+        {
+            return Err(LifecycleError::DrainPending);
+        }
+        drain_one_shot_attempts(config, &self.record, function, Some(admission), desired).await
     }
 
     /// Exact departing indexes, highest first, as the original local provider
@@ -1352,6 +1376,7 @@ impl ContainerdAdmission {
         &self,
         function: &str,
         record: &AttemptsRecord,
+        keep: u32,
     ) -> Result<Option<Vec<Arc<OneShotReplica>>>, LifecycleError> {
         let functions = self
             .functions
@@ -1362,18 +1387,35 @@ impl ContainerdAdmission {
             Some(FunctionMembership::Ordinary(_)) => return Err(LifecycleError::DrainPending),
             None => return Ok(None),
         };
-        if slots.iter().any(|slot| {
-            !record.attempts.values().any(|attempt| {
-                attempt.phase == AttemptPhase::Published
-                    && slot.engine_id() == attempt.identity.container_id
-            })
-        }) {
+        let mut departing = Vec::new();
+        let mut survivors = 0;
+        for slot in slots {
+            let Some((&index, attempt)) = record
+                .attempts
+                .iter()
+                .find(|(_, attempt)| slot.engine_id() == attempt.identity.container_id)
+            else {
+                return Err(LifecycleError::DrainPending);
+            };
+            if index <= keep {
+                if attempt.phase != AttemptPhase::Published || !slot.routable() {
+                    return Err(LifecycleError::DrainPending);
+                }
+                survivors += 1;
+            } else {
+                if attempt.phase != AttemptPhase::Published && slot.routable() {
+                    return Err(LifecycleError::DrainPending);
+                }
+                departing.push(Arc::clone(slot));
+            }
+        }
+        if survivors != keep {
             return Err(LifecycleError::DrainPending);
         }
-        for slot in slots {
+        for slot in &departing {
             slot.begin_drain();
         }
-        Ok(Some(slots.clone()))
+        Ok(Some(departing))
     }
 
     /// The one-shot drain precedes the durable cleanup intent; the ordinary
@@ -1486,7 +1528,18 @@ impl ContainerdAdmission {
         let membership = match functions.get_mut(function) {
             Some(FunctionMembership::Ordinary(membership)) => membership,
             #[cfg(test)]
-            Some(FunctionMembership::OneShot(_)) => return,
+            Some(FunctionMembership::OneShot(slots)) => {
+                slots.retain(|slot| {
+                    let Some(id) = attempt_ids
+                        .iter()
+                        .find(|id| id.as_str() == slot.engine_id())
+                    else {
+                        return true;
+                    };
+                    !slot.confirm_removed(id)
+                });
+                return;
+            }
             None => return,
         };
         for attempt_id in attempt_ids {
@@ -1966,12 +2019,26 @@ pub(crate) async fn drain_one_shot_before_removal(
         return Ok(());
     }
 
+    drain_one_shot_attempts(config, &record, function, admission, 0).await
+}
+
+#[cfg(test)]
+async fn drain_one_shot_attempts(
+    config: &ContainerdConfig,
+    record: &AttemptsRecord,
+    function: &str,
+    admission: Option<&ContainerdAdmission>,
+    keep: u32,
+) -> Result<(), LifecycleError> {
     let probe = ReadinessProbe::new().map_err(|_| LifecycleError::DrainPending)?;
     let deadline = tokio::time::Instant::now() + config.readiness_timeout;
     let slots = admission
-        .map(|admission| admission.fence_one_shot(function, &record))
+        .map(|admission| admission.fence_one_shot(function, record, keep))
         .transpose()?
         .flatten();
+    if keep != 0 && slots.is_none() {
+        return Err(LifecycleError::DrainPending);
+    }
     let slots = slots.unwrap_or_default();
     for slot in &slots {
         if !slot.wait_drained(&probe, deadline).await {
@@ -1982,7 +2049,8 @@ pub(crate) async fn drain_one_shot_before_removal(
     // Startup can leave a function unavailable without local slots. A live
     // owned task still needs positive SDK proof, even when nobody can route to it.
     tokio::time::timeout_at(deadline, async {
-        for attempt in record.attempts.values() {
+        use std::ops::Bound::{Excluded, Unbounded};
+        for (_, attempt) in record.attempts.range((Excluded(keep), Unbounded)) {
             if slots
                 .iter()
                 .any(|slot| slot.engine_id() == attempt.identity.container_id)

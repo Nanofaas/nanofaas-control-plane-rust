@@ -968,3 +968,23 @@ La prova nativa riserva l’unica lease, induce un errore prima del
 salvataggio e ripete il PUT da una a due repliche. Verifica PID e
 identità originali, capacità del nuovo slot, PUT ripetibile e DELETE
 che rimuove entrambi i task.
+
+
+### Riduzione one-shot nella composizione dei test
+
+Il PUT seleziona gli indici in uscita e verifica le repliche da
+conservare. Chiude all’ammissione solo le repliche in uscita e attende
+le loro lease prima di salvare il nuovo conteggio. Riusa la pulizia
+esatta del provider e ritira ogni slot dopo aver salvato la rimozione.
+Un errore prima del salvataggio lascia il conteggio precedente
+nel catalogo. Il PUT si può ripetere sullo stesso insieme drenato.
+
+La prova nativa tiene una lease su entrambe le repliche durante il
+passaggio da due a una. Verifica che il conteggio resti due durante
+il drain e che la lease, il PID e l’identità della replica superstite
+siano preservati. Induce anche un errore prima del salvataggio
+della riduzione a zero. Il retry rimuove il task e le risorse CNI,
+conserva la registrazione e risponde ancora 503 all’invocazione
+dopo il riavvio. La ripresa di una riduzione interrotta dopo la
+scrittura del conteggio rimane indisponibile finché il recupero
+non sa riconciliare gli attempt in eccesso.

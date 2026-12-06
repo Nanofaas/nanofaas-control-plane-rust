@@ -107,9 +107,11 @@ test, il DELETE one-shot attende il drain prima di salvare l’intento di
 pulizia. La pulizia può quindi riprendere dopo un arresto. Il PUT
 esplicito può aggiungere repliche one-shot a una funzione disponibile.
 Le lease dei superstiti restano nei loro slot mentre si verifica e
-salva il nuovo gruppo. Per one-shot restano riduzione e riattivazione,
-recupero delle transizioni interrotte, attivazione nel binario ed
-esposizione nelle ricette pubbliche.
+salva il nuovo gruppo. La riduzione attende solo le repliche in
+uscita prima di salvare il nuovo conteggio. A zero conserva la
+registrazione e la ricarica al riavvio. Per one-shot restano
+riattivazione da zero, recupero delle transizioni interrotte,
+attivazione nel binario ed esposizione nelle ricette pubbliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

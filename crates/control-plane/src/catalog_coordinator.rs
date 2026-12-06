@@ -2331,15 +2331,22 @@ impl CatalogCoordinator {
         let admission = self.invocation.containerd_admission.as_ref();
         #[cfg(test)]
         if one_shot {
-            if desired == 0
-                || saved_desired.is_some_and(|saved| replicas < saved)
-                || !attempts.departing_indices(desired).is_empty()
+            if !attempts.departing_indices(desired).is_empty() {
+                attempts
+                    .drain_one_shot_departures(
+                        config,
+                        name,
+                        desired,
+                        admission.ok_or(MutationError::Provider)?,
+                    )
+                    .await
+                    .map_err(|error| RegistryError::ManagedUnavailable {
+                        name: name.to_owned(),
+                        reason: error.to_string(),
+                    })?;
+            } else if !(desired == 0 && attempts.is_converged(0))
+                && !admission.is_some_and(|admission| admission.can_grow_one_shot(name, &attempts))
             {
-                return Err(MutationError::Unsupported(
-                    "containerd one-shot shrink is not supported".to_owned(),
-                ));
-            }
-            if !admission.is_some_and(|admission| admission.can_grow_one_shot(name, &attempts)) {
                 return Err(MutationError::Provider);
             }
         }
@@ -2510,7 +2517,8 @@ impl CatalogCoordinator {
                     .await?;
                 durable_objects = retiring;
             }
-            if let Some(admission) = &self.invocation.containerd_admission
+            if !one_shot
+                && let Some(admission) = admission
                 && !admission.drain(name, &attempt_id, config.timeout).await
             {
                 return Err(MutationError::Provider);

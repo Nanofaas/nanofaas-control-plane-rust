@@ -68,13 +68,13 @@ async fn invoke(router: &axum::Router, name: &str, seed: u64) -> (u16, Value) {
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-async fn request_growth(router: &axum::Router, name: &str) -> (u16, Value) {
+async fn request_scale(router: &axum::Router, name: &str, replicas: i32) -> (u16, Value) {
     let response = router
         .clone()
         .oneshot(
             Request::put(format!("/v1/functions/{name}/replicas"))
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"replicas":2}"#))
+                .body(Body::from(json!({"replicas": replicas}).to_string()))
                 .unwrap(),
         )
         .await
@@ -111,22 +111,19 @@ pub(crate) async fn verify_one_shot_admission(
     .await
     .unwrap();
     let router = crate::api::router(state.clone());
-    let (status, registered) = register(
-        &router,
-        json!({
-            "name": name,
-            "image": image,
-            "executionMode": "DEPLOYMENT",
-            "timeoutMs": FUNCTION_TIMEOUT_MS,
-            "concurrency": 1,
-            "scalingConfig": {"minReplicas": 1, "maxReplicas": 2},
-            "env": {
-                "NANOFAAS_ONE_SHOT_PROFILE": "true",
-                "NANOFAAS_MAX_CONCURRENT_HANDLERS": "1"
-            }
-        }),
-    )
-    .await;
+    let spec = json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": FUNCTION_TIMEOUT_MS,
+        "concurrency": 1,
+        "scalingConfig": {"minReplicas": 1, "maxReplicas": 2},
+        "env": {
+            "NANOFAAS_ONE_SHOT_PROFILE": "true",
+            "NANOFAAS_MAX_CONCURRENT_HANDLERS": "1"
+        }
+    });
+    let (status, registered) = register(&router, spec.clone()).await;
     assert_eq!(status, 201, "{registered}");
     let admission = state.invocation().containerd_admission.as_ref().unwrap();
     let reserved = admission.acquire(name, "held-before-dispatch", 1);
@@ -229,7 +226,7 @@ pub(crate) async fn verify_one_shot_admission(
     let restored = AppState::new_with_containerd_provider(
         Config {
             experimental_in_memory: false,
-            catalog_path,
+            catalog_path: catalog_path.clone(),
             ..Config::default()
         },
         Arc::clone(&config),
@@ -286,7 +283,7 @@ pub(crate) async fn verify_one_shot_admission(
         .unwrap()
         .count();
     restored.arm_catalog_fault(FaultPoint::AfterFileSync);
-    let (status, error) = request_growth(&router, name).await;
+    let (status, error) = request_scale(&router, name, 2).await;
     assert_eq!(status, 503, "{error}");
     let after_rejection = catalog.load(LIMITS).unwrap();
     assert_eq!(
@@ -315,7 +312,7 @@ pub(crate) async fn verify_one_shot_admission(
             .is_none()
     );
 
-    let (status, response) = request_growth(&router, name).await;
+    let (status, response) = request_scale(&router, name, 2).await;
     assert_eq!(status, 200, "{response}");
     let grown = catalog.load(LIMITS).unwrap();
     let [grown] = grown.as_slice() else {
@@ -360,7 +357,7 @@ pub(crate) async fn verify_one_shot_admission(
     assert_eq!(status, 200, "{after_growth}");
     assert_eq!(after_growth["output"], 47);
 
-    let (status, response) = request_growth(&router, name).await;
+    let (status, response) = request_scale(&router, name, 2).await;
     assert_eq!(status, 200, "{response}");
     let repeated = catalog.load(LIMITS).unwrap();
     assert_eq!(
@@ -382,8 +379,80 @@ pub(crate) async fn verify_one_shot_admission(
         new_pid
     );
 
+    let departing = tokio::time::timeout(config.timeout, async {
+        loop {
+            if let Some(lease) = admission.acquire(name, "held-departing-slot", 1) {
+                break lease;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the second slot reopens after its SDK receipt");
+    assert_ne!(departing.endpoint_url(), reserved.endpoint_url());
+    let mut shrink = Box::pin(request_scale(&router, name, 1));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), &mut shrink)
+            .await
+            .is_err(),
+        "PUT must wait while the departing slot is reserved",
+    );
+    let before_shrink = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        before_shrink[0].deployment_metadata.desired_replicas,
+        Some(2)
+    );
+    assert_eq!(
+        new_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .pid,
+        new_pid
+    );
+    drop(departing);
+    let (status, shrunk) = tokio::time::timeout(config.timeout, shrink)
+        .await
+        .expect("PUT completes when the departing slot drains");
+    assert_eq!(status, 200, "{shrunk}");
+    let shrunk_entries = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        shrunk_entries[0].deployment_metadata.desired_replicas,
+        Some(1)
+    );
+    let shrunk_record = read(
+        &shrunk_entries[0].deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(shrunk_record, record);
+    assert!(
+        new_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .pid,
+        original_task.pid
+    );
+    assert!(
+        admission
+            .acquire(name, "survivor-still-reserved", 1)
+            .is_none()
+    );
+    let (status, replayed) = request_scale(&router, name, 1).await;
+    assert_eq!(status, 200, "{replayed}");
+
     let mut deletion = Box::pin(
-        router.oneshot(
+        router.clone().oneshot(
             Request::delete(format!("/v1/functions/{name}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -406,7 +475,7 @@ pub(crate) async fn verify_one_shot_admission(
         )
         .unwrap()
         .unwrap(),
-        grown_record,
+        shrunk_record,
         "startup must still see Desired while physical dispatch is fenced",
     );
     let draining_task = task
@@ -450,9 +519,101 @@ pub(crate) async fn verify_one_shot_admission(
         receipts
     );
 
+    let (status, registered) = register(&router, spec).await;
+    assert_eq!(status, 201, "{registered}");
+    let before_zero = catalog.load(LIMITS).unwrap();
+    let before_zero = read(
+        &before_zero[0].deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    let last_task = Task::new(&namespace, &before_zero.attempts[&1].identity.container_id).unwrap();
+    restored.arm_catalog_fault(FaultPoint::AfterFileSync);
+    let (status, error) = request_scale(&router, name, 0).await;
+    assert_eq!(status, 503, "{error}");
+    let failed_zero = catalog.load(LIMITS).unwrap();
+    assert_eq!(failed_zero[0].deployment_metadata.desired_replicas, Some(1));
+    assert_eq!(
+        read(
+            &failed_zero[0].deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        before_zero
+    );
+    assert_eq!(
+        last_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Running
+    );
+    let (status, zero) = request_scale(&router, name, 0).await;
+    assert_eq!(status, 200, "{zero}");
+    let zero = catalog.load(LIMITS).unwrap();
+    let [entry] = zero.as_slice() else {
+        panic!("scale to zero must retain the registration");
+    };
+    assert_eq!(entry.deployment_metadata.desired_replicas, Some(0));
+    assert!(entry.deployment_metadata.effective_endpoint_url.is_none());
+    let zero_record = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(zero_record.intent, AttemptIntent::Desired);
+    assert!(zero_record.attempts.is_empty());
+    assert!(
+        last_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.state_directory)
+            .unwrap()
+            .count(),
+        state_paths
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.receipt_directory)
+            .unwrap()
+            .count(),
+        receipts
+    );
+    let (status, unavailable) = invoke(&router, name, 53).await;
+    assert_eq!(status, 503, "{unavailable}");
+
     restored.begin_shutdown();
     restored.join_catalog_mutations().await.unwrap();
     restored.join_shutdown().await.unwrap();
+    drop(router);
+    drop(restored);
+
+    let restarted = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path,
+            ..Config::default()
+        },
+        Arc::clone(&config),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(restarted.clone());
+    let (status, repeated_zero) = request_scale(&router, name, 0).await;
+    assert_eq!(status, 200, "{repeated_zero}");
+    let (status, unavailable) = invoke(&router, name, 59).await;
+    assert_eq!(status, 503, "{unavailable}");
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
 }
 
 pub(crate) async fn verify_missing_one_shot_proof(
