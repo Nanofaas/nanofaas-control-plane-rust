@@ -14,9 +14,23 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     let binary = PathBuf::from(std::env::var_os("NANOFAAS_TEST_OFFLOAD_BINARY").unwrap());
     let (api, management) = free_addr_pair();
     let (remote_api, remote_management) = free_addr_pair();
-    let mut origin = ServerProcess::spawn_binary(&binary, &volatile_args(api, management), &[]);
-    let mut remote =
-        ServerProcess::spawn_binary(&binary, &volatile_args(remote_api, remote_management), &[]);
+    let kubeconfig = std::env::var("NANOFAAS_TEST_OFFLOAD_KUBECONFIG").ok();
+    let environment = kubeconfig.as_deref().map(|path| {
+        [
+            ("KUBECONFIG", path),
+            ("NANOFAAS_OFFLOAD_ONESHOT_ENABLED", "false"),
+        ]
+    });
+    let environment = environment
+        .as_ref()
+        .map_or(&[][..], |items| items.as_slice());
+    let mut origin =
+        ServerProcess::spawn_binary(&binary, &volatile_args(api, management), environment);
+    let mut remote = ServerProcess::spawn_binary(
+        &binary,
+        &volatile_args(remote_api, remote_management),
+        environment,
+    );
     wait_until_ready(management).await;
     wait_until_ready(remote_management).await;
 

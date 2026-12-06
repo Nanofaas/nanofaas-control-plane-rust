@@ -719,3 +719,37 @@ sia da CLI sia da ambiente. La validazione usa il valore effettivo dopo
 aver applicato la precedenza CLI. Un valore effettivo `true` richiede un
 binario che includa il runtime one-shot. La prova in avvio ordinario con
 `false` ha ottenuto `404` sia dallo stato sia dal caricamento profili.
+
+### Prova del preset Java con l’anteprima ordinaria
+
+La build di prova da `1e8e42e` sostituisce `offload` con
+`ordinary-offload-preview` nella selezione di `java-default`. Sul target
+`x86_64-unknown-linux-gnu` il grafo normale e di build contiene gli stessi
+192 pacchetti del preset senza offload. La policy Cargo conferma
+l’esclusione dei provider Docker e containerd.
+
+Il binario release misura 19.105.496 byte, con SHA-256
+`464f79bbfb533b0f01205e5b70d72297a5a8d782c8f4cc7d671eb42228da08b1`.
+La prova Kubernetes su loopback ha completato 20 invocazioni per catalogo
+persistente e 20 per catalogo volatile. `VmHWM` sotto carico ha raggiunto
+14.588 KiB e 14.288 KiB rispettivamente. Usando lo stesso binario, la
+prova di offload eager ha verificato l’inoltro, il replay e il limite di
+un hop con one-shot esplicitamente disabilitato.
+
+```sh
+features=async-queue,autoscaler,build-metadata,concurrency-control,k8s-deployment-provider,ordinary-offload-preview,runtime-config,sync-queue
+cargo build --locked --offline --release -p nanofaas-control-plane \
+  --no-default-features --features "$features" --bin nanofaas-control-plane
+binary="${CARGO_TARGET_DIR:-target}/release/nanofaas-control-plane"
+NANOFAAS_MEASURE_K8S_BINARY="$binary" cargo test --locked --offline \
+  -p nanofaas-control-plane --no-default-features --features "$features" \
+  --test catalog_restart binary_kubeconfig_runs_managed_function_in_both_catalog_modes -- --nocapture
+NANOFAAS_TEST_OFFLOAD_BINARY="$binary" NANOFAAS_TEST_OFFLOAD_KUBECONFIG="$loopback_kubeconfig" \
+  cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --test offload_eager_process eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_hop -- --ignored
+```
+
+Il secondo comando di test usa un kubeconfig con contesto e namespace
+espliciti e un server HTTP su loopback. La prova eager registra funzioni
+`LOCAL` ed `EXTERNAL`, quindi non richiede chiamate a quell’API Kubernetes.
+La prima prova include invece un’API Kubernetes simulata dal test.
