@@ -394,6 +394,10 @@ mod tests {
                 output.next_line().await.unwrap().as_deref(),
                 Some("DEST_GONE")
             );
+            assert_eq!(
+                output.next_line().await.unwrap().as_deref(),
+                Some("RELAY_OK")
+            );
             assert!(java.wait().await.unwrap().success());
         })
         .await;

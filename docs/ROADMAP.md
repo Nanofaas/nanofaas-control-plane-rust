@@ -1251,8 +1251,11 @@ coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
 del tipo. Il servizio nei test risponde al ping ScalaCube con
 `DEST_OK` per l'identità corrente e `DEST_GONE` per un'identità
 precedente allo stesso indirizzo. L'oracolo Java verifica entrambi gli
-esiti sul TCP. Restano la pianificazione dei probe, la rimozione per
-guasto e il collegamento al binario.
+esiti sul TCP. La variante `pingReq` usa lo stesso codec e il servizio
+inoltra la richiesta e l’ack correlato, verificati con richiedente e
+destinatario Java. Il relay mantiene uno stato limitato con scadenza
+nel tempo utile del probe indiretto. Restano la pianificazione dei
+probe, la rimozione per guasto e il collegamento al binario.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.

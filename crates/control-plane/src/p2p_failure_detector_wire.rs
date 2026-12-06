@@ -1,4 +1,4 @@
-//! Typed ScalaCube failure detector ping and acknowledgement messages.
+//! Typed ScalaCube failure detector pings, relay requests and acknowledgements.
 
 use std::{io, sync::Arc};
 
@@ -7,6 +7,7 @@ use crate::p2p_frame::MAX_PAYLOAD_BYTES;
 use crate::p2p_java_wire::{END_BLOCK_DATA, ENUM, NULL, OBJECT, invalid};
 
 const PING: &str = "sc/fdetector/ping";
+const PING_REQ: &str = "sc/fdetector/pingReq";
 const ACK: &str = "sc/fdetector/pingAck";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,6 +19,7 @@ pub(crate) enum AckType {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
     Ping,
+    PingReq,
     Ack(AckType),
 }
 
@@ -33,7 +35,9 @@ pub(crate) struct DetectorMessage {
 
 pub(crate) fn decode(bytes: &[u8]) -> io::Result<DetectorMessage> {
     let (mut decoder, headers) = decode_control(bytes)?;
-    if !matches!(headers.qualifier.as_str(), PING | ACK) || decoder.reader.read_u8()? != OBJECT {
+    if !matches!(headers.qualifier.as_str(), PING | PING_REQ | ACK)
+        || decoder.reader.read_u8()? != OBJECT
+    {
         return Err(invalid("expected ScalaCube failure detector message"));
     }
     decoder.object(Class::PingData)?;
@@ -42,6 +46,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<DetectorMessage> {
     let original_issuer = decoder.optional_member()?;
     let kind = match (headers.qualifier.as_str(), decoder.reader.read_u8()?) {
         (PING, NULL) => Kind::Ping,
+        (PING_REQ, NULL) if original_issuer.is_none() => Kind::PingReq,
         (ACK, ENUM) => {
             decoder.object(Class::AckType)?;
             match decoder.string()?.as_str() {
@@ -71,6 +76,8 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<DetectorMessage> {
 pub(crate) fn encode(message: &DetectorMessage) -> io::Result<Vec<u8>> {
     let qualifier = match message.kind {
         Kind::Ping => PING,
+        Kind::PingReq if message.original_issuer.is_none() => PING_REQ,
+        Kind::PingReq => return Err(invalid("unexpected issuer on ScalaCube ping request")),
         Kind::Ack(_) => ACK,
     };
     let mut encoder = encode_control(qualifier, &message.sender, &message.correlation)?;
@@ -83,7 +90,7 @@ pub(crate) fn encode(message: &DetectorMessage) -> io::Result<Vec<u8>> {
         encoder.bytes.push(NULL);
     }
     match message.kind {
-        Kind::Ping => encoder.bytes.push(NULL),
+        Kind::Ping | Kind::PingReq => encoder.bytes.push(NULL),
         Kind::Ack(outcome) => {
             encoder.object(ENUM, Class::AckType)?;
             encoder.string(match outcome {
@@ -169,5 +176,17 @@ mod tests {
             decoded.original_issuer.as_ref().unwrap()
         ));
         assert_eq!(decoded, ping);
+    }
+
+    #[test]
+    fn java_ping_request_round_trips_exactly() {
+        let wire = include_str!("../../../tools/java-oracles/p2p-membership/ping-request.hex");
+        let frame = from_hex(wire.trim());
+        let request = decode(&frame).unwrap();
+        assert_eq!(request.kind, Kind::PingReq);
+        assert_eq!(request.correlation, "ping-probe");
+        assert_eq!(request.from.address, request.sender);
+        assert!(request.original_issuer.is_none());
+        assert_eq!(encode(&request).unwrap(), frame);
     }
 }

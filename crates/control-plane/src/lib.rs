@@ -153,6 +153,8 @@ mod p2p_file_format;
 #[cfg(test)]
 mod p2p_frame;
 #[cfg(test)]
+mod p2p_failure_relay;
+#[cfg(test)]
 mod p2p_java_wire;
 #[cfg(test)]
 mod p2p_membership_admission;

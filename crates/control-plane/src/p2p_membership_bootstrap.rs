@@ -50,7 +50,7 @@ impl MembershipBootstrap {
         }
     }
 
-    pub(crate) fn local_member(&self) -> &Member {
+    pub(crate) fn local_member(&self) -> &Arc<Member> {
         &self.local.member
     }
 

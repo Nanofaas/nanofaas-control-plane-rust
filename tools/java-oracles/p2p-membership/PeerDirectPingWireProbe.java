@@ -17,6 +17,7 @@ public final class PeerDirectPingWireProbe {
     public static void main(String[] args) throws Exception {
         if (args[0].equals("EXCHANGE")) {
             exchange(args[1]);
+            relay(args[1]);
             return;
         }
         var sender = new Member("edge-one", "mélèze", "127.0.0.1:7733", "default");
@@ -26,7 +27,12 @@ public final class PeerDirectPingWireProbe {
         constructor.setAccessible(true);
 
         var destinationGone = args[0].equals("DEST_GONE");
-        var qualifier = destinationGone ? "sc/fdetector/pingAck" : "sc/fdetector/ping";
+        var qualifier = switch (args[0]) {
+            case "DEST_GONE" -> "sc/fdetector/pingAck";
+            case "PING_REQ" -> "sc/fdetector/pingReq";
+            case "PING" -> "sc/fdetector/ping";
+            default -> throw new IllegalArgumentException("Unknown ScalaCube probe");
+        };
         var address = destinationGone ? target.address() : sender.address();
         var codec = new PeerClusterCodec();
         var hex = HexFormat.of();
@@ -71,43 +77,103 @@ public final class PeerDirectPingWireProbe {
         constructor.setAccessible(true);
         var codec = new PeerClusterCodec();
         var loopback = InetAddress.getByName("127.0.0.1");
-        int seedPort = Integer.parseInt(seedAddress.substring(seedAddress.lastIndexOf(':') + 1));
         try (var replyListener = new ServerSocket(0, 4, loopback)) {
-            replyListener.setSoTimeout(3000);
-            var from = new Member("java-probe", null, "127.0.0.1:" + replyListener.getLocalPort(), "default");
+            var from = boundMember("java-probe", replyListener);
             for (String id : new String[]{"rust-seed", "previous-seed"}) {
                 var to = new Member(id, null, seedAddress, "default");
                 var correlation = "probe-" + id;
-                var message = Message.withHeaders(Map.of(
+                send(codec, seedAddress, Message.withHeaders(Map.of(
                     "q", "sc/fdetector/ping", "cid", correlation, "sender", from.address()
-                )).data(constructor.newInstance(from, to)).build();
-                var frame = new ByteArrayOutputStream();
-                codec.serialize(message, frame);
-                try (var outbound = new Socket(loopback, seedPort);
-                     var wire = new DataOutputStream(outbound.getOutputStream())) {
-                    wire.writeInt(frame.size());
-                    frame.writeTo(wire);
-                }
-                try (var inbound = replyListener.accept();
-                     var wire = new DataInputStream(inbound.getInputStream())) {
-                    inbound.setSoTimeout(3000);
-                    int size = wire.readInt();
-                    if (size <= 0 || size > (2 * 1024 * 1024 - 4)) {
-                        throw new AssertionError("Invalid ScalaCube frame size");
-                    }
-                    var reply = codec.deserialize(new ByteArrayInputStream(wire.readNBytes(size)));
-                    var outcome = id.equals("rust-seed") ? "DEST_OK" : "DEST_GONE";
-                    if (!"sc/fdetector/pingAck".equals(reply.qualifier())
-                        || !correlation.equals(reply.correlationId())
-                        || !seedAddress.equals(reply.sender())
-                        || !from.equals(get(type, reply.data(), "getFrom"))
-                        || !to.equals(get(type, reply.data(), "getTo"))
-                        || !outcome.equals(((Enum<?>) get(type, reply.data(), "getAckType")).name())) {
-                        throw new AssertionError("Unexpected ScalaCube detector reply");
-                    }
-                    System.out.println(outcome);
-                }
+                )).data(constructor.newInstance(from, to)).build());
+                var reply = read(codec, replyListener);
+                var outcome = id.equals("rust-seed") ? "DEST_OK" : "DEST_GONE";
+                verifyReply(type, reply, seedAddress, correlation, from, to, outcome);
+                System.out.println(outcome);
             }
+        }
+    }
+
+    private static void relay(String relayAddress) throws Exception {
+        var type = Class.forName("io.scalecube.cluster.fdetector.PingData");
+        var constructor = type.getDeclaredConstructor(Member.class, Member.class);
+        constructor.setAccessible(true);
+        var codec = new PeerClusterCodec();
+        var loopback = InetAddress.getByName("127.0.0.1");
+        try (var issuerListener = new ServerSocket(0, 4, loopback);
+             var targetListener = new ServerSocket(0, 4, loopback)) {
+            var issuer = boundMember("java-issuer", issuerListener);
+            var target = boundMember("java-target", targetListener);
+            var correlation = "relay-probe";
+            send(codec, relayAddress, Message.withHeaders(Map.of(
+                "q", "sc/fdetector/pingReq", "cid", correlation, "sender", issuer.address()
+            )).data(constructor.newInstance(issuer, target)).build());
+
+            var ping = read(codec, targetListener);
+            var relay = (Member) get(type, ping.data(), "getFrom");
+            if (!"sc/fdetector/ping".equals(ping.qualifier())
+                || !correlation.equals(ping.correlationId())
+                || !relayAddress.equals(ping.sender())
+                || !relayAddress.equals(relay.address())
+                || !target.equals(get(type, ping.data(), "getTo"))
+                || !issuer.equals(get(type, ping.data(), "getOriginalIssuer"))
+                || get(type, ping.data(), "getAckType") != null) {
+                throw new AssertionError("Unexpected ScalaCube transit ping");
+            }
+            var ackType = Class.forName(type.getName() + "$AckType");
+            var ok = ackType.getDeclaredField("DEST_OK");
+            ok.setAccessible(true);
+            var withAck = type.getDeclaredMethod("withAckType", ackType);
+            withAck.setAccessible(true);
+            send(codec, relayAddress, Message.withHeaders(Map.of(
+                "q", "sc/fdetector/pingAck", "cid", correlation, "sender", target.address()
+            )).data(withAck.invoke(ping.data(), ok.get(null))).build());
+
+            verifyReply(type, read(codec, issuerListener), relayAddress, correlation, issuer, target, "DEST_OK");
+            System.out.println("RELAY_OK");
+        }
+    }
+
+    private static Member boundMember(String id, ServerSocket listener) throws Exception {
+        listener.setSoTimeout(3000);
+        return new Member(id, null, "127.0.0.1:" + listener.getLocalPort(), "default");
+    }
+
+    private static void send(PeerClusterCodec codec, String address, Message message) throws Exception {
+        var frame = new ByteArrayOutputStream();
+        codec.serialize(message, frame);
+        var loopback = InetAddress.getByName("127.0.0.1");
+        int port = Integer.parseInt(address.substring(address.lastIndexOf(':') + 1));
+        try (var outbound = new Socket(loopback, port);
+             var wire = new DataOutputStream(outbound.getOutputStream())) {
+            wire.writeInt(frame.size());
+            frame.writeTo(wire);
+        }
+    }
+
+    private static Message read(PeerClusterCodec codec, ServerSocket listener) throws Exception {
+        try (var inbound = listener.accept();
+             var wire = new DataInputStream(inbound.getInputStream())) {
+            inbound.setSoTimeout(3000);
+            int size = wire.readInt();
+            if (size <= 0 || size > (2 * 1024 * 1024 - 4)) {
+                throw new AssertionError("Invalid ScalaCube frame size");
+            }
+            return codec.deserialize(new ByteArrayInputStream(wire.readNBytes(size)));
+        }
+    }
+
+    private static void verifyReply(
+        Class<?> type, Message reply, String sender, String correlation,
+        Member from, Member to, String outcome
+    ) throws Exception {
+        if (!"sc/fdetector/pingAck".equals(reply.qualifier())
+            || !correlation.equals(reply.correlationId())
+            || !sender.equals(reply.sender())
+            || !from.equals(get(type, reply.data(), "getFrom"))
+            || !to.equals(get(type, reply.data(), "getTo"))
+            || get(type, reply.data(), "getOriginalIssuer") != null
+            || !outcome.equals(((Enum<?>) get(type, reply.data(), "getAckType")).name())) {
+            throw new AssertionError("Unexpected ScalaCube detector reply");
         }
     }
 

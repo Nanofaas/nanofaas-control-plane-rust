@@ -17,6 +17,7 @@ use tokio::{
 
 use crate::{
     java_text::java_is_blank,
+    p2p_failure_relay::FailureRelay,
     p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome},
     p2p_membership_sync::{
         self as membership, MAX_RECORDS, Member, MemberStatus, MembershipRecord, MembershipSync,
@@ -72,6 +73,7 @@ impl MembershipService {
         let owner = Owner {
             transport,
             bootstrap: MembershipBootstrap::new(local, capacity),
+            relay: FailureRelay::new(capacity),
             confirmed: BTreeMap::new(),
             publisher,
             capacity,
@@ -110,6 +112,7 @@ impl Drop for MembershipService {
 struct Owner {
     transport: PeerTransport,
     bootstrap: MembershipBootstrap,
+    relay: FailureRelay,
     confirmed: BTreeMap<String, Arc<MembershipRecord>>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
     capacity: usize,
@@ -209,22 +212,32 @@ impl Owner {
                 Some(MetadataOutcome::Admitted(record)) => self.publish(record),
                 None => {}
             }
-        } else if let Ok(ping) = detector::decode(frame)
-            && ping.kind == Kind::Ping
-        {
+        } else if let Ok(message) = detector::decode(frame) {
             let local = self.bootstrap.local_member();
-            let outcome = if ping.to.id == local.id {
-                AckType::DestOk
-            } else {
-                AckType::DestGone
+            let outbound = match message.kind {
+                Kind::Ping => {
+                    let outcome = if message.to.id == local.id {
+                        AckType::DestOk
+                    } else {
+                        AckType::DestGone
+                    };
+                    let address = message.from.address.clone();
+                    Some((
+                        address,
+                        DetectorMessage {
+                            sender: local.address.clone(),
+                            kind: Kind::Ack(outcome),
+                            ..message
+                        },
+                    ))
+                }
+                Kind::PingReq => self.relay.forward(local, message, now),
+                Kind::Ack(_) => self.relay.complete(local, message, now),
             };
-            let address = ping.from.address.clone();
-            let reply = DetectorMessage {
-                sender: local.address.clone(),
-                kind: Kind::Ack(outcome),
-                ..ping
-            };
-            return VecDeque::from([(address, Message::Detector(reply))]);
+            return outbound
+                .into_iter()
+                .map(|(address, message)| (address, Message::Detector(message)))
+                .collect();
         }
         VecDeque::new()
     }
@@ -438,5 +451,55 @@ mod tests {
         assert!(seed.subscribe().borrow().is_empty());
         peer.close().await.unwrap();
         seed.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_service_relays_a_detector_round_across_three_peers() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let relay = MembershipService::start(bind, local("relay"), Vec::new(), 2)
+            .await
+            .unwrap();
+        let target = MembershipService::start(bind, local("target"), Vec::new(), 2)
+            .await
+            .unwrap();
+        let mut issuer = PeerTransport::bind(bind, 2).await.unwrap();
+        let from = Arc::new(Member {
+            address: issuer.address().to_string(),
+            ..local("issuer")
+        });
+        let to = Arc::new(Member {
+            address: target.address().to_string(),
+            ..local("target")
+        });
+
+        let request = DetectorMessage {
+            sender: from.address.clone(),
+            correlation: "relayed-probe".into(),
+            from,
+            to,
+            original_issuer: None,
+            kind: Kind::PingReq,
+        };
+        p2p_transport::send(
+            &relay.address().to_string(),
+            &detector::encode(&request).unwrap(),
+        )
+        .await
+        .unwrap();
+        let reply = timeout(Duration::from_secs(2), issuer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = detector::decode(&reply).unwrap();
+        assert_eq!(reply.kind, Kind::Ack(AckType::DestOk));
+        assert_eq!(reply.sender, relay.address().to_string());
+        assert_eq!(reply.correlation, request.correlation);
+        assert_eq!(reply.from, request.from);
+        assert_eq!(reply.to, request.to);
+        assert!(reply.original_issuer.is_none());
+
+        issuer.close().await.unwrap();
+        target.close().await.unwrap();
+        relay.close().await.unwrap();
     }
 }
