@@ -136,6 +136,23 @@ class ViolationFixtures(unittest.TestCase):
                     core = next(p for p in metadata(ROOT)["packages"] if p["name"] == policy["core_package"])
                     self.assertEqual(core["features"]["p2p-membership-preview"], ["dep:serde-saphyr", "dep:jiff"])
 
+    def test_public_p2p_reuses_the_private_runtime_graph_without_new_grants(self):
+        policy = json.loads(POLICY.read_text())
+        target = host_target()
+        core = policy["core_package"]
+        public = ("p2p-discovery",)
+        private = ("p2p-membership-preview",)
+        self.assertIn(public, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        public_packages = normal_packages(ROOT, core, target, public)
+        self.assertEqual(public_packages, normal_packages(ROOT, core, target, private))
+        self.assertEqual(provider_allowed(policy, public), provider_allowed(policy, private))
+        disallowed = ["bollard", "kube", "reqwest", "wasmi"]
+        self.assertEqual(forbidden(disallowed + ["serde-saphyr"], policy, public), disallowed)
+        self.assertEqual(forbidden(["serde-saphyr"], policy), ["serde-saphyr"])
+        self.assertNotIn("nanofaas-cli", public_packages)
+        root_package = next(p for p in metadata(ROOT)["packages"] if p["name"] == core)
+        self.assertEqual(root_package["features"][public[0]], [private[0]])
+
     def test_dependency_kinds_aliases_and_transitivity(self):
         policy = json.loads(POLICY.read_text())
         target = host_target()
@@ -144,6 +161,7 @@ class ViolationFixtures(unittest.TestCase):
             "normal": ('[dependencies]\nkube={path="kube"}', True),
             "renamed": ('[dependencies]\nrenamed={package="kube",path="kube"}', True),
             "build": ('[build-dependencies]\nkube={path="kube"}', True),
+            "p2p_yaml": ('[dependencies]\nyaml={package="serde-saphyr",path="serde-saphyr"}', True),
             "dev_only": ('[dev-dependencies]\nkube={path="kube"}', False),
             "transitive": ('[dependencies]\nbridge={path="bridge"}', True),
             "containerd_transitive": ('[dependencies]\nnative={path="native"}', True),
@@ -153,6 +171,7 @@ class ViolationFixtures(unittest.TestCase):
                 root = Path(temporary)
                 for package, extra in [
                     ("kube", ""),
+                    ("serde-saphyr", ""),
                     ("bridge", '[dependencies]\nkube={path="../kube"}'),
                     ("containerd-client", ""),
                     ("native", '[dependencies]\nwire={package="containerd-client",path="../containerd-client"}'),

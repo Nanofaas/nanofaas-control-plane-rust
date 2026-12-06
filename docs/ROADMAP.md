@@ -153,7 +153,7 @@ configurazione, valutazione dei limiti edge e misura completa del core restano i
 ## Composizione pubblica e lavoro residuo
 
 L’inventario `xtask` contiene i tredici moduli della baseline Java.
-Su Linux, undici sono disponibili nelle ricette Rust, rispettando i requisiti
+Su Linux, dodici sono disponibili nelle ricette Rust, rispettando i requisiti
 e l’esclusione reciproca dei provider. Questa tabella indica la possibilità
 di assemblare un artefatto e il limite delle prove associate.
 
@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario, persistenza e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Il roster amministrativo espone i vicini e il motivo di selezione. Restano composizione pubblica e le altre operazioni amministrative. |
+| `p2p-discovery` | Sì | [Ricetta P2P](../recipes/p2p-discovery.yaml), membership, persistenza e nove operazioni OpenAPI. Il [confronto con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview) usa il runtime condiviso dalla ricetta. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -179,8 +179,9 @@ secondo hop. La stessa anteprima verifica `DEPTH` e `EST_WAIT` con una
 replica locale occupata. I parametri globali ordinari sono verificati
 sul binario con una destinazione di riserva e due interruttori distinti. Per il P2P,
 la [prova locale a due processi](../tools/java-oracles/p2p-membership/README.md#neighbor-limits-from-startup-configuration)
-verifica il limite massimo di vicini impostato all’avvio nel roster. La composizione pubblica dei due moduli richiede ancora la verifica
-dei rispettivi percorsi di prodotto.
+verifica il limite massimo di vicini impostato all’avvio nel roster.
+Resta da verificare la composizione pubblica di `offload` con i suoi
+percorsi di prodotto.
 
 ```sh
 cargo run --locked --offline -p xtask -- modules validate --preset core
@@ -1414,7 +1415,8 @@ Gli endpoint amministrativi `GET` e `PUT /v1/admin/p2p/state` espongono
 lo stato di partecipazione. In `ISOLATED`, il roster conserva i peer
 conosciuti e li presenta come inattivi anche nelle informazioni remote.
 In `LEFT`, il roster si svuota e un errore di riapertura restituisce
-HTTP 409. Resta da verificare la composizione pubblica del modulo P2P.
+HTTP 409. La ricetta P2P abilita il runtime di membership e include
+le operazioni amministrative nell’OpenAPI statica.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 
 Il codec delle misure P2P, per ora nei test, conserva i 32 byte

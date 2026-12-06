@@ -31,6 +31,10 @@ forecasting-wasm = ["dep:wasmi"]
 offload-profile-api = ["dep:aws-lc-rs"]
 # Private startup preview of the membership service.
 p2p-membership-preview = ["dep:serde-saphyr", "dep:jiff"]
+# Public p2p-discovery module. It reuses the reviewed private runtime graph and
+# adds only the pinned admin OpenAPI fragment; no new dependencies or default
+# enablement.
+p2p-discovery = ["p2p-membership-preview"]
 # Private preview of function-level ordinary (non-one-shot) eager forwarding.
 # It reuses the owned HTTP pool and introduces no provider dependency.
 ordinary-offload-preview = []

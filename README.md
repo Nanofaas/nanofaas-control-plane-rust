@@ -257,6 +257,11 @@ La [ricetta Kubernetes con autoscaler](recipes/kubernetes-autoscaler.yaml)
 compone il provider, l'autoscaler interno e la coda sincrona in un artefatto
 release. È un'anteprima verificata con API Kubernetes simulate su loopback.
 
+La [ricetta P2P](recipes/p2p-discovery.yaml) aggiunge la discovery al core.
+Per avviare la membership, imposta `--nanofaas.p2p.enabled=true` e
+`--nanofaas.p2p.external-host=<host>`. Per abilitare anche le operazioni
+amministrative, imposta `--nanofaas.p2p.admin.enabled=true`.
+
 `recipe convert` importa nome e selezione esatta dei moduli da una ricetta
 Java v1 o v2. Scegliere il profilo Cargo esplicitamente e indicare un file
 di destinazione nuovo.

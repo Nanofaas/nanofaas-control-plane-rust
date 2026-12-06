@@ -201,6 +201,26 @@ async fn served_document_is_the_versioned_m1_subset() {
     };
     #[cfg(not(feature = "build-metadata"))]
     let expected = base_public_operations();
+    #[cfg(feature = "p2p-discovery")]
+    let expected = {
+        let mut expected = expected;
+        expected.extend(
+            [
+                "get /v1/admin/p2p/config",
+                "patch /v1/admin/p2p/config",
+                "get /v1/admin/p2p/information",
+                "delete /v1/admin/p2p/overrides",
+                "get /v1/admin/p2p/peers",
+                "put /v1/admin/p2p/peers/{id}",
+                "get /v1/admin/p2p/peers/{id}/information",
+                "get /v1/admin/p2p/state",
+                "put /v1/admin/p2p/state",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+        expected
+    };
     assert_eq!(documented_operations(&document), expected);
 
     // Explicitly absent: unimplemented methods, module routes, the management

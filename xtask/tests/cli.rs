@@ -137,6 +137,21 @@ fn forecasting_wasm_recipe_selects_the_guest_and_runtime_config() {
 }
 
 #[test]
+fn p2p_discovery_recipe_selects_only_the_public_module() {
+    let output = xtask(&[
+        "recipe",
+        "validate",
+        "--recipe",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/p2p-discovery.yaml"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "recipe: p2p-discovery\nprofile: release\narchitecturally valid: p2p-discovery\nbuildable now: yes\n"
+    );
+}
+
+#[test]
 fn invalid_recipe_never_creates_artifact_output() {
     let dir = temp_output("invalid-recipes");
     std::fs::create_dir(&dir).unwrap();
@@ -162,7 +177,7 @@ fn invalid_recipe_never_creates_artifact_output() {
             "unknown",
         ),
         (
-            base.replace("modules: []", "modules: [p2p-discovery]"),
+            base.replace("modules: []", "modules: [offload]"),
             "not implemented",
         ),
         (

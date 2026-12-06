@@ -569,3 +569,18 @@ fn p2p_fragment_composes_the_pinned_admin_operations() {
     assert_eq!(schemas["P2pState"]["additionalProperties"], false);
     assert_eq!(schemas["P2pConfigPatch"]["additionalProperties"], false);
 }
+
+#[test]
+fn embedded_p2p_operations_are_selected_only_by_the_public_feature() {
+    let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
+        .expect("valid embedded OpenAPI");
+    let p2p = read_json(&manifest_path("src/openapi/p2p-discovery.json"));
+    let enabled = cfg!(feature = "p2p-discovery");
+    for (path, operations) in p2p["paths"].as_object().unwrap() {
+        assert_eq!(document["paths"].get(path), enabled.then_some(operations));
+    }
+    let schemas = &document["components"]["schemas"];
+    for (name, schema) in p2p["components"]["schemas"].as_object().unwrap() {
+        assert_eq!(schemas.get(name), enabled.then_some(schema));
+    }
+}

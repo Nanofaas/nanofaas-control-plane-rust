@@ -16,6 +16,7 @@
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
+    "p2p-discovery",
     "runtime-config",
     "sync-queue"
   ],
@@ -29,8 +30,9 @@
     "containerd-deployment-provider": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
-    "p2p-membership-preview": ["jiff", "jiff-core"],
-    "offload-runtime-preview": ["jiff", "jiff-core", "reqwest"],
+    "p2p-discovery": ["jiff", "jiff-core", "serde-saphyr"],
+    "p2p-membership-preview": ["jiff", "jiff-core", "serde-saphyr"],
+    "offload-runtime-preview": ["jiff", "jiff-core", "reqwest", "serde-saphyr"],
     "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],
     "k8s-deployment-provider": [
       "jiff",
@@ -39,7 +41,8 @@
       "kube-client",
       "kube-core",
       "kube-runtime",
-      "k8s-openapi"
+      "k8s-openapi",
+      "serde-saphyr"
     ]
   },
   "forbidden_core_packages": [
@@ -55,6 +58,7 @@
     "k8s-openapi",
     "nanofaas-containerd-transport-probe",
     "reqwest",
+    "serde-saphyr",
     "wasmi",
     "wasmi_collections",
     "wasmi_core",

@@ -88,7 +88,7 @@ fn print_usage() {
     #[cfg(feature = "p2p-membership-preview")]
     {
         println!(
-            "  --nanofaas.p2p.enabled BOOL          Enable private membership preview (NANOFAAS_P2P_ENABLED)."
+            "  --nanofaas.p2p.enabled BOOL          Enable P2P discovery (NANOFAAS_P2P_ENABLED)."
         );
         println!(
             "  --nanofaas.p2p.port PORT            P2P port, 0 for ephemeral (NANOFAAS_P2P_PORT)."

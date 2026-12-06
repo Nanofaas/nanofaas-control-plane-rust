@@ -32,6 +32,7 @@ const IMPLEMENTED_MODULES: &[&str] = &[
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
+    "p2p-discovery",
     "runtime-config",
     "sync-queue",
 ];
@@ -157,6 +158,14 @@ fn compose_openapi() {
         let fragment_path = manifest_dir.join("src/openapi/runtime-config.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("runtime-config".to_string(), read_json(&fragment_path)));
+    }
+
+    // The private membership preview does not publish the admin OpenAPI. Only
+    // the public module selects the pinned fragment.
+    if env::var_os("CARGO_FEATURE_P2P_DISCOVERY").is_some() {
+        let fragment_path = manifest_dir.join("src/openapi/p2p-discovery.json");
+        println!("cargo:rerun-if-changed={}", fragment_path.display());
+        fragments.push(("p2p-discovery".to_string(), read_json(&fragment_path)));
     }
 
     let provider = if env::var_os("CARGO_FEATURE_K8S_DEPLOYMENT_PROVIDER").is_some() {

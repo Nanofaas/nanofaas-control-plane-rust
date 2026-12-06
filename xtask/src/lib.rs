@@ -28,6 +28,7 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
+    "p2p-discovery",
     "runtime-config",
     "sync-queue",
 ];
@@ -815,6 +816,9 @@ mod tests {
         let forecast = resolve_selection(None, Some("forecasting")).unwrap();
         assert_eq!(forecast, ["forecasting"]);
         assert!(buildability(&forecast).0);
+        let p2p = resolve_selection(None, Some("p2p-discovery")).unwrap();
+        assert_eq!(p2p, ["p2p-discovery"]);
+        assert!(buildability(&p2p).0);
         assert!(resolve_selection(None, Some("forecasting-wasm")).is_err());
         assert!(
             resolve_selection(
