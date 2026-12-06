@@ -206,7 +206,7 @@ impl OneShotReplica {
     }
 
     /// An unsent reservation and a sent lease both own the slot.
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn is_idle(&self) -> bool {
         matches!(self.0.lock().phase, Phase::Idle)
     }

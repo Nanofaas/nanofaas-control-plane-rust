@@ -18,7 +18,7 @@ pub(crate) enum AckFailure {
     TransportError,
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 #[derive(Clone, Copy)]
 pub(crate) enum DiagnosticReason {
     Confirmed,
@@ -29,7 +29,7 @@ pub(crate) enum DiagnosticReason {
     Failed(AckFailure),
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 impl DiagnosticReason {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -45,7 +45,7 @@ impl DiagnosticReason {
     }
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) struct Observation {
     pub(crate) confirmed_quantity: i64,
     pub(crate) ready_received: bool,
@@ -59,7 +59,7 @@ struct Grant {
     original: Assignment,
     ready: Option<i64>,
     committed: bool,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     ack_failure: Option<AckFailure>,
 }
 
@@ -92,7 +92,7 @@ impl Readiness {
                             original,
                             ready: None,
                             committed: false,
-                            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                            #[cfg(all(feature = "forecasting", offload_profiles))]
                             ack_failure: None,
                         },
                     )
@@ -365,7 +365,7 @@ impl Readiness {
 
     /// Record the failure only for grants in the exact sent batch.
     /// The send window may have ended by the time the result arrives.
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn record_ack_failure(&mut self, peer: &str, sent: &[u8], failure: AckFailure) {
         let Some(batch) = self.decode_epoch(sent) else {
             return;
@@ -384,12 +384,12 @@ impl Readiness {
         }
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn diagnostic_session(&self) -> Option<&str> {
         self.epoch.session.as_deref()
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn observations(&self) -> impl Iterator<Item = (&Assignment, Observation)> {
         self.grants.values().map(|grant| {
             let assignment = &grant.original;
@@ -520,7 +520,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     #[test]
     fn offload_ack_failure_applies_only_to_the_assignments_actually_sent() {
         let mut buyer = buyer();

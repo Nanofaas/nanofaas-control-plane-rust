@@ -652,7 +652,7 @@ impl Default for P2pMembershipConfig {
     }
 }
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OneShotRuntimeConfig {
     pub enabled: bool,
@@ -663,7 +663,7 @@ pub struct OneShotRuntimeConfig {
     pub clock_max_age: Duration,
 }
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 impl Default for OneShotRuntimeConfig {
     fn default() -> Self {
         Self {
@@ -729,7 +729,7 @@ pub struct Config {
     pub runtime_config_enabled: bool,
     #[cfg(feature = "p2p-membership-preview")]
     pub p2p_membership: P2pMembershipConfig,
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     pub offload_one_shot: OneShotRuntimeConfig,
     /// The global ordinary eager/pressure gates and fallback target. It does
     /// not affect the private one-shot route or per-function wire types.
@@ -898,7 +898,7 @@ impl Default for Config {
             runtime_config_enabled: false,
             #[cfg(feature = "p2p-membership-preview")]
             p2p_membership: P2pMembershipConfig::default(),
-            #[cfg(feature = "offload-runtime-preview")]
+            #[cfg(offload_one_shot)]
             offload_one_shot: OneShotRuntimeConfig::default(),
             #[cfg(feature = "ordinary-offload-preview")]
             ordinary_offload: OrdinaryOffloadConfig::default(),
@@ -1005,7 +1005,7 @@ pub enum ConfigError {
     InvalidContainerd(String),
     #[cfg(feature = "p2p-membership-preview")]
     InvalidP2p(&'static str),
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     InvalidOffloadOneShot(&'static str),
     ClientBuild,
 }
@@ -1023,7 +1023,7 @@ impl fmt::Display for ConfigError {
             }
             #[cfg(feature = "p2p-membership-preview")]
             Self::InvalidP2p(message) => formatter.write_str(message),
-            #[cfg(feature = "offload-runtime-preview")]
+            #[cfg(offload_one_shot)]
             Self::InvalidOffloadOneShot(message) => formatter.write_str(message),
             Self::InvalidCatalogPath => formatter.write_str("catalog path must not be empty"),
             Self::InvalidLimit(name) => {
@@ -1139,7 +1139,7 @@ impl Config {
             }
         }
 
-        #[cfg(feature = "offload-runtime-preview")]
+        #[cfg(offload_one_shot)]
         if self.offload_one_shot.enabled {
             let settings = &self.offload_one_shot;
             if !self.p2p_membership.enabled || self.p2p_membership.invocation_uri.is_none() {

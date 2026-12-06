@@ -1381,13 +1381,13 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     runtime.shutdown().await;
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 #[tokio::test]
 async fn docker_one_shot_prepares_and_activates_from_http() {
     exercise_one_shot_http(crate::config::ForecastProvider::Oracle, false).await;
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 fn one_shot_recipe_clock() -> crate::offload_epoch_lifecycle::ClockHealth {
     crate::offload_epoch_lifecycle::ClockHealth::new(
         jiff::SignedDuration::from_millis(100),
@@ -1396,19 +1396,19 @@ fn one_shot_recipe_clock() -> crate::offload_epoch_lifecycle::ClockHealth {
     .unwrap()
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 #[tokio::test]
 async fn docker_one_shot_uses_local_fallback_when_ewma_has_no_samples() {
     exercise_one_shot_http(crate::config::ForecastProvider::Ewma, false).await;
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 #[tokio::test]
 async fn docker_one_shot_arms_activates_and_disarms_scheduled_v2() {
     exercise_one_shot_http(crate::config::ForecastProvider::Oracle, true).await;
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 async fn exercise_one_shot_http(
     forecast_provider: crate::config::ForecastProvider,
     scheduled: bool,
@@ -2177,7 +2177,7 @@ async fn exercise_one_shot_http(
 }
 
 #[tokio::test]
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::config::{ForecastProvider, ForecastingConfig};
     use crate::forecast_oracle::{OracleEntry, OracleTrace};
@@ -3092,7 +3092,7 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     exercise_one_shot_owner_shutdown(false).await;
 }
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 #[tokio::test]
 async fn docker_one_shot_server_joins_owner_when_the_final_drain_fails() {
     exercise_one_shot_owner_shutdown(true).await;
@@ -3106,7 +3106,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     use crate::{AppState, Config};
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
     use tokio::time::Instant;
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     use tower::ServiceExt;
 
     let fake = FakeDocker::start(vec![
@@ -3149,9 +3149,9 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         inbox,
         |_, _, _| std::future::ready(None),
         || true,
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         one_shot_recipe_clock(),
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         None,
     );
     let routes = service.route_view();
@@ -3185,7 +3185,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     assert!(
         matches!(service.activate("wrong-session", 1).await, Err(failure) if failure.is_conflict())
     );
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     let admin = service.administrative_routes(
         crate::offload_epoch_lifecycle::PeerContact {
             incarnation: "edge-run".into(),
@@ -3193,7 +3193,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         },
         Arc::default,
     );
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     let activate_http = |session, epoch| {
         admin.clone().oneshot(
             axum::http::Request::post(format!(
@@ -3203,7 +3203,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
             .unwrap(),
         )
     };
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     assert_eq!(
         activate_http("wrong-session", 1).await.unwrap().status(),
         axum::http::StatusCode::CONFLICT
@@ -3212,9 +3212,9 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     let pause = TestPause::new();
     state.arm_catalog_pause(Arc::clone(&pause));
     {
-        #[cfg(not(all(feature = "forecasting", feature = "offload-profile-api")))]
+        #[cfg(not(all(feature = "forecasting", offload_profiles)))]
         let activate = service.activate("session", 1);
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         let activate = activate_http("session", 1);
         tokio::pin!(activate);
         tokio::select! {
@@ -3228,7 +3228,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     }
     let was_paused = !capacity.can_dispatch(&target);
     let transition = select();
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     {
         let response = tokio::time::timeout(
             duration,
@@ -3304,7 +3304,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     assert_eq!(a.status, ActivationStatus::Prepared);
     assert_eq!(a.ready_replicas["echo"], 2);
     assert!(Arc::ptr_eq(&a, &b));
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     {
         let (first, replay) =
             tokio::join!(activate_http("session", 1), activate_http("session", 1));
@@ -3345,12 +3345,12 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         .await
         .unwrap();
     assert!(service.activate("session", 1).await.is_err());
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     assert_eq!(
         activate_http("session", 1).await.unwrap().status(),
         axum::http::StatusCode::CONFLICT
     );
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(7)).await;
@@ -3374,7 +3374,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         assert_eq!(fake.requests().len(), 7);
     }
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     if _terminal {
         state.begin_shutdown_with_catalog(false);
         state.join_invocation_owners().await.unwrap();
@@ -3395,9 +3395,9 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     drop(occupied);
     state.begin_shutdown_with_catalog(false);
     state.join_invocation_owners().await.unwrap();
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     service.shutdown_final().await.unwrap();
-    #[cfg(not(feature = "offload-runtime-preview"))]
+    #[cfg(not(offload_one_shot))]
     service.shutdown().await.unwrap();
     assert_eq!(fake.requests().len(), 9);
     state.close_catalog();

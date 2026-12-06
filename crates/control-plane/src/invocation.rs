@@ -3497,13 +3497,13 @@ pub struct OrdinaryPressure {
 pub enum DispatchInput {
     External(Bytes),
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     PlannedLocal(Bytes, crate::offload_invocation::RouteFence),
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     PlannedCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
     /// A generation-checked ordinary hop. Unlike `PlannedCloud`, it carries no
@@ -3516,8 +3516,8 @@ pub enum DispatchInput {
     #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
     PlannedOrdinaryPressure(Box<OrdinaryPressure>),
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     PlannedLocalThenCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
     Local(Arc<RawValue>),
@@ -3527,8 +3527,8 @@ impl DispatchInput {
     pub(crate) fn bypasses_local_capacity(&self) -> bool {
         match self {
             #[cfg(any(
-                feature = "offload-runtime-preview",
-                all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                offload_one_shot,
+                all(test, unix, feature = "forecasting", offload_profiles)
             ))]
             Self::PlannedCloud(..) => true,
             #[cfg(feature = "ordinary-offload-preview")]
@@ -3540,8 +3540,8 @@ impl DispatchInput {
     /// Resolve a local-first route at admission, before it reaches any transport.
     pub(crate) fn resolve_local_first(&mut self, cloud: bool) -> bool {
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         if let Self::PlannedLocalThenCloud(body, forward) = self {
             *self = if cloud {
@@ -4124,9 +4124,9 @@ fn spawn_attempt(
     };
     let shared = Arc::clone(shared);
     #[cfg(any(
-        feature = "offload-runtime-preview",
+        offload_one_shot,
         feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     let generation = context.generation;
     in_flight.spawn(async move {
@@ -4169,9 +4169,9 @@ fn spawn_attempt(
                     dispatch(&shared, attempt_context, slot.generation()).await
                 } else {
                     #[cfg(any(
-                        feature = "offload-runtime-preview",
+                        offload_one_shot,
                         feature = "ordinary-offload-preview",
-                        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                        all(test, unix, feature = "forecasting", offload_profiles)
                     ))]
                     {
                         let target = FunctionGeneration::new(&attempt_ownership.name, generation)
@@ -4179,9 +4179,9 @@ fn spawn_attempt(
                         dispatch_cloud(&shared, attempt_context, &target).await
                     }
                     #[cfg(not(any(
-                        feature = "offload-runtime-preview",
+                        offload_one_shot,
                         feature = "ordinary-offload-preview",
-                        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                        all(test, unix, feature = "forecasting", offload_profiles)
                     )))]
                     unreachable!("only a cloud attempt bypasses the local lease")
                 };
@@ -4475,14 +4475,14 @@ async fn dispatch(
                 let mut context = context;
                 let endpoint = replica.endpoint_url();
                 #[cfg(any(
-                    feature = "offload-runtime-preview",
-                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                    offload_one_shot,
+                    all(test, unix, feature = "forecasting", offload_profiles)
                 ))]
                 let local_fence = match &context.input {
                     DispatchInput::PlannedLocal(_, fence) => Some(fence.clone()),
                     _ => None,
                 };
-                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
                 let endpoint = if local_fence.is_some() {
                     provider
                         .test_invocation_endpoint(&endpoint)
@@ -4494,8 +4494,8 @@ async fn dispatch(
                 return dispatch_http(shared, context, || {
                     let mut mark = || active() && replica.mark_dispatched();
                     #[cfg(any(
-                        feature = "offload-runtime-preview",
-                        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                        offload_one_shot,
+                        all(test, unix, feature = "forecasting", offload_profiles)
                     ))]
                     if let Some(fence) = local_fence {
                         return fence
@@ -4749,9 +4749,9 @@ async fn dispatch_http(
 }
 
 #[cfg(any(
-    feature = "offload-runtime-preview",
+    offload_one_shot,
     feature = "ordinary-offload-preview",
-    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    all(test, unix, feature = "forecasting", offload_profiles)
 ))]
 async fn dispatch_cloud(
     shared: &Arc<InvocationShared>,
@@ -4760,8 +4760,8 @@ async fn dispatch_cloud(
 ) -> TerminalAnswer {
     context.spec.endpoint_url = Some(match &context.input {
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         DispatchInput::PlannedCloud(_, cloud) => cloud.endpoint.clone(),
         #[cfg(feature = "ordinary-offload-preview")]
@@ -4769,8 +4769,8 @@ async fn dispatch_cloud(
         _ => unreachable!("only a cloud attempt bypasses the local lease"),
     });
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     let fence = match &context.input {
         DispatchInput::PlannedCloud(_, cloud) => Some(cloud.fence.clone()),
@@ -4782,8 +4782,8 @@ async fn dispatch_cloud(
     let exchange = dispatch_attempt(shared, context, || {
         let is_current = || shared.generation_is_current(&target.function, target.id);
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         if let Some(fence) = fence {
             return fence
@@ -4828,21 +4828,21 @@ async fn dispatch_attempt(
         trace_id,
     } = context;
     #[cfg(any(
-        feature = "offload-runtime-preview",
+        offload_one_shot,
         feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     let mut cloud_headers = None;
     let body = match input {
         DispatchInput::External(body) => body,
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         DispatchInput::PlannedLocal(body, _) => body,
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         DispatchInput::PlannedCloud(body, cloud) => {
             cloud_headers = Some(cloud.headers);
@@ -4855,8 +4855,8 @@ async fn dispatch_attempt(
         }
 
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         DispatchInput::PlannedLocalThenCloud(..) => unreachable!("resolved at admission"),
         #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
@@ -4886,9 +4886,9 @@ async fn dispatch_attempt(
         Ok(lease) => lease,
         Err(error) => {
             #[cfg(any(
-                feature = "offload-runtime-preview",
+                offload_one_shot,
                 feature = "ordinary-offload-preview",
-                all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                all(test, unix, feature = "forecasting", offload_profiles)
             ))]
             if cloud_headers.is_some() {
                 return Err(error.to_string());
@@ -4904,23 +4904,23 @@ async fn dispatch_attempt(
         .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
     #[cfg(any(
-        feature = "offload-runtime-preview",
+        offload_one_shot,
         feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     let cloud = cloud_headers.is_some();
     // The local execution owns idempotency. Cloud receives a single invocation,
     // with an independent remote execution ID.
     #[cfg(any(
-        feature = "offload-runtime-preview",
+        offload_one_shot,
         feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     let idempotency_header = if cloud { None } else { idempotency_header };
     #[cfg(any(
-        feature = "offload-runtime-preview",
+        offload_one_shot,
         feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     if let Some(headers) = cloud_headers {
         builder
@@ -4971,9 +4971,9 @@ async fn dispatch_attempt(
         Err(error) => {
             let _ = lease.release();
             #[cfg(any(
-                feature = "offload-runtime-preview",
+                offload_one_shot,
                 feature = "ordinary-offload-preview",
-                all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                all(test, unix, feature = "forecasting", offload_profiles)
             ))]
             if cloud {
                 return Err(error.to_string());
@@ -4995,9 +4995,9 @@ async fn dispatch_attempt(
         received_mono,
     } = response;
     #[cfg(any(
-        feature = "offload-runtime-preview",
+        offload_one_shot,
         feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     if cloud {
         return Ok(crate::offload_http::cloud_response(status, &headers, &body));

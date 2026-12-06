@@ -248,16 +248,16 @@ struct AppStateInner {
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(any(test, feature = "forecasting"))]
     forecast: Option<Arc<Forecasting>>,
-    #[cfg(feature = "offload-profile-api")]
+    #[cfg(offload_profiles)]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
@@ -694,16 +694,16 @@ impl AppState {
                 runtime_config,
                 #[cfg(any(test, feature = "forecasting"))]
                 forecast,
-                #[cfg(feature = "offload-profile-api")]
+                #[cfg(offload_profiles)]
                 offload_profiles: Arc::default(),
                 #[cfg(any(
-                    feature = "offload-runtime-preview",
-                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                    offload_one_shot,
+                    all(test, unix, feature = "forecasting", offload_profiles)
                 ))]
                 offload_inputs: Arc::default(),
                 #[cfg(any(
-                    feature = "offload-runtime-preview",
-                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                    offload_one_shot,
+                    all(test, unix, feature = "forecasting", offload_profiles)
                 ))]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
@@ -711,8 +711,8 @@ impl AppState {
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     pub(crate) fn attach_offload_ingress(
         &self,
@@ -725,16 +725,16 @@ impl AppState {
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::OffloadIngress> {
         self.inner.offload_invocation.get()
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     pub(crate) fn offload_inputs(
         &self,
@@ -743,8 +743,8 @@ impl AppState {
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     pub(crate) fn offload_catalog_generations(&self) -> std::collections::BTreeMap<String, u64> {
         self.with_registry(|registry| registry.forecast_generations())
@@ -753,14 +753,14 @@ impl AppState {
             .collect()
     }
 
-    #[cfg(feature = "offload-profile-api")]
+    #[cfg(offload_profiles)]
     pub(crate) fn offload_profiles(&self) -> &Arc<crate::service_profiles::ServiceProfileStore> {
         &self.inner.offload_profiles
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     pub(crate) fn configure_one_shot_inputs(
         &self,
@@ -796,8 +796,8 @@ impl AppState {
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     pub(crate) fn freeze_one_shot_inputs(
         &self,
@@ -819,8 +819,8 @@ impl AppState {
     }
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     fn offload_registrations<'a>(
         &self,
@@ -1158,7 +1158,7 @@ impl AppState {
         Err(MutationError::Provider)
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) fn one_shot_desired_replicas(
         &self,
         target: &FunctionGeneration,
@@ -1179,7 +1179,7 @@ impl AppState {
         })
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) async fn prepare_one_shot_replicas(
         &self,
         target: FunctionGeneration,
@@ -1195,7 +1195,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) async fn publish_one_shot_replicas(
         &self,
         change: crate::catalog_coordinator::PreparedOneShot,
@@ -1208,7 +1208,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) async fn release_one_shot_replicas(
         &self,
         target: FunctionGeneration,

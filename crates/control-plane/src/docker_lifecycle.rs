@@ -27,7 +27,7 @@ use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{ProvisionResult, ReplicaStatus};
 #[cfg(feature = "container-deployment-provider")]
 use crate::docker_engine::DockerEngineClient;
-#[cfg(any(feature = "offload-runtime-preview", test))]
+#[cfg(any(offload_one_shot, test))]
 use crate::docker_provider::{AdmissionPause, ResumeAdmission};
 use crate::docker_provider::{
     BACKEND_ID, DockerPlacement, DockerProvider, DockerProviderError, OrdinaryLease,
@@ -201,7 +201,7 @@ impl DockerLifecycle {
         }
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn test_invocation_endpoint(&self, url: &str) -> Option<String> {
         self.readiness.test_invocation_endpoint(url)
     }
@@ -434,7 +434,7 @@ impl DockerLifecycle {
             .await
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn pause_one_shot_admission(&self, function: &str) -> Option<AdmissionPause> {
         self.existing(function)?.pause_admission()
     }
@@ -450,7 +450,7 @@ impl DockerLifecycle {
             .is_some_and(|provider| provider.resume_admission(token, mode, None))
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn resume_one_shot_retained(
         &self,
         function: &str,
@@ -466,10 +466,7 @@ impl DockerLifecycle {
         enabled_for(spec)
     }
 
-    #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, feature = "forecasting", feature = "offload-profile-api")
-    ))]
+    #[cfg(any(offload_one_shot, all(test, feature = "forecasting", offload_profiles)))]
     pub(crate) fn manages_one_shot(&self, function: &str) -> bool {
         self.existing(function)
             .is_some_and(|provider| provider.is_one_shot())

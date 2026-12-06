@@ -99,15 +99,15 @@ fn prepare_reply(
     Box::pin(async move { receipt.await.unwrap_or(Receipt::Rejected).wire().to_vec() })
 }
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 pub(crate) const INITIATION_TOPIC: &str = "nanofaas.oneshot.epochs.v2";
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 pub(crate) struct ScheduleIngress(
     watch::Sender<Option<crate::offload_epoch_lifecycle::ScheduleInbox>>,
 );
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 impl ScheduleIngress {
     pub(crate) fn new() -> Self {
         Self(watch::Sender::new(None))

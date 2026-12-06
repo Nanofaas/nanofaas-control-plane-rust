@@ -111,7 +111,7 @@ pub(crate) struct Snapshot {
     pub(crate) settings: OneShotSettings,
 }
 
-#[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(unix, feature = "forecasting", offload_profiles))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LogicalWindow {
@@ -129,7 +129,7 @@ pub(crate) struct OneShotConfigurationStore {
 }
 
 impl OneShotConfigurationStore {
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn with_revision(&self, revision: i64, run: impl FnOnce() -> bool) -> bool {
         let current = self
             .current
@@ -175,7 +175,7 @@ impl OneShotConfigurationStore {
 }
 
 impl OneShotSettings {
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn logical_labels(&self, epoch: i64) -> Option<(i128, i128)> {
         let period = self.period.as_nanos();
         let start = self
@@ -187,7 +187,7 @@ impl OneShotSettings {
         Some((start, end))
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn fits_operational_budget(&self) -> bool {
         let auction = self.negotiation.auction_budget.as_nanos();
         let full = auction + self.preparation_budget.as_nanos();

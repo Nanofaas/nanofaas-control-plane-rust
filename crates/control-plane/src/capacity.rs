@@ -84,7 +84,7 @@ impl GenerationPhase {
 }
 
 /// Immutable observation of one generation at one instant.
-#[cfg(any(feature = "offload-runtime-preview", test))]
+#[cfg(any(offload_one_shot, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapacitySnapshot {
     pub(crate) generation: FunctionGeneration,
@@ -271,7 +271,7 @@ struct CapacityState {
     dispatch_paused: bool,
     /// Replica lifecycle pause, independent of the temporary idle pause.
     replica_paused: bool,
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     replica_deadline: Option<tokio::time::Instant>,
     /// Five application scalar counters for this generation. Present in every
     /// build; reset only by a new generation install.
@@ -340,7 +340,7 @@ impl CapacityState {
             effective: configured,
             dispatch_paused: false,
             replica_paused: false,
-            #[cfg(any(feature = "offload-runtime-preview", test))]
+            #[cfg(any(offload_one_shot, test))]
             replica_deadline: None,
             application_counters: ApplicationCounters::default(),
             queue_counters: QueueCounters::default(),
@@ -380,7 +380,7 @@ impl CapacityState {
         }
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     fn snapshot(&self) -> CapacitySnapshot {
         CapacitySnapshot {
             generation: self.generation.clone(),
@@ -395,7 +395,7 @@ impl CapacityState {
     }
 
     fn can_dispatch(&self) -> bool {
-        #[cfg(any(feature = "offload-runtime-preview", test))]
+        #[cfg(any(offload_one_shot, test))]
         if self
             .replica_deadline
             .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
@@ -481,11 +481,7 @@ impl CapacityState {
     }
 
     /// Java `FunctionCapacityState.setEffectiveConcurrency`: clamp to 0..configured.
-    #[cfg(any(
-        feature = "offload-runtime-preview",
-        test,
-        feature = "concurrency-control"
-    ))]
+    #[cfg(any(offload_one_shot, test, feature = "concurrency-control"))]
     fn set_effective(&mut self, effective: i32) {
         self.effective = effective.clamp(0, self.configured);
     }
@@ -522,7 +518,7 @@ struct Entry {
 }
 
 impl Entry {
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     fn find(&self, generation: &FunctionGeneration) -> Option<&CapacityState> {
         if self
             .current
@@ -1290,7 +1286,7 @@ impl CapacityRegistry {
     }
 
     /// Snapshot of one generation, including a retained draining generation.
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn generation_state(
         &self,
         generation: &FunctionGeneration,
@@ -1784,7 +1780,7 @@ impl CapacityRegistry {
     }
 
     /// Publish an observed replica limit for exactly the selected generation.
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn publish_replica_capacity(
         &self,
         generation: &FunctionGeneration,
@@ -1819,7 +1815,7 @@ impl CapacityRegistry {
 
     /// Replica lifecycle fence, independent of governor limits and temporary idle
     /// pauses. Returns `false` for an absent, retired or superseded generation.
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn set_replica_dispatch_paused(
         &self,
         generation: &FunctionGeneration,

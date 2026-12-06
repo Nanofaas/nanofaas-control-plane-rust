@@ -137,6 +137,22 @@ class ViolationFixtures(unittest.TestCase):
                     core = next(p for p in metadata(ROOT)["packages"] if p["name"] == policy["core_package"])
                     self.assertEqual(core["features"]["p2p-membership-preview"], ["dep:serde-saphyr", "dep:jiff"])
 
+    def test_offload_composes_without_provider_leakage(self):
+        policy = json.loads(POLICY.read_text())
+        target = host_target()
+        core = policy["core_package"]
+        profiles = (
+            ((), ("offload",)),
+            (("k8s-deployment-provider",), ("offload", "k8s-deployment-provider")),
+            (("offload-runtime-preview",),
+             ("container-deployment-provider", "forecasting", "offload", "p2p-discovery")),
+        )
+        for baseline, selected in profiles:
+            with self.subTest(selected=selected):
+                resolved = normal_packages(ROOT, core, target, selected)
+                self.assertEqual(resolved, normal_packages(ROOT, core, target, baseline))
+                self.assertFalse(forbidden(resolved, policy, selected))
+
     def test_public_p2p_reuses_the_private_runtime_graph_without_new_grants(self):
         policy = json.loads(POLICY.read_text())
         target = host_target()

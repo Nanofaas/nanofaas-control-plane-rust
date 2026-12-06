@@ -435,7 +435,7 @@ impl Owner {
     }
 }
 
-#[cfg(all(test, feature = "offload-runtime-preview"))]
+#[cfg(all(test, offload_one_shot))]
 #[tokio::test]
 async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
     use crate::{

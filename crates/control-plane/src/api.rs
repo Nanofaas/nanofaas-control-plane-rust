@@ -107,10 +107,18 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
-    #[cfg(feature = "offload-profile-api")]
-    let router = router.merge(crate::offload_profile_http::routes(Arc::clone(
-        state.offload_profiles(),
-    )));
+    #[cfg(offload_profiles)]
+    let profiles_enabled = cfg!(feature = "offload-profile-api") && !cfg!(feature = "offload");
+    #[cfg(offload_one_shot)]
+    let profiles_enabled = profiles_enabled || state.config().offload_one_shot.enabled;
+    #[cfg(offload_profiles)]
+    let router = if profiles_enabled {
+        router.merge(crate::offload_profile_http::routes(Arc::clone(
+            state.offload_profiles(),
+        )))
+    } else {
+        router
+    };
     let router = router.with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on
@@ -808,8 +816,8 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     let offload_managed = {
         #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         {
             state
@@ -817,8 +825,8 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                 .is_some_and(|ingress| ingress.manages(&name))
         }
         #[cfg(not(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
         )))]
         {
             false
@@ -1067,8 +1075,8 @@ fn fresh_sync_input(
     let _ = (state, name, generation);
 
     #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     if let Some(ingress) = state.offload_ingress() {
         use crate::offload_invocation::{IngressRoute, RouteRefusal};

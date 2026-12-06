@@ -158,7 +158,7 @@ where
                             (self.peers_current)(),
                             &self.generation,
                         ));
-                #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+                #[cfg(all(feature = "forecasting", offload_profiles))]
                 if phase == Phase::ReadyAck
                     && !acknowledged
                     && let Some(result) = result
@@ -401,7 +401,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             buyer.committed().next().map(|grant| grant.quantity),
             (!lose_ack_reply).then_some(2)
         );
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         {
             let (assignment, observed) = buyer.observations().next().unwrap();
             assert_eq!(assignment.id, "capacity");

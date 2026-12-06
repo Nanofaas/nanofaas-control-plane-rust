@@ -242,22 +242,22 @@ impl EpochCoordinator {
         &self.auction
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn before_auction_deadline(&self, now: i64) -> bool {
         now < self.auction_deadline_nanos()
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn auction_deadline_nanos(&self) -> i64 {
         self.inbox.epoch().deadline
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn queue_capacity(&self) -> usize {
         self.inbox.capacity()
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn abort(&mut self, reason: Progress) -> Progress {
         self.done.unwrap_or_else(|| self.finish(reason))
     }

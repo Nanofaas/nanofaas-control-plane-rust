@@ -168,7 +168,7 @@ impl PlanRouter {
             .is_some_and(|expiry| Instant::now() >= expiry)
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn local_fallback(&self) -> bool {
         self.local_fallback
     }

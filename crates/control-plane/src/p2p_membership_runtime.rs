@@ -56,7 +56,7 @@ pub(crate) struct MembershipRuntime {
     information: Option<LocalNodeInformation>,
     local_information: LocalInformationReader,
     remote_information: RemoteNodeInformation,
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     local_endpoint: Option<Endpoint>,
     admin: Option<AdminSettingsRuntime>,
     writer: Option<JoinHandle<io::Result<()>>>,
@@ -260,7 +260,7 @@ impl MembershipRuntime {
             information,
             local_information,
             remote_information,
-            #[cfg(feature = "offload-runtime-preview")]
+            #[cfg(offload_one_shot)]
             local_endpoint,
             admin,
             writer,
@@ -328,17 +328,17 @@ impl MembershipRuntime {
         self.remote_information.endpoints()
     }
 
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     pub(crate) fn local_endpoint(&self) -> Option<&Endpoint> {
         self.local_endpoint.as_ref()
     }
 
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     pub(crate) fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + use<> {
         self.remote_information.endpoint_reader()
     }
 
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     pub(crate) fn application_client(&self) -> crate::p2p_application_requests::ApplicationClient {
         self.service.application_client()
     }
@@ -660,9 +660,9 @@ mod tests {
         })
         .await
         .unwrap();
-        #[cfg(not(feature = "offload-runtime-preview"))]
+        #[cfg(not(offload_one_shot))]
         let runtime = MembershipRuntime::start(&state).await.unwrap().unwrap();
-        #[cfg(feature = "offload-runtime-preview")]
+        #[cfg(offload_one_shot)]
         let runtime = MembershipRuntime::start_with_routes(&state, |selected| {
             vec![ApplicationRoute::new(
                 "fixture.selected",
@@ -698,7 +698,7 @@ mod tests {
             "http://127.0.0.1:8843/invoke"
         );
 
-        #[cfg(feature = "offload-runtime-preview")]
+        #[cfg(offload_one_shot)]
         let reader = {
             let client = peer.application_client();
             let timeout = Duration::from_secs(2);
@@ -759,7 +759,7 @@ mod tests {
         let report = roster_json(roster_request().await.unwrap()).await;
         assert_eq!(report, serde_json::json!([]));
         runtime.close().await.unwrap();
-        #[cfg(feature = "offload-runtime-preview")]
+        #[cfg(offload_one_shot)]
         assert!(reader().is_empty());
     }
 

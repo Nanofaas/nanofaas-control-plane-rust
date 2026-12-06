@@ -9,12 +9,12 @@ mod exchange;
 
 #[path = "offload_epoch_service.rs"]
 mod service;
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) use service::ClockHealth;
 pub(crate) use service::LogicalEpochService;
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 pub(crate) use service::{EpochTopic, ScheduleInbox};
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) use service::{PeerContact, ScheduleTransport};
 #[path = "offload_route_view.rs"]
 mod route_view;
@@ -76,7 +76,7 @@ impl LogicalEpochs {
         )
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn unclaimed(
         drain_grace: Duration,
         preparation_budget: Duration,
@@ -380,14 +380,14 @@ impl LogicalEpochs {
         Ok(())
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn can_release(&self) -> bool {
         self.active
             .as_ref()
             .is_none_or(|active| !active.actuation.has_live_commitment())
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn reopen_after_release(&self) {
         debug_assert!(!self.draining && self.active.is_none() && self.pending.is_none());
         self.routes.send_replace(RoutePublication::Idle);

@@ -11,7 +11,7 @@ use crate::offload_auction_codec::CodecError;
 use crate::offload_auction_state::{AuctionState, RoundStatus};
 use crate::offload_coordinator::{EpochCoordinator, LogicalEpochTiming};
 use crate::offload_readiness::Readiness;
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 use crate::{offload_auction_state::Assignment, offload_readiness::Observation};
 
 use crate::offload_router::{PlanRouter, RouteError};
@@ -45,7 +45,7 @@ pub(crate) enum ActivationStatus {
     Degraded,
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 impl ActivationStatus {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -60,22 +60,22 @@ pub(crate) struct ActivationOutcome {
     pub(crate) plan: Arc<RoutingPlan>,
     pub(crate) desired_replicas: BTreeMap<String, i32>,
     pub(crate) ready_replicas: BTreeMap<String, i32>,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) prepared_at: jiff::Timestamp,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) local_fallback: bool,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) diagnostics: Arc<ActivationDiagnostics>,
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) struct ActivationDiagnostics {
     pub(crate) session: Option<String>,
     pub(crate) elapsed: Duration,
     pub(crate) rows: Vec<DiagnosticRow>,
 }
 
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) struct DiagnosticRow {
     pub(crate) assignment: Assignment,
     pub(crate) observation: Observation,
@@ -84,9 +84,9 @@ pub(crate) struct DiagnosticRow {
 
 struct ActivationCompletion {
     status: ActivationStatus,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     prepared_at: jiff::Timestamp,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     diagnostics: Arc<ActivationDiagnostics>,
 }
 
@@ -100,7 +100,7 @@ pub(crate) struct EpochActuation {
     window: OneShotWindow,
     timing: Option<LogicalEpochTiming>,
     completion: Option<ActivationCompletion>,
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     preparation_started: Option<Instant>,
 }
 
@@ -111,7 +111,7 @@ struct ReplicaChange {
 }
 
 impl EpochActuation {
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn possibly_owned_functions(&self) -> impl Iterator<Item = &String> {
         self.changes.keys()
     }
@@ -149,7 +149,7 @@ impl EpochActuation {
             window,
             timing,
             completion: None,
-            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             preparation_started: None,
         }
     }
@@ -186,7 +186,7 @@ impl EpochActuation {
             .map_or(self.window.prepare_until, |timing| timing.expiry)
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn has_live_commitment(&self) -> bool {
         self.router.is_some() && Instant::now() < self.epoch_expiry()
     }
@@ -195,7 +195,7 @@ impl EpochActuation {
         let now = Instant::now();
         self.window.prepare_until =
             now + budget.min(self.epoch_expiry().saturating_duration_since(now));
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         {
             self.preparation_started = Some(now);
         }
@@ -246,7 +246,7 @@ impl EpochActuation {
         {
             return Err(ActuationError::Phase);
         }
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         self.preparation_started.get_or_insert_with(Instant::now);
         let mut work = Vec::new();
         for row in auction.final_allocations() {
@@ -378,16 +378,16 @@ impl EpochActuation {
             plan,
             desired_replicas,
             ready_replicas,
-            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             prepared_at: completion.prepared_at,
-            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             local_fallback: self.local_fallback,
-            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             diagnostics: Arc::clone(&completion.diagnostics),
         })
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn snapshot_diagnostics(&self, plan: &RoutingPlan) -> ActivationDiagnostics {
         let rows = self
             .readiness
@@ -437,7 +437,7 @@ impl EpochActuation {
                 .then_some(self.window.route_until),
         )
         .map_err(ActuationError::Route)?;
-        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(all(feature = "forecasting", offload_profiles))]
         let diagnostics = Arc::new(self.snapshot_diagnostics(router.plan()));
         self.router = Some(Arc::new(router));
         self.readiness.close();
@@ -448,9 +448,9 @@ impl EpochActuation {
             } else {
                 ActivationStatus::Prepared
             },
-            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             prepared_at: jiff::Timestamp::now(),
-            #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             diagnostics,
         });
         Ok(())

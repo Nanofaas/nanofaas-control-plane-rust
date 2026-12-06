@@ -79,7 +79,7 @@ impl ReadinessProbe {
         Ok(probe)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn test_invocation_endpoint(&self, url: &str) -> Option<String> {
         self.endpoint(url, "").map(Into::into)
     }

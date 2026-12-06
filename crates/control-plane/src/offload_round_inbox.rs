@@ -92,7 +92,7 @@ impl RoundInbox {
         &self.epoch
     }
 
-    #[cfg(all(unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
     }

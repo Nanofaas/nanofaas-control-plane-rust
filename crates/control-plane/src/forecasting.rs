@@ -134,25 +134,22 @@ impl ForecastWindow<'_> {
         )
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn duration_nanos(&self) -> Option<i128> {
         self.end.checked_sub(self.start).filter(|nanos| *nanos > 0)
     }
 
-    #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "offload-profile-api")
-    ))]
+    #[cfg(any(offload_one_shot, all(test, unix, offload_profiles)))]
     pub(crate) fn identity(&self) -> (&str, i128, i128) {
         (self.node, self.start, self.end)
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn provider(&self) -> crate::config::ForecastProvider {
         self.selected.provider
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", test))]
+    #[cfg(any(offload_one_shot, test))]
     pub(crate) fn oracle_segments(
         &self,
         generation: &FunctionGeneration,

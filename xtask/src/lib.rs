@@ -28,6 +28,7 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
+    "offload",
     "p2p-discovery",
     "runtime-config",
     "sync-queue",

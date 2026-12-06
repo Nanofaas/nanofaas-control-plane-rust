@@ -1,5 +1,5 @@
 //! Exercise the private manual offload entry point through the real binary.
-#![cfg(all(unix, feature = "offload-runtime-preview"))]
+#![cfg(all(unix, offload_one_shot))]
 
 mod common;
 

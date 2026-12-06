@@ -208,16 +208,16 @@ enum Mutation {
         name: String,
         generation: u64,
     },
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     PrepareOneShot {
         target: FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
         window: OneShotWindow,
     },
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     PublishOneShot(Box<PreparedOneShot>),
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     ReleaseOneShot {
         target: FunctionGeneration,
         plan_epoch: i64,
@@ -239,15 +239,15 @@ pub(crate) enum MutationOutcome {
     Function(FunctionResponse),
     Removed(FunctionResponse),
     NotFound,
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     PreparedOneShot(PreparedOneShot),
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     PublishedOneShot,
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     ReleasedOneShot,
 }
 
-#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+#[cfg(any(offload_one_shot, all(test, unix)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedOneShot {
     target: FunctionGeneration,
@@ -255,7 +255,7 @@ pub(crate) struct PreparedOneShot {
     pub(crate) status: crate::deployment_result::ReplicaStatus,
 }
 
-#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+#[cfg(any(offload_one_shot, all(test, unix)))]
 #[derive(Clone, Copy)]
 pub(crate) struct OneShotWindow {
     pub(crate) prepare_until: Instant,
@@ -263,7 +263,7 @@ pub(crate) struct OneShotWindow {
     pub(crate) hold_until: Instant,
 }
 
-#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+#[cfg(any(offload_one_shot, all(test, unix)))]
 impl From<Instant> for OneShotWindow {
     fn from(expires_at: Instant) -> Self {
         Self {
@@ -274,7 +274,7 @@ impl From<Instant> for OneShotWindow {
     }
 }
 
-#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+#[cfg(any(offload_one_shot, all(test, unix)))]
 struct OneShotTransition {
     target: FunctionGeneration,
     plan_epoch: i64,
@@ -285,7 +285,7 @@ struct OneShotTransition {
     window: Option<OneShotWindow>,
 }
 
-#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+#[cfg(any(offload_one_shot, all(test, unix)))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OneShotPhase {
     Applying,
@@ -300,7 +300,7 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     one_shot: std::collections::BTreeMap<String, OneShotTransition>,
     #[cfg(any(
         test,
@@ -607,7 +607,7 @@ impl CatalogCoordinator {
             MutationOutcome::Removed(_) | MutationOutcome::NotFound => {
                 unreachable!("a register mutation cannot remove or miss a function")
             }
-            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+            #[cfg(any(offload_one_shot, all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -633,7 +633,7 @@ impl CatalogCoordinator {
             MutationOutcome::Removed(_) => {
                 unreachable!("an update mutation cannot remove a function")
             }
-            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+            #[cfg(any(offload_one_shot, all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -800,7 +800,7 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) async fn prepare_one_shot(
         self: &Arc<Self>,
         target: FunctionGeneration,
@@ -822,7 +822,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) async fn publish_one_shot(
         self: &Arc<Self>,
         change: PreparedOneShot,
@@ -836,7 +836,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     pub(crate) async fn release_one_shot(
         self: &Arc<Self>,
         target: FunctionGeneration,
@@ -866,7 +866,7 @@ impl CatalogCoordinator {
             MutationOutcome::Function(_) => {
                 unreachable!("a remove mutation cannot return a function")
             }
-            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+            #[cfg(any(offload_one_shot, all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -1093,7 +1093,7 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
-        #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+        #[cfg(any(offload_one_shot, all(test, unix)))]
         {
             // Evict records for retired generations before admitting another transition.
             let registry = self.lock_registry();
@@ -1101,7 +1101,7 @@ impl CatalogCoordinator {
                 .one_shot
                 .retain(|name, phase| registry.generation(name) == Some(phase.target.id));
         }
-        #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+        #[cfg(any(offload_one_shot, all(test, unix)))]
         match &mutation {
             Mutation::PrepareOneShot {
                 target,
@@ -1142,7 +1142,7 @@ impl CatalogCoordinator {
             observed,
         } = &mutation
         {
-            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+            #[cfg(any(offload_one_shot, all(test, unix)))]
             if self
                 .lock_inner()
                 .one_shot
@@ -1236,7 +1236,7 @@ impl CatalogCoordinator {
                     .clone();
                 return Ok(MutationOutcome::Function(response));
             }
-            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+            #[cfg(any(offload_one_shot, all(test, unix)))]
             if self
                 .lock_inner()
                 .one_shot
@@ -1308,7 +1308,7 @@ impl CatalogCoordinator {
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
-            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+            #[cfg(any(offload_one_shot, all(test, unix)))]
             Mutation::PrepareOneShot { .. }
             | Mutation::PublishOneShot(_)
             | Mutation::ReleaseOneShot { .. } => {
@@ -1347,7 +1347,7 @@ impl CatalogCoordinator {
             let registry = self.lock_registry();
             let mut candidate = registry.clone();
             let planned = match mutation {
-                #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+                #[cfg(any(offload_one_shot, all(test, unix)))]
                 Mutation::PrepareOneShot { .. }
                 | Mutation::PublishOneShot(_)
                 | Mutation::ReleaseOneShot { .. } => {
@@ -1564,7 +1564,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     async fn run_prepare_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -1682,7 +1682,7 @@ impl CatalogCoordinator {
         }))
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     async fn apply_physical_scale(
         &self,
         provider: &DockerLifecycle,
@@ -1706,7 +1706,7 @@ impl CatalogCoordinator {
             .ok_or(MutationError::Provider)
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     fn run_publish_one_shot(
         &self,
         change: &PreparedOneShot,
@@ -1781,7 +1781,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::PublishedOneShot)
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     async fn run_release_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -1845,7 +1845,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::ReleasedOneShot)
     }
 
-    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
+    #[cfg(any(offload_one_shot, all(test, unix)))]
     async fn drain_one_shot(
         &self,
         target: &FunctionGeneration,

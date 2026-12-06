@@ -109,7 +109,7 @@ impl RouteView {
         }
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn active_router(&self) -> Option<Arc<PlanRouter>> {
         if self.0.has_changed().is_err() {
             return None;
@@ -123,7 +123,7 @@ impl RouteView {
         }
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn with_no_plan<T>(&self, access: impl FnOnce() -> T) -> Option<T> {
         if self.0.has_changed().is_err() {
             return None;
@@ -137,7 +137,7 @@ impl RouteView {
         idle.then(access)
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn with_active<T>(
         &self,
         function: &str,
@@ -182,7 +182,7 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
     assert_eq!(select(), Ok(None));
 }
 
-#[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(test, feature = "forecasting", offload_profiles))]
 #[tokio::test]
 async fn offload_cloud_dispatch_and_direct_fallback_keep_origin_id() {
     #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
@@ -194,7 +194,7 @@ async fn offload_cloud_dispatch_and_direct_fallback_keep_origin_id() {
 #[cfg(all(
     test,
     feature = "forecasting",
-    feature = "offload-profile-api",
+    offload_profiles,
     feature = "sync-queue"
 ))]
 #[tokio::test]
@@ -205,7 +205,7 @@ async fn offload_sync_queue_pressure_falls_back_before_accepting_a_ticket() {
 #[cfg(all(
     test,
     feature = "forecasting",
-    feature = "offload-profile-api",
+    offload_profiles,
     any(feature = "sync-queue", feature = "async-queue")
 ))]
 #[tokio::test]
@@ -213,7 +213,7 @@ async fn offload_function_queue_pressure_falls_back_before_accepting_a_ticket() 
     exercise_cloud_fallback(crate::config::AdmissionProfile::FunctionQueue).await;
 }
 
-#[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(all(test, feature = "forecasting", offload_profiles))]
 async fn exercise_cloud_fallback(
     #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
     profile: crate::config::AdmissionProfile,

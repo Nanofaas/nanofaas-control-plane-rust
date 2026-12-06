@@ -90,35 +90,32 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "ordinary-offload-preview")]
     ("nanofaas.offload.target-url", "NANOFAAS_OFFLOAD_TARGETURL"),
-    #[cfg(any(
-        feature = "ordinary-offload-preview",
-        feature = "offload-runtime-preview"
-    ))]
+    #[cfg(any(feature = "ordinary-offload-preview", offload_one_shot))]
     (
         "nanofaas.offload.one-shot.enabled",
         "NANOFAAS_OFFLOAD_ONESHOT_ENABLED",
     ),
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     (
         "nanofaas.offload.one-shot.peer-timeout",
         "NANOFAAS_OFFLOAD_ONESHOT_PEERTIMEOUT",
     ),
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     (
         "nanofaas.offload.one-shot.preparation-budget",
         "NANOFAAS_OFFLOAD_ONESHOT_PREPARATIONBUDGET",
     ),
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     (
         "nanofaas.offload.one-shot.drain-grace",
         "NANOFAAS_OFFLOAD_ONESHOT_DRAINGRACE",
     ),
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     (
         "nanofaas.offload.one-shot.clock-threshold",
         "NANOFAAS_OFFLOAD_ONESHOT_CLOCKTHRESHOLD",
     ),
-    #[cfg(feature = "offload-runtime-preview")]
+    #[cfg(offload_one_shot)]
     (
         "nanofaas.offload.one-shot.clock-max-age",
         "NANOFAAS_OFFLOAD_ONESHOT_CLOCKMAXAGE",
@@ -964,10 +961,7 @@ struct ParseState {
     http_eviction_interval_ms: i32,
     http_inactive_scan_interval_ms: i32,
     http_pool_inactivity_ms: i32,
-    #[cfg(all(
-        feature = "ordinary-offload-preview",
-        not(feature = "offload-runtime-preview")
-    ))]
+    #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
     one_shot_requested: bool,
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     admission_profile: Option<AdmissionProfile>,
@@ -1001,10 +995,7 @@ impl ParseState {
             http_eviction_interval_ms: 0,
             http_inactive_scan_interval_ms: 0,
             http_pool_inactivity_ms: 0,
-            #[cfg(all(
-                feature = "ordinary-offload-preview",
-                not(feature = "offload-runtime-preview")
-            ))]
+            #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
             one_shot_requested: false,
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             admission_profile: None,
@@ -1309,14 +1300,11 @@ fn apply_canonical_value(
             state.config.ordinary_offload.target_url =
                 (!java_is_blank(value)).then(|| value.to_owned());
         }
-        #[cfg(all(
-            feature = "ordinary-offload-preview",
-            not(feature = "offload-runtime-preview")
-        ))]
+        #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
         "nanofaas.offload.one-shot.enabled" => {
             state.one_shot_requested = parse_spring_bool(source, value)?;
         }
-        #[cfg(feature = "offload-runtime-preview")]
+        #[cfg(offload_one_shot)]
         property if property.starts_with("nanofaas.offload.one-shot.") => {
             let settings = &mut state.config.offload_one_shot;
             match property {
@@ -1993,10 +1981,7 @@ fn finalize_containerd(state: &mut ParseState, environment: &Environment) -> Res
 }
 
 fn finalize(state: &mut ParseState) -> Result<(), String> {
-    #[cfg(all(
-        feature = "ordinary-offload-preview",
-        not(feature = "offload-runtime-preview")
-    ))]
+    #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
     if state.one_shot_requested {
         return Err(
             "nanofaas.offload.one-shot.enabled: one-shot requires the runtime to be built".into(),
@@ -2350,7 +2335,7 @@ fn parse_positive_duration(
     }
 }
 
-#[cfg(feature = "offload-runtime-preview")]
+#[cfg(offload_one_shot)]
 fn parse_nonnegative_duration(source: &str, value: &str) -> Result<Option<Duration>, String> {
     match parse_boot_duration(value) {
         Ok(ParsedDuration::Absent) => Ok(None),
@@ -2655,10 +2640,7 @@ mod tests {
         assert!(error.contains("not a valid boolean value"), "{error}");
     }
 
-    #[cfg(all(
-        feature = "ordinary-offload-preview",
-        not(feature = "offload-runtime-preview")
-    ))]
+    #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
     #[test]
     fn ordinary_offload_accepts_an_explicitly_disabled_one_shot_switch() {
         let property = "--nanofaas.offload.one-shot.enabled";

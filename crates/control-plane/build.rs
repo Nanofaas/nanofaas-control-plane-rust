@@ -32,6 +32,7 @@ const IMPLEMENTED_MODULES: &[&str] = &[
     "forecasting",
     "forecasting-wasm",
     "k8s-deployment-provider",
+    "offload",
     "p2p-discovery",
     "runtime-config",
     "sync-queue",
@@ -54,6 +55,7 @@ fn main() {
 
     write_profile_constants();
     guard_direct_cargo_features();
+    configure_offload();
     compose_openapi();
 }
 
@@ -104,6 +106,27 @@ fn guard_direct_cargo_features() {
         && env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
     {
         panic!("containerd-deployment-provider requires a Linux target");
+    }
+}
+
+fn configure_offload() {
+    println!("cargo:rustc-check-cfg=cfg(offload_one_shot)");
+    println!("cargo:rustc-check-cfg=cfg(offload_profiles)");
+    let one_shot_recipe = [
+        "CARGO_FEATURE_OFFLOAD",
+        "CARGO_FEATURE_CONTAINER_DEPLOYMENT_PROVIDER",
+        "CARGO_FEATURE_FORECASTING",
+        "CARGO_FEATURE_P2P_DISCOVERY",
+    ]
+    .iter()
+    .all(|feature| env::var_os(feature).is_some());
+    let one_shot =
+        one_shot_recipe || env::var_os("CARGO_FEATURE_OFFLOAD_RUNTIME_PREVIEW").is_some();
+    if one_shot {
+        println!("cargo:rustc-cfg=offload_one_shot");
+    }
+    if one_shot || env::var_os("CARGO_FEATURE_OFFLOAD_PROFILE_API").is_some() {
+        println!("cargo:rustc-cfg=offload_profiles");
     }
 }
 
