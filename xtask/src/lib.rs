@@ -577,6 +577,40 @@ pub fn write_artifact(
     })
 }
 
+/// Keep Cargo's chosen storage root but give distribution builds a private
+/// namespace per checkout and module set. Path-package fingerprints can
+/// otherwise reuse a binary from another checkout with the same package name.
+fn distribution_target_dir(repo: &Path, requested: &[String]) -> Result<PathBuf, String> {
+    let output = Command::new("cargo")
+        .current_dir(repo)
+        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+        .output()
+        .map_err(|error| format!("failed to run cargo metadata: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
+    }
+    let metadata: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("invalid cargo metadata: {error}"))?;
+    let target_root = metadata["target_directory"]
+        .as_str()
+        .ok_or("cargo metadata did not report a target directory")?;
+    let checkout = repo
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve checkout {}: {error}", repo.display()))?;
+    let mut features: Vec<_> = requested.iter().map(String::as_str).collect();
+    features.sort_unstable();
+    let mut id = ring::digest::Context::new(&SHA256);
+    id.update(checkout.as_os_str().as_encoded_bytes());
+    id.update(b"\0");
+    id.update(features.join(",").as_bytes());
+    Ok(Path::new(target_root)
+        .join("nanofaas-distribution")
+        .join(hex(id.finish().as_ref())))
+}
+
 /// Run the server-only Cargo build with the exact module feature set and write
 /// the artifact manifest. Validation and buildability are checked before any
 /// Cargo invocation; provenance is checked before and after it.
@@ -596,6 +630,25 @@ pub fn run_build(
         );
     }
     let rustc = rustc_info()?;
+    let target_dir = distribution_target_dir(repo, requested)?;
+    fs::create_dir_all(&target_dir)
+        .map_err(|error| format!("cannot create distribution target directory: {error}"))?;
+    let build_lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(target_dir.join(".nanofaas-build-lock"))
+        .map_err(|error| format!("cannot open distribution build lock: {error}"))?;
+    // Cargo releases its lock before returning. Hold ours until the binary
+    // and manifest have been published, including the provenance recheck.
+    build_lock
+        .lock()
+        .map_err(|error| format!("cannot lock distribution build: {error}"))?;
+    let build_dir_config = format!(
+        "build.build-dir={}",
+        serde_json::to_string(&target_dir)
+            .map_err(|error| format!("cannot represent distribution target directory: {error}"))?,
+    );
 
     let mut command = Command::new("cargo");
     command
@@ -604,7 +657,11 @@ pub fn run_build(
         .arg("-p")
         .arg("nanofaas-control-plane")
         .arg("--locked")
-        .arg("--no-default-features");
+        .arg("--no-default-features")
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .arg("--config")
+        .arg(build_dir_config);
     if !requested.is_empty() {
         command.arg("--features").arg(requested.join(","));
     }

@@ -162,10 +162,36 @@ fn exact_feature_build_records_the_compiled_module() {
 }
 
 #[test]
-fn failed_cargo_build_leaves_no_artifact() {
-    let fixture = Fixture::new("broken", "fn main() { this does not compile }\n");
-    let output = fixture.root.join("artifact-broken");
-    let error = run_build(&[], Profile::Dev, &output, &fixture.root).unwrap_err();
+fn shared_cargo_cache_does_not_certify_another_checkouts_binary() {
+    // Cargo can mark same-name packages from different checkouts fresh when
+    // both sources predate the first build and their target directory is shared.
+    let good = Fixture::new("cached-good", "fn main() {}\n");
+    let broken = Fixture::new("broken", "fn main() { this does not compile }\n");
+    let shared = good.root.join("target/shared");
+    let config = format!(
+        "[build]\ntarget-dir = {}\n",
+        serde_json::to_string(&shared).unwrap(),
+    );
+    for fixture in [&good, &broken] {
+        let config_dir = fixture.root.join(".cargo");
+        fs::create_dir(&config_dir).unwrap();
+        fs::write(config_dir.join("config.toml"), &config).unwrap();
+        run_git(&fixture.root, &["add", ".cargo/config.toml"]);
+        run_git(
+            &fixture.root,
+            &["commit", "--quiet", "-m", "shared build cache"],
+        );
+    }
+    run_build(
+        &[],
+        Profile::Dev,
+        &good.root.join("artifact-good"),
+        &good.root,
+    )
+    .unwrap();
+
+    let output = broken.root.join("artifact-broken");
+    let error = run_build(&[], Profile::Dev, &output, &broken.root).unwrap_err();
     assert!(error.contains("cargo build failed"), "{error}");
     assert!(!output.join("artifact-manifest.json").exists());
     assert!(!output.join("nanofaas-control-plane").exists());

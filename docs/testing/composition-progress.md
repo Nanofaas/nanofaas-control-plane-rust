@@ -472,6 +472,15 @@ Build from a checkout fixed at the intended commit. The builder checks
 source provenance before and after compilation and refuses to publish an
 artifact if HEAD changes during the build.
 
+The distribution builder uses Cargo's configured target root, including
+`CARGO_TARGET_DIR` on an external disk. It assigns a separate namespace
+within that root to each canonical checkout and exact set of modules.
+The lock for that namespace stays held through provenance verification and
+publication of the binary and manifest. The build fixture compiles a valid
+checkout, then tries a second checkout with the same package name and
+invalid source under the same configured Cargo target root. The second build
+must fail without publishing an artifact.
+
 ```sh
 features=async-queue,autoscaler,build-metadata,concurrency-control,forecasting,forecasting-wasm,k8s-deployment-provider,runtime-config,sync-queue
 cargo run --locked --offline -p xtask -- build --modules "$features" \
