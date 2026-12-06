@@ -4886,7 +4886,7 @@ async fn dispatch_attempt(
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     if cloud {
-        return Ok(crate::offload_invocation::cloud_response(
+        return Ok(crate::offload_http::cloud_response(
             status, &headers, &body,
         ));
     }

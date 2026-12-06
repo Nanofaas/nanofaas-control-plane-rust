@@ -233,6 +233,12 @@ mod java_json;
 ))]
 mod offload_invocation;
 
+#[cfg(any(
+    feature = "offload-runtime-preview",
+    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+))]
+mod offload_http;
+
 #[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_workload_hash;
 
