@@ -890,3 +890,26 @@ della registrazione gestita senza una voce residua nel catalogo.
 La modalità one-shot e l’esposizione tramite le ricette pubbliche
 restano in lavorazione. La prova con socket assente non esercita il
 fallback Java di una richiesta DEPLOYMENT con un endpoint di riserva.
+
+
+### Registrazione one-shot nella composizione dei test
+
+Il coordinatore salva l’identità con intento di pulizia prima delle
+operazioni sul daemon. Il provider costruisce gli slot dalle repliche
+pronte soltanto dopo una prova SDK di incarnazione inattiva. Il
+coordinatore salva l’intento `Desired` e poi pubblica gli slot tramite
+l’ammissione del provider. Gli slot riusano il singolo osservatore.
+Una chiusura dell’ammissione dopo il salvataggio lascia i record durevoli
+intatti. Un errore prima del salvataggio finale usa la compensazione
+esistente sugli attempt esatti.
+
+La fixture delegata con SDK originale attraversa la registrazione
+HTTP, legge l’identità pubblicata dal catalogo, verifica il rifiuto
+con slot già riservato e invoca due volte attraverso il router. La
+risposta a `/health` da sola non certifica uno slot. La fixture usa
+BusyBox per verificare il rifiuto senza prova SDK e controlla che
+catalogo, percorsi CNI e ricevute tornino allo stato precedente.
+
+Il teardown della fixture usa direttamente l’identità salvata. Il
+recupero dopo riavvio, lo scaling, il DELETE one-shot e l’attivazione
+nel binario sono fasi successive.

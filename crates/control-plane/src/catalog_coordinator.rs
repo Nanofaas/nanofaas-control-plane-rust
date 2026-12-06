@@ -1922,9 +1922,12 @@ impl CatalogCoordinator {
                 "containerd registration requires DEPLOYMENT execution mode".to_owned(),
             ));
         }
-        if !supports_ordinary_dispatch(&spec.to_function_spec()) {
+        if !supports_ordinary_dispatch(&spec.to_function_spec())
+            && (!cfg!(test) || containerd_desired_replicas(spec) == 0)
+        {
             return Err(MutationError::Unsupported(
-                "containerd one-shot registration is not supported".to_owned(),
+                "containerd one-shot registration is not supported for this configuration"
+                    .to_owned(),
             ));
         }
         self.lock_registry()
@@ -2014,15 +2017,14 @@ impl CatalogCoordinator {
             .persist_containerd_registration(spec, config, desired)
             .await?;
         let name = &spec.name;
+        let admission = self.invocation.containerd_admission.as_ref();
         let result = async {
-            let members = prepared
-                .launch_ready(config, &spec.to_function_spec())
+            let function = spec.to_function_spec();
+            let membership = prepared
+                .launch_for_registration(config, &function, admission)
                 .await
                 .map_err(|_| MutationError::Provider)?;
-            let endpoint = members
-                .first()
-                .map(|member| member.endpoint.clone())
-                .expect("a desired deployment has at least one ready member");
+            let endpoint = membership.endpoint().to_owned();
             let entry = managed_entry(
                 spec,
                 &ProvisionResult {
@@ -2039,21 +2041,29 @@ impl CatalogCoordinator {
                 .expect("pending registration has an identity");
             let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
             self.save_optional(candidate.catalog_entries()).await?;
-            if let Some(admission) = &self.invocation.containerd_admission {
-                admission.replace(name, members, Some(response.concurrency));
-            }
-            self.publish_managed(candidate, &response, generation);
-            Ok(MutationOutcome::Function(response))
+            Ok((membership, candidate, response, generation))
         }
         .await;
-        match result {
-            Err(error @ MutationError::CommitUncertain(_)) => Err(error),
+        let (membership, mut candidate, response, generation) = match result {
+            Ok(saved) => saved,
+            Err(error @ MutationError::CommitUncertain(_)) => return Err(error),
             Err(error) => {
                 self.abandon_containerd_registration(name, config).await?;
-                Err(error)
+                return Err(error);
             }
-            success => success,
+        };
+        // The Desired record already owns the attempts. A shutdown during the
+        // save may close admission, but must never trigger precommit rollback.
+        if !membership.publish(admission, name, response.concurrency, config) {
+            candidate.mark_restore_failed(
+                name,
+                "containerd admission closed during registration".to_owned(),
+            );
+            *self.lock_registry() = candidate;
+            return Err(MutationError::Closed);
         }
+        self.publish_managed(candidate, &response, generation);
+        Ok(MutationOutcome::Function(response))
     }
 
     /// A zero-replica registration is its final durable state. There is no

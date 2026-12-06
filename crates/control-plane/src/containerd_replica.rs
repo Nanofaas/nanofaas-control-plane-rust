@@ -1280,6 +1280,10 @@ async fn product_launch_on_native_daemon() {
             crate::containerd_catalog_intent_tests::verify_registration,
             image_id
         );
+        run_case!(
+            crate::containerd_one_shot_tests::verify_missing_one_shot_proof,
+            image_id
+        );
         if std::env::var_os("NANOFAAS_NATIVE_ONE_SHOT_ROOTFS").is_some_and(|path| !path.is_empty())
         {
             let sdk = "registry.invalid/nanofaas/probe:sdk";

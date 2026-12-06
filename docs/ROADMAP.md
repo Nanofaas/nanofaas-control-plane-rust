@@ -93,13 +93,14 @@ la ripresa di uno shrink interrotto, inclusa la riduzione a zero. Il PUT
 ordinario scala a caldo preservando la generazione e le repliche sane,
 anche durante il drain e con retry dopo un errore CNI. Il GET ordinario
 riporta le repliche ancora tracciate e verifica quali sono pronte,
-anche mentre lo scaling attende una lease. Una fixture privata invoca
-l’SDK originale tramite il dispatch one-shot e verifica il rilascio
-dello slot con la ricevuta esatta. Il singolo osservatore del provider
-verifica le ricevute degli slot inviati e viene chiuso con il control plane.
+anche mentre lo scaling attende una lease. La composizione dei test
+registra una replica one-shot dell’SDK originale tramite il router.
+Pubblica lo slot dopo aver verificato l’incarnazione inattiva e salvato
+l’identità nel catalogo. Il singolo osservatore del provider riapre gli
+slot con la ricevuta esatta e viene chiuso con il control plane.
 L’avvio del provider ordinario nel binario privato è stato verificato
-su containerd reale. Restano la registrazione e il lifecycle one-shot
-durevoli e l’esposizione nelle ricette pubbliche.
+su containerd reale. Per one-shot restano recupero, scaling, cancellazione,
+attivazione nel binario ed esposizione nelle ricette pubbliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
@@ -145,7 +146,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `forecasting`, `forecasting-wasm` | Sì, WASM richiede `forecasting` | [Release locale e cambio provider a caldo](testing/forecasting-wasm-release.md) |
 | `container-deployment-provider` | Sì, alternativo a Kubernetes | [Engine, Docker CLI e Podman reali](testing/m4-docker-release-preview.md) |
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
-| `containerd-deployment-provider` | Integrazione privata | [Lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md). Avvio dal binario e registrazione one-shot in lavorazione. |
+| `containerd-deployment-provider` | Integrazione privata | [Lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md). Avvio ordinario verificato nel binario. Registrazione one-shot nella composizione dei test. |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
 | `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md). Restano lifecycle nel binario e membership mista. |
 

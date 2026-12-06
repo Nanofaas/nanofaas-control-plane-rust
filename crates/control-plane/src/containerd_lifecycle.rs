@@ -356,7 +356,93 @@ pub(crate) struct PreparedDeployment {
     record: AttemptsRecord,
 }
 
+/// Admission prepared outside locks and published only after the Desired save.
+pub(crate) enum RegistrationMembership {
+    Ordinary(Vec<RecoveredReplica>),
+    #[cfg(test)]
+    OneShot {
+        endpoint: String,
+        slots: Vec<Arc<OneShotReplica>>,
+        probe: ReadinessProbe,
+    },
+}
+
+impl RegistrationMembership {
+    pub(crate) fn endpoint(&self) -> &str {
+        match self {
+            Self::Ordinary(members) => &members.first().expect("positive desired count").endpoint,
+            #[cfg(test)]
+            Self::OneShot { endpoint, .. } => endpoint,
+        }
+    }
+
+    pub(crate) fn publish(
+        self,
+        admission: Option<&Arc<ContainerdAdmission>>,
+        function: &str,
+        concurrency: i32,
+        _config: &ContainerdConfig,
+    ) -> bool {
+        match self {
+            Self::Ordinary(members) => {
+                if let Some(admission) = admission {
+                    admission.replace(function, members, Some(concurrency));
+                }
+                true
+            }
+            #[cfg(test)]
+            Self::OneShot { slots, probe, .. } => admission.is_some_and(|admission| {
+                admission.install_one_shot(function, slots, &probe, _config.readiness_poll_interval)
+            }),
+        }
+    }
+}
+
 impl PreparedDeployment {
+    pub(crate) async fn launch_for_registration(
+        &self,
+        config: &ContainerdConfig,
+        spec: &FunctionSpec,
+        _admission: Option<&Arc<ContainerdAdmission>>,
+    ) -> Result<RegistrationMembership, LifecycleError> {
+        let members = self.launch_ready(config, spec).await?;
+        #[cfg(test)]
+        if crate::container_one_shot::enabled_for(spec) {
+            let admission = _admission.ok_or(LifecycleError::Unready)?;
+            let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
+            let endpoint = members
+                .first()
+                .ok_or(LifecycleError::Unready)?
+                .endpoint
+                .clone();
+            let mut slots = Vec::with_capacity(members.len());
+            for member in members {
+                let base_url = member
+                    .endpoint
+                    .strip_suffix("/invoke")
+                    .ok_or(LifecycleError::Unready)?;
+                let incarnation = probe
+                    .idle_incarnation(base_url)
+                    .await
+                    .ok_or(LifecycleError::Unready)?;
+                let slot = OneShotReplica::adopt_with_incarnation_and_wake(
+                    member.attempt_id,
+                    base_url.to_owned(),
+                    incarnation,
+                    admission.one_shot_wake(),
+                )
+                .ok_or(LifecycleError::Unready)?;
+                slots.push(Arc::new(slot));
+            }
+            return Ok(RegistrationMembership::OneShot {
+                endpoint,
+                slots,
+                probe,
+            });
+        }
+        Ok(RegistrationMembership::Ordinary(members))
+    }
+
     /// Launch each saved identity using the image metadata shared by the batch.
     pub(crate) async fn launch_ready(
         &self,
@@ -1388,11 +1474,9 @@ impl ContainerdAdmission {
         }
     }
 
-    /// Private native fixture entry: install exact one-shot slots after the
-    /// caller obtained an idle incarnation for each, then start the single
-    /// receipt observer. Slots must share this admission's buffered wake so a
-    /// sent dispatch wakes the observer. No public registration, scaling,
-    /// deletion or recovery path selects this membership yet.
+    /// Install verified one-shot slots after the catalog has saved ownership.
+    /// Slots share the admission's wake and the single receipt observer.
+    /// Available only in the private test composition.
     #[cfg(test)]
     pub(crate) fn install_one_shot(
         self: &Arc<Self>,
@@ -1417,7 +1501,9 @@ impl ContainerdAdmission {
             Some(FunctionMembership::Ordinary(membership)) => membership.endpoints.is_empty(),
             Some(FunctionMembership::OneShot(_)) => false,
         };
-        assert!(vacant, "one-shot fixture requires a vacant function");
+        if !vacant {
+            return false;
+        }
         functions.insert(function.to_owned(), FunctionMembership::OneShot(slots));
         drop(functions);
         if matches!(*lifecycle, ObserverLifecycle::Idle) {
