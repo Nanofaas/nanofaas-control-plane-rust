@@ -153,8 +153,8 @@ configurazione, valutazione dei limiti edge e misura completa del core restano i
 ## Composizione pubblica e lavoro residuo
 
 L’inventario `xtask` contiene i tredici moduli della baseline Java.
-Dieci sono disponibili nelle ricette Rust, rispettando i requisiti e
-l’esclusione reciproca dei provider. Questa tabella indica la possibilità
+Su Linux, undici sono disponibili nelle ricette Rust, rispettando i requisiti
+e l’esclusione reciproca dei provider. Questa tabella indica la possibilità
 di assemblare un artefatto e il limite delle prove associate.
 
 | Moduli | Disponibilità nelle ricette | Evidenza e limite |
@@ -172,6 +172,13 @@ di assemblare un artefatto e il limite delle prove associate.
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
 Il controllo di selezione rifiuta l’accoppiata Docker e Kubernetes.
+
+L’accettazione dell’offload ordinario parte da `ALWAYS` sul binario, poi
+verifica `DEPTH` e `EST_WAIT` con una replica locale occupata. Va provato
+anche il replay della chiave e l’assenza di un secondo inoltro. Per il P2P,
+la prossima verifica collega i limiti impostati all’avvio al roster già
+esposto. La composizione pubblica dei due moduli richiede ancora la verifica
+dei rispettivi percorsi di prodotto.
 
 ```sh
 cargo run --locked --offline -p xtask -- modules validate --preset core

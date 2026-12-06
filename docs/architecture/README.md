@@ -125,8 +125,10 @@ triple is not evidence about every cross-compilation target.
 The dependency matrix reads conflicts from the same versioned module
 descriptors used by composition. Its fixture checks that the Docker and
 Kubernetes profiles each appear in the matrix and their combination is
-excluded. The normal and build graph allows Reqwest only in the Docker
-profile and the Kubernetes client packages only in the Kubernetes profile.
+excluded. The normal and build graph permits Reqwest in the Docker and
+containerd profiles, including the private containerd backend and one-shot
+offload previews. Kubernetes client packages are confined to the Kubernetes
+profile.
 The Cargo manifests and build guards determine which artifacts can be built.
 
 ## Ownership, locks and lifecycle (manual acceptance plus targeted tests)
