@@ -364,21 +364,63 @@ async fn exercise_cloud_fallback(
             &axum::http::HeaderMap::new(),
         )
     };
-    let unidentified = OffloadIngress::new(Arc::clone(store), RouteView(current.clone()), None);
+    let unidentified = OffloadIngress::new(Arc::clone(store), RouteView(current.clone()), || None);
     assert!(matches!(
         select(&unidentified),
         Err(RouteRefusal::Unavailable)
     ));
-    let ingress = OffloadIngress::new(
-        Arc::clone(store),
-        RouteView(current),
-        Some(("edge", "edge-run")),
-    );
+    let endpoint = |incarnation| {
+        Arc::new(crate::p2p_endpoint::Endpoint::new("edge", incarnation, "http://edge").unwrap())
+    };
+    let initial = endpoint("edge-run");
+    let (session_owner, session) = watch::channel(Some(Arc::clone(&initial)));
+    let ingress = OffloadIngress::new(Arc::clone(store), RouteView(current), move || {
+        session.borrow().clone()
+    });
     let Some(IngressRoute::Cloud(idle)) = select(&ingress).unwrap() else {
         panic!("expected cloud without an active plan");
     };
     assert_eq!(idle.headers["x-nanofaas-offload-epoch"], "0");
     assert_eq!(idle.headers["x-nanofaas-offload-origin"], "edge@edge-run");
+    let target = crate::generation::FunctionGeneration::new("f", generation).unwrap();
+    session_owner.send_replace(None);
+    assert!(matches!(select(&ingress), Err(RouteRefusal::Unavailable)));
+    assert!(
+        !idle
+            .fence
+            .admit(&target, || panic!("idle route survived isolation"))
+    );
+    session_owner.send_replace(Some(endpoint("edge-next")));
+    let Some(IngressRoute::Cloud(rejoined)) = select(&ingress).unwrap() else {
+        panic!("expected idle cloud after rejoin");
+    };
+    assert_eq!(
+        rejoined.headers["x-nanofaas-offload-origin"],
+        "edge@edge-next"
+    );
+    assert!(
+        !idle
+            .fence
+            .admit(&target, || panic!("old session route survived rejoin"))
+    );
+    assert!(rejoined.fence.admit(&target, || true));
+    session_owner.send_replace(Some(Arc::clone(&initial)));
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(router(false, Instant::now() + Duration::from_secs(30))),
+        Some(Arc::clone(&snapshot)),
+    ));
+    let Some(IngressRoute::Cloud(active)) = select(&ingress).unwrap() else {
+        panic!("expected cloud from the active plan");
+    };
+    assert!(active.fence.admit(&target, || true));
+    session_owner.send_replace(Some(endpoint("edge-next")));
+    assert!(matches!(select(&ingress), Err(RouteRefusal::Unavailable)));
+    assert!(
+        !active
+            .fence
+            .admit(&target, || panic!("old active route survived rejoin"))
+    );
+    session_owner.send_replace(Some(initial));
     owner.send_replace(RoutePublication::Transition {
         epoch: 7,
         revision: 1,
@@ -387,7 +429,6 @@ async fn exercise_cloud_fallback(
         configuration: Some(Arc::clone(&snapshot)),
     });
     assert!(matches!(select(&ingress), Ok(Some(IngressRoute::Local(_)))));
-    let target = crate::generation::FunctionGeneration::new("f", generation).unwrap();
     assert!(
         !idle
             .fence

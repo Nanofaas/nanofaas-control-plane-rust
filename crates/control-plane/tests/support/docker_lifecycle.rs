@@ -2743,10 +2743,12 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(report.status, ActivationStatus::Degraded);
     assert_eq!(report.desired_replicas, report.ready_replicas);
     assert_eq!(report.ready_replicas["f"], 1);
+    let endpoint =
+        Arc::new(crate::p2p_endpoint::Endpoint::new("edge", "edge-run", "http://edge").unwrap());
     state.attach_offload_ingress(crate::offload_invocation::OffloadIngress::new(
         Arc::clone(state.offload_inputs()),
         lifecycle.route_view(),
-        None,
+        move || Some(Arc::clone(&endpoint)),
     ));
     let crate::offload_invocation::IngressRoute::Local(fence) = state
         .offload_ingress()

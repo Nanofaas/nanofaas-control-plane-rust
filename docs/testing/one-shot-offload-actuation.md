@@ -814,10 +814,23 @@ prima di inviare il comando al proprietario dell’epoca.
 La prova di processo verifica lo stato vuoto durante `ISOLATED` e `LEFT`,
 il rinnovo dell’incarnazione e la stabilità durante un `ACTIVE` idempotente.
 Occupa poi la porta durante `LEFT` e verifica il `409` e lo stato vuoto
-prima del rientro riuscito. Restano da collegare alla stessa identità gli
-invii schedulati, i piani già pubblicati e l’origine del fallback cloud.
+prima del rientro riuscito.
+
+Il dispatch sincrono di un’invocazione originale acquisisce l’endpoint
+corrente alla selezione e lo ricontrolla alla presa in carico del
+tentativo locale o cloud. Il fallback cloud in assenza di piano usa
+l’incarnazione corrente. Se è ancora pubblicato un piano della vecchia
+incarnazione, il dispatch lo rifiuta. Restano da verificare la transizione
+verso il fallback in questo intervallo e i percorsi schedulati e nativi
+P2P. Il test di routing copre la revoca di un tentativo già selezionato,
+l’origine dopo il rientro e il rifiuto di un piano precedente.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview --test offload_runtime_process
+```
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --lib offload_cloud_dispatch
 ```

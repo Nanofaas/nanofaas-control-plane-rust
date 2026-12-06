@@ -149,12 +149,13 @@ impl OffloadRuntime {
             Some(schedule),
         );
         let active_endpoint = membership.active_endpoint_reader();
-        let active_contact = move || active_endpoint().map(|endpoint| contact(endpoint.as_ref()));
+        let contact_endpoint = active_endpoint.clone();
+        let active_contact = move || contact_endpoint().map(|endpoint| contact(endpoint.as_ref()));
         let admin = owner.administrative_routes_with_active_endpoint(roster, active_contact);
         state.attach_offload_ingress(OffloadIngress::new(
             Arc::clone(state.offload_inputs()),
             owner.route_view(),
-            Some((&endpoint.node_id, &endpoint.incarnation)),
+            active_endpoint,
         ));
         ingress.publish(Some(sender));
         scheduled_ingress.publish(owner.initiation_inbox());
