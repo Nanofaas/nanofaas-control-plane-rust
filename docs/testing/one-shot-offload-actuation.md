@@ -697,3 +697,11 @@ Il frammento Rust in `crates/control-plane/src/openapi/offload-one-shot.json`
 deriva dal blob Java `660ef35d8a8540ee1ac73010e122cfffceb3faa7`. La prova del compositore controlla le
 dieci operazioni e l’overlay sull’invocazione sincrona. Il frammento è
 presente come fixture e attende il collegamento al profilo pubblico.
+
+Il controllo di stato Rust espone inoltre il `localEndpoint` durante
+`ISOLATED` e `LEFT` e ripubblica la stessa `incarnation` dopo il rientro.
+Il binario `d69e39a` riproduce entrambe le condizioni con tre transizioni
+HTTP riuscite. In Java `P2pService.transportSession()` non espone una
+sessione fuori da `ACTIVE` e `join()` crea una nuova incarnazione.
+Il collegamento pubblico di offload deve usare la sessione pubblicata dal
+proprietario P2P anche per gli annunci e per l’identità usata nelle aste.
