@@ -736,7 +736,14 @@ NanoLab resta un traguardo distinto.
 ## Release core e java-default
 
 Il commit `4ed6997` è stato assemblato localmente in release su Linux.
-`core` ha una selezione vuota e pesa 7.592.328 byte. `java-default`
+`core` ha una selezione vuota e pesa 7.592.328 byte. Il suo SHA-256 è
+`bced124726525a15834a2b8fa8a731a1e0c52452594382fa497b31061988010e`.
+La prova breve del core ha completato 20 richieste su 20 con un picco RSS
+campionato di 5.808.128 byte e un ciclo di carico e drain a zero con un
+picco di 5.926.912 byte. La misura nominale separata usa tre trial e cinque
+cicli di drain.
+
+`java-default`
 seleziona `async-queue`, `autoscaler`, `build-metadata`,
 `concurrency-control`, `k8s-deployment-provider`, `offload`,
 `runtime-config` e `sync-queue`. Pesa 19.113.048 byte. Il suo SHA-256 è
