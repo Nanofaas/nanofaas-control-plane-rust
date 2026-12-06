@@ -1305,7 +1305,7 @@ impl Registry {
             .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) fn node_catalog_projection<T>(
         &self,
         limit: usize,

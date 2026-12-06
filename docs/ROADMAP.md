@@ -1298,7 +1298,10 @@ Il collector NodeInformation è verificato sul catalogo e sui contatori
 Rust e riusa l’inventario Kubernetes quando la categoria è condivisa.
 La proiezione delle funzioni include nome, modalità effettiva, immagine
 e backend. Le categorie disabilitate non interrogano le rispettive fonti.
-Il collegamento allo scambio tra peer e alle API amministrative resta aperto.
+La preview privata espone la cache locale con `GET /v1/admin/p2p/information`
+sul listener API quando partecipazione e amministrazione sono entrambe attive.
+Le categorie si aggiornano in background. Restano aperti lo scambio tra peer
+e gli altri endpoint amministrativi.
 [Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
 
 L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.
@@ -1319,7 +1322,7 @@ La persistenza P2P legge il formato YAML Java `config` e `state` con
 un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
 del catalogo e conserva una copia esatta del file corrotto prima
 di sostituirlo. All’avvio legge il solo percorso configurato.
-Restano da collegare le API amministrative e le misure dei vicini al servizio P2P del binario.
+Restano da collegare gli altri endpoint amministrativi e le misure dei vicini al servizio P2P del binario.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 
 Il codec delle misure P2P, per ora nei test, conserva i 32 byte

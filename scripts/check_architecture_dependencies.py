@@ -132,9 +132,9 @@ class ViolationFixtures(unittest.TestCase):
                 if profile == ("offload-profile-api",):
                     self.assertEqual(packages, core_packages)
                 else:
-                    self.assertIn("serde-saphyr", packages - core_packages)
+                    self.assertTrue({"serde-saphyr", "jiff"} <= packages - core_packages)
                     core = next(p for p in metadata(ROOT)["packages"] if p["name"] == policy["core_package"])
-                    self.assertEqual(core["features"]["p2p-membership-preview"], ["dep:serde-saphyr"])
+                    self.assertEqual(core["features"]["p2p-membership-preview"], ["dep:serde-saphyr", "dep:jiff"])
 
     def test_dependency_kinds_aliases_and_transitivity(self):
         policy = json.loads(POLICY.read_text())

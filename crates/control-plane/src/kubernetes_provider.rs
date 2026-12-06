@@ -374,7 +374,7 @@ impl KubernetesProvider {
         spec.execution_mode == Some(ExecutionMode::Deployment)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) async fn node_image_inventory(
         &self,
         timeout: std::time::Duration,

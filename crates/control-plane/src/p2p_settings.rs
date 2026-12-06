@@ -3,6 +3,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+#[cfg(test)]
 use crate::p2p_neighbors::NeighborSettings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,12 +36,14 @@ pub(crate) enum SettingsError {
     Unknown(String),
 }
 
+#[cfg(test)]
 pub(crate) struct P2pSettings {
     base: NeighborSettings,
     sharing: Sharing,
     overrides: Overrides,
 }
 
+#[cfg(test)]
 impl P2pSettings {
     pub(crate) fn new(base: NeighborSettings, sharing: Sharing) -> Result<Self, SettingsError> {
         if base
@@ -71,17 +74,7 @@ impl P2pSettings {
                     .max_latency_ms
                     .unwrap_or(self.base.max_latency_ms),
             },
-            Sharing {
-                functions: self
-                    .overrides
-                    .share_functions
-                    .unwrap_or(self.sharing.functions),
-                images: self.overrides.share_images.unwrap_or(self.sharing.images),
-                resources: self
-                    .overrides
-                    .share_resources
-                    .unwrap_or(self.sharing.resources),
-            },
+            self.overrides.apply_sharing(self.sharing),
         )
     }
 
@@ -113,7 +106,23 @@ impl P2pSettings {
     }
 }
 
+#[cfg(feature = "p2p-membership-preview")]
+pub(crate) fn saved_sharing(
+    base: Sharing,
+    loaded: &Map<String, Value>,
+) -> Result<Sharing, SettingsError> {
+    Ok(Overrides::default().patched(loaded)?.apply_sharing(base))
+}
+
 impl Overrides {
+    fn apply_sharing(self, base: Sharing) -> Sharing {
+        Sharing {
+            functions: self.share_functions.unwrap_or(base.functions),
+            images: self.share_images.unwrap_or(base.images),
+            resources: self.share_resources.unwrap_or(base.resources),
+        }
+    }
+
     fn patched(mut self, patch: &Map<String, Value>) -> Result<Self, SettingsError> {
         for (key, value) in patch {
             match key.as_str() {

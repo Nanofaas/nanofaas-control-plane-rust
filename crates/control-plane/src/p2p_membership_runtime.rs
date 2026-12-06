@@ -15,13 +15,15 @@ use tokio::{
 };
 
 use crate::{
+    AppState,
     atomic_file::ReplaceError,
-    config::P2pMembershipConfig,
     generation::format_uuid_v4,
-    p2p_bootstrap_policy::identity_and_seeds,
+    p2p_bootstrap_policy::{file_sharing, identity_and_seeds},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
     p2p_membership_service::MembershipService,
     p2p_membership_sync::Member,
+    p2p_node_cache::LocalNodeInformation,
+    p2p_settings::{Sharing, saved_sharing},
     p2p_state_file::P2pStateFile,
 };
 
@@ -31,11 +33,14 @@ const HINT_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) struct MembershipRuntime {
     service: MembershipService,
+    information: LocalNodeInformation,
+    admin_enabled: bool,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl MembershipRuntime {
-    pub(crate) async fn start(settings: &P2pMembershipConfig) -> io::Result<Option<Self>> {
+    pub(crate) async fn start(state: &AppState) -> io::Result<Option<Self>> {
+        let settings = &state.config().p2p_membership;
         if !settings.enabled {
             return Ok(None);
         }
@@ -89,6 +94,19 @@ impl MembershipRuntime {
             Some(host),
         )
         .await?;
+        let base = file_sharing(
+            &file.config,
+            Sharing {
+                functions: settings.share_functions,
+                images: settings.share_images,
+                resources: settings.share_resources,
+            },
+        );
+        let sharing = saved_sharing(base, &file.state.overrides).unwrap_or_else(|error| {
+            eprintln!("warning: invalid saved P2P overrides, using configured sharing: {error:?}");
+            base
+        });
+        let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
         let writer = if let Some(store) = store {
             let mut state = file.state;
             let changed_id = state.node_id.as_deref() != Some(&id);
@@ -109,11 +127,20 @@ impl MembershipRuntime {
         } else {
             None
         };
-        Ok(Some(Self { service, writer }))
+        Ok(Some(Self {
+            service,
+            information,
+            admin_enabled: settings.admin_enabled,
+            writer,
+        }))
+    }
+
+    pub(crate) fn admin_routes(&self) -> Option<axum::Router> {
+        self.admin_enabled.then(|| self.information.route())
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {
-        let closed = self.service.close().await;
+        let (closed, collected) = tokio::join!(self.service.close(), self.information.close());
         let persisted = match self.writer {
             Some(writer) => writer
                 .await
@@ -121,7 +148,7 @@ impl MembershipRuntime {
                 .and_then(|result| result),
             None => Ok(()),
         };
-        closed.and(persisted)
+        closed.and(collected).and(persisted)
     }
 }
 

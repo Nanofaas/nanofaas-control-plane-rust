@@ -608,6 +608,10 @@ impl ForecastingConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct P2pMembershipConfig {
     pub enabled: bool,
+    pub admin_enabled: bool,
+    pub share_functions: bool,
+    pub share_images: bool,
+    pub share_resources: bool,
     pub port: u16,
     pub external_host: Option<String>,
     pub node_id: Option<String>,

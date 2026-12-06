@@ -100,8 +100,8 @@ the cache age. Missing inventory is reported as unavailable.
 
 Resource observations include function workload and finite cgroup v2 memory
 readings when available. CPU and JVM fields stay absent in this increment.
-The collector runs in tests while application-message and administrative
-endpoint composition are being integrated.
+The collector runs in the private preview. Application-message composition
+and remote peer observations are pending.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -111,3 +111,32 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
 The tests register real functions in the Rust state and check the encoded
 snapshot. A Kubernetes HTTP fixture on loopback confirms zero inventory
 requests while sharing is disabled and a partial image snapshot when enabled.
+
+
+### Local administrative route
+
+Build the preview and run the real-process fixture on local loopback.
+
+```sh
+cargo build --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-membership-preview --bin nanofaas-control-plane
+python3 -B tools/java-oracles/p2p-node-information/check_admin_information.py \
+  "${CARGO_TARGET_DIR:-target}/debug/nanofaas-control-plane"
+```
+
+The fixture exercises the two independent route gates, listener isolation,
+default-disabled sharing, the periodic refresh after a real registration,
+omission of registration secrets and endpoints, and precedence of file
+settings and saved overrides. The cache refreshes each enabled category
+immediately and then every five seconds, with one collection per category at a time. The administrative
+request reads the cache without querying any source. Snapshot age uses the
+monotonic clock and is capped at 15 seconds. Kubernetes inventory is available
+only in a build with the Kubernetes provider. The preview has no public
+recipe.
+
+The x86-64 Linux release built with the same feature and `--release`
+weighed 10,022,952 bytes. Its SHA-256 was
+`64b2a2bb864c428adff0fbeb2b0884fa0863b4fafc972352b325056e2fdb6d6b`.
+Sampling each Rust process's `VmHWM` in `/proc/<pid>/status` just before
+shutdown gave a highest value of 8,020 KiB across the five fixture
+scenarios. This measures a loopback smoke with one function and no load.

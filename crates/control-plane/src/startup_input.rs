@@ -86,6 +86,20 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.p2p.seeds", "NANOFAAS_P2P_SEEDS"),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.state-file", "NANOFAAS_P2P_STATEFILE"),
+    #[cfg(feature = "p2p-membership-preview")]
+    (
+        "nanofaas.p2p.share-resources",
+        "NANOFAAS_P2P_SHARERESOURCES",
+    ),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.share-images", "NANOFAAS_P2P_SHAREIMAGES"),
+    #[cfg(feature = "p2p-membership-preview")]
+    (
+        "nanofaas.p2p.share-functions",
+        "NANOFAAS_P2P_SHAREFUNCTIONS",
+    ),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.admin.enabled", "NANOFAAS_P2P_ADMIN_ENABLED"),
     (
         "nanofaas.defaults.timeout-ms",
         "NANOFAAS_DEFAULTS_TIMEOUTMS",
@@ -630,21 +644,25 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_P2P_STATEFILE",
         area: "the p2p-discovery module",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.admin.enabled",
         env: "NANOFAAS_P2P_ADMIN_ENABLED",
         area: "the p2p-discovery module",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.share-functions",
         env: "NANOFAAS_P2P_SHAREFUNCTIONS",
         area: "the p2p-discovery module (not built in the core-only binary)",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.share-images",
         env: "NANOFAAS_P2P_SHAREIMAGES",
         area: "the p2p-discovery module (not built in the core-only binary)",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.share-resources",
         env: "NANOFAAS_P2P_SHARERESOURCES",
@@ -1127,6 +1145,22 @@ fn apply_canonical_value(
         "nanofaas.p2p.state-file" => {
             state.config.p2p_membership.state_file =
                 (!java_is_blank(value)).then(|| PathBuf::from(value));
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.admin.enabled" => {
+            state.config.p2p_membership.admin_enabled = parse_spring_bool(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.share-functions" => {
+            state.config.p2p_membership.share_functions = parse_spring_bool(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.share-images" => {
+            state.config.p2p_membership.share_images = parse_spring_bool(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.share-resources" => {
+            state.config.p2p_membership.share_resources = parse_spring_bool(source, value)?;
         }
         #[cfg(feature = "runtime-config")]
         "nanofaas.admin.runtime-config.enabled" => {
@@ -2400,7 +2434,7 @@ mod tests {
         assert!(config.validate().is_ok());
 
         assert!(parse_err(&["--nanofaas.p2p.enabled=true"], &[]).contains("external-host"));
-        assert!(parse_err(&["--nanofaas.p2p.admin.enabled=true"], &[]).contains("not implemented"));
+        assert!(parse_err(&["--nanofaas.p2p.ping-timeout=5s"], &[]).contains("not implemented"));
     }
 
     #[test]

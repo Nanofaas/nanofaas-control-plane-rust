@@ -58,21 +58,39 @@ pub(crate) enum ImageValidationError {
 }
 
 /// Kubernetes only reports the node cache and does not provide its freshness.
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "p2p-membership-preview",
+        feature = "k8s-deployment-provider"
+    )
+))]
 #[derive(Debug)]
 pub(crate) struct PartialImageInventory {
     pub(crate) collected_at: std::time::SystemTime,
     pub(crate) entries: Vec<NodeImage>,
 }
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "p2p-membership-preview",
+        feature = "k8s-deployment-provider"
+    )
+))]
 #[derive(Debug)]
 pub(crate) struct NodeImage {
     pub(crate) node_id: Option<String>,
     pub(crate) references: Vec<String>,
 }
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "p2p-membership-preview",
+        feature = "k8s-deployment-provider"
+    )
+))]
 #[derive(Debug)]
 pub(crate) enum ImageInventoryError {
     Timeout,

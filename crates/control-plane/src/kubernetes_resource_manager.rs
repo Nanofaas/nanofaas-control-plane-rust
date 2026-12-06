@@ -7,7 +7,7 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 use crate::deployment_result::{ImageInventoryError, NodeImage, PartialImageInventory};
 use crate::deployment_result::{ImageValidationError, ReplicaStatus};
 use crate::java_text::java_is_blank;
@@ -229,7 +229,7 @@ impl KubernetesResourceManager {
 
     /// Fetch one page at a time within the caller's snapshot deadline. Failed
     /// snapshots drop earlier pages before returning and publish no entries.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) async fn image_inventory(
         &self,
         timeout: Duration,

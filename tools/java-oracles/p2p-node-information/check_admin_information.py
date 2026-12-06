@@ -101,7 +101,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         state_file = Path(directory) / "p2p.yaml"
         state_file.write_text(
-            "config:\n  shareFunctions: false\n  shareImages: true\n"
+            "config:\n  shareFunctions: false\n  shareImages: true\n  shareResources: true\n"
             "state:\n  overrides:\n    shareImages: false\n",
             encoding="utf-8",
         )
@@ -109,10 +109,18 @@ def main():
         with start(args.binary, management, api, admin=True, share_functions=True,
                    state_file=state_file) as server:
             ready(server, management)
-            status, info = fetch(api, INFORMATION)
-            assert status == 200
-            assert info["functions"]["status"] == "DISABLED"
-            assert info["images"]["status"] == "DISABLED"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status, info = fetch(api, INFORMATION)
+                assert status == 200
+                assert info["functions"]["status"] == "DISABLED"
+                assert info["images"]["status"] == "DISABLED"
+                if info["resources"]["status"] == "PARTIAL":
+                    assert info["resources"]["data"]["functions"] == []
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("NodeInformation did not apply file-based resource sharing")
             stop(server)
     print("gates=404 management=404 disabled=empty catalog=sampled private-values=excluded yaml=precedence")
 

@@ -42,20 +42,19 @@ pub async fn serve_with_shutdown(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     #[cfg(feature = "p2p-membership-preview")]
-    let p2p =
-        crate::p2p_membership_runtime::MembershipRuntime::start(&state.config().p2p_membership)
-            .await?;
+    let p2p = crate::p2p_membership_runtime::MembershipRuntime::start(&state).await?;
     state.start_background();
     let api_permits = Arc::new(Semaphore::new(state.config().max_connections));
     let management_permits = Arc::new(Semaphore::new(MANAGEMENT_MAX_CONNECTIONS));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let api = run_server(
-        api_listener,
-        router(state.clone()),
-        api_permits,
-        shutdown_rx.clone(),
-    );
+    let application = router(state.clone());
+    #[cfg(feature = "p2p-membership-preview")]
+    let application = match p2p.as_ref().and_then(|runtime| runtime.admin_routes()) {
+        Some(admin) => application.merge(admin),
+        None => application,
+    };
+    let api = run_server(api_listener, application, api_permits, shutdown_rx.clone());
     let management = run_server(
         management_listener,
         management_router(state.clone()),

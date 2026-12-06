@@ -1,21 +1,30 @@
 //! Collect the product's local observations without owning the catalog or provider.
 
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 use std::time::Duration;
+
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+use crate::{
+    deployment_result::ImageInventoryError,
+    p2p_node_information::{Entry, ImageStatus},
+};
+#[cfg(test)]
+use crate::{p2p_node_information::NodeInformation, p2p_settings::Sharing};
 
 use jiff::Timestamp;
 
 use crate::{
     AppState,
-    deployment_result::ImageInventoryError,
     p2p_node_information::{
-        Category, CategoryStatus, Entry, FunctionInfo, FunctionLoad, ImageInventory, ImageStatus,
-        MAX_ENTRIES, NodeInformation, ResourceInfo,
+        Category, CategoryStatus, FunctionInfo, FunctionLoad, ImageInventory, MAX_ENTRIES,
+        ResourceInfo,
     },
-    p2p_settings::Sharing,
 };
 
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
 const IMAGE_DEADLINE: Duration = Duration::from_secs(2);
 
+#[cfg(test)]
 pub(crate) async fn collect(state: &AppState, id: &str, sharing: Sharing) -> NodeInformation {
     let functions = if sharing.functions {
         collect_functions(state, Timestamp::now())
@@ -42,7 +51,7 @@ pub(crate) async fn collect(state: &AppState, id: &str, sharing: Sharing) -> Nod
     }
 }
 
-fn collect_functions(state: &AppState, now: Timestamp) -> Category<Vec<FunctionInfo>> {
+pub(crate) fn collect_functions(state: &AppState, now: Timestamp) -> Category<Vec<FunctionInfo>> {
     if state.catalog_failed() {
         return Category::unavailable("NO_CATALOG");
     }
@@ -66,7 +75,13 @@ fn collect_functions(state: &AppState, now: Timestamp) -> Category<Vec<FunctionI
     }
 }
 
-async fn collect_images(state: &AppState) -> Category<ImageInventory> {
+#[cfg(not(any(test, feature = "k8s-deployment-provider")))]
+pub(crate) async fn collect_images(_: &AppState) -> Category<ImageInventory> {
+    Category::unavailable("NO_PROVIDER")
+}
+
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+pub(crate) async fn collect_images(state: &AppState) -> Category<ImageInventory> {
     let Some((backend, observation)) = state
         .node_image_inventory(IMAGE_DEADLINE, MAX_ENTRIES)
         .await
@@ -111,7 +126,7 @@ async fn collect_images(state: &AppState) -> Category<ImageInventory> {
     }
 }
 
-async fn collect_resources(state: &AppState) -> Category<ResourceInfo> {
+pub(crate) async fn collect_resources(state: &AppState) -> Category<ResourceInfo> {
     let load_available = !state.catalog_failed();
     let mut names = if load_available {
         let Some(names) =

@@ -29,6 +29,7 @@
     "containerd-deployment-provider": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
+    "p2p-membership-preview": ["jiff", "jiff-core"],
     "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],
     "k8s-deployment-provider": [
       "jiff",

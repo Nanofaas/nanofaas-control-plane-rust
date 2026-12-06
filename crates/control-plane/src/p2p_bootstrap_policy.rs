@@ -2,12 +2,15 @@
 
 use std::collections::HashSet;
 
-use crate::p2p_file_format::P2pFile;
+use crate::{
+    p2p_file_format::{FileConfig, P2pFile},
+    p2p_settings::Sharing,
+};
 
 #[cfg(test)]
 use crate::{
     p2p_neighbors::NeighborSettings,
-    p2p_settings::{P2pSettings, SettingsError, Sharing},
+    p2p_settings::{P2pSettings, SettingsError},
 };
 
 #[cfg(test)]
@@ -35,11 +38,7 @@ pub(crate) fn resolve(
     generate_id: impl FnOnce() -> String,
 ) -> Result<ResolvedP2p, SettingsError> {
     let config = &file.config;
-    let sharing = Sharing {
-        functions: config.share_functions.unwrap_or(input.sharing.functions),
-        images: config.share_images.unwrap_or(input.sharing.images),
-        resources: config.share_resources.unwrap_or(input.sharing.resources),
-    };
+    let sharing = file_sharing(config, input.sharing);
     let fallback = P2pSettings::new(input.limits, sharing)?;
     let file_limits = config
         .max_neighbors
@@ -72,6 +71,14 @@ pub(crate) fn resolve(
         file_limits_error,
         overrides_error,
     })
+}
+
+pub(crate) fn file_sharing(config: &FileConfig, defaults: Sharing) -> Sharing {
+    Sharing {
+        functions: config.share_functions.unwrap_or(defaults.functions),
+        images: config.share_images.unwrap_or(defaults.images),
+        resources: config.share_resources.unwrap_or(defaults.resources),
+    }
 }
 
 pub(crate) fn identity_and_seeds(

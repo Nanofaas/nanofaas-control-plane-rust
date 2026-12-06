@@ -32,9 +32,13 @@ const MAX_NUMBER_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodecError {
+    #[cfg(test)]
     PayloadLimit,
+    #[cfg(test)]
     ReadConstraint,
+    #[cfg(test)]
     InvalidJson,
+    #[cfg(test)]
     InvalidSnapshot,
     EncodeLimit,
 }
@@ -260,7 +264,7 @@ fn valid_bytes(value: Option<i64>) -> bool {
     value.is_none_or(|bytes| bytes >= 0)
 }
 
-trait CategoryData {
+pub(crate) trait CategoryData {
     fn entry_count(&self) -> usize;
     fn valid(&self) -> bool;
 }
@@ -298,22 +302,29 @@ impl CategoryData for ResourceInfo {
 /// Encode a snapshot, replacing any invalid or oversized category with
 /// `UNAVAILABLE`/`LIMIT_EXCEEDED` exactly as the Java codec does. Other
 /// categories are retained.
+#[cfg(test)]
 pub(crate) fn encode(info: &NodeInformation) -> Result<Vec<u8>, CodecError> {
     let bounded = NodeInformation {
         schema_version: info.schema_version,
         node_id: info.node_id.clone(),
         sampled_at: info.sampled_at,
-        functions: bounded_category(&info.functions),
-        images: bounded_category(&info.images),
-        resources: bounded_category(&info.resources),
+        functions: bounded_category(info.functions.clone()),
+        images: bounded_category(info.images.clone()),
+        resources: bounded_category(info.resources.clone()),
     };
+    encode_bounded(&bounded)
+}
+
+/// Serialize a snapshot whose categories were already bounded at collection.
+pub(crate) fn encode_bounded(info: &NodeInformation) -> Result<Vec<u8>, CodecError> {
     let mut writer = LimitedWriter::new(MAX_BYTES);
-    serde_json::to_writer(&mut writer, &bounded).map_err(|_| CodecError::EncodeLimit)?;
+    serde_json::to_writer(&mut writer, info).map_err(|_| CodecError::EncodeLimit)?;
     Ok(writer.finish())
 }
 
 /// Decode a snapshot, rejecting wrong identities, trailing data and any
 /// category that violates the Java record constraints or the size/entry bounds.
+#[cfg(test)]
 pub(crate) fn decode(bytes: &[u8], expected_node_id: &str) -> Result<NodeInformation, CodecError> {
     if bytes.len() > MAX_BYTES {
         return Err(CodecError::PayloadLimit);
@@ -339,9 +350,9 @@ pub(crate) fn decode(bytes: &[u8], expected_node_id: &str) -> Result<NodeInforma
     Ok(info)
 }
 
-fn bounded_category<T: CategoryData + Clone + Serialize>(category: &Category<T>) -> Category<T> {
-    if category_valid(category) {
-        category.clone()
+pub(crate) fn bounded_category<T: CategoryData + Serialize>(category: Category<T>) -> Category<T> {
+    if category_valid(&category) {
+        category
     } else {
         Category::unavailable("LIMIT_EXCEEDED")
     }

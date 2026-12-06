@@ -176,16 +176,18 @@ mod p2p_membership_sync;
 mod p2p_neighbors;
 #[cfg(test)]
 mod p2p_node;
-#[cfg(test)]
+#[cfg(feature = "p2p-membership-preview")]
+mod p2p_node_cache;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_node_collector;
 #[cfg(test)]
 #[path = "../tests/support/p2p_node_collector_kubernetes.rs"]
 mod p2p_node_collector_kubernetes_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_node_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_peer_mode;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_settings;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_state_file;

@@ -1286,7 +1286,13 @@ impl AppState {
         self.with_registry(|registry| registry.list())
     }
 
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(
+            feature = "p2p-membership-preview",
+            feature = "k8s-deployment-provider"
+        )
+    ))]
     pub(crate) async fn node_image_inventory(
         &self,
         timeout: std::time::Duration,
@@ -1305,7 +1311,7 @@ impl AppState {
         ))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) fn node_catalog_projection<T>(
         &self,
         limit: usize,
