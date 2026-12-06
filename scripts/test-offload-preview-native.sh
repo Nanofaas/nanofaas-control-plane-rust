@@ -18,7 +18,8 @@ package=$(realpath "$2")
 workload=$(realpath "$3")
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sandbox=$(mktemp -d)
-network=$(basename "$sandbox")
+# Use a single DNS label even when mktemp's suffix starts with a digit.
+network=$(basename "$sandbox" | tr 'A-Z.' 'a-z-')
 plane=
 
 runtime() {
