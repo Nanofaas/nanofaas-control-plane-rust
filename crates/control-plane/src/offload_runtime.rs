@@ -8,10 +8,10 @@ use tokio::sync::mpsc;
 use crate::{
     AppState,
     offload_epoch_lifecycle::{
-        ClockHealth, EpochTopic, LogicalEpochService, LogicalEpochs, PeerContact,
+        ClockHealth, EpochTopic, LogicalEpochService, LogicalEpochs, PeerContact, ScheduleTransport,
     },
     offload_invocation::OffloadIngress,
-    offload_p2p_ingress::{AuctionIngress, READY_TOPIC, TOPIC},
+    offload_p2p_ingress::{AuctionIngress, INITIATION_TOPIC, READY_TOPIC, ScheduleIngress, TOPIC},
     p2p_membership_runtime::MembershipRuntime,
     p2p_membership_service::ApplicationRoute,
     p2p_remote_information::PeerSelection,
@@ -19,6 +19,7 @@ use crate::{
 
 pub(crate) struct OffloadRuntime {
     ingress: AuctionIngress,
+    scheduled_ingress: ScheduleIngress,
     owner: LogicalEpochService,
     admin: Router,
 }
@@ -32,14 +33,20 @@ impl OffloadRuntime {
             return Ok((MembershipRuntime::start(state).await?, None));
         }
         let ingress = AuctionIngress::new();
+        let scheduled_ingress = ScheduleIngress::new();
         let membership = MembershipRuntime::start_with_routes(state, |selected| {
-            Self::routes(&ingress, selected, settings.peer_timeout)
+            Self::routes(
+                &ingress,
+                &scheduled_ingress,
+                selected,
+                settings.peer_timeout,
+            )
         })
         .await?
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "one-shot requires membership")
         })?;
-        match Self::start(state, &membership, ingress) {
+        match Self::start(state, &membership, ingress, scheduled_ingress) {
             Ok(runtime) => Ok((Some(membership), Some(runtime))),
             Err(error) => {
                 let _ = membership.close().await;
@@ -50,13 +57,16 @@ impl OffloadRuntime {
 
     fn routes(
         ingress: &AuctionIngress,
+        scheduled_ingress: &ScheduleIngress,
         selected: PeerSelection,
         wait: Duration,
     ) -> Vec<ApplicationRoute> {
         let selects_auction = Arc::clone(&selected);
+        let selects_readiness = Arc::clone(&selected);
         vec![
             ingress.route(move |member| selects_auction(member), wait),
-            ingress.readiness_route(move |member| selected(member), wait),
+            ingress.readiness_route(move |member| selects_readiness(member), wait),
+            scheduled_ingress.route(move |member| selected(member), wait),
         ]
     }
 
@@ -64,6 +74,7 @@ impl OffloadRuntime {
         state: &AppState,
         membership: &MembershipRuntime,
         ingress: AuctionIngress,
+        scheduled_ingress: ScheduleIngress,
     ) -> io::Result<Self> {
         let settings = &state.config().offload_one_shot;
         let endpoint = membership
@@ -87,7 +98,26 @@ impl OffloadRuntime {
         let (sender, inbox) = mpsc::channel(1);
         let client = membership.application_client();
         let endpoints = membership.endpoint_reader();
+        let roster = move || {
+            Arc::new(
+                endpoints()
+                    .into_iter()
+                    .map(|endpoint| (endpoint.node_id.clone(), contact(&endpoint)))
+                    .collect(),
+            )
+        };
         let peer_timeout = settings.peer_timeout;
+        let schedule_client = client.clone();
+        let schedule =
+            ScheduleTransport::new(contact(endpoint), roster.clone(), move |peer, bytes| {
+                let client = schedule_client.clone();
+                async move {
+                    client
+                        .request(&peer, INITIATION_TOPIC, bytes.to_vec(), peer_timeout)
+                        .await
+                        .ok()
+                }
+            });
         let owner = LogicalEpochService::start(
             LogicalEpochs::unclaimed(
                 settings.drain_grace,
@@ -113,24 +143,19 @@ impl OffloadRuntime {
             // live, detached roster with the snapshot captured at preparation.
             || true,
             clock,
-            None,
+            Some(schedule),
         );
-        let admin = owner.administrative_routes(contact(endpoint), move || {
-            Arc::new(
-                endpoints()
-                    .into_iter()
-                    .map(|endpoint| (endpoint.node_id.clone(), contact(&endpoint)))
-                    .collect(),
-            )
-        });
+        let admin = owner.administrative_routes(contact(endpoint), roster);
         state.attach_offload_ingress(OffloadIngress::new(
             Arc::clone(state.offload_inputs()),
             owner.route_view(),
             Some((&endpoint.node_id, &endpoint.incarnation)),
         ));
         ingress.publish(Some(sender));
+        scheduled_ingress.publish(owner.initiation_inbox());
         Ok(Self {
             ingress,
+            scheduled_ingress,
             owner,
             admin,
         })
@@ -142,6 +167,7 @@ impl OffloadRuntime {
 
     pub(crate) async fn close(mut self) -> io::Result<()> {
         self.ingress.publish(None);
+        self.scheduled_ingress.publish(None);
         self.owner
             .shutdown_final()
             .await

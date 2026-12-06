@@ -2,10 +2,15 @@
 # Exercise the packaged private preview with the original Rust SDK image.
 set -eu
 
-if [ "$#" -ne 3 ]; then
-    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE\n' "$0" >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled]\n' "$0" >&2
     exit 2
 fi
+mode=${4:-manual}
+case "$mode" in
+    manual|scheduled) ;;
+    *) printf 'error: expected manual or scheduled\n' >&2; exit 2 ;;
+esac
 
 socket=$(realpath "$1")
 test -S "$socket"
@@ -69,7 +74,7 @@ plane=$(runtime run -d --name "$name" --network "$network" --read-only \
     --nanofaas.offload.one-shot.preparation-budget=5s --nanofaas.offload.one-shot.drain-grace=0s \
     --nanofaas.offload.one-shot.clock-threshold=100ms --nanofaas.offload.one-shot.clock-max-age=5m)
 ip=$(runtime inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$plane")
-python3 -B "$root/tools/java-oracles/recipe-producer/check_managed_one_shot_v2.py" "$ip" "$function"
+python3 -B "$root/tools/java-oracles/recipe-producer/check_managed_one_shot_v2.py" "$ip" "$function" "$mode"
 test -n "$(runtime ps -q --filter network="$network" --filter label=io.nanofaas.managed=true)"
 runtime stop --time 5 "$plane" >/dev/null
 test "$(runtime inspect --format '{{.State.ExitCode}}' "$plane")" = 0

@@ -98,3 +98,45 @@ fn prepare_reply(
     });
     Box::pin(async move { receipt.await.unwrap_or(Receipt::Rejected).wire().to_vec() })
 }
+
+#[cfg(feature = "offload-runtime-preview")]
+pub(crate) const INITIATION_TOPIC: &str = "nanofaas.oneshot.epochs.v2";
+
+#[cfg(feature = "offload-runtime-preview")]
+pub(crate) struct ScheduleIngress(
+    watch::Sender<Option<crate::offload_epoch_lifecycle::ScheduleInbox>>,
+);
+
+#[cfg(feature = "offload-runtime-preview")]
+impl ScheduleIngress {
+    pub(crate) fn new() -> Self {
+        Self(watch::Sender::new(None))
+    }
+
+    pub(crate) fn publish(&self, inbox: Option<crate::offload_epoch_lifecycle::ScheduleInbox>) {
+        self.0.send_replace(inbox);
+    }
+
+    pub(crate) fn route(
+        &self,
+        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
+        wait: Duration,
+    ) -> ApplicationRoute {
+        let published = self.0.subscribe();
+        ApplicationRoute::deferred(INITIATION_TOPIC, wait, move |member, bytes| {
+            if !selected(member) {
+                return None;
+            }
+            let reply = published
+                .borrow()
+                .as_ref()
+                .and_then(|inbox| inbox.enqueue(&member.id, bytes));
+            Some(Box::pin(async move {
+                match reply {
+                    Some(reply) => reply.await.unwrap_or_else(|_| vec![0]),
+                    None => vec![0],
+                }
+            }))
+        })
+    }
+}
