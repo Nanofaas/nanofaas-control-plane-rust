@@ -705,3 +705,11 @@ HTTP riuscite. In Java `P2pService.transportSession()` non espone una
 sessione fuori da `ACTIVE` e `join()` crea una nuova incarnazione.
 Il collegamento pubblico di offload deve usare la sessione pubblicata dal
 proprietario P2P anche per gli annunci e per l’identità usata nelle aste.
+
+L’uso diretto di `futures-util` per gli stream dell’asta e di Kubernetes
+richiede solo `std`. Su Linux x86-64, dopo la disattivazione delle feature
+predefinite della dipendenza diretta, l’anteprima one-shot risolve 132
+pacchetti normali e di build, uno in meno (`futures-macro`). Kubernetes
+ne risolve ancora 192. Il core e l’offload ordinario restano entrambi a
+110. Passano 1.382 test della libreria con l’anteprima one-shot e le
+code, 363 casi Kubernetes e le dieci fixture della policy Cargo.

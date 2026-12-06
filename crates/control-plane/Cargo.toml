@@ -124,7 +124,7 @@ kube = { version = "=5.2.0", default-features = false, features = [
 ], optional = true }
 secrecy = { version = "=0.10.3", optional = true }
 serde-saphyr = { version = "=2.2.0", optional = true }
-futures-util = { version = "0.3.34", optional = true }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
 
 # RFC 3339 timestamps for forecast traces. No timezone database is required.
 jiff = { version = "=0.2.46", default-features = false, features = ["std"], optional = true }
