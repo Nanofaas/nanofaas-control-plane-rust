@@ -131,9 +131,10 @@ normali e di build. Nel profilo host verificato, il core ha 110
 pacchetti e l’anteprima ne ha 133. Entrambi escludono `kube` e
 `k8s-openapi`.
 
-La release locale Linux x86-64 misura 14 444 008 byte. Dieci campioni
-di VmRSS a intervalli di 100 ms danno una mediana di 9 584 KiB a
-offload disabilitato e 10 116 KiB a offload abilitato. Entrambi i
+La release locale Linux x86-64 del checkpoint 79173b0 misura
+14 846 072 byte. Dieci campioni di VmRSS a intervalli di 100 ms
+danno una mediana di 9 748 KiB a offload disabilitato e 10 564 KiB
+a offload abilitato. Entrambi i
 processi sono a riposo, con catalogo volatile e senza repliche
 registrate. Per riprodurre la misura si può avviare la release con gli
 argomenti di offload_runtime_process.rs, attendere /actuator/health
