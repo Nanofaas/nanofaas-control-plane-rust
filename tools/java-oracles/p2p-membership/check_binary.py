@@ -43,7 +43,7 @@ def process(command, *, capture=False, env=None):
             child.stdout.close()
 
 
-def start_server(binary, management, peer, *, enabled, seed=None):
+def start_server(binary, management, peer, *, enabled, seed=None, node_id="rust-probe", state_file=None):
     command = [
         binary,
         "--experimental-in-memory",
@@ -52,8 +52,11 @@ def start_server(binary, management, peer, *, enabled, seed=None):
         f"--nanofaas.p2p.enabled={str(enabled).lower()}",
         f"--nanofaas.p2p.port={peer}",
         f"--nanofaas.p2p.external-host={BIND}",
-        "--nanofaas.p2p.node-id=rust-probe",
     ]
+    if node_id is not None:
+        command.append(f"--nanofaas.p2p.node-id={node_id}")
+    if state_file is not None:
+        command.append(f"--nanofaas.p2p.state-file={state_file}")
     if seed is not None:
         command.append(f"--nanofaas.p2p.seeds={seed}")
     env = {key: value for key, value in os.environ.items() if not key.startswith("NANOFAAS_")}
@@ -76,10 +79,10 @@ def ready(server, port):
     raise RuntimeError("control plane did not report health")
 
 
-def java_line(java):
+def java_line(java, limit=LIMIT):
     with selectors.DefaultSelector() as selector:
         selector.register(java.stdout, selectors.EVENT_READ)
-        if not selector.select(LIMIT):
+        if not selector.select(limit):
             raise RuntimeError("Java did not emit the expected membership event")
     return java.stdout.readline().strip()
 
