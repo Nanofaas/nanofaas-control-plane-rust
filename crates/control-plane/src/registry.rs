@@ -186,10 +186,7 @@ pub(crate) enum ScaleSource {
     },
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        all(
-            feature = "autoscaler",
-            any(test, feature = "container-deployment-provider")
-        )
+        all(feature = "autoscaler", any(test, feature = "container-deployment-provider"))
     ))]
     WakeUp(WakeUpTransition),
 }
@@ -974,11 +971,7 @@ impl Registry {
             .expect("serialized managed target");
         #[cfg(all(
             feature = "autoscaler",
-            any(
-                test,
-                feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
-            )
+            any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")
         ))]
         if let Some(ScaleSource::WakeUp(WakeUpTransition::Scaling(id))) = record.pending_scale {
             record.pending_scale = Some(ScaleSource::WakeUp(WakeUpTransition::AwaitingReady(id)));
