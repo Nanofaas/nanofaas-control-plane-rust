@@ -1924,9 +1924,7 @@ impl CatalogCoordinator {
                 "containerd registration requires DEPLOYMENT execution mode".to_owned(),
             ));
         }
-        if !supports_ordinary_dispatch(&spec.to_function_spec())
-            && (!cfg!(test) || containerd_desired_replicas(spec) == 0)
-        {
+        if !cfg!(test) && !supports_ordinary_dispatch(&spec.to_function_spec()) {
             return Err(MutationError::Unsupported(
                 "containerd one-shot registration is not supported for this configuration"
                     .to_owned(),
@@ -2007,11 +2005,15 @@ impl CatalogCoordinator {
         config: &ContainerdConfig,
     ) -> Result<MutationOutcome, MutationError> {
         self.validate_containerd_registration(spec)?;
+        let desired = containerd_desired_replicas(spec);
+        #[cfg(test)]
+        if desired == 0 && !supports_ordinary_dispatch(&spec.to_function_spec()) {
+            return self.run_containerd_empty_register(spec).await;
+        }
         config
             .probe_availability()
             .await
             .map_err(map_containerd_prepare_error)?;
-        let desired = containerd_desired_replicas(spec);
         if desired == 0 {
             return self.run_containerd_empty_register(spec).await;
         }
@@ -2329,6 +2331,7 @@ impl CatalogCoordinator {
             .map_err(map_containerd_prepare_error)?;
 
         let admission = self.invocation.containerd_admission.as_ref();
+        let starting_empty = one_shot && current_endpoint.is_none();
         #[cfg(test)]
         if one_shot {
             if !attempts.departing_indices(desired).is_empty() {
@@ -2345,7 +2348,9 @@ impl CatalogCoordinator {
                         reason: error.to_string(),
                     })?;
             } else if !(desired == 0 && attempts.is_converged(0))
-                && !admission.is_some_and(|admission| admission.can_grow_one_shot(name, &attempts))
+                && !admission.is_some_and(|admission| {
+                    admission.can_grow_one_shot(name, &attempts, starting_empty)
+                })
             {
                 return Err(MutationError::Provider);
             }
@@ -2463,7 +2468,9 @@ impl CatalogCoordinator {
             // Publish only the attempts that became ready, with their durable
             // Published phase saved first.
             let endpoint = if one_shot {
-                current_endpoint.clone()
+                current_endpoint
+                    .clone()
+                    .or_else(|| membership.endpoint().map(str::to_owned))
             } else {
                 self.containerd_scale_endpoint(
                     name,
@@ -2480,7 +2487,12 @@ impl CatalogCoordinator {
             self.persist_containerd_entry(name, replicas, published.clone(), endpoint)
                 .await?;
             durable_objects = published;
-            if !membership.add(admission, name, Some(concurrency)) {
+            let installed = if starting_empty {
+                membership.publish(admission, name, Some(concurrency), config)
+            } else {
+                membership.add(admission, name, Some(concurrency))
+            };
+            if !installed {
                 return Err(MutationError::Closed);
             }
             if let Some(error) = failure {

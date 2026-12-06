@@ -1325,17 +1325,26 @@ impl ContainerdAdmission {
     }
 
     #[cfg(test)]
-    pub(crate) fn can_grow_one_shot(&self, function: &str, attempts: &ScaleAttempts) -> bool {
+    pub(crate) fn can_grow_one_shot(
+        &self,
+        function: &str,
+        attempts: &ScaleAttempts,
+        starting_empty: bool,
+    ) -> bool {
         let functions = self
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(FunctionMembership::OneShot(slots)) = functions.get(function) else {
-            return false;
-        };
         let published = attempts.published_indices();
-        !slots.is_empty()
-            && slots.len() == published.len()
+        if starting_empty != published.is_empty() {
+            return false;
+        }
+        let slots = match functions.get(function) {
+            Some(FunctionMembership::OneShot(slots)) => slots,
+            Some(FunctionMembership::Ordinary(_)) => return false,
+            None => return starting_empty,
+        };
+        slots.len() == published.len()
             && published.into_iter().all(|index| {
                 attempts.attempt_id(index).is_some_and(|id| {
                     slots
@@ -1679,7 +1688,7 @@ impl ContainerdAdmission {
         let vacant = match functions.get(function) {
             None => true,
             Some(FunctionMembership::Ordinary(membership)) => membership.endpoints.is_empty(),
-            Some(FunctionMembership::OneShot(_)) => false,
+            Some(FunctionMembership::OneShot(slots)) => slots.is_empty(),
         };
         if !vacant {
             return false;

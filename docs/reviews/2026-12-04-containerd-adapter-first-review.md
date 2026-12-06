@@ -988,3 +988,18 @@ conserva la registrazione e risponde ancora 503 all’invocazione
 dopo il riavvio. La ripresa di una riduzione interrotta dopo la
 scrittura del conteggio rimane indisponibile finché il recupero
 non sa riconciliare gli attempt in eccesso.
+
+
+### Riattivazione one-shot da zero
+
+La registrazione a zero salva un record `Desired` senza tentativi e
+senza contattare il daemon. Un PUT positivo sulla registrazione vuota
+riusa la riserva durevole, la prova SDK e la pubblicazione degli slot
+dopo il salvataggio. Funziona sia con l’ammissione vuota rimasta dopo
+la riduzione sia con una nuova ammissione creata al riavvio. L’endpoint
+pubblicato è quello del nuovo attempt.
+
+La fixture verifica entrambi i passaggi da zero a uno, una nuova
+identità fisica, la risposta dell’SDK originale, il PUT idempotente e
+il ritorno a zero. Verifica inoltre la registrazione vuota con socket
+del daemon assente e senza nuovi percorsi o ricevute CNI.

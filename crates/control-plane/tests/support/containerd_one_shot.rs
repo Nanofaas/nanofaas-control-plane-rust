@@ -86,6 +86,52 @@ async fn request_scale(router: &axum::Router, name: &str, replicas: i32) -> (u16
     (status, serde_json::from_slice(&body).unwrap())
 }
 
+async fn verify_reactivated_slot(
+    router: &axum::Router,
+    catalog: &Catalog,
+    name: &str,
+    previous_id: &str,
+) -> String {
+    let (status, reactivated) = request_scale(router, name, 1).await;
+    assert_eq!(status, 200, "{reactivated}");
+    let entries = catalog.load(LIMITS).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("reactivation must preserve the registered function");
+    };
+    assert_eq!(entry.deployment_metadata.desired_replicas, Some(1));
+    assert!(entry.deployment_metadata.effective_endpoint_url.is_some());
+    let record = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(record.intent, AttemptIntent::Desired);
+    assert_eq!(record.attempts.len(), 1);
+    let attempt = &record.attempts[&1];
+    assert_eq!(attempt.phase, AttemptPhase::Published);
+    assert_ne!(attempt.identity.container_id, previous_id);
+
+    let (status, invoked) = invoke(router, name, 61).await;
+    assert_eq!(status, 200, "{invoked}");
+    assert_eq!(invoked["output"], 61);
+    let (status, repeated) = request_scale(router, name, 1).await;
+    assert_eq!(status, 200, "{repeated}");
+    let entries = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        read(
+            &entries[0].deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        record
+    );
+    let (status, zero) = request_scale(router, name, 0).await;
+    assert_eq!(status, 200, "{zero}");
+    attempt.identity.container_id.clone()
+}
+
 pub(crate) async fn verify_one_shot_admission(
     fixture: &Path,
     config: Arc<ContainerdConfig>,
@@ -519,7 +565,7 @@ pub(crate) async fn verify_one_shot_admission(
         receipts
     );
 
-    let (status, registered) = register(&router, spec).await;
+    let (status, registered) = register(&router, spec.clone()).await;
     assert_eq!(status, 201, "{registered}");
     let before_zero = catalog.load(LIMITS).unwrap();
     let before_zero = read(
@@ -589,6 +635,13 @@ pub(crate) async fn verify_one_shot_admission(
     );
     let (status, unavailable) = invoke(&router, name, 53).await;
     assert_eq!(status, 503, "{unavailable}");
+    let live_id = verify_reactivated_slot(
+        &router,
+        &catalog,
+        name,
+        &before_zero.attempts[&1].identity.container_id,
+    )
+    .await;
 
     restored.begin_shutdown();
     restored.join_catalog_mutations().await.unwrap();
@@ -611,6 +664,64 @@ pub(crate) async fn verify_one_shot_admission(
     assert_eq!(status, 200, "{repeated_zero}");
     let (status, unavailable) = invoke(&router, name, 59).await;
     assert_eq!(status, 503, "{unavailable}");
+    verify_reactivated_slot(&router, &catalog, name, &live_id).await;
+
+    let mut empty_spec = spec;
+    empty_spec["name"] = json!("one-shot-empty-registration");
+    empty_spec["image"] = json!("registry.invalid/nanofaas/unused");
+    empty_spec["scalingConfig"]["minReplicas"] = json!(0);
+    let empty_path = fixture.join("one-shot-empty-registration.json");
+    let mut missing_daemon = config.as_ref().clone();
+    missing_daemon.location.socket_path = fixture
+        .join("absent-daemon.sock")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    missing_daemon.availability_timeout = Some(Duration::from_millis(100));
+    let empty_state = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: empty_path.clone(),
+            ..Config::default()
+        },
+        Arc::new(missing_daemon),
+    )
+    .await
+    .unwrap();
+    let empty_router = crate::api::router(empty_state.clone());
+    let (status, registered) = register(&empty_router, empty_spec).await;
+    assert_eq!(status, 201, "{registered}");
+    assert!(registered["endpointUrl"].is_null());
+    let entries = Catalog::new(empty_path).load(LIMITS).unwrap();
+    let empty = entries
+        .iter()
+        .find(|entry| entry.spec.name.as_deref() == Some("one-shot-empty-registration"))
+        .unwrap();
+    assert_eq!(empty.deployment_metadata.desired_replicas, Some(0));
+    let empty_record = read(
+        &empty.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(empty_record.intent, AttemptIntent::Desired);
+    assert!(empty_record.attempts.is_empty());
+    assert_eq!(
+        fs::read_dir(&config.location.state_directory)
+            .unwrap()
+            .count(),
+        state_paths
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.receipt_directory)
+            .unwrap()
+            .count(),
+        receipts
+    );
+
+    empty_state.begin_shutdown();
+    empty_state.join_catalog_mutations().await.unwrap();
+    empty_state.join_shutdown().await.unwrap();
     restarted.begin_shutdown();
     restarted.join_catalog_mutations().await.unwrap();
     restarted.join_shutdown().await.unwrap();
