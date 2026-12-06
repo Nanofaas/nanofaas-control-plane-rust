@@ -2098,7 +2098,7 @@ async fn exercise_one_shot_http(
                 i64::try_from(generation).unwrap(),
                 crate::offload_router::Origin::Original,
                 0.0,
-                &BTreeMap::new(),
+                |_, _| false,
                 Some((first_revision, ("edge", "edge-run"))),
             ),
             Ok(Some(
@@ -2723,7 +2723,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             i64::try_from(target.id).unwrap(),
             Origin::Original,
             0.0,
-            &BTreeMap::new(),
+            |_, _| false,
             None,
         )
     };
@@ -2993,8 +2993,16 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
         Duration::from_secs(1),
     );
     let routes = epochs.route_view();
-    let peers = BTreeMap::from([("neighbor".into(), "live".into())]);
-    let select = |generation, origin| routes.select("echo", generation, origin, 0.4, &peers, None);
+    let select = |generation, origin| {
+        routes.select(
+            "echo",
+            generation,
+            origin,
+            0.4,
+            |node, incarnation| (node, incarnation) == ("neighbor", "live"),
+            None,
+        )
+    };
     let from_peer = |epoch| Origin::Neighbor {
         node: "neighbor",
         incarnation: "live",
@@ -3232,7 +3240,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
             generation,
             Origin::Original,
             0.0,
-            &BTreeMap::new(),
+            |_, _| false,
             None,
         )
     };

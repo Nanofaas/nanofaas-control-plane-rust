@@ -1083,8 +1083,8 @@ fn fresh_sync_input(
                     .into();
                 return Ok(match route {
                     IngressRoute::Local(fence) => DispatchInput::PlannedLocal(body, fence),
-                    IngressRoute::Cloud(cloud) => {
-                        DispatchInput::PlannedCloud(body, Box::new(cloud))
+                    IngressRoute::Remote(forward) => {
+                        DispatchInput::PlannedRemote(body, Box::new(forward))
                     }
                     IngressRoute::LocalThenCloud(cloud) => {
                         DispatchInput::PlannedLocalThenCloud(body, Box::new(cloud))

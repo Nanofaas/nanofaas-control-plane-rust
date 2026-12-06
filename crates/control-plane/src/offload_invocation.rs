@@ -1,6 +1,6 @@
-//! Bridge calibrated routes to managed local and terminal cloud attempts.
+//! Bridge calibrated routes to managed local and terminal remote attempts.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue};
 use serde_json::value::RawValue;
@@ -29,12 +29,12 @@ pub(crate) enum RouteRefusal {
 
 pub(crate) enum IngressRoute {
     Local(RouteFence),
-    Cloud(CloudForward),
-    LocalThenCloud(CloudForward),
+    Remote(TerminalForward),
+    LocalThenCloud(TerminalForward),
 }
 
 #[derive(Debug, Clone)]
-pub struct CloudForward {
+pub struct TerminalForward {
     pub(crate) fence: RouteFence,
     pub(crate) endpoint: String,
     pub(crate) headers: HeaderMap,
@@ -139,82 +139,104 @@ impl OffloadIngress {
         }
         let origin = origin.ok_or(RouteRefusal::Unavailable)?;
         let local = local.ok_or(RouteRefusal::Unavailable)?;
+        let endpoints = (self.peer_endpoints)();
+        let find_peer = |node: &str, incarnation: &str| {
+            endpoints
+                .iter()
+                .find(|endpoint| identity(endpoint) == (node, incarnation))
+        };
         let peer = match origin {
             Origin::Original => None,
             Origin::Neighbor {
                 node, incarnation, ..
             } => Some(
-                (self.peer_endpoints)()
-                    .into_iter()
-                    .find(|endpoint| identity(endpoint) == (node, incarnation))
+                find_peer(node, incarnation)
+                    .cloned()
                     .ok_or(RouteRefusal::Unavailable)?,
             ),
         };
-        let peers = peer.as_ref().map_or_else(BTreeMap::new, |endpoint| {
-            BTreeMap::from([(endpoint.node_id.clone(), endpoint.incarnation.clone())])
-        });
         let revision = snapshot.revision;
         let selected = self.routes.select(
             name,
             generation,
             origin,
             rand::random(),
-            &peers,
+            |node, incarnation| find_peer(node, incarnation).is_some(),
             Some((revision, identity(&local))),
         );
         if peer.is_some() && !matches!(selected, Ok(Some(InvocationRoute::Local(_)))) {
             return Err(RouteRefusal::Unavailable);
         }
-        let fence = |phase| RouteFence {
+        let fence = |phase, peer: Option<Arc<Endpoint>>| RouteFence {
             routes: self.routes.clone(),
             revision,
             phase,
             active_endpoint: Arc::clone(&self.active_endpoint),
             local: Arc::clone(&local),
-            peer: peer
-                .as_ref()
-                .map(|endpoint| (Arc::clone(&self.peer_endpoints), Arc::clone(endpoint))),
+            peer: peer.map(|endpoint| (Arc::clone(&self.peer_endpoints), endpoint)),
         };
-        let (epoch, local_first) = match selected {
+        let (phase, local_first, remote, assignment) = match selected {
             Ok(Some(InvocationRoute::Local(epoch))) => {
-                return Ok(Some(IngressRoute::Local(fence(FencePhase::Epoch(epoch)))));
+                return Ok(Some(IngressRoute::Local(fence(
+                    FencePhase::Epoch(epoch),
+                    peer,
+                ))));
             }
             Ok(Some(
                 route @ (InvocationRoute::Cloud(epoch) | InvocationRoute::LocalThenCloud(epoch)),
-            )) => {
-                if self
-                    .routes
-                    .with_active(name, generation, revision, epoch, identity(&local), || ())
-                    .is_none()
-                {
-                    return Err(RouteRefusal::Unavailable);
-                }
+            )) => (
+                FencePhase::Epoch(epoch),
+                matches!(route, InvocationRoute::LocalThenCloud(_)),
+                None,
+                None,
+            ),
+            Ok(Some(InvocationRoute::Peer(grant))) => {
+                let remote = find_peer(grant.seller.as_str(), grant.seller_incarnation.as_str())
+                    .cloned()
+                    .ok_or(RouteRefusal::Unavailable)?;
                 (
-                    FencePhase::Epoch(epoch),
-                    matches!(route, InvocationRoute::LocalThenCloud(_)),
+                    FencePhase::Epoch(grant.epoch),
+                    false,
+                    Some(remote),
+                    Some(grant.id),
                 )
             }
             Ok(None) => {
                 self.routes
                     .with_no_plan(Some(identity(&local)), || ())
                     .ok_or(RouteRefusal::Unavailable)?;
-                (FencePhase::Idle(Arc::clone(&self.configurations)), false)
+                (
+                    FencePhase::Idle(Arc::clone(&self.configurations)),
+                    false,
+                    None,
+                    None,
+                )
             }
             _ => return Err(RouteRefusal::Unavailable),
         };
+        if let FencePhase::Epoch(epoch) = &phase {
+            self.routes
+                .with_active(name, generation, revision, *epoch, identity(&local), || ())
+                .ok_or(RouteRefusal::Unavailable)?;
+        }
+        let peer_uri = remote.as_ref().map(|endpoint| endpoint.invocation_url());
+        let target = peer_uri
+            .as_ref()
+            .map_or(snapshot.settings.cloud_uri.as_str(), url::Url::as_str);
         let origin = format!("{}@{}", local.node_id, local.incarnation);
-        let cloud = CloudForward::new(
-            &snapshot.settings.cloud_uri,
+        let forward = TerminalForward::new(
+            target,
             name,
             &origin,
-            fence(epoch),
+            assignment.as_deref().unwrap_or("cloud"),
+            fence(phase, remote),
             headers,
         )
         .ok_or(RouteRefusal::Unavailable)?;
         Ok(Some(if local_first {
-            IngressRoute::LocalThenCloud(cloud)
+            IngressRoute::LocalThenCloud(forward)
         } else {
-            IngressRoute::Cloud(cloud)
+            IngressRoute::Remote(forward)
         }))
     }
 }
@@ -273,11 +295,12 @@ fn identity(endpoint: &Endpoint) -> (&str, &str) {
     (&endpoint.node_id, &endpoint.incarnation)
 }
 
-impl CloudForward {
+impl TerminalForward {
     fn new(
         base: &str,
         name: &str,
         origin: &str,
+        assignment: &str,
         fence: RouteFence,
         caller: &HeaderMap,
     ) -> Option<Self> {
@@ -300,7 +323,7 @@ impl CloudForward {
         );
         headers.insert(
             "x-nanofaas-offload-assignment",
-            HeaderValue::from_static("cloud"),
+            HeaderValue::from_str(assignment).ok()?,
         );
         for name in ["traceparent", "tracestate"] {
             if let Some(value) = caller.get(name) {
@@ -344,9 +367,7 @@ impl RouteFence {
         let mark = || {
             (self.active_endpoint)().is_some_and(|active| Arc::ptr_eq(&active, &self.local))
                 && self.peer.as_ref().is_none_or(|(endpoints, expected)| {
-                    endpoints()
-                        .iter()
-                        .any(|active| identity(active) == identity(expected))
+                    endpoints().iter().any(|active| active == expected)
                 })
                 && mark()
         };
@@ -403,7 +424,15 @@ fn cloud_forward_excludes_transport_and_client_identity_headers() {
     ] {
         caller.insert(header, HeaderValue::from_static(value));
     }
-    let cloud = CloudForward::new("http://cloud/edge///", "f", "edge@run", fence, &caller).unwrap();
+    let cloud = TerminalForward::new(
+        "http://cloud/edge///",
+        "f",
+        "edge@run",
+        "cloud",
+        fence,
+        &caller,
+    )
+    .unwrap();
     assert_eq!(cloud.endpoint, "http://cloud/edge/v1/functions/f:invoke");
     assert_eq!(cloud.headers["x-nanofaas-offload-hop"], "1");
     assert_eq!(cloud.headers["x-nanofaas-offload-origin"], "edge@run");

@@ -179,8 +179,22 @@ sulla replica e verifica che non avvenga un altro inoltro. Copre
 anche le intestazioni duplicate, l’assegnazione errata e la perdita
 del peer dopo la selezione. Il protocollo HTTP usa identificatori
 di roster e piano. L’identità del chiamante dipende dal confine di
-rete del cluster. Resta il collaudo completo dal nodo compratore
-al nodo venditore con l’assegnazione selezionata automaticamente.
+rete del cluster.
+
+Una prova separata collega due control plane Rust su loopback con
+un piano di test in cui l’unica scelta del compratore è il venditore.
+La richiesta HTTP raggiunge il venditore, ottiene l’output della sua
+replica e genera una sola richiesta backend. Il test ritira poi
+il venditore dal roster e verifica il rifiuto del tentativo già
+selezionato e il fallback cloud alla selezione successiva. La prova
+usa il router reale con un piano già pubblicato e un backend
+simulato. La ricetta con Docker e negoziazione resta il collaudo di
+sistema.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview,sync-queue --lib offload_ready_assignment_crosses_http_once
+```
 
 ```sh
 sh scripts/test-offload-preview-native.sh \

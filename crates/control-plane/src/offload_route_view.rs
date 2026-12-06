@@ -53,12 +53,9 @@ impl RouteView {
         generation: i64,
         origin: Origin<'_>,
         draw: f64,
-        peers: &BTreeMap<String, String>,
+        peer_is_active: impl Fn(&str, &str) -> bool,
         scope: Option<(i64, LocalIdentity<'_>)>,
     ) -> Result<Option<InvocationRoute>, RouteError> {
-        let peer_is_active = |node: &str, incarnation: &str| {
-            peers.get(node).is_some_and(|active| active == incarnation)
-        };
         let local = scope.map(|(_, local)| local);
         let owner_open = self.0.has_changed().is_ok();
         let published = self.0.borrow();
@@ -207,7 +204,7 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
     });
     let view = RouteView(current);
     assert!(view.configuration(None).is_none());
-    let select = || view.select("f", 1, Origin::Original, 0.0, &BTreeMap::new(), None);
+    let select = || view.select("f", 1, Origin::Original, 0.0, |_, _| false, None);
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
     drop(owner);
     assert_eq!(select(), Ok(None));
@@ -412,7 +409,7 @@ async fn exercise_cloud_fallback(
         session.borrow().clone()
     })
     .with_peer_endpoints(move || peers.borrow().clone());
-    let Some(IngressRoute::Cloud(idle)) = select(&ingress).unwrap() else {
+    let Some(IngressRoute::Remote(idle)) = select(&ingress).unwrap() else {
         panic!("expected cloud without an active plan");
     };
     assert_eq!(idle.headers["x-nanofaas-offload-epoch"], "0");
@@ -426,7 +423,7 @@ async fn exercise_cloud_fallback(
             .admit(&target, || panic!("idle route survived isolation"))
     );
     session_owner.send_replace(Some(endpoint("edge-next")));
-    let Some(IngressRoute::Cloud(rejoined)) = select(&ingress).unwrap() else {
+    let Some(IngressRoute::Remote(rejoined)) = select(&ingress).unwrap() else {
         panic!("expected idle cloud after rejoin");
     };
     assert_eq!(
@@ -444,12 +441,12 @@ async fn exercise_cloud_fallback(
         Arc::new(router(false, Instant::now() + Duration::from_secs(30))),
         Some(Arc::clone(&snapshot)),
     ));
-    let Some(IngressRoute::Cloud(active)) = select(&ingress).unwrap() else {
+    let Some(IngressRoute::Remote(active)) = select(&ingress).unwrap() else {
         panic!("expected cloud from the active plan");
     };
     assert!(active.fence.admit(&target, || true));
     session_owner.send_replace(Some(endpoint("edge-next")));
-    let Some(IngressRoute::Cloud(fallback)) = select(&ingress).unwrap() else {
+    let Some(IngressRoute::Remote(fallback)) = select(&ingress).unwrap() else {
         panic!("expected idle cloud when the previous session still owns the published plan");
     };
     assert_eq!(fallback.headers["x-nanofaas-offload-epoch"], "0");
@@ -479,7 +476,7 @@ async fn exercise_cloud_fallback(
             .admit(&target, || panic!("idle route survived transition"))
     );
     session_owner.send_replace(Some(endpoint("edge-next")));
-    let Some(IngressRoute::Cloud(during_transition)) = select(&ingress).unwrap() else {
+    let Some(IngressRoute::Remote(during_transition)) = select(&ingress).unwrap() else {
         panic!("expected idle cloud when the previous session still owns the transition");
     };
     assert_eq!(during_transition.headers["x-nanofaas-offload-epoch"], "0");
@@ -493,7 +490,10 @@ async fn exercise_cloud_fallback(
         Arc::new(router(false, Instant::now())),
         Some(Arc::clone(&snapshot)),
     ));
-    assert!(matches!(select(&ingress), Ok(Some(IngressRoute::Cloud(_)))));
+    assert!(matches!(
+        select(&ingress),
+        Ok(Some(IngressRoute::Remote(_)))
+    ));
     owner.send_replace(RoutePublication::Idle);
     state.attach_offload_ingress(ingress);
     let invoke = |key| {
@@ -602,7 +602,7 @@ async fn exercise_cloud_fallback(
         Arc::new(router(true, Instant::now())),
         Some(snapshot),
     ));
-    let Some(IngressRoute::Cloud(current)) = select(state.offload_ingress().unwrap()).unwrap()
+    let Some(IngressRoute::Remote(current)) = select(state.offload_ingress().unwrap()).unwrap()
     else {
         panic!("expired plan must use the current configuration");
     };
@@ -717,3 +717,7 @@ async fn exercise_cloud_fallback(
     state.join_shutdown().await.unwrap();
     cloud.shutdown().await;
 }
+
+#[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
+#[path = "../tests/support/offload_peer_dispatch.rs"]
+mod peer_dispatch;
