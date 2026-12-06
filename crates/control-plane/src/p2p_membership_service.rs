@@ -6,7 +6,7 @@ use std::{
     io,
     net::SocketAddr,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tokio::{
@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::{
     java_text::java_is_blank,
-    p2p_failure_probe::{FailureProbe, ProbeResult, Step},
+    p2p_failure_probe::{FailureProbe, PROBE_INTERVAL, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
     p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome},
     p2p_membership_sync::{
@@ -77,6 +77,7 @@ impl MembershipService {
             relay: FailureRelay::new(capacity),
             probes: FailureProbe::new(Instant::now()),
             confirmed: BTreeMap::new(),
+            suspicions: BTreeMap::new(),
             publisher,
             capacity,
         };
@@ -117,6 +118,7 @@ struct Owner {
     relay: FailureRelay,
     probes: FailureProbe,
     confirmed: BTreeMap<String, Arc<MembershipRecord>>,
+    suspicions: BTreeMap<String, Instant>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
     capacity: usize,
 }
@@ -139,6 +141,7 @@ impl Owner {
         let mut outgoing = VecDeque::new();
 
         loop {
+            self.expire_suspicions(Instant::now());
             while sends.len() < self.capacity {
                 let now = Instant::now();
                 let next = outgoing
@@ -154,7 +157,9 @@ impl Owner {
                                 .into_iter()
                                 .map(|(address, message)| (address, Message::Detector(message))),
                         ),
-                        Some(Step::Completed(result)) => self.apply_probe(result),
+                        Some(Step::Completed(result)) => {
+                            outgoing.extend(self.apply_probe(result, now))
+                        }
                         None => break,
                     }
                     continue;
@@ -187,6 +192,7 @@ impl Owner {
                 .into_iter()
                 .chain(self.probes.deadline(!self.confirmed.is_empty()))
                 .min();
+            let suspicion_deadline = self.suspicions.values().copied().min();
             tokio::select! {
                 biased;
                 _ = &mut stop => break,
@@ -195,6 +201,7 @@ impl Owner {
                         self.probes.send_failed(&correlation, Instant::now());
                     }
                 }
+                _ = wait_for_deadline(suspicion_deadline) => {}
                 _ = wait_for_deadline(deadline), if sends.len() < self.capacity => {}
                 frame = self.transport.receive(), if outgoing.is_empty() => {
                     let Some(frame) = frame else { break; };
@@ -216,7 +223,7 @@ impl Owner {
             return Some((address, Message::Sync(ack)));
         }
         let address = seeds.front()?.clone();
-        let sync = self.bootstrap.sync(now)?;
+        let sync = self.bootstrap.sync(&self.confirmed, now)?;
         seeds.pop_front();
         Some((address, Message::Sync(sync)))
     }
@@ -273,13 +280,13 @@ impl Owner {
                     self.relay.complete(local, message, now)
                 }
                 Kind::Ack(_) => {
-                    if let Some(result) =
-                        self.probes
-                            .acknowledge(local, &self.confirmed, &message, now)
-                    {
-                        self.apply_probe(result);
-                    }
-                    None
+                    let result = self
+                        .probes
+                        .acknowledge(local, &self.confirmed, &message, now);
+                    return result
+                        .and_then(|result| self.apply_probe(result, now))
+                        .into_iter()
+                        .collect();
                 }
             };
             return outbound
@@ -290,15 +297,50 @@ impl Owner {
         VecDeque::new()
     }
 
-    fn apply_probe(&mut self, result: ProbeResult) {
-        let id = &result.record.member.id;
-        if result.status == MemberStatus::Dead
-            && self
-                .confirmed
-                .get(id)
-                .is_some_and(|record| Arc::ptr_eq(record, &result.record))
+    fn apply_probe(&mut self, result: ProbeResult, now: Instant) -> Option<Outbound> {
+        let record = result.record;
+        let id = &record.member.id;
+        if !self
+            .confirmed
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, &record))
         {
-            self.confirmed.remove(id);
+            return None;
+        }
+        match (result.status, record.status) {
+            (MemberStatus::Dead, _) => {
+                self.suspicions.remove(id);
+                self.confirmed.remove(id);
+                self.publish_members();
+            }
+            (MemberStatus::Suspect, MemberStatus::Alive) => {
+                let deadline = now.checked_add(suspicion_timeout(self.confirmed.len() + 1))?;
+                let suspected = Arc::new(MembershipRecord {
+                    status: MemberStatus::Suspect,
+                    ..(*record).clone()
+                });
+                self.confirmed.insert(id.clone(), suspected);
+                self.suspicions.insert(id.clone(), deadline);
+            }
+            (MemberStatus::Alive, MemberStatus::Suspect) => {
+                let sync = self.bootstrap.sync(&self.confirmed, now)?;
+                return Some((record.member.address.clone(), Message::Sync(sync)));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn expire_suspicions(&mut self, now: Instant) {
+        let mut removed = false;
+        self.suspicions.retain(|id, deadline| {
+            if now < *deadline {
+                return true;
+            }
+            removed |= self.confirmed.remove(id).is_some();
+            false
+        });
+        if removed {
             self.publish_members();
         }
     }
@@ -308,6 +350,7 @@ impl Owner {
         {
             return;
         }
+        self.suspicions.remove(&record.member.id);
         self.confirmed.insert(record.member.id.clone(), record);
         self.publish_members();
     }
@@ -322,6 +365,12 @@ impl Owner {
     }
 }
 
+fn suspicion_timeout(total_members: usize) -> Duration {
+    const SUSPICION_MULTIPLIER: u32 = 5;
+    let rounds = usize::BITS - total_members.leading_zeros();
+    PROBE_INTERVAL * (SUSPICION_MULTIPLIER * rounds)
+}
+
 async fn wait_for_deadline(deadline: Option<Instant>) {
     if let Some(deadline) = deadline {
         sleep_until(TokioInstant::from_std(deadline)).await;
@@ -332,8 +381,6 @@ async fn wait_for_deadline(deadline: Option<Instant>) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::{net::TcpStream, time::timeout};
 
     use super::*;
@@ -609,5 +656,159 @@ mod tests {
 
         observer.close().await.unwrap();
         replacement.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_removes_a_silent_peer_after_the_suspicion_deadline() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 2)
+            .await
+            .unwrap();
+        let observer =
+            MembershipService::start(bind, local("observer"), vec![seed.address().to_string()], 2)
+                .await
+                .unwrap();
+        let mut members = observer.subscribe();
+        {
+            let peers = timeout(
+                Duration::from_secs(8),
+                members.wait_for(|peers| !peers.is_empty()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(peers[0].id, "seed");
+        }
+
+        seed.close().await.unwrap();
+        assert!(
+            timeout(
+                Duration::from_secs(2),
+                members.wait_for(|peers| peers.is_empty())
+            )
+            .await
+            .is_err(),
+            "a missed probe must leave the suspected peer visible"
+        );
+        {
+            let peers = timeout(
+                Duration::from_secs(14),
+                members.wait_for(|peers| peers.is_empty()),
+            )
+            .await
+            .expect("observer did not remove the failed peer")
+            .unwrap();
+            assert!(peers.is_empty());
+        }
+        observer.close().await.unwrap();
+    }
+
+    #[test]
+    fn p2p_suspicion_deadlines_match_the_pinned_java_defaults() {
+        let fixture =
+            include_str!("../../../tools/java-oracles/p2p-membership/suspicion-deadlines.tsv");
+        for line in fixture.lines() {
+            let (members, millis) = line.split_once('\t').unwrap();
+            let members = members.parse::<usize>().unwrap();
+            let millis = millis.parse::<u64>().unwrap();
+            assert_eq!(suspicion_timeout(members), Duration::from_millis(millis));
+        }
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_a_refuted_suspicion_cannot_expire_the_recovered_record() {
+        let transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 4)
+            .await
+            .unwrap();
+        let observer_record = Arc::new(MembershipRecord {
+            member: Arc::new(Member {
+                address: transport.address().to_string(),
+                ..local("observer")
+            }),
+            status: MemberStatus::Alive,
+            incarnation: 0,
+        });
+        let remote = Arc::new(MembershipRecord {
+            member: Arc::new(Member {
+                address: "127.0.0.1:7733".into(),
+                ..local("remote")
+            }),
+            status: MemberStatus::Alive,
+            incarnation: 0,
+        });
+        let now = Instant::now();
+        let (publisher, members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
+        let mut observer = Owner {
+            transport,
+            bootstrap: MembershipBootstrap::new(Arc::clone(&observer_record), 4),
+            relay: FailureRelay::new(4),
+            probes: FailureProbe::new(now),
+            confirmed: BTreeMap::new(),
+            suspicions: BTreeMap::new(),
+            publisher,
+            capacity: 4,
+        };
+        observer.publish(Arc::clone(&remote));
+        assert!(
+            observer
+                .apply_probe(
+                    ProbeResult {
+                        record: Arc::clone(&remote),
+                        status: MemberStatus::Suspect,
+                    },
+                    now
+                )
+                .is_none()
+        );
+        let suspected = Arc::clone(&observer.confirmed["remote"]);
+        let deadline = observer.suspicions["remote"];
+        assert_eq!(deadline, now + Duration::from_secs(10));
+        assert_eq!(members.borrow().len(), 1);
+        let later = now + Duration::from_secs(2);
+        observer.apply_probe(
+            ProbeResult {
+                record: Arc::clone(&suspected),
+                status: MemberStatus::Suspect,
+            },
+            later,
+        );
+        assert_eq!(observer.suspicions["remote"], deadline);
+
+        let Some((destination, Message::Sync(sync))) = observer.apply_probe(
+            ProbeResult {
+                record: suspected,
+                status: MemberStatus::Alive,
+            },
+            later,
+        ) else {
+            panic!("a live response must request revalidation of the peer");
+        };
+        assert_eq!(destination, remote.member.address);
+        let current_on_peer =
+            BTreeMap::from([(observer_record.member.id.clone(), observer_record)]);
+        let mut peer = MembershipBootstrap::new(remote, 4);
+        assert!(peer.receive_sync(sync, &current_on_peer, later).is_empty());
+        let (_, ack) = peer.take_sync_ack(&current_on_peer, later).unwrap();
+        assert_eq!(ack.records[0].incarnation, 1);
+
+        let mut requests = observer.receive(&membership::encode(&ack).unwrap(), later);
+        let Some((_, Message::Metadata(request))) = requests.pop_front() else {
+            panic!("a higher incarnation must revalidate metadata");
+        };
+        let Some(MetadataOutcome::Reply(reply)) = peer.metadata(request, &current_on_peer, later)
+        else {
+            panic!("peer did not produce its metadata");
+        };
+        assert!(
+            observer
+                .receive(&metadata::encode(&reply).unwrap(), later)
+                .is_empty()
+        );
+        assert_eq!(observer.confirmed["remote"].status, MemberStatus::Alive);
+        assert_eq!(observer.confirmed["remote"].incarnation, 1);
+        assert!(observer.suspicions.is_empty());
+        observer.expire_suspicions(deadline);
+        assert_eq!(members.borrow()[0].id, "remote");
+        observer.transport.close().await.unwrap();
     }
 }

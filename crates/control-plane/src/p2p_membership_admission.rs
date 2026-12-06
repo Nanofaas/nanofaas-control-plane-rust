@@ -128,7 +128,7 @@ impl MembershipAdmission {
 
 // Java's Linux Path comparison preserves dot components and collapses repeated
 // separators. Absolute and relative paths can still share a strict ancestor.
-fn namespaces_related(local: &str, remote: &str) -> bool {
+pub(crate) fn namespaces_related(local: &str, remote: &str) -> bool {
     if local.contains('\0') || remote.contains('\0') {
         return false;
     }

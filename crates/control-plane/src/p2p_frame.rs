@@ -410,6 +410,65 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerJavaJoinProbe classpath"]
+    async fn rust_seed_removes_a_failed_java_peer_over_tcp() {
+        use std::time::Duration;
+
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        use crate::p2p_membership_service::MembershipService;
+
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerJavaJoinProbe";
+        let service = MembershipService::start(
+            "127.0.0.1:0".parse().unwrap(),
+            membership_probe_member("rust-seed"),
+            Vec::new(),
+            4,
+        )
+        .await
+        .unwrap();
+        let address = service.address().to_string();
+        let mut java = start_java_membership_probe(CLASS, &[&address, "hold"]);
+        let mut output = BufReader::new(java.child().stdout.take().unwrap()).lines();
+
+        let observation = tokio::time::timeout(Duration::from_secs(26), async {
+            let mut members = service.subscribe();
+            {
+                let peers = members
+                    .wait_for(|peers| peers.iter().any(|peer| peer.id == "java-joining"))
+                    .await
+                    .unwrap();
+                assert!(peers[0].address.starts_with("localhost:"));
+            }
+            assert_eq!(
+                output.next_line().await.unwrap(),
+                Some(format!("ADDED {address}"))
+            );
+            java.child().start_kill().unwrap();
+            assert!(!java.wait().await.unwrap().success());
+
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    members.wait_for(|peers| peers.is_empty())
+                )
+                .await
+                .is_err(),
+                "Java peer should remain visible during suspicion"
+            );
+            let peers = members.wait_for(|peers| peers.is_empty()).await.unwrap();
+            assert!(peers.is_empty());
+        })
+        .await;
+        if observation.is_err() {
+            let _ = java.child().start_kill();
+            let _ = java.wait().await;
+        }
+        service.close().await.unwrap();
+        observation.expect("Java process loss was not observed");
+    }
+
+    #[tokio::test]
     async fn framing_rejects_truncation_and_oversize() {
         for mut bytes in [&[0, 0][..], &[0, 0, 0, 2, 1][..]] {
             let error = read_frame(&mut bytes).await.unwrap_err();

@@ -15,6 +15,9 @@ public final class PeerJavaJoinProbe {
                 throw new AssertionError("Java published a different seed " + event);
             }
             System.out.println("ADDED " + event.address());
+            if (args.length > 1 && args[1].equals("hold")) {
+                Thread.sleep(60_000);
+            }
         }
     }
 }

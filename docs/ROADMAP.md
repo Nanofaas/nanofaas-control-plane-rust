@@ -1246,7 +1246,7 @@ cattura Java e conserva le identità del mittente e dell’origine, i
 riferimenti condivisi e le sequenze a 64 bit. Nella
 prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
 al seed Java. Restano il servizio Rust nel binario, la diffusione del
-gossip e il recupero dei guasti. La precedenza dei record con lo stesso ID
+gossip e la sincronizzazione periodica. La precedenza dei record con lo stesso ID
 coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
 del tipo. Il servizio nei test risponde al ping ScalaCube con
 `DEST_OK` per l'identità corrente e `DEST_GONE` per un'identità
@@ -1257,9 +1257,12 @@ destinatario Java. Il relay mantiene uno stato limitato con scadenza
 nel tempo utile del probe indiretto. Il servizio nei test avvia un
 probe ogni secondo con 500 ms per la fase diretta. Al timeout passa
 fino a tre relay e conserva la correlazione. Un `DEST_GONE`
-confermato rimuove il record dell’identità precedente. Restano la
-transizione da sospetto a rimozione e il collegamento al binario.
-
+confermato rimuove il record dell’identità precedente. Un peer sospetto
+resta visibile fino alla scadenza usata da ScalaCube. Se risponde prima,
+uno scambio SYNC consente al peer di aumentare la propria incarnazione.
+La conferma dei relativi metadata annulla la scadenza. La perdita di un
+peer Java è verificata sul TCP locale. Il servizio resta nel profilo di test.
+[Scadenza e recupero dei peer](../tools/java-oracles/p2p-membership/README.md#failure-suspicion-and-recovery)
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si

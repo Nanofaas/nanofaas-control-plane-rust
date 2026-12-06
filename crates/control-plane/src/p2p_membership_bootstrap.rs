@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     generation::format_uuid_v4,
-    p2p_membership_admission::MembershipAdmission,
+    p2p_membership_admission::{MembershipAdmission, namespaces_related},
     p2p_membership_sync::{
         Member, MembershipRecord, MembershipSync, SyncKind,
         metadata::{MetadataEnvelope, Payload},
@@ -54,7 +54,11 @@ impl MembershipBootstrap {
         &self.local.member
     }
 
-    pub(crate) fn sync(&mut self, now: Instant) -> Option<MembershipSync> {
+    pub(crate) fn sync(
+        &mut self,
+        current: &BTreeMap<String, Arc<MembershipRecord>>,
+        now: Instant,
+    ) -> Option<MembershipSync> {
         self.syncs.retain(|_, deadline| now < *deadline);
         if self.syncs.len() == self.capacity {
             return None;
@@ -66,7 +70,7 @@ impl MembershipBootstrap {
             kind: SyncKind::Sync,
             sender: self.local.member.address.clone(),
             correlation,
-            records: vec![Arc::clone(&self.local)],
+            records: self.snapshot(current),
         })
     }
 
@@ -85,6 +89,7 @@ impl MembershipBootstrap {
             return Vec::new();
         }
 
+        self.refute_local(&ack.records);
         ack.records
             .into_iter()
             .filter_map(|record| {
@@ -112,6 +117,7 @@ impl MembershipBootstrap {
         let Some(deadline) = now.checked_add(SYNC_TIMEOUT) else {
             return Vec::new();
         };
+        self.refute_local(&sync.records);
         let mut pending_peers = BTreeSet::new();
         let mut requests = Vec::new();
         for record in sync.records {
@@ -145,18 +151,42 @@ impl MembershipBootstrap {
                     .all(|id| !self.admission.is_pending(id, now))
         })?;
         let sync = self.incoming.swap_remove(ready);
-        let mut records = Vec::with_capacity(current.len() + 1);
-        records.push(Arc::clone(&self.local));
-        records.extend(current.values().cloned());
         Some((
             sync.sender,
             MembershipSync {
                 kind: SyncKind::Ack,
                 sender: self.local.member.address.clone(),
                 correlation: sync.correlation,
-                records,
+                records: self.snapshot(current),
             },
         ))
+    }
+
+    fn snapshot(
+        &self,
+        current: &BTreeMap<String, Arc<MembershipRecord>>,
+    ) -> Vec<Arc<MembershipRecord>> {
+        std::iter::once(Arc::clone(&self.local))
+            .chain(current.values().cloned())
+            .collect()
+    }
+
+    fn refute_local(&mut self, records: &[Arc<MembershipRecord>]) {
+        let local = &self.local.member;
+        let highest = records
+            .iter()
+            .filter(|record| {
+                record.member.id == local.id
+                    && record.member.address == local.address
+                    && namespaces_related(&local.namespace, &record.member.namespace)
+                    && record.overrides(Some(&self.local))
+            })
+            .map(|record| record.incarnation)
+            .max();
+        if let Some(incarnation) = highest {
+            Arc::make_mut(&mut self.local).incarnation =
+                incarnation.max(self.local.incarnation).wrapping_add(1);
+        }
     }
 
     pub(crate) fn next_deadline(&self, more_seeds: bool) -> Option<Instant> {
@@ -238,10 +268,10 @@ mod tests {
         let current = BTreeMap::new();
         let mut bootstrap = MembershipBootstrap::new(Arc::clone(&local), 1);
         let now = Instant::now();
-        let first = bootstrap.sync(now).unwrap();
+        let first = bootstrap.sync(&BTreeMap::new(), now).unwrap();
         assert_eq!(first.kind, SyncKind::Sync);
         assert_eq!(first.records, vec![local]);
-        assert!(bootstrap.sync(now).is_none());
+        assert!(bootstrap.sync(&BTreeMap::new(), now).is_none());
         let next = now + Duration::from_secs(3);
         assert!(
             bootstrap
@@ -249,7 +279,7 @@ mod tests {
                 .is_empty()
         );
 
-        let second = bootstrap.sync(next).unwrap();
+        let second = bootstrap.sync(&BTreeMap::new(), next).unwrap();
         assert_ne!(first.correlation, second.correlation);
         let requests = bootstrap.acknowledge(ack(&second, &seed), &current, next);
         let [request] = requests.as_slice() else {
@@ -317,7 +347,7 @@ mod tests {
         });
         let mut bootstrap = MembershipBootstrap::new(local, 2);
         let now = Instant::now();
-        let sync = bootstrap.sync(now).unwrap();
+        let sync = bootstrap.sync(&BTreeMap::new(), now).unwrap();
         let mut incoming = ack(&sync, &seed);
         incoming.records.insert(0, outsider);
         let requests = bootstrap.acknowledge(incoming, &BTreeMap::new(), now);

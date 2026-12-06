@@ -316,8 +316,7 @@ keeps the correlation and samples up to three relays. The scheduler checks the
 active phase and membership record before accepting the acknowledgement.
 A confirmed `DEST_GONE` withdraws the previous identity. A native
 Rust test replaces a node at the same address and observes that
-withdrawal. The membership timer that expires a suspicion continues
-as separate service work.
+withdrawal.
 
 The commands reproduce the fixture with the pinned classpath above and
 run the mixed TCP exchange.
@@ -331,3 +330,32 @@ cmp "$scratch/ping-request.hex" "$fixture/ping-request.hex"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec cargo test --locked --offline -p nanofaas-control-plane     --no-default-features --lib java_failure_detector_receives -- --ignored'
 ```
+
+
+## Failure suspicion and recovery
+
+A failed direct and indirect round marks a peer as suspected while keeping
+it visible. Further failures do not extend the deadline. The [deadline
+fixture](suspicion-deadlines.tsv) comes from ScalaCube's `ClusterMath` at
+its default 1-second probe interval and multiplier of 5. For two members,
+the deadline is 10 seconds. An acknowledgement from a suspected peer
+prompts a correlated sync. A refutation with a newer incarnation clears
+the deadline after metadata confirmation. Local Rust tests cover both
+expiry and refutation. The mixed test terminates its own Java peer and
+observes continued visibility followed by removal.
+
+Use the original classes and pinned jars compiled above.
+
+```sh
+main=it.unimib.datai.nanofaas.modules.p2pdiscovery.SuspicionDeadlineProbe
+java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/suspicion-deadlines.tsv"
+cmp "$scratch/suspicion-deadlines.tsv" "$fixture/suspicion-deadlines.tsv"
+
+export NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH="$scratch/classes:$JARS/*"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec cargo test --locked --offline -p nanofaas-control-plane \
+    --no-default-features --lib rust_seed_removes_a_failed_java_peer_over_tcp -- --ignored'
+```
+
+These probes run with the test-only membership service. Periodic sync,
+gossip dissemination and startup composition remain open.

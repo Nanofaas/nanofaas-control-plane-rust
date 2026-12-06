@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-const PROBE_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const DIRECT_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_RELAYS: usize = 3;
 
