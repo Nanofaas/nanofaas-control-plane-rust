@@ -271,6 +271,14 @@ membership transport with either library would require a decision about
 mixed-cluster compatibility. [memberlist protocol](https://docs.rs/memberlist/latest/memberlist/#protocol)
 and [GossipSub specification](https://github.com/libp2p/specs/tree/master/pubsub/gossipsub).
 
+Post-porting follow-up if an independent consumer needs ScaleCube
+interoperability. First evaluate extracting the bounded framing and
+typed ScalaCube codecs into one reusable crate. Preserve the Java
+fixtures and mixed-node tests, and describe compatibility against the
+tested message subset and ScalaCube version. Consider moving membership
+only when the consumer needs it and it can run independently. Keep
+peer selection, admin settings, persistence and offload in NanoFaaS.
+
 ## Increment acceptance
 
 Every DeepSeek assignment and Codex review records:
