@@ -131,6 +131,7 @@ enum Message {
     Sync(MembershipSync),
     Metadata(MetadataEnvelope),
     Detector(DetectorMessage),
+    Gossip(Arc<[u8]>),
 }
 
 type Outbound = (String, Message);
@@ -180,6 +181,9 @@ impl Owner {
                             Message::Sync(message) => membership::encode(&message)?,
                             Message::Metadata(message) => metadata::encode(&message)?,
                             Message::Detector(message) => detector::encode(&message)?,
+                            Message::Gossip(bytes) => {
+                                return p2p_transport::send(&address, &bytes).await;
+                            }
                         };
                         p2p_transport::send(&address, &bytes).await
                     }
@@ -369,14 +373,15 @@ impl Owner {
         self.bootstrap
             .refute_local(message.entries.iter().map(|entry| &entry.record));
         let mut metadata = BTreeMap::new();
+        let mut accepted = Vec::new();
         let mut visible_changed = false;
         for entry in message.entries {
-            let record = entry.record;
+            let record = &entry.record;
             let id = &record.member.id;
             let previous = self.confirmed.get(id);
             if record.status == MemberStatus::Alive {
                 if let Some(request) = self.bootstrap.request_metadata(
-                    Arc::clone(&record),
+                    Arc::clone(record),
                     previous.map(Arc::as_ref),
                     now,
                 ) {
@@ -402,7 +407,7 @@ impl Owner {
                 {
                     let leaving = Arc::new(MembershipRecord {
                         member: Arc::clone(&previous.member),
-                        ..(*record).clone()
+                        ..(**record).clone()
                     });
                     self.mark_with_deadline(leaving, now);
                     self.bootstrap.discard_metadata(id);
@@ -419,17 +424,51 @@ impl Owner {
                 {
                     let suspected = Arc::new(MembershipRecord {
                         member: Arc::clone(&previous.member),
-                        ..(*record).clone()
+                        ..(**record).clone()
                     });
                     self.mark_with_deadline(suspected, now);
                 }
-                _ => {}
+                _ => continue,
             }
+            accepted.push(entry);
         }
         if visible_changed {
             self.publish_members();
         }
-        metadata.into_values().collect()
+        let mut outgoing: VecDeque<_> = metadata.into_values().collect();
+        if !accepted.is_empty() {
+            outgoing.extend(self.forward_gossip(&message.sender, &message.from, accepted));
+        }
+        outgoing
+    }
+
+    fn forward_gossip(&self, sender: &str, from: &str, entries: Vec<Gossip>) -> Vec<Outbound> {
+        let local = self.bootstrap.local_member();
+        let destinations: BTreeSet<_> = self
+            .confirmed
+            .values()
+            .filter(|record| {
+                record.status != MemberStatus::Leaving
+                    && record.member.id != from
+                    && record.member.address != sender
+            })
+            .map(|record| &record.member.address)
+            .collect();
+        if destinations.is_empty() {
+            return Vec::new();
+        }
+        let Ok(bytes) = gossip::encode(&MembershipGossip {
+            sender: local.address.clone(),
+            from: local.id.clone(),
+            entries,
+        }) else {
+            return Vec::new();
+        };
+        let bytes: Arc<[u8]> = bytes.into();
+        destinations
+            .into_iter()
+            .map(|address| (address.clone(), Message::Gossip(Arc::clone(&bytes))))
+            .collect()
     }
 
     fn mark_with_deadline(&mut self, record: Arc<MembershipRecord>, now: Instant) {
@@ -581,8 +620,8 @@ mod tests {
                 sender: remote.address.clone(),
                 from: remote.id.clone(),
                 entries: vec![gossip::Gossip {
-                    gossiper_id: remote.id.clone(),
-                    sequence: i64::from(incarnation),
+                    gossiper_id: "origin".into(),
+                    sequence: 17 + i64::from(incarnation),
                     record: Arc::new(MembershipRecord {
                         member: Arc::clone(&remote),
                         status,
@@ -627,17 +666,44 @@ mod tests {
         );
         assert!(!members.has_changed().unwrap());
 
+        let witness = Arc::new(Member {
+            address: "127.0.0.1:7734".into(),
+            ..local("witness")
+        });
+        owner.publish(Arc::new(MembershipRecord {
+            member: Arc::clone(&witness),
+            status: MemberStatus::Alive,
+            incarnation: 0,
+        }));
+        members.borrow_and_update();
+
         let leaving = announce(MemberStatus::Leaving, 1);
-        owner.receive(&leaving, now + Duration::from_secs(1));
+        let outgoing = owner.receive(&leaving, now + Duration::from_secs(1));
+        assert_eq!(outgoing.len(), 1);
+        let (address, Message::Gossip(bytes)) = &outgoing[0] else {
+            panic!("a new departure must relay its gossip");
+        };
+        assert_eq!(address, &witness.address);
+        let forwarded = gossip::decode(bytes).unwrap();
+        assert_eq!(forwarded.sender, owner.transport.address().to_string());
+        assert_eq!(forwarded.from, "local");
+        assert_eq!(forwarded.entries, gossip::decode(&leaving).unwrap().entries);
         assert!(members.has_changed().unwrap());
-        assert!(members.borrow_and_update().is_empty());
+        assert_eq!(
+            members.borrow_and_update().as_ref(),
+            &[Arc::clone(&witness)]
+        );
         assert_eq!(owner.confirmed["remote"].status, MemberStatus::Leaving);
-        owner.receive(&leaving, now + Duration::from_secs(2));
+        assert!(
+            owner
+                .receive(&leaving, now + Duration::from_secs(2))
+                .is_empty()
+        );
         assert_eq!(owner.suspicions["remote"], deadline);
         assert!(!members.has_changed().unwrap());
 
         owner.receive(&reply(late_request), now + Duration::from_secs(2));
-        assert!(members.borrow().is_empty());
+        assert_eq!(members.borrow().as_ref(), &[witness]);
         owner.expire_suspicions(deadline);
         assert!(!owner.confirmed.contains_key("remote"));
         assert!(!members.has_changed().unwrap());

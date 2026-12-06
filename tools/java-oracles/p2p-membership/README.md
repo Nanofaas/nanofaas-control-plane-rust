@@ -406,4 +406,25 @@ one frame, and shares it between the bounded sends. They use a common
 three-second budget. A Rust test verifies continued delivery to a reachable
 peer when another has stopped abruptly.
 
-Periodic gossip propagation between peers and production composition remain open.
+## Membership gossip relay
+
+The task relays newly applied `SUSPECT`, `LEAVING` and `DEAD` records for
+confirmed identities to its remaining confirmed destinations. The relay
+updates the outer sender while preserving every entry's origin and sequence.
+The send budget and outbox already used for membership control messages
+also cover the shared encoded relay frame. Repeated records that cause no
+transition produce no relay.
+
+On loopback, three Rust services first confirm membership. The test delivers
+a departure only to the middle service and waits for the observer to
+withdraw the departing member. A separate assertion checks the decoded
+forwarded entry and verifies that a duplicate leaves the outbox empty.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib p2p_membership_departure_crosses_a_confirmed_relay
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib p2p_membership_gossip_shares_admission_and_expires_a_departure_once
+```
+
+Local, periodic gossip origination and production composition remain open.
