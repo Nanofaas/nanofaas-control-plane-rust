@@ -1,4 +1,4 @@
-//! Typed ScalaCube membership sync, ack and metadata control frames.
+//! Typed ScalaCube membership sync, ack, metadata and gossip control frames.
 
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -8,11 +8,13 @@ use crate::p2p_java_wire::{
     STREAM_HEADER, STRING, invalid, write_block, write_modified_utf,
 };
 
+#[path = "p2p_membership_gossip.rs"]
+pub(crate) mod gossip;
 #[path = "p2p_metadata_wire.rs"]
 pub(crate) mod metadata;
 
-// SyncData.readExternal allocates from a signed count. The original
-// PeerClusterCodec bounds it before ScalaCube can allocate its list.
+// The original PeerClusterCodec bounds both SyncData and GossipRequest
+// entry counts before ScalaCube allocates their lists.
 const MAX_RECORDS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +93,9 @@ enum Class {
     Enum,
     MetadataRequest,
     MetadataResponse,
+    GossipRequest,
+    Gossip,
+    GossipMessage,
 }
 
 impl Class {
@@ -105,6 +110,9 @@ impl Class {
             Self::MetadataResponse => {
                 ("io.scalecube.cluster.metadata.GetMetadataResponse", 1, 0x0c)
             }
+            Self::GossipRequest => ("io.scalecube.cluster.gossip.GossipRequest", 1, 0x0c),
+            Self::Gossip => ("io.scalecube.cluster.gossip.Gossip", 1, 0x0c),
+            Self::GossipMessage => ("io.scalecube.cluster.transport.api.Message", 1, 0x0c),
         }
     }
 }
@@ -123,7 +131,36 @@ struct Decoder<'a> {
     handles: Vec<Handle>,
 }
 
-impl Decoder<'_> {
+impl<'a> Decoder<'a> {
+    fn start(bytes: &'a [u8]) -> io::Result<Self> {
+        if bytes.len() > MAX_PAYLOAD_BYTES as usize {
+            return Err(invalid("ScalaCube envelope exceeds the frame limit"));
+        }
+        let mut reader = Reader::new(bytes);
+        if reader.read_slice(STREAM_HEADER.len())? != STREAM_HEADER.as_slice() {
+            return Err(invalid("invalid ScalaCube stream header"));
+        }
+        Ok(Self {
+            reader,
+            handles: Vec::new(),
+        })
+    }
+
+    fn headers(&mut self, expected: &[&str]) -> io::Result<BTreeMap<String, String>> {
+        if self.reader.read_block_u32()? as usize != expected.len() {
+            return Err(invalid("unexpected ScalaCube control header count"));
+        }
+        let mut headers = BTreeMap::new();
+        for _ in expected {
+            let key = self.reader.read_bounded_block_utf(6)?;
+            self.reader.expect_block_consumed()?;
+            if !expected.contains(&key.as_str()) || headers.insert(key, self.string()?).is_some() {
+                return Err(invalid("unexpected ScalaCube control header"));
+            }
+        }
+        Ok(headers)
+    }
+
     fn reference(&mut self) -> io::Result<&Handle> {
         let index = self
             .reader
@@ -272,28 +309,8 @@ struct ControlHeaders {
 }
 
 fn decode_control(bytes: &[u8]) -> io::Result<(Decoder<'_>, ControlHeaders)> {
-    if bytes.len() > MAX_PAYLOAD_BYTES as usize {
-        return Err(invalid("ScalaCube envelope exceeds the frame limit"));
-    }
-    let mut decoder = Decoder {
-        reader: Reader::new(bytes),
-        handles: Vec::new(),
-    };
-    if decoder.reader.read_slice(STREAM_HEADER.len())? != STREAM_HEADER.as_slice()
-        || decoder.reader.read_block_u32()? != 3
-    {
-        return Err(invalid("invalid ScalaCube control header"));
-    }
-    let mut headers = BTreeMap::new();
-    for _ in 0..3 {
-        let key = decoder.reader.read_bounded_block_utf(6)?;
-        decoder.reader.expect_block_consumed()?;
-        if !matches!(key.as_str(), "q" | "sender" | "cid")
-            || headers.insert(key, decoder.string()?).is_some()
-        {
-            return Err(invalid("unexpected ScalaCube control header"));
-        }
-    }
+    let mut decoder = Decoder::start(bytes)?;
+    let mut headers = decoder.headers(&["q", "sender", "cid"])?;
     let qualifier = headers
         .remove("q")
         .ok_or_else(|| invalid("missing control qualifier"))?;
@@ -351,13 +368,35 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
 struct Encoder {
     bytes: Vec<u8>,
     next_handle: u32,
-    classes: [Option<u32>; Class::MetadataResponse as usize + 1],
+    classes: [Option<u32>; Class::GossipMessage as usize + 1],
     statuses: [Option<u32>; 4],
     records: BTreeMap<*const MembershipRecord, u32>,
     members: BTreeMap<*const Member, u32>,
 }
 
 impl Encoder {
+    fn new() -> Self {
+        Self {
+            bytes: STREAM_HEADER.to_vec(),
+            next_handle: BASE_WIRE_HANDLE,
+            classes: [None; Class::GossipMessage as usize + 1],
+            statuses: [None; 4],
+            records: BTreeMap::new(),
+            members: BTreeMap::new(),
+        }
+    }
+
+    fn headers(&mut self, headers: &[(&str, &str)]) -> io::Result<()> {
+        let mut block = (headers.len() as u32).to_be_bytes().to_vec();
+        for &(name, value) in headers {
+            write_modified_utf(&mut block, name)?;
+            write_block(&mut self.bytes, &block)?;
+            block.clear();
+            self.string(value)?;
+        }
+        Ok(())
+    }
+
     fn handle(&mut self) -> u32 {
         let handle = self.next_handle;
         self.next_handle += 1;
@@ -448,21 +487,8 @@ fn encode_control(qualifier: &str, sender: &str, correlation: &str) -> io::Resul
     if sender.is_empty() || correlation.is_empty() {
         return Err(invalid("empty control sender or correlation"));
     }
-    let mut encoder = Encoder {
-        bytes: STREAM_HEADER.to_vec(),
-        next_handle: BASE_WIRE_HANDLE,
-        classes: [None; Class::MetadataResponse as usize + 1],
-        statuses: [None; 4],
-        records: BTreeMap::new(),
-        members: BTreeMap::new(),
-    };
-    let mut block = 3u32.to_be_bytes().to_vec();
-    for (name, value) in [("q", qualifier), ("sender", sender), ("cid", correlation)] {
-        write_modified_utf(&mut block, name)?;
-        write_block(&mut encoder.bytes, &block)?;
-        block.clear();
-        encoder.string(value)?;
-    }
+    let mut encoder = Encoder::new();
+    encoder.headers(&[("q", qualifier), ("sender", sender), ("cid", correlation)])?;
     Ok(encoder)
 }
 

@@ -1230,8 +1230,12 @@ La correlazione della risposta con il tentativo corrente e l’ammissione
 del peer vanno collegate al trasporto. Una prova locale su loopback
 usa framing e codec Rust per inviare sync a un seed Java originale,
 verificare syncAck e rispondere alla sua richiesta metadata. Java
-pubblica il peer Rust all’indirizzo previsto. Restano il servizio Rust
-nel binario, il ciclo di membership completo e il recupero dei guasti.
+pubblica il peer Rust all’indirizzo previsto. Il codec del gossip di
+membership riproduce la cattura Java e conserva le identità del mittente
+e dell’origine, i riferimenti condivisi e le sequenze a 64 bit. Nella
+prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
+al seed Java. Restano il servizio Rust nel binario, la diffusione del
+gossip e il recupero dei guasti.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.

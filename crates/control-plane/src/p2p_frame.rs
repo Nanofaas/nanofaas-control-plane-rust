@@ -198,7 +198,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
-    async fn java_seed_admits_a_rust_peer_after_sync_and_metadata() {
+    async fn java_seed_admits_and_removes_a_rust_peer_over_tcp() {
         use std::{process::Stdio, sync::Arc, time::Duration};
 
         use tokio::{
@@ -210,6 +210,7 @@ mod tests {
         use crate::child_process::ChildProcess;
         use crate::p2p_membership_sync::{
             self as membership, Member, MemberStatus, MembershipRecord, MembershipSync, SyncKind,
+            gossip::{self, Gossip, MembershipGossip},
             metadata::{self, MetadataEnvelope, Payload},
         };
 
@@ -302,6 +303,28 @@ mod tests {
                 .unwrap()
                 .expect("no Java membership event");
             assert_eq!(result, format!("ADDED {address}"));
+
+            let leaving = gossip::encode(&MembershipGossip {
+                sender: address.clone(),
+                from: local.id.clone(),
+                entries: vec![Gossip {
+                    gossiper_id: local.id.clone(),
+                    sequence: 0,
+                    record: Arc::new(MembershipRecord {
+                        member: local,
+                        status: MemberStatus::Leaving,
+                        incarnation: 1,
+                    }),
+                }],
+            })
+            .unwrap();
+            write_frame(&mut outbound, &leaving).await.unwrap();
+            let result = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("no Java removal event");
+            assert_eq!(result, format!("REMOVED {address}"));
             assert!(java.wait().await.unwrap().success());
         })
         .await;

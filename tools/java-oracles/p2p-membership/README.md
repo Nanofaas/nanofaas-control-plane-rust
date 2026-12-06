@@ -163,17 +163,40 @@ cover wire format. The Java correlation probe above covers admission
 behavior in Java. Rust transport still needs its own correlated exchange
 and mixed-node lifecycle test.
 
-## Admission by a Java seed after Rust sync and metadata
+## ScalaCube membership gossip wire codec
+
+The Rust codec handles `sc/gossip/req` containing records on
+`sc/membership/gossip`, the form NanoFaaS uses for membership. The
+captured live-join request re-encodes byte for byte. The JDK-generated
+[gossip-multiple.hex](gossip-multiple.hex) checks distinct origin and
+forwarder IDs, shared record and member references, Unicode, and a
+sequence above the 32-bit range. The pinned Java codec also accepted
+Rust's re-encoding of that batch. The decoder applies the ScalaCube
+frame limit and Java's 10,000-entry cap. Gossip history, delivery and
+peer lifecycle belong to the owning service.
+
+The commands regenerate the fixture from the pinned classpath above
+and run the focused Rust tests.
+
+```sh
+main=it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerMembershipGossipWireProbe
+java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/gossip-multiple.hex"
+cmp "$scratch/gossip-multiple.hex" "$fixture/gossip-multiple.hex"
+cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync::gossip
+```
+
+## Admission and graceful departure at a Java seed
 
 The optional Rust test starts the original Java `PeerCluster` as a seed.
 Rust sends `sync` with its local member, checks that Java's `syncAck`
 matches the request and advertises the seed, then answers the seed's
 metadata request with the returned correlation ID and serialized null.
 Java must emit `ADDED` for the Rust ID and report the address in its
-membership list. The Rust side uses the production-intended codecs and
-the project TCP framing from the test composition. The probe covers
-initial admission by Java. A running Rust membership service still needs
-peer lifecycle, failure detection and gossip.
+membership list. Rust then publishes a `LEAVING` membership record
+over gossip. Java must emit `REMOVED` and omit the Rust node from its
+visible membership. The Rust side uses the project codecs and TCP
+framing from the test composition. A running Rust membership service
+still needs its own lifecycle, failure detection and gossip scheduling.
 
 With the pinned sources, jars and classes compiled as above, leave
 `TRACE_MEMBERSHIP` unset for the build and run the test in a loopback-only
@@ -183,5 +206,5 @@ namespace. The directory containing JDK 25's `java` must be on `PATH`.
 export NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH="$scratch/classes:$JARS/*"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec cargo test --locked --offline -p nanofaas-control-plane \
-    --no-default-features --lib java_seed_admits_a_rust_peer_after_sync_and_metadata -- --ignored'
+    --no-default-features --lib java_seed_admits_and_removes_a_rust_peer_over_tcp -- --ignored'
 ```
