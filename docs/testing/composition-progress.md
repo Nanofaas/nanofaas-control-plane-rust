@@ -689,3 +689,33 @@ python3 -B tools/java-oracles/recipe-producer/check_managed_one_shot.py \
   "$ip" "$image" "$JAVA_SNAPSHOT/functions/rust/one-shot-workload/tests/vectors.json"
 test -z "$(docker ps -aq --filter label=io.nanofaas.managed=true)"
 ```
+
+
+## Bundle locale local-demo
+
+Il bundle riunisce l’archivio del control plane prodotto da
+`scripts/package-control-plane-image.sh` e gli archivi Docker delle
+due funzioni originali della ricetta Java `local-demo`. La pipeline
+esistente continua a produrre Java Lite con il plugin Gradle originale
+e Python con il suo Dockerfile. L’assemblaggio usa Python 3.11 e GNU
+`mv` e legge gli artefatti già prodotti.
+
+```sh
+python3 scripts/assemble-local-demo-bundle.py \
+  "$control_plane_package" "$java_lite_archive" "$python_archive" "$new_bundle"
+```
+
+La directory di destinazione deve essere nuova. Il comando pubblica
+tre archivi e `bundle-report.json`. Il report registra le funzioni
+per nome e SDK, gli ID immutabili delle immagini, i digest degli
+archivi e i metadati del pacchetto del control plane. Due assemblaggi
+degli stessi input producono lo stesso report. Le prove rifiutano
+un digest del control plane alterato, gli archivi Java e Python
+scambiati e la sovrascrittura di un bundle esistente.
+
+Nel collaudo con Docker rootless sono stati caricati i tre archivi
+del bundle. Entrambi gli SDK originali hanno completato registrazione
+201, invocazione 200, accodamento 202, recupero del risultato 200 e
+cancellazione 204. Il control plane è uscito con codice 0 dopo la
+rimozione delle repliche gestite. L’assembly della distribuzione
+NanoLab resta un traguardo distinto.
