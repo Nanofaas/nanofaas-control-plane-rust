@@ -3058,7 +3058,12 @@ async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
     };
     assert!(!lifecycle.activate_v1(&clock));
     lifecycle.prepare_v1(&state, 1).await.unwrap();
+    assert!(lifecycle.legacy_publication_window().is_none());
     lifecycle.finish_v1(&state, 1, true).unwrap();
+    assert_eq!(
+        lifecycle.legacy_publication_window(),
+        Some((window.starts_at, window.ends_at))
+    );
     assert!(lifecycle.router().is_none());
     assert!(
         lifecycle

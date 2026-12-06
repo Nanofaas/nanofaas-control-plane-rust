@@ -54,11 +54,21 @@ impl ClockHealth {
     }
 
     pub(crate) fn healthy(&self, now: impl FnOnce() -> Timestamp) -> bool {
+        self.observed_healthy(now).is_some()
+    }
+
+    pub(super) fn healthy_utc(&self) -> Option<Timestamp> {
+        self.observed_healthy(Timestamp::now)
+    }
+
+    fn observed_healthy(&self, now: impl FnOnce() -> Timestamp) -> Option<Timestamp> {
         let latest = *self
             .latest
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        latest.is_some_and(|sample| self.sample_is_healthy(sample, now()))
+        let sample = latest?;
+        let now = now();
+        self.sample_is_healthy(sample, now).then_some(now)
     }
 
     fn sample_is_healthy(&self, sample: ClockSample, now: Timestamp) -> bool {

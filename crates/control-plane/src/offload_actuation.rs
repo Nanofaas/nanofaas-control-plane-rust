@@ -252,6 +252,12 @@ impl EpochActuation {
             })
     }
 
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(crate) fn legacy_publication_window(&self) -> Option<(Instant, Instant)> {
+        self.finalized().then_some(())?;
+        Some((self.route_from?, self.window.route_until))
+    }
+
     pub(crate) fn legacy_labels(&self) -> Option<(i128, i128)> {
         self.route_from?;
         let epoch = self.readiness.context().0;

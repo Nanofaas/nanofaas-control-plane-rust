@@ -962,8 +962,13 @@ La fixture locale usa il catalogo Rust e un daemon Docker simulato.
 Completa negoziazione, preparazione e rilascio, e verifica i rifiuti
 prima della finestra, allo scadere, con clock non valido, con una
 finestra sovrapposta e dopo un tentativo di passaggio a V2. Il
-prossimo passo di integrazione è collegare lo scambio READY V1,
-il timer del proprietario, l’API manuale e lo scheduler.
+proprietario arma il timer dopo la finalizzazione del piano. L’API
+amministrativa e il proprietario leggono lo stesso campione di clock.
+Se il clock è indisponibile all’apertura, il timer riprova entro la
+finestra; il dispatch verifica a sua volta la validità UTC. La rimozione
+di un piano precedente rimane recuperabile dalla preparazione
+successiva o dal drain. Restano da collegare lo scambio READY V1,
+l’API manuale e lo scheduler.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \

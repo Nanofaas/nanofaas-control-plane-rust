@@ -7,6 +7,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(all(feature = "forecasting", offload_profiles))]
+use super::route_view::LegacyRouteClock;
 use super::{LogicalEpochs, RouteView};
 use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError};
@@ -203,6 +205,8 @@ impl LogicalEpochService {
         let events = Arc::new(EventLog::new(10_000));
         #[cfg(all(feature = "forecasting", offload_profiles))]
         let (scheduled, initiation_inbox) = scheduled.map(Scheduled::attach).unzip();
+        #[cfg(all(feature = "forecasting", offload_profiles))]
+        let clock = Arc::new(clock);
         let owner = Owner {
             lifecycle,
             state,
@@ -214,6 +218,8 @@ impl LogicalEpochService {
             administration: admin,
             #[cfg(all(feature = "forecasting", offload_profiles))]
             node_id: Arc::from(status_state.config().forecasting.node_id.as_str()),
+            #[cfg(all(feature = "forecasting", offload_profiles))]
+            clock: Arc::clone(&clock),
             #[cfg(all(feature = "forecasting", offload_profiles))]
             events: Arc::clone(&events),
             #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -233,7 +239,7 @@ impl LogicalEpochService {
             #[cfg(all(feature = "forecasting", offload_profiles))]
             state: status_state,
             #[cfg(all(feature = "forecasting", offload_profiles))]
-            clock: Arc::new(clock),
+            clock,
             #[cfg(all(feature = "forecasting", offload_profiles))]
             events,
             #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -364,6 +370,8 @@ struct Owner {
     #[cfg(all(feature = "forecasting", offload_profiles))]
     node_id: Arc<str>,
     #[cfg(all(feature = "forecasting", offload_profiles))]
+    clock: Arc<ClockHealth>,
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     events: Arc<EventLog>,
     // Diagnostic watermark for negotiations that started, including failed
     // exchanges. The lifecycle keeps the separate fence for staged work.
@@ -383,11 +391,27 @@ impl Owner {
         #[cfg(all(feature = "forecasting", offload_profiles))]
         let send_auction = |peer, bytes| send(EpochTopic::Auction, peer, bytes);
         let send_readiness = |peer, bytes| send(EpochTopic::Readiness, peer, bytes);
+        #[cfg(all(feature = "forecasting", offload_profiles))]
+        let legacy_clock: LegacyRouteClock = {
+            let clock = Arc::clone(&self.clock);
+            Arc::new(move || clock.healthy_utc())
+        };
         loop {
+            #[cfg(all(feature = "forecasting", offload_profiles))]
+            let legacy_deadline = self.legacy_handoff(&legacy_clock).await;
+            #[cfg(all(feature = "forecasting", offload_profiles))]
+            let legacy_due = async {
+                match legacy_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             #[cfg(all(feature = "forecasting", offload_profiles))]
             let due = scheduled_service::next(&mut self.scheduled);
             #[cfg(not(all(feature = "forecasting", offload_profiles)))]
             let due = std::future::pending::<()>();
+            #[cfg(not(all(feature = "forecasting", offload_profiles)))]
+            let legacy_due = std::future::pending::<()>();
             tokio::select! {
                 biased;
                 Some(epoch) = requested(&mut self.slot) => {
@@ -435,11 +459,34 @@ impl Owner {
                     #[cfg(not(all(feature = "forecasting", offload_profiles)))]
                     let () = work;
                 }
+                () = legacy_due => {}
                 Some(incoming) = self.inbound.recv() => {
                     receive_prior_epoch(&mut self.lifecycle, &self.state, incoming, peers_current());
                 }
             }
         }
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    async fn legacy_handoff(&mut self, clock: &LegacyRouteClock) -> Option<tokio::time::Instant> {
+        use tokio::time::Instant;
+
+        let (start, end) = self.lifecycle.legacy_publication_window()?;
+        let now = Instant::now();
+        if now < start {
+            return Some(start);
+        }
+        if now >= end {
+            return None;
+        }
+        if self.lifecycle.activate_v1(clock) {
+            if let Err(error) = self.lifecycle.retire_previous(&self.state).await {
+                eprintln!("one-shot retirement remains pending after V1 publication: {error:?}");
+            }
+            return None;
+        }
+        // A missing clock sample must not spin the owner or publish stale routing.
+        Some(end.min(now + std::time::Duration::from_millis(100)))
     }
 
     async fn complete_activation<S, F>(

@@ -256,7 +256,7 @@ impl LogicalEpochs {
             expired.actuation.retire(state).await?;
             self.pending = None;
         }
-        if self.active.is_none() {
+        if self.active.is_none() || pending.actuation.legacy_labels().is_some() {
             self.retire_previous(state).await?;
         }
         if tokio::time::Instant::now() >= activation_deadline {
@@ -493,6 +493,13 @@ impl LogicalEpochs {
             .actuation
             .finish(state, exchange_complete)?;
         Ok(())
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(super) fn legacy_publication_window(
+        &self,
+    ) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
+        self.pending.as_ref()?.actuation.legacy_publication_window()
     }
 
     /// Transfer the V1 plan at the start of its reserved window. Preparation
