@@ -1380,6 +1380,14 @@ deve essere scartato anche se nel frattempo la categoria viene
 riabilitata. La prova finale verifica anche il ripristino degli override
 dopo il riavvio del processo.
 
+Per `PUT /v1/admin/p2p/peers/{id}` la decisione è conservare la semantica
+Java. Gli override possono essere impostati anche per peer non ancora
+conosciuti e crescono senza un tetto numerico. La capacità della
+membership resta indipendente dal numero di override. Il writer
+esistente continua a validare il file entro 4 MiB. La prova di
+accettazione esercita più di 16 override, `AUTO` come rimozione e il
+recupero dopo un arresto ordinato.
+
 La persistenza P2P legge il formato YAML Java `config` e `state` con
 un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
 del catalogo e conserva una copia esatta del file corrotto prima
