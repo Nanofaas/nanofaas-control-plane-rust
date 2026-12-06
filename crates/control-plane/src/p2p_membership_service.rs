@@ -17,6 +17,7 @@ use tokio::{
 
 use crate::{
     java_text::java_is_blank,
+    p2p_failure_probe::{FailureProbe, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
     p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome},
     p2p_membership_sync::{
@@ -74,6 +75,7 @@ impl MembershipService {
             transport,
             bootstrap: MembershipBootstrap::new(local, capacity),
             relay: FailureRelay::new(capacity),
+            probes: FailureProbe::new(Instant::now()),
             confirmed: BTreeMap::new(),
             publisher,
             capacity,
@@ -113,6 +115,7 @@ struct Owner {
     transport: PeerTransport,
     bootstrap: MembershipBootstrap,
     relay: FailureRelay,
+    probes: FailureProbe,
     confirmed: BTreeMap<String, Arc<MembershipRecord>>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
     capacity: usize,
@@ -137,27 +140,61 @@ impl Owner {
 
         loop {
             while sends.len() < self.capacity {
-                let Some((address, message)) = outgoing
+                let now = Instant::now();
+                let next = outgoing
                     .pop_front()
-                    .or_else(|| self.next_control_message(&mut seeds, Instant::now()))
-                else {
-                    break;
+                    .or_else(|| self.next_control_message(&mut seeds, now));
+                let Some((address, message)) = next else {
+                    match self
+                        .probes
+                        .poll(self.bootstrap.local_member(), &self.confirmed, now)
+                    {
+                        Some(Step::Send(requests)) => outgoing.extend(
+                            requests
+                                .into_iter()
+                                .map(|(address, message)| (address, Message::Detector(message))),
+                        ),
+                        Some(Step::Completed(result)) => self.apply_probe(result),
+                        None => break,
+                    }
+                    continue;
                 };
                 sends.spawn(async move {
-                    let bytes = match message {
-                        Message::Sync(message) => membership::encode(&message)?,
-                        Message::Metadata(message) => metadata::encode(&message)?,
-                        Message::Detector(message) => detector::encode(&message)?,
+                    let direct = match &message {
+                        Message::Detector(ping)
+                            if ping.kind == Kind::Ping && ping.original_issuer.is_none() =>
+                        {
+                            Some(ping.correlation.clone())
+                        }
+                        _ => None,
                     };
-                    p2p_transport::send(&address, &bytes).await
+                    let result: io::Result<()> = async {
+                        let bytes = match message {
+                            Message::Sync(message) => membership::encode(&message)?,
+                            Message::Metadata(message) => metadata::encode(&message)?,
+                            Message::Detector(message) => detector::encode(&message)?,
+                        };
+                        p2p_transport::send(&address, &bytes).await
+                    }
+                    .await;
+                    if result.is_err() { direct } else { None }
                 });
             }
 
-            let deadline = self.bootstrap.next_deadline(!seeds.is_empty());
+            let deadline = self
+                .bootstrap
+                .next_deadline(!seeds.is_empty())
+                .into_iter()
+                .chain(self.probes.deadline(!self.confirmed.is_empty()))
+                .min();
             tokio::select! {
                 biased;
                 _ = &mut stop => break,
-                _ = sends.join_next(), if !sends.is_empty() => {}
+                joined = sends.join_next(), if !sends.is_empty() => {
+                    if let Some(Ok(Some(correlation))) = joined {
+                        self.probes.send_failed(&correlation, Instant::now());
+                    }
+                }
                 _ = wait_for_deadline(deadline), if sends.len() < self.capacity => {}
                 frame = self.transport.receive(), if outgoing.is_empty() => {
                     let Some(frame) = frame else { break; };
@@ -232,7 +269,18 @@ impl Owner {
                     ))
                 }
                 Kind::PingReq => self.relay.forward(local, message, now),
-                Kind::Ack(_) => self.relay.complete(local, message, now),
+                Kind::Ack(_) if message.original_issuer.is_some() => {
+                    self.relay.complete(local, message, now)
+                }
+                Kind::Ack(_) => {
+                    if let Some(result) =
+                        self.probes
+                            .acknowledge(local, &self.confirmed, &message, now)
+                    {
+                        self.apply_probe(result);
+                    }
+                    None
+                }
             };
             return outbound
                 .into_iter()
@@ -242,12 +290,29 @@ impl Owner {
         VecDeque::new()
     }
 
+    fn apply_probe(&mut self, result: ProbeResult) {
+        let id = &result.record.member.id;
+        if result.status == MemberStatus::Dead
+            && self
+                .confirmed
+                .get(id)
+                .is_some_and(|record| Arc::ptr_eq(record, &result.record))
+        {
+            self.confirmed.remove(id);
+            self.publish_members();
+        }
+    }
+
     fn publish(&mut self, record: Arc<MembershipRecord>) {
         if self.confirmed.len() == self.capacity && !self.confirmed.contains_key(&record.member.id)
         {
             return;
         }
         self.confirmed.insert(record.member.id.clone(), record);
+        self.publish_members();
+    }
+
+    fn publish_members(&self) {
         self.publisher.send_replace(
             self.confirmed
                 .values()
@@ -501,5 +566,48 @@ mod tests {
         issuer.close().await.unwrap();
         target.close().await.unwrap();
         relay.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_service_removes_the_previous_id_when_a_probe_reports_dest_gone() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("original"), Vec::new(), 2)
+            .await
+            .unwrap();
+        let seed_address = seed.address();
+        let observer =
+            MembershipService::start(bind, local("observer"), vec![seed_address.to_string()], 2)
+                .await
+                .unwrap();
+        let mut members = observer.subscribe();
+        {
+            let peers = timeout(
+                Duration::from_secs(8),
+                members.wait_for(|peers| peers.iter().any(|peer| peer.id == "original")),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(peers[0].address, seed_address.to_string());
+        }
+        seed.close().await.unwrap();
+
+        let replacement =
+            MembershipService::start(seed_address, local("replacement"), Vec::new(), 2)
+                .await
+                .unwrap();
+        {
+            let peers = timeout(
+                Duration::from_secs(6),
+                members.wait_for(|peers| peers.is_empty()),
+            )
+            .await
+            .expect("observer did not remove the previous ID")
+            .unwrap();
+            assert!(peers.is_empty());
+        }
+
+        observer.close().await.unwrap();
+        replacement.close().await.unwrap();
     }
 }

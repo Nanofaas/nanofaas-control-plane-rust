@@ -12,7 +12,7 @@ use crate::p2p_membership_sync::{
 };
 
 // ScalaCube's default indirect window is the ping interval minus its direct timeout.
-const RELAY_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) const RELAY_TIMEOUT: Duration = Duration::from_millis(500);
 
 struct Transit {
     issuer: Arc<Member>,

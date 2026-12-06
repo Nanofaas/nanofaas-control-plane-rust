@@ -1254,8 +1254,11 @@ precedente allo stesso indirizzo. L'oracolo Java verifica entrambi gli
 esiti sul TCP. La variante `pingReq` usa lo stesso codec e il servizio
 inoltra la richiesta e l’ack correlato, verificati con richiedente e
 destinatario Java. Il relay mantiene uno stato limitato con scadenza
-nel tempo utile del probe indiretto. Restano la pianificazione dei
-probe, la rimozione per guasto e il collegamento al binario.
+nel tempo utile del probe indiretto. Il servizio nei test avvia un
+probe ogni secondo con 500 ms per la fase diretta. Al timeout passa
+fino a tre relay e conserva la correlazione. Un `DEST_GONE`
+confermato rimuove il record dell’identità precedente. Restano la
+transizione da sospetto a rimozione e il collegamento al binario.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.

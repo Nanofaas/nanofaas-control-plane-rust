@@ -309,9 +309,15 @@ original Java codec and round-trips byte for byte. Concurrent relays
 use bounded slots with the default 500 ms indirect probe lifetime.
 A matching reply consumes its slot and an expired slot can be reused.
 
-The Rust service answers and relays probes in the test profile.
-Scheduling probes and changing membership after a failure remain
-service work.
+The service starts a probe each second while confirmed peers and
+send slots are available in the test profile. It rotates through
+peer IDs and uses the default 500 ms direct timeout. A fallback
+keeps the correlation and samples up to three relays. The scheduler checks the
+active phase and membership record before accepting the acknowledgement.
+A confirmed `DEST_GONE` withdraws the previous identity. A native
+Rust test replaces a node at the same address and observes that
+withdrawal. The membership timer that expires a suspicion continues
+as separate service work.
 
 The commands reproduce the fixture with the pinned classpath above and
 run the mixed TCP exchange.
