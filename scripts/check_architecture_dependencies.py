@@ -124,12 +124,13 @@ class ViolationFixtures(unittest.TestCase):
         policy = json.loads(POLICY.read_text())
         target = host_target()
         core_packages = set(normal_packages(ROOT, policy["core_package"], target))
-        for profile in [("offload-profile-api",), ("p2p-membership-preview",)]:
+        for feature in ("offload-profile-api", "ordinary-offload-preview", "p2p-membership-preview"):
+            profile = (feature,)
             with self.subTest(profile=profile):
                 self.assertIn(profile, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
                 packages = set(normal_packages(ROOT, policy["core_package"], target, profile))
                 self.assertFalse(forbidden(packages, policy, profile))
-                if profile == ("offload-profile-api",):
+                if feature != "p2p-membership-preview":
                     self.assertEqual(packages, core_packages)
                 else:
                     self.assertTrue({"serde-saphyr", "jiff"} <= packages - core_packages)
