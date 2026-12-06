@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 from urllib import error, request
 
@@ -16,18 +17,20 @@ INFORMATION = "/v1/admin/p2p/information"
 OPENER = request.build_opener(request.ProxyHandler({}))
 
 
-def start(binary, management, api, *, admin, share_functions=False):
+def start(binary, management, api, *, admin, enabled=True, share_functions=False, state_file=None):
+    storage = [] if state_file is None else [f"--nanofaas.p2p.state-file={state_file}"]
     return process(
         [
             binary,
             "--experimental-in-memory",
             f"--listen={BIND}:{api}",
             f"--management-listen={BIND}:{management}",
-            "--nanofaas.p2p.enabled=true",
+            f"--nanofaas.p2p.enabled={str(enabled).lower()}",
             "--nanofaas.p2p.node-id=rust-info",
             f"--nanofaas.p2p.external-host={BIND}",
             f"--nanofaas.p2p.admin.enabled={str(admin).lower()}",
             f"--nanofaas.p2p.share-functions={str(share_functions).lower()}",
+            *storage,
         ],
         env={key: value for key, value in os.environ.items() if not key.startswith("NANOFAAS_")},
     )
@@ -51,17 +54,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     args = parser.parse_args()
-    management, api = two_ports()
-    with start(args.binary, management, api, admin=False) as server:
-        ready(server, management)
-        assert fetch(api, INFORMATION)[0] == 404
-        stop(server)
+    for admin, enabled in ((False, True), (True, False)):
+        management, api = two_ports()
+        with start(args.binary, management, api, admin=admin, enabled=enabled) as server:
+            ready(server, management)
+            assert fetch(api, INFORMATION)[0] == 404
+            stop(server)
 
     management, api = two_ports()
     with start(args.binary, management, api, admin=True) as server:
         ready(server, management)
         status, info = fetch(api, INFORMATION)
         assert status == 200 and info["nodeId"] == "rust-info"
+        assert fetch(management, INFORMATION)[0] == 404
         assert all(info[k]["status"] == "DISABLED" for k in ("functions", "images", "resources"))
         stop(server)
 
@@ -84,6 +89,7 @@ def main():
             if functions.get("data"):
                 assert functions["status"] == "AVAILABLE"
                 assert functions["data"][0]["name"] == "edge-echo"
+                assert 0 <= functions["ageMillis"] <= 15_000
                 assert "not-shared-with-peers" not in json.dumps(info)
                 assert "127.0.0.1" not in json.dumps(info)
                 assert info["images"]["status"] == "DISABLED"
@@ -92,7 +98,23 @@ def main():
         else:
             raise RuntimeError("NodeInformation did not publish the registered function")
         stop(server)
-    print("gate=404 disabled=empty catalog=sampled private-values=excluded")
+    with tempfile.TemporaryDirectory() as directory:
+        state_file = Path(directory) / "p2p.yaml"
+        state_file.write_text(
+            "config:\n  shareFunctions: false\n  shareImages: true\n"
+            "state:\n  overrides:\n    shareImages: false\n",
+            encoding="utf-8",
+        )
+        management, api = two_ports()
+        with start(args.binary, management, api, admin=True, share_functions=True,
+                   state_file=state_file) as server:
+            ready(server, management)
+            status, info = fetch(api, INFORMATION)
+            assert status == 200
+            assert info["functions"]["status"] == "DISABLED"
+            assert info["images"]["status"] == "DISABLED"
+            stop(server)
+    print("gates=404 management=404 disabled=empty catalog=sampled private-values=excluded yaml=precedence")
 
 
 if __name__ == "__main__":
