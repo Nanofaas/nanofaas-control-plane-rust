@@ -624,6 +624,10 @@ con quello del core. Restano aperti i default globali, l’header di
 risposta `X-NanoFaaS-Offloaded` e l’inoltro per pressione. La feature
 resta fuori dalle ricette pubbliche.
 
+Sul commit `789a85d`, a parità di target e profilo release, il core pesa
+7.587.464 byte. Con la sola anteprima eager pesa 7.683.480 byte, circa
+94 KiB in più. La misura riguarda l’eseguibile.
+
 ```sh
 cargo build --locked --offline --no-default-features \
   --features ordinary-offload-preview -p nanofaas-control-plane
