@@ -98,9 +98,13 @@ registra una replica one-shot dell’SDK originale tramite il router.
 Pubblica lo slot dopo aver verificato l’incarnazione inattiva e salvato
 l’identità nel catalogo. Il singolo osservatore del provider riapre gli
 slot con la ricevuta esatta e viene chiuso con il control plane.
-L’avvio del provider ordinario nel binario privato è stato verificato
-su containerd reale. Per one-shot restano recupero, scaling, cancellazione,
-attivazione nel binario ed esposizione nelle ricette pubbliche.
+Al riavvio del control plane, la composizione dei test riadotta l’intero
+insieme one-shot pubblicato se ogni task di proprietà ha un’incarnazione
+inattiva verificata. Un task vivo privo di prova resta intatto e la
+funzione resta indisponibile. L’avvio del provider ordinario nel binario
+privato è stato verificato su containerd reale. Per one-shot restano
+sostituzione durante il recupero, scaling, cancellazione, attivazione
+nel binario ed esposizione nelle ricette pubbliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

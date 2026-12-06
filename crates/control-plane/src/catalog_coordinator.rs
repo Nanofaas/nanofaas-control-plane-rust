@@ -2024,7 +2024,10 @@ impl CatalogCoordinator {
                 .launch_for_registration(config, &function, admission)
                 .await
                 .map_err(|_| MutationError::Provider)?;
-            let endpoint = membership.endpoint().to_owned();
+            let endpoint = membership
+                .endpoint()
+                .expect("positive desired count")
+                .to_owned();
             let entry = managed_entry(
                 spec,
                 &ProvisionResult {
@@ -2054,7 +2057,7 @@ impl CatalogCoordinator {
         };
         // The Desired record already owns the attempts. A shutdown during the
         // save may close admission, but must never trigger precommit rollback.
-        if !membership.publish(admission, name, response.concurrency, config) {
+        if !membership.publish(admission, name, Some(response.concurrency), config) {
             candidate.mark_restore_failed(
                 name,
                 "containerd admission closed during registration".to_owned(),

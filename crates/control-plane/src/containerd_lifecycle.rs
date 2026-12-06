@@ -357,7 +357,7 @@ pub(crate) struct PreparedDeployment {
 }
 
 /// Admission prepared outside locks and published only after the Desired save.
-pub(crate) enum RegistrationMembership {
+pub(crate) enum ReadyMembership {
     Ordinary(Vec<RecoveredReplica>),
     #[cfg(test)]
     OneShot {
@@ -367,12 +367,18 @@ pub(crate) enum RegistrationMembership {
     },
 }
 
-impl RegistrationMembership {
-    pub(crate) fn endpoint(&self) -> &str {
+impl From<Vec<RecoveredReplica>> for ReadyMembership {
+    fn from(members: Vec<RecoveredReplica>) -> Self {
+        Self::Ordinary(members)
+    }
+}
+
+impl ReadyMembership {
+    pub(crate) fn endpoint(&self) -> Option<&str> {
         match self {
-            Self::Ordinary(members) => &members.first().expect("positive desired count").endpoint,
+            Self::Ordinary(members) => members.first().map(|member| member.endpoint.as_str()),
             #[cfg(test)]
-            Self::OneShot { endpoint, .. } => endpoint,
+            Self::OneShot { endpoint, .. } => Some(endpoint),
         }
     }
 
@@ -380,13 +386,13 @@ impl RegistrationMembership {
         self,
         admission: Option<&Arc<ContainerdAdmission>>,
         function: &str,
-        concurrency: i32,
+        concurrency: Option<i32>,
         _config: &ContainerdConfig,
     ) -> bool {
         match self {
             Self::Ordinary(members) => {
                 if let Some(admission) = admission {
-                    admission.replace(function, members, Some(concurrency));
+                    admission.replace(function, members, concurrency);
                 }
                 true
             }
@@ -398,49 +404,69 @@ impl RegistrationMembership {
     }
 }
 
+#[cfg(test)]
+async fn prove_one_shot_membership(
+    members: Vec<RecoveredReplica>,
+    admission: &ContainerdAdmission,
+) -> Result<ReadyMembership, LifecycleError> {
+    let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
+    let endpoint = members
+        .first()
+        .ok_or(LifecycleError::Unready)?
+        .endpoint
+        .clone();
+    let mut slots = Vec::with_capacity(members.len());
+    for member in members {
+        let base_url = member
+            .endpoint
+            .strip_suffix("/invoke")
+            .ok_or(LifecycleError::Unready)?;
+        let incarnation = probe
+            .idle_incarnation(base_url)
+            .await
+            .ok_or(LifecycleError::Unready)?;
+        let slot = OneShotReplica::adopt_with_incarnation_and_wake(
+            member.attempt_id,
+            base_url.to_owned(),
+            incarnation,
+            admission.one_shot_wake(),
+        )
+        .ok_or(LifecycleError::Unready)?;
+        slots.push(Arc::new(slot));
+    }
+    Ok(ReadyMembership::OneShot {
+        endpoint,
+        slots,
+        probe,
+    })
+}
+
+#[cfg(test)]
+pub(crate) async fn recover_one_shot_membership(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    desired: u32,
+    max_bytes: usize,
+    admission: &ContainerdAdmission,
+) -> Result<ReadyMembership, LifecycleError> {
+    let members = recover_desired_membership(config, objects, desired, max_bytes).await?;
+    prove_one_shot_membership(members, admission).await
+}
+
 impl PreparedDeployment {
     pub(crate) async fn launch_for_registration(
         &self,
         config: &ContainerdConfig,
         spec: &FunctionSpec,
         _admission: Option<&Arc<ContainerdAdmission>>,
-    ) -> Result<RegistrationMembership, LifecycleError> {
+    ) -> Result<ReadyMembership, LifecycleError> {
         let members = self.launch_ready(config, spec).await?;
         #[cfg(test)]
         if crate::container_one_shot::enabled_for(spec) {
             let admission = _admission.ok_or(LifecycleError::Unready)?;
-            let probe = ReadinessProbe::new().map_err(|_| LifecycleError::Unready)?;
-            let endpoint = members
-                .first()
-                .ok_or(LifecycleError::Unready)?
-                .endpoint
-                .clone();
-            let mut slots = Vec::with_capacity(members.len());
-            for member in members {
-                let base_url = member
-                    .endpoint
-                    .strip_suffix("/invoke")
-                    .ok_or(LifecycleError::Unready)?;
-                let incarnation = probe
-                    .idle_incarnation(base_url)
-                    .await
-                    .ok_or(LifecycleError::Unready)?;
-                let slot = OneShotReplica::adopt_with_incarnation_and_wake(
-                    member.attempt_id,
-                    base_url.to_owned(),
-                    incarnation,
-                    admission.one_shot_wake(),
-                )
-                .ok_or(LifecycleError::Unready)?;
-                slots.push(Arc::new(slot));
-            }
-            return Ok(RegistrationMembership::OneShot {
-                endpoint,
-                slots,
-                probe,
-            });
+            return prove_one_shot_membership(members, admission).await;
         }
-        Ok(RegistrationMembership::Ordinary(members))
+        Ok(members.into())
     }
 
     /// Launch each saved identity using the image metadata shared by the batch.

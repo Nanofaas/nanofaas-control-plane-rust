@@ -8,13 +8,15 @@ use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdAdmission, ContainerdConfig, RecoveredReplica,
+    ContainerdAdmission, ContainerdConfig, ReadyMembership,
     StartupAttempt::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
     classify_startup, cleanup_catalog_removal, from_settings as configure_containerd,
     plan_startup_restore, supports_ordinary_dispatch,
 };
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+use crate::containerd_lifecycle::recover_one_shot_membership;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
@@ -2813,7 +2815,7 @@ async fn reconcile_containerd_catalog(
     registry: &mut Registry,
     provider: &ContainerdConfig,
     storage: &Catalog,
-    admission: &ContainerdAdmission,
+    admission: &Arc<ContainerdAdmission>,
     limits: CatalogLimits,
     max_registry_bytes: usize,
 ) -> Result<(), AppStateError> {
@@ -2869,6 +2871,7 @@ async fn reconcile_containerd_catalog(
                     registry,
                     provider,
                     storage,
+                    admission,
                     limits,
                     max_registry_bytes,
                     &name,
@@ -2878,7 +2881,7 @@ async fn reconcile_containerd_catalog(
                 {
                     Ok((members, concurrency, dirty)) => {
                         changed |= dirty;
-                        if !members.is_empty() {
+                        if members.endpoint().is_some() {
                             pending_admissions.push((name, members, concurrency));
                         }
                         continue;
@@ -2899,7 +2902,12 @@ async fn reconcile_containerd_catalog(
         save_containerd_entries(storage, registry, limits).await?;
     }
     for (name, members, configured_concurrency) in pending_admissions {
-        admission.replace(&name, members, configured_concurrency);
+        if !members.publish(Some(admission), &name, configured_concurrency, provider) {
+            registry.mark_restore_failed(
+                &name,
+                "containerd admission closed during recovery".to_owned(),
+            );
+        }
     }
     Ok(())
 }
@@ -2909,56 +2917,74 @@ async fn reconcile_containerd_desired(
     registry: &mut Registry,
     provider: &ContainerdConfig,
     storage: &Catalog,
+    _admission: &ContainerdAdmission,
     limits: CatalogLimits,
     max_registry_bytes: usize,
     name: &str,
     mut entry: CatalogEntry,
-) -> Result<Result<(Vec<RecoveredReplica>, Option<i32>, bool), String>, AppStateError> {
-    if !supports_ordinary_dispatch(&entry.spec) {
-        return Ok(Err(
-            "containerd one-shot recovery is not supported".to_owned()
-        ));
-    }
+) -> Result<Result<(ReadyMembership, Option<i32>, bool), String>, AppStateError> {
     let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
     let Ok(desired) = u32::try_from(desired) else {
         return Ok(Err("invalid containerd desired replica count".to_owned()));
     };
-    let restore = match plan_startup_restore(
-        provider,
-        &entry.spec,
-        &mut entry.deployment_metadata.deployment_objects,
-        desired,
-        limits.max_bytes,
-    )
-    .await
-    {
-        Ok(restore) => restore,
-        Err(reason) => return Ok(Err(reason)),
-    };
-    if restore.must_save_before_launch() {
-        registry
-            .replace_entry(name, entry.clone(), max_registry_bytes)
-            .map_err(|error| AppStateError::Registry(error.to_string()))?;
-        registry.mark_restore_failed(
-            name,
-            "containerd replacement is pending readiness".to_owned(),
-        );
-        save_containerd_entries(storage, registry, limits).await?;
-    }
-    let (members, mut changed) = match restore
-        .finish(
+    let (members, changed): (ReadyMembership, bool) = if supports_ordinary_dispatch(&entry.spec) {
+        let restore = match plan_startup_restore(
             provider,
             &entry.spec,
             &mut entry.deployment_metadata.deployment_objects,
+            desired,
             limits.max_bytes,
         )
         .await
-    {
-        Ok(finished) => finished,
-        Err(reason) => return Ok(Err(reason)),
+        {
+            Ok(restore) => restore,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if restore.must_save_before_launch() {
+            registry
+                .replace_entry(name, entry.clone(), max_registry_bytes)
+                .map_err(|error| AppStateError::Registry(error.to_string()))?;
+            registry.mark_restore_failed(
+                name,
+                "containerd replacement is pending readiness".to_owned(),
+            );
+            save_containerd_entries(storage, registry, limits).await?;
+        }
+        let (members, changed) = match restore
+            .finish(
+                provider,
+                &entry.spec,
+                &mut entry.deployment_metadata.deployment_objects,
+                limits.max_bytes,
+            )
+            .await
+        {
+            Ok(finished) => finished,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        (members.into(), changed)
+    } else {
+        #[cfg(not(test))]
+        return Ok(Err("containerd one-shot recovery is not supported".to_owned()));
+        #[cfg(test)]
+        {
+            let members = recover_one_shot_membership(
+                provider,
+                &entry.deployment_metadata.deployment_objects,
+                desired,
+                limits.max_bytes,
+                _admission,
+            )
+            .await;
+            match members {
+                Ok(members) => (members, false),
+                Err(error) => return Ok(Err(error.to_string())),
+            }
+        }
     };
-    let endpoint = members.first().map(|member| member.endpoint.clone());
-    changed |= entry.spec.endpoint_url != endpoint
+    let endpoint = members.endpoint().map(str::to_owned);
+    let changed = changed
+        || entry.spec.endpoint_url != endpoint
         || entry.deployment_metadata.effective_endpoint_url != endpoint;
     entry.spec.endpoint_url = endpoint.clone();
     entry.deployment_metadata.effective_endpoint_url = endpoint;

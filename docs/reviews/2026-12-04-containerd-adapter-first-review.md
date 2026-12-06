@@ -913,3 +913,21 @@ catalogo, percorsi CNI e ricevute tornino allo stato precedente.
 Il teardown della fixture usa direttamente l’identità salvata. Il
 recupero dopo riavvio, lo scaling, il DELETE one-shot e l’attivazione
 nel binario sono fasi successive.
+
+
+### Riadottare repliche one-shot al riavvio
+
+La composizione dei test riusa la lettura delle identità pubblicate e
+verifica proprietà del container, task, CNI e readiness. Richiede un
+insieme completo con intento `Desired`, indici attesi e prova SDK di
+incarnazione inattiva per ogni replica. Gli slot riusano la stessa
+costruzione della registrazione e vengono pubblicati insieme, dopo
+l’eventuale salvataggio degli endpoint aggiornati. Un errore di prova
+lascia indisponibile l’intera funzione senza sostituire i task.
+
+La prova nativa ricrea il control plane e verifica lo stesso record
+durevole, PID e incarnazione della replica. L’invocazione che sul ramo
+precedente restituiva 409 torna a rispondere 200. Un secondo caso
+presenta un task BusyBox vivo con identità valida e health positiva
+ma privo della prova SDK. La funzione restituisce 409, il catalogo è
+identico byte per byte e il PID resta in esecuzione.

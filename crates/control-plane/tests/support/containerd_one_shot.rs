@@ -5,6 +5,7 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use axum::{body::Body, http::Request};
+use nanofaas_containerd_transport_probe::{Task, TaskStatus, connect_version};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -114,7 +115,7 @@ pub(crate) async fn verify_one_shot_admission(
     assert_eq!(saturated["error"]["code"], "RUNTIME_HANDLER_SATURATED");
     drop(reserved);
 
-    let catalog = Catalog::new(catalog_path);
+    let catalog = Catalog::new(catalog_path.clone());
     let entries = catalog.load(LIMITS).unwrap();
     let [entry] = entries.as_slice() else {
         panic!("one-shot registration must persist exactly one function");
@@ -171,9 +172,78 @@ pub(crate) async fn verify_one_shot_admission(
         None
     );
 
+    tokio::time::timeout(config.timeout, async {
+        while probe.idle_incarnation(base_url).await.as_deref() != Some(&incarnation) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the original SDK incarnation becomes idle before restart");
+
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let task = Task::new(&namespace, &attempt.identity.container_id).unwrap();
+    let original_task = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original_task.status, TaskStatus::Running);
+
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
+    drop(router);
+    drop(state);
+
+    let restored = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path,
+            ..Config::default()
+        },
+        Arc::clone(&config),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(restored.clone());
+    let restored_entries = catalog.load(LIMITS).unwrap();
+    let [restored_entry] = restored_entries.as_slice() else {
+        panic!("restart must retain exactly one registered function");
+    };
+    assert_eq!(
+        read(
+            &restored_entry.deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        record
+    );
+    let current_task = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current_task.status, TaskStatus::Running);
+    assert_eq!(current_task.pid, original_task.pid);
+    assert_eq!(
+        probe.idle_incarnation(base_url).await.as_deref(),
+        Some(incarnation.as_str())
+    );
+    let (status, after_restart) = invoke(&router, name, 41).await;
+    assert_eq!(status, 200, "{after_restart}");
+    assert_eq!(after_restart["output"], 41);
+
+    restored.begin_shutdown();
+    restored.join_catalog_mutations().await.unwrap();
+    restored.join_shutdown().await.unwrap();
     // The test owns teardown until one-shot deletion is wired.
     cleanup(&config, attempt).await.unwrap();
 }
@@ -199,25 +269,23 @@ pub(crate) async fn verify_missing_one_shot_proof(
     .unwrap();
     let router = crate::api::router(state.clone());
     // BusyBox serves /health successfully. It does not expose /runtime/status.
-    let (status, error) = register(
-        &router,
-        json!({
-            "name": "one-shot-missing-proof",
-            "image": image,
-            "executionMode": "DEPLOYMENT",
-            "timeoutMs": FUNCTION_TIMEOUT_MS,
-            "concurrency": 1,
-            "command": ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/app"],
-            "env": {"NANOFAAS_ONE_SHOT_PROFILE": "true"}
-        }),
-    )
-    .await;
+    let mut spec = json!({
+        "name": "one-shot-missing-proof",
+        "image": image,
+        "executionMode": "DEPLOYMENT",
+        "timeoutMs": FUNCTION_TIMEOUT_MS,
+        "concurrency": 1,
+        "command": ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/app"],
+        "env": {"NANOFAAS_ONE_SHOT_PROFILE": "true"}
+    });
+    let (status, error) = register(&router, spec.clone()).await;
     assert_eq!(status, 500, "{error}");
     assert!(
         catalog_path.exists(),
         "the initial reservation was persisted"
     );
-    assert!(Catalog::new(catalog_path).load(LIMITS).unwrap().is_empty());
+    let catalog = Catalog::new(catalog_path.clone());
+    assert!(catalog.load(LIMITS).unwrap().is_empty());
     assert_eq!(
         fs::read_dir(&location.state_directory).unwrap().count(),
         state_paths
@@ -227,7 +295,73 @@ pub(crate) async fn verify_missing_one_shot_proof(
         receipts
     );
 
+    spec.as_object_mut().unwrap().remove("env");
+    let (status, ordinary) = register(&router, spec).await;
+    assert_eq!(status, 201, "{ordinary}");
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
+    drop(router);
+    drop(state);
+
+    // Keep the exact live task and present it to startup as one-shot. Its
+    // valid ownership and readiness must not substitute for the SDK proof.
+    let mut entries = catalog.load(LIMITS).unwrap();
+    let [entry] = entries.as_mut_slice() else {
+        panic!("ordinary registration must persist exactly one function");
+    };
+    entry
+        .spec
+        .env
+        .get_or_insert_default()
+        .insert("NANOFAAS_ONE_SHOT_PROFILE".to_owned(), "true".to_owned());
+    let record = read(
+        &entry.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    catalog.save(&entries, LIMITS).unwrap();
+    let saved = fs::read(&catalog_path).unwrap();
+
+    let attempt = &record.attempts[&1];
+    let namespace = location.namespace.parse().unwrap();
+    let (client, _) = connect_version(Path::new(&location.socket_path), &namespace, config.timeout)
+        .await
+        .unwrap();
+    let task = Task::new(&namespace, &attempt.identity.container_id).unwrap();
+    let before = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.status, TaskStatus::Running);
+
+    let restored = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: catalog_path.clone(),
+            ..Config::default()
+        },
+        Arc::clone(&config),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(restored.clone());
+    let (status, unavailable) = invoke(&router, "one-shot-missing-proof", 1).await;
+    assert_eq!(status, 409, "{unavailable}");
+    assert_eq!(unavailable["error"], "FUNCTION_APPLICATION_PENDING");
+    let after = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.status, TaskStatus::Running);
+    assert_eq!(after.pid, before.pid);
+    assert_eq!(fs::read(catalog_path).unwrap(), saved);
+
+    restored.begin_shutdown();
+    restored.join_catalog_mutations().await.unwrap();
+    restored.join_shutdown().await.unwrap();
+    cleanup(&config, attempt).await.unwrap();
 }
