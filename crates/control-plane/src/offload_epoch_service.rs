@@ -31,9 +31,9 @@ mod initiation;
 #[path = "offload_scheduled_service.rs"]
 mod scheduled_service;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-pub(crate) use scheduled_service::ScheduleTransport;
-#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 use scheduled_service::Scheduled;
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+pub(crate) use scheduled_service::{ScheduleInbox, ScheduleTransport};
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_initiation_codec.rs"]
 mod initiation_codec;
@@ -177,7 +177,7 @@ pub(crate) struct LogicalEpochService {
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
     events: Arc<EventLog>,
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    initiation_inbox: Option<mpsc::Sender<scheduled_service::Packet>>,
+    initiation_inbox: Option<ScheduleInbox>,
 }
 
 impl LogicalEpochService {
@@ -250,26 +250,21 @@ impl LogicalEpochService {
         }
     }
 
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
     pub(crate) async fn receive_initiation(&self, sender: String, bytes: Arc<[u8]>) -> Vec<u8> {
-        let Some(inbox) = &self.initiation_inbox else {
+        let Some(reply) = self
+            .initiation_inbox
+            .as_ref()
+            .and_then(|inbox| inbox.enqueue(&sender, &bytes))
+        else {
             return vec![0];
         };
-        if bytes.len() > initiation_codec::MAX_PACKET_BYTES {
-            return vec![0];
-        }
-        let (reply, result) = oneshot::channel();
-        if inbox
-            .try_send(scheduled_service::Packet {
-                sender,
-                bytes,
-                reply,
-            })
-            .is_err()
-        {
-            return vec![0];
-        }
-        result.await.unwrap_or_else(|_| vec![0])
+        reply.await.unwrap_or_else(|_| vec![0])
+    }
+
+    #[cfg(feature = "offload-runtime-preview")]
+    pub(crate) fn initiation_inbox(&self) -> Option<ScheduleInbox> {
+        self.initiation_inbox.clone()
     }
 
     pub(crate) fn route_view(&self) -> RouteView {

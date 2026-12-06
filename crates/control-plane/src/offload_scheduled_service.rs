@@ -60,6 +60,25 @@ pub(super) struct Packet {
     pub(super) reply: oneshot::Sender<Vec<u8>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ScheduleInbox(mpsc::Sender<Packet>);
+
+impl ScheduleInbox {
+    pub(crate) fn enqueue(&self, sender: &str, bytes: &[u8]) -> Option<oneshot::Receiver<Vec<u8>>> {
+        if bytes.is_empty() || bytes.len() > super::initiation_codec::MAX_PACKET_BYTES {
+            return None;
+        }
+        let permit = self.0.try_reserve().ok()?;
+        let (reply, result) = oneshot::channel();
+        permit.send(Packet {
+            sender: sender.to_owned(),
+            bytes: Arc::from(bytes),
+            reply,
+        });
+        Some(result)
+    }
+}
+
 impl ScheduleTransport {
     /// The caller binds the initiation topic separately from auction requests.
     /// The supplied future must be cancellable by dropping it.
@@ -80,7 +99,7 @@ impl ScheduleTransport {
 }
 
 impl Scheduled {
-    pub(super) fn attach(transport: ScheduleTransport) -> (Self, mpsc::Sender<Packet>) {
+    pub(super) fn attach(transport: ScheduleTransport) -> (Self, ScheduleInbox) {
         let (ingress, inbox) = mpsc::channel(16);
         (
             Self {
@@ -89,7 +108,7 @@ impl Scheduled {
                 initiation: Initiation::default(),
                 forwarding: None,
             },
-            ingress,
+            ScheduleInbox(ingress),
         )
     }
 
@@ -414,4 +433,95 @@ impl Owner {
         self.scheduled = scheduled;
         prepared
     }
+}
+
+#[cfg(all(test, feature = "offload-runtime-preview"))]
+#[tokio::test]
+async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
+    use crate::{
+        offload_p2p_ingress::{INITIATION_TOPIC, ScheduleIngress},
+        p2p_membership_service::{ApplicationResponder, MembershipService},
+        p2p_membership_sync::Member,
+    };
+    use serde_json::json;
+
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let member = |id: &str| Member {
+        id: id.into(),
+        address: String::new(),
+        alias: None,
+        namespace: "default".into(),
+    };
+    let ingress = ScheduleIngress::new();
+    let receiver = MembershipService::start_with_host(
+        bind,
+        member("edge-b"),
+        vec![],
+        8,
+        None,
+        Some(ApplicationResponder::new(vec![ingress.route(
+            |member| member.id == "edge-a",
+            Duration::from_secs(2),
+        )])),
+    )
+    .await
+    .unwrap();
+    let sender = MembershipService::start(
+        bind,
+        member("edge-a"),
+        vec![receiver.address().to_string()],
+        8,
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(8), async {
+        let _ = sender
+            .subscribe()
+            .wait_for(|peers| peers.iter().any(|peer| peer.id == "edge-b"))
+            .await
+            .unwrap();
+        let _ = receiver
+            .subscribe()
+            .wait_for(|peers| peers.iter().any(|peer| peer.id == "edge-a"))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let client = sender.application_client();
+    let ask = |bytes| client.request("edge-b", INITIATION_TOPIC, bytes, Duration::from_secs(2));
+    let message = json!({
+        "schemaVersion": 2, "kind": "STATUS_REQUEST",
+        "sessionId": "scheduled", "senderId": "edge-a", "incarnation": "run-a",
+        "epoch": 2, "startsAt": "2026-10-04T10:00:00Z",
+        "endsAt": "2026-10-04T10:00:30Z", "activationDelay": "PT10S"
+    });
+    let wire = serde_json::to_vec(&message).unwrap();
+    assert_eq!(ask(wire.clone()).await.unwrap(), [0]);
+
+    let (to_owner, mut inbound) = mpsc::channel(1);
+    ingress.publish(Some(ScheduleInbox(to_owner)));
+    assert_eq!(
+        ask(vec![b' '; super::initiation_codec::MAX_PACKET_BYTES + 1])
+            .await
+            .unwrap(),
+        [0]
+    );
+    let (reply, ()) = tokio::join!(ask(wire), async {
+        let packet = timeout(Duration::from_secs(1), inbound.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.sender, "edge-a");
+        let mut status = Message::decode(&packet.bytes).unwrap();
+        status.kind = super::initiation_codec::Kind::Status;
+        status.sender_id = "edge-b".into();
+        status.incarnation = "run-b".into();
+        packet.reply.send(status.encode().unwrap()).unwrap();
+    });
+    let status = Message::decode(&reply.unwrap()).unwrap();
+    assert_eq!(status.sender_id, "edge-b");
+    assert_eq!(status.epoch, 2);
+    sender.close().await.unwrap();
+    receiver.close().await.unwrap();
 }

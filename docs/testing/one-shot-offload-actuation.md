@@ -123,8 +123,14 @@ Il test di processo verifica il 404 quando l’offload è disabilitato,
 lo stato `UNCONFIGURED` all’avvio, un campione di clock valido e
 l’uscita pulita a SIGTERM. Usa uno stub per la sonda di versione del
 provider e avvia i listener su loopback. La suite include il fallback
-diretto con entrambe le code disattivate. Rimangono da collegare il
-dispatch HTTP verso le repliche dei peer e l’avvio pianificato su P2P.
+diretto con entrambe le code disattivate. Restano da verificare la
+parità del dispatch HTTP verso le repliche peer e l’ingresso con
+identità verificata. L’avvio pianificato usa il topic
+`nanofaas.oneshot.epochs.v2` sullo stesso trasporto P2P.
+Una prova tra due servizi TCP verifica una risposta STATUS correlata,
+la chiusura dell’ingresso prima della pubblicazione e il limite dei
+pacchetti. Il ciclo automatico è collaudato separatamente con un
+singolo nodo Docker rootless.
 
 Il controllo Cargo analizza 628 profili risolti, incluse le dipendenze
 normali e di build. Nel profilo host verificato, il core ha 110
@@ -142,7 +148,13 @@ di RSS. Il collaudo usa un solo nodo e misura il percorso locale.
 ```sh
 sh scripts/test-offload-preview-native.sh \
   "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive"
+sh scripts/test-offload-preview-native.sh \
+  "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" scheduled
 ```
+
+La variante pianificata arma la sessione, attende `PREPARED` senza
+invocare le rotte manuali, verifica l’output 42 della replica e il
+rilascio dopo SIGTERM.
 
 Il package usa l’eseguibile release della feature privata e lo stesso
 packager locale del control plane. Il workload è l’archivio Docker
