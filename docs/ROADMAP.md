@@ -1232,9 +1232,12 @@ sua richiesta metadata. Java pubblica il peer Rust all’indirizzo
 previsto. Rust chiede i metadata al seed Java e lo pubblica nella
 tabella vicini solo dopo la risposta correlata. L’ammissione lascia
 una sola richiesta pendente per ID, con capacità limitata e scadenza
-monotona. Il codec del gossip di
-membership riproduce la cattura Java e conserva le identità del mittente
-e dell’origine, i riferimenti condivisi e le sequenze a 64 bit. Nella
+monotona. Il componente di bootstrap gestisce sync, ack e metadata nella
+prova TCP e lascia socket e pubblicazione dei peer al chiamante.
+L’ammissione applica le relazioni fra namespace di ScalaCube prima di
+chiedere i metadata. Il codec del gossip di membership riproduce la
+cattura Java e conserva le identità del mittente e dell’origine, i
+riferimenti condivisi e le sequenze a 64 bit. Nella
 prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
 al seed Java. Restano il servizio Rust nel binario, la diffusione del
 gossip e il recupero dei guasti. La precedenza dei record con lo stesso ID

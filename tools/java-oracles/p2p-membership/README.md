@@ -206,6 +206,32 @@ cmp "$scratch/gossip-multiple.hex" "$fixture/gossip-multiple.hex"
 cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync::gossip
 ```
 
+## Membership namespaces and bootstrap
+
+The bootstrap owns outgoing sync correlations and accepts each
+matching ack once before ScalaCube's three-second timeout. Metadata
+requests use the separate admission owner. The TCP caller retains
+current records, sends the messages and publishes confirmed peers.
+The probe below drives that bootstrap against the original Java seed.
+
+ScalaCube compares namespace path components for equality or ancestry.
+The pinned Linux reference produces [namespace-relations.tsv](namespace-relations.tsv).
+The Rust admission test runs through those cases. A second test
+passes an unrelated record in a sync acknowledgement and checks that
+it does not produce a metadata request.
+
+The commands reproduce the reference table using the pinned classpath
+compiled above and exercise the Rust bootstrap and namespace checks.
+
+```sh
+main=it.unimib.datai.nanofaas.modules.p2pdiscovery.MembershipNamespaceProbe
+cut -f1,2 "$fixture/namespace-relations.tsv" > "$scratch/namespace-pairs.tsv"
+java -cp "$scratch/classes:$JARS/*" "$main" "$scratch/namespace-pairs.tsv" > "$scratch/namespace-relations.tsv"
+cmp "$scratch/namespace-relations.tsv" "$fixture/namespace-relations.tsv"
+cargo test --locked -p nanofaas-control-plane --no-default-features --lib membership_bootstrap_
+cargo test --locked -p nanofaas-control-plane --no-default-features --lib membership_namespaces_match_pinned_scalecube
+```
+
 ## Mutual admission and graceful departure at a Java seed
 
 The optional Rust test starts the original Java `PeerCluster` as a seed.

@@ -46,6 +46,7 @@ impl MembershipAdmission {
     ) -> Option<MetadataEnvelope> {
         if record.member.id == self.local.id
             || record.member.address == self.local.address
+            || !namespaces_related(&self.local.namespace, &record.member.namespace)
             || !can_fetch(&record, current)
         {
             return None;
@@ -107,6 +108,29 @@ impl MembershipAdmission {
     }
 }
 
+// Java's Linux Path comparison preserves dot components and collapses repeated
+// separators. Absolute and relative paths can still share a strict ancestor.
+fn namespaces_related(local: &str, remote: &str) -> bool {
+    if local.contains('\0') || remote.contains('\0') {
+        return false;
+    }
+    let mut local_names = namespace_names(local);
+    let mut remote_names = namespace_names(remote);
+    loop {
+        match (local_names.next(), remote_names.next()) {
+            (Some(left), Some(right)) if left == right => {}
+            (Some(_), Some(_)) => return false,
+            (None, None) => return local.starts_with('/') == remote.starts_with('/'),
+            _ => return true,
+        }
+    }
+}
+
+fn namespace_names(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/')
+        .filter(move |name| path.is_empty() || !name.is_empty())
+}
+
 fn can_fetch(record: &MembershipRecord, current: Option<&MembershipRecord>) -> bool {
     record.status == MemberStatus::Alive
         && current.is_none_or(|record| record.status != MemberStatus::Leaving)
@@ -144,6 +168,22 @@ mod tests {
                 member: Arc::clone(target),
                 bytes: vec![0xac, 0xed, 0, 5, 0x70],
             },
+        }
+    }
+
+    #[test]
+    fn membership_namespaces_match_pinned_scalecube() {
+        let cases =
+            include_str!("../../../tools/java-oracles/p2p-membership/namespace-relations.tsv");
+        for line in cases.lines() {
+            let (left, fields) = line.split_once('\t').unwrap();
+            let (right, expected) = fields.split_once('\t').unwrap();
+            let expected = expected.parse::<bool>().unwrap();
+            assert_eq!(
+                namespaces_related(left, right),
+                expected,
+                "{left:?}, {right:?}"
+            );
         }
     }
 

@@ -1,0 +1,12 @@
+default	default	true
+default	isolated	false
+default	default/edge	true
+default/edge	default	true
+default/edge	default/edge-alt	false
+default	/default	false
+default	/default/edge	true
+default/edge/	default//edge	true
+default/edge	default/./edge	false
+	/	true
+	default	false
+/	/default	true

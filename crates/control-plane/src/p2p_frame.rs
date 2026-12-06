@@ -200,6 +200,7 @@ mod tests {
     #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
     async fn java_seed_admits_and_removes_a_rust_peer_over_tcp() {
         use std::{
+            collections::BTreeMap,
             process::Stdio,
             sync::Arc,
             time::{Duration, Instant},
@@ -212,11 +213,11 @@ mod tests {
         };
 
         use crate::child_process::ChildProcess;
-        use crate::p2p_membership_admission::MembershipAdmission;
+        use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
         use crate::p2p_membership_sync::{
-            self as membership, Member, MemberStatus, MembershipRecord, MembershipSync, SyncKind,
+            self as membership, Member, MemberStatus, MembershipRecord,
             gossip::{self, Gossip, MembershipGossip},
-            metadata::{self, MetadataEnvelope, Payload},
+            metadata,
         };
         use crate::p2p_neighbors::{NeighborSettings, PeerTable};
 
@@ -251,22 +252,22 @@ mod tests {
                 address: address.clone(),
                 namespace: "default".into(),
             });
-            let sync = membership::encode(&MembershipSync {
-                kind: SyncKind::Sync,
-                sender: address.clone(),
-                correlation: "rust-join".into(),
-                records: vec![Arc::new(MembershipRecord {
+            let mut bootstrap = MembershipBootstrap::new(
+                Arc::new(MembershipRecord {
                     member: Arc::clone(&local),
                     status: MemberStatus::Alive,
                     incarnation: 0,
-                })],
-            })
-            .unwrap();
+                }),
+                4,
+            );
+            let mut records = BTreeMap::new();
+            let sync = bootstrap.sync(Instant::now()).unwrap();
             let mut outbound = TcpStream::connect(anchor).await.unwrap();
-            write_frame(&mut outbound, &sync).await.unwrap();
-
+            write_frame(&mut outbound, &membership::encode(&sync).unwrap())
+                .await
+                .unwrap();
             let (mut inbound, _) = listener.accept().await.unwrap();
-            let mut admission = MembershipAdmission::new(Arc::clone(&local), 4);
+
             let mut peers = PeerTable::new(
                 NeighborSettings {
                     max_neighbors: None,
@@ -275,55 +276,34 @@ mod tests {
                 4,
             )
             .unwrap();
-            let mut acknowledged = false;
             let mut responded = false;
-            while !(acknowledged && responded && peers.ping_target("java-anchor").is_some()) {
+            while !(responded && peers.ping_target("java-anchor").is_some()) {
                 let frame = read_frame(&mut inbound)
                     .await
                     .unwrap()
                     .expect("Java closed the transport");
                 if let Ok(ack) = membership::decode(&frame) {
-                    assert_eq!(ack.kind, SyncKind::Ack);
-                    assert_eq!(ack.sender, anchor);
-                    assert_eq!(ack.correlation, "rust-join");
-                    let seed = ack
-                        .records
-                        .into_iter()
-                        .find(|record| record.member.id == "java-anchor")
-                        .expect("Java syncAck did not include the seed");
-                    let request = admission
-                        .request(seed, None, Instant::now())
-                        .expect("Java seed did not start admission");
-                    write_frame(&mut outbound, &metadata::encode(&request).unwrap())
-                        .await
-                        .unwrap();
-                    assert!(peers.ping_target("java-anchor").is_none());
-                    acknowledged = true;
-                } else if let Ok(message) = metadata::decode(&frame) {
-                    match &message.payload {
-                        Payload::Request(target) => {
-                            assert_eq!(*target, local);
-                            assert_eq!(message.sender, anchor);
-                            let response = metadata::encode(&MetadataEnvelope {
-                                sender: address.clone(),
-                                correlation: message.correlation,
-                                payload: Payload::Response {
-                                    member: Arc::clone(&local),
-                                    bytes: vec![0xac, 0xed, 0, 5, 0x70],
-                                },
-                            })
+                    for request in bootstrap.acknowledge(ack, &records, Instant::now()) {
+                        write_frame(&mut outbound, &metadata::encode(&request).unwrap())
+                            .await
                             .unwrap();
-                            write_frame(&mut outbound, &response).await.unwrap();
+                        assert!(peers.ping_target("java-anchor").is_none());
+                    }
+                } else if let Ok(message) = metadata::decode(&frame) {
+                    match bootstrap.metadata(message, &records, Instant::now()) {
+                        Some(MetadataOutcome::Reply(response)) => {
+                            write_frame(&mut outbound, &metadata::encode(&response).unwrap())
+                                .await
+                                .unwrap();
                             responded = true;
                         }
-                        Payload::Response { .. } => {
-                            let peer = admission
-                                .confirm(message, None, Instant::now())
-                                .expect("Java metadata did not confirm the requested seed");
+                        Some(MetadataOutcome::Admitted(peer)) => {
                             assert_eq!(peer.member.id, "java-anchor");
                             assert_eq!(peer.member.address, anchor);
                             assert!(peers.upsert(&peer.member.id, &peer.member.address));
+                            records.insert(peer.member.id.clone(), peer);
                         }
+                        None => {}
                     }
                 }
             }
