@@ -254,6 +254,23 @@ introduce a crate, factory, generic repository or indirection to satisfy an acro
 An extension must name the existing owner and why a new state copy, task, lock,
 dependency or abstraction is necessary. Delete superseded mechanisms.
 
+### P2P transport choice
+
+`p2p-discovery` reuses Tokio TCP. The module implements the framing,
+message types and membership behavior that NanoFaaS uses with ScaleCube
+2.7.12. Mixed-node loopback probes cover admission in both directions
+and removal on departure. Keep the compatibility codecs at the transport
+boundary. [Wire fixtures](../../tools/java-oracles/p2p-cluster-envelope/README.md)
+and [mixed-node probes](../../tools/java-oracles/p2p-membership/README.md#mutual-admission-and-graceful-departure-at-a-java-seed)
+define the verified scope.
+
+`memberlist` offers membership and failure detection for Rust clusters.
+`libp2p` offers networking protocols including GossipSub. Their wire
+formats differ from the captured ScalaCube messages. Replacing the
+membership transport with either library would require a decision about
+mixed-cluster compatibility. [memberlist protocol](https://docs.rs/memberlist/latest/memberlist/#protocol)
+and [GossipSub specification](https://github.com/libp2p/specs/tree/master/pubsub/gossipsub).
+
 ## Increment acceptance
 
 Every DeepSeek assignment and Codex review records:
