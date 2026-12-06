@@ -374,3 +374,16 @@ fn round_inbox_cannot_call_the_auction_state() {
     assert_eq!(violations[0].source, "src/offload_round_inbox.rs");
     assert_eq!(violations[0].target, "src/offload_auction_state.rs");
 }
+
+#[test]
+fn p2p_transport_keeps_membership_above_the_frame_layer() {
+    let rule = RuleId::P2pTransportBoundary;
+    let evaluation = evaluate_fixture("application_violations", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    assert!(!evaluation.passed());
+    let violations = &report(&evaluation, rule).violations;
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].source, "src/p2p_transport.rs");
+    assert_eq!(violations[0].target, "src/p2p_membership_service.rs");
+    assert_eq!(violations[0].kind, ImportKind::Use);
+}

@@ -45,11 +45,13 @@ pub enum RuleId {
     AuctionStateBoundary,
     /// A round inbox decodes wire batches without calling state or transport services.
     AuctionInboxBoundary,
+    /// TCP framing stays independent of membership and application policy.
+    P2pTransportBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
@@ -59,6 +61,7 @@ impl RuleId {
         Self::NumericLeafBoundary,
         Self::AuctionStateBoundary,
         Self::AuctionInboxBoundary,
+        Self::P2pTransportBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -74,6 +77,7 @@ impl RuleId {
             Self::NumericLeafBoundary => "numeric-leaf-boundary",
             Self::AuctionStateBoundary => "auction-state-boundary",
             Self::AuctionInboxBoundary => "auction-inbox-boundary",
+            Self::P2pTransportBoundary => "p2p-transport-boundary",
         }
     }
 }
@@ -122,6 +126,10 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: RuleId::AuctionInboxBoundary,
         summary: "the round inbox may use the wire codec and has no access to the auction state or runtime",
+    },
+    Rule {
+        id: RuleId::P2pTransportBoundary,
+        summary: "P2P TCP transport may only reference the frame codec",
     },
 ];
 
@@ -220,6 +228,7 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
             is_named_application_module(path, &["offload_auction_state"])
         }
         RuleId::AuctionInboxBoundary => is_named_application_module(path, &["offload_round_inbox"]),
+        RuleId::P2pTransportBoundary => is_named_application_module(path, &["p2p_transport"]),
         RuleId::NumericLeafBoundary => is_named_application_module(
             path,
             &[
@@ -265,6 +274,10 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
                     &["offload_auction_codec", "offload_round_inbox"],
                 )
         }
+        RuleId::P2pTransportBoundary => {
+            is_flat_src_module(path)
+                && !is_named_application_module(path, &["p2p_frame", "p2p_transport"])
+        }
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, ORCHESTRATION_AND_API)
         }
@@ -284,7 +297,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         | RuleId::ConcurrencyPolicyBoundary
         | RuleId::NumericLeafBoundary
         | RuleId::AuctionStateBoundary
-        | RuleId::AuctionInboxBoundary => false,
+        | RuleId::AuctionInboxBoundary
+        | RuleId::P2pTransportBoundary => false,
     }
 }
 

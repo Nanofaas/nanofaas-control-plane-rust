@@ -1,4 +1,4 @@
-# Source-boundary rules (version 16)
+# Source-boundary rules (version 17)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -12,6 +12,7 @@ privately to install the configured provider.
 Version 16 allows invocation to privately import the same lifecycle facade for
 ordinary multi-replica admission. Codec and replica imports and facade
 re-exports remain forbidden.
+Version 17 checks the P2P TCP transport boundary.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -43,6 +44,7 @@ silently ignore it, so relocation must add explicit component ownership first.
 | `numeric-leaf-boundary` | `src/{flow_units,forecast_model,holt,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `forecast_model → holt`, `offload_solver → java_text` and `scaling_decision → java_text`. External Cargo edges are outside this source rule. |
 | `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
 | `auction-inbox-boundary` | `src/offload_round_inbox.rs` | All other flat internal modules except `offload_auction_codec`. Inline `cfg(test)` references count. The end-to-end auction test under `tests/support` is outside the named source selector. |
+| `p2p-transport-boundary` | `src/p2p_transport.rs` | All other flat internal modules except `p2p_frame`. Inline `cfg(test)` references count. |
 
 Review the rule table when adding a module. The numeric leaf rule allows only the
 named resolved internal edges. The other rules use the
@@ -136,7 +138,7 @@ repository check.
 | Fixture | Expected result |
 | --- | --- |
 | `concurrency_policy_violation` (numeric leaves) | Detects scaling decision reaching capacity and a test-only forecast model reaching the governor. |
-| `clean` | All eight rules pass and `lib.rs` can declare the modules. |
+| `clean` | All ten rules pass and `lib.rs` can declare the modules. |
 | `reexport_bypass` | Provider re-export in `lib.rs` is forbidden, preventing a downstream `crate::Client` reference from hiding its implementation origin. |
 | `direct_forbidden` | One `runtime-to-kubernetes` `use` violation. |
 | `aliased_use` | One `runtime-to-kubernetes` `use` violation through an alias. |
@@ -150,7 +152,7 @@ repository check.
 | `empty_rule_selection` | Evaluated with `rules = []`; fatal `no rules selected`. |
 | `nested_layout` | Fatal unsupported nested source layout, including the relocated file. |
 | `tests_excluded` | A resolved test-support reference exists in extraction but is excluded from the runtime rule. |
-| `application_violations` | One exact violation each for the Kubernetes, catalog, and HTTP-pool boundaries. |
+| `application_violations` | One exact violation each for the Kubernetes, catalog, and HTTP-pool boundaries. The P2P transport rule reports a test-only import from the membership service and permits the frame-codec import. |
 | `concurrency_policy_violation` | Two violations for formula code importing capacity and capacity importing the governor. |
 
 ## Exceptions and non-goals
