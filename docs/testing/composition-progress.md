@@ -926,3 +926,38 @@ for mode in legacy-scheduled legacy-mesh-forward mesh-forward; do
       "$control_plane_package" "$one_shot_workload_archive" "$mode"
 done
 ```
+
+### Ripetizione nominale con affinità CPU
+
+Il core `ce20c31` ha ripetuto il protocollo nominale con l’intero
+harness vincolato ai core fisici locali 11, 12, 16, 17, 18 e 19,
+senza compilazioni concorrenti. Su 210.000 slot è rimasto tardivo un
+solo arrivo del generatore nel secondo trial. Le 209.999 richieste
+inviate hanno tutte restituito il risultato atteso. Il verdetto
+nominale rimane inconclusivo per la regola sul rate offerto.
+
+Il picco RSS mediano dei tre trial è **8.339.456 B (7,95 MiB)**.
+Il processo dei cinque cicli ha raggiunto 8.429.568 B. Gli otto
+svuotamenti hanno riportato a zero tutti e cinque i gauge in
+30,42–30,52 s. CPU mediana del server 21,79 s per trial. Latenze
+mediane tra trial p50 6,07 ms, p95 6,36 ms e p99 6,48 ms.
+
+Il comando di riproduzione della misura nominale usa
+`taskset -c 11,12,16,17,18,19` prima di `python3`, nel namespace
+loopback. Gli SHA-256 ricalcolati dei dati grezzi sono
+`09ca7f73a5c8bce77f95bc732a94ae52424432b937f4191ecdb692af1f38daec`
+per il carico e
+`25ef835cada697b3ffb15b251488bed7cdd66283d940acb4de18e1215c093e02`
+per i campioni. I due collaudi forniscono la misura RSS e il drain del
+profilo osservato. Non è stato programmato un terzo tentativo con lo
+stesso generatore.
+
+### Credenziali Kubernetes nel binario pubblico
+
+Il binario `java-default` di `ce20c31` è stato avviato con un
+kubeconfig sintetico. Il provider ha invocato una sola volta il comando
+`exec` di test e ha inviato il token risultante all’API simulata su
+loopback durante la registrazione. Il processo è uscito con codice 0.
+Sostituendo la credenziale con un `auth-provider` OIDC sintetico,
+l’avvio è fallito con l’errore esplicito sul tipo di credenziale,
+codice 1 e zero richieste ulteriori all’API simulata.
