@@ -209,18 +209,24 @@ verificata con 453 test workspace e prove TCP di saturazione in entrambe le
 direzioni. [Evidenza e limiti](docs/testing/management-capacity-progress.md).
 
 
-Per scegliere limiti più bassi sull’edge, il flag Rust `--max-api-connections`
-controlla i socket API in ingresso (default invariato: 1.024); i probe conservano
-otto posti separati. Esempio con 16 connessioni API e corpi JSON fino a 64 KiB:
+### Profilo edge per payload piccoli
+
+Esempio opt-in con 16 socket API, richieste JSON fino a 64 KiB e risposte
+upstream fino a 1 MiB per tentativo.
 
 ```bash
-cargo run -p nanofaas-control-plane --locked -- --max-api-connections 16 \
-  --nanofaas.invocation-capacity.ingress-body-bytes=65536
+cargo run -p nanofaas-control-plane --locked --release -- \
+  --max-api-connections 16 \
+  --nanofaas.invocation-capacity.ingress-body-bytes=65536 \
+  --nanofaas.http-client.max-in-memory-size-mb=1
 ```
 
-Il limite dei corpi riguarda anche registrazioni, PATCH e callback. I socket
-API eccedenti vengono chiusi subito, senza coda. Questi limiti espliciti non
-costituiscono un tetto RSS e non configurano il pool HTTP in uscita.
+Il limite in ingresso si applica anche a registrazioni, PATCH e callback. I
+socket API eccedenti vengono chiusi subito, senza coda. Il listener di
+management ha otto posti dedicati. Il limite di 1 MiB riguarda ciascuna
+risposta upstream. La retention degli esiti e la capacità del pool per
+destinazione si configurano separatamente. La memoria complessiva dipende
+anche dalla concorrenza e dai tentativi fisici ancora aperti dopo un callback.
 
 Per la modalità volatile esplicita (test, nessun accesso al disco):
 

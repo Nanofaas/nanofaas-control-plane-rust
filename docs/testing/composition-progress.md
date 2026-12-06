@@ -762,3 +762,59 @@ NANOFAAS_MEASURE_K8S_BINARY="$default_artifact/nanofaas-control-plane" \
   --features async-queue,autoscaler,build-metadata,concurrency-control,k8s-deployment-provider,offload,runtime-config,sync-queue \
   --test catalog_restart binary_kubeconfig_runs_managed_function_in_both_catalog_modes -- --nocapture
 ```
+
+### Misura nominale del core
+
+Il core release `4ed6997` ha completato il protocollo nominale in un
+namespace Linux con solo loopback. Il generatore ha programmato tre
+trial con 60 s a riposo e 600 s a 100 richieste/s, seguiti da cinque cicli
+di 60 s di carico e svuotamento. Input e output JSON da 1 KiB, concorrenti
+al massimo 16 richieste, ritardo upstream di 5 ms, nessun retry e TTL
+sincrono di 30 s.
+
+| Fase | Offerte | Inviate e completate | Slot tardivi | Picco RSS server campionato |
+| --- | ---: | ---: | ---: | ---: |
+| Trial 1 | 60.000 | 60.000 | 0 | 8.458.240 B |
+| Trial 2 | 60.000 | 59.999 | 1 | 8.355.840 B |
+| Trial 3 | 60.000 | 60.000 | 0 | 8.531.968 B |
+| Cinque cicli | 30.000 | 30.000 | 0 | 8.400.896 B |
+
+Tutte le 209.999 richieste inviate hanno restituito il risultato atteso.
+Zero rifiuti, errori di trasporto, richieste residue o slot saltati per
+concorrenza. Un arrivo del generatore ha superato la sua finestra di
+invio nel trial 2. Il verdetto nominale è **inconclusivo** per quello slot.
+
+Il picco RSS mediano del server nei trial è **8.458.240 B (8,07 MiB)**,
+uguale alla mediana dei massimi del kernel. CPU mediana del server
+25,81 s per trial. Latenze mediane tra trial p50 6,23 ms, p95 6,69 ms e
+p99 6,94 ms. Le librerie condivise rilevate per il binario occupano
+2.141.232 B. Il report attribuisce separatamente memoria e CPU al
+generatore Python e all’upstream.
+
+Gli otto svuotamenti hanno riportato a zero tutti e cinque i gauge
+controllati in 30,44–30,55 s. Negli ultimi due cicli l’ultimo campione RSS
+è stato 8.400.896 B in entrambi. Queste osservazioni valgono per il
+carico keyless con retry zero.
+
+```sh
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec env -i PATH=/usr/bin:/bin LANG=C python3 -B scripts/measure_local.py \
+    --binary "$1/nanofaas-control-plane" --manifest "$1/artifact-manifest.json" --output "$2"' \
+  sh "$core_artifact" "$measurement_dir"
+```
+
+Gli SHA-256 dei dati grezzi corrispondono ai valori nel report locale.
+
+| File | SHA-256 |
+| --- | --- |
+| `raw-load-results.json` | `239e9e9d96ec983638d6a708deb1171f49388b9c474a6e5af84a75533ac67166` |
+| `raw-samples.json` | `4acc01409d9bd53160387626a0185f2c133b82473e81f12f1cb08216afacfd98` |
+
+### Prova del profilo edge per payload piccoli
+
+Lo stesso binario è stato avviato con i tre flag del
+[profilo edge](../../README.md#profilo-edge-per-payload-piccoli). Su loopback
+una funzione EXTERNAL con retry zero ha restituito un corpo JSON da
+1.048.576 B con HTTP 200. Un corpo da 1.048.577 B ha prodotto HTTP 502
+`EXTERNAL_ERROR`. L’upstream ha ricevuto due richieste, il listener
+management ha risposto 200 e il processo è uscito con codice 0.
