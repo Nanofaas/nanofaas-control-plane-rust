@@ -9,6 +9,8 @@ use tokio::{
 
 use super::LogicalEpochs;
 use crate::AppState;
+#[cfg(all(feature = "forecasting", offload_profiles))]
+use crate::offload_actuation::LegacyWindow;
 use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::epoch_tick;
@@ -68,6 +70,55 @@ impl LogicalEpochs {
             .ok_or(ActuationError::Phase)?;
         self.publish_active();
         Ok(outcome)
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(crate) async fn confirm_v1<S, F>(
+        &mut self,
+        state: &AppState,
+        epoch: i64,
+        window: LegacyWindow,
+        inbound: &mut mpsc::Receiver<InboundPeer>,
+        send: &S,
+        peers_current: impl Fn() -> bool,
+    ) -> Result<ActivationOutcome, ActuationError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        if !peers_current() {
+            return Err(ActuationError::Phase);
+        }
+        self.prepare_v1(state, epoch).await?;
+        let (preparation_budget, peer_timeout) = self.preparation_limits(
+            self.pending
+                .as_ref()
+                .and_then(|pending| pending.configuration.as_deref()),
+        );
+        let reserve = Duration::from_millis(100).min(preparation_budget / 10);
+        let actuation = &mut self
+            .pending
+            .as_mut()
+            .ok_or(ActuationError::Phase)?
+            .actuation;
+        let deadline = actuation.preparation_deadline();
+        if !actuation.readiness_open() || !peers_current() {
+            return Err(ActuationError::Phase);
+        }
+        let readiness = actuation.readiness().ok_or(ActuationError::Phase)?;
+        let mut exchange = Exchange {
+            readiness,
+            inbound,
+            deadline,
+            origin: window.origin,
+            peers_current: &peers_current,
+            generation: |name: &str, generation| generation_is_current(state, name, generation),
+        };
+        let complete = exchange.run(send, peer_timeout, reserve).await?;
+        if !peers_current() {
+            return Err(ActuationError::Phase);
+        }
+        self.finish_v1(state, epoch, complete)
     }
 
     /// Keep processing correlated retries after finalizing the published picker.

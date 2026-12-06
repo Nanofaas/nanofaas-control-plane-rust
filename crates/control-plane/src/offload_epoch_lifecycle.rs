@@ -464,17 +464,6 @@ impl LogicalEpochs {
         Ok(())
     }
 
-    /// Sessionless readiness access for the staged V1 epoch.
-    pub(crate) fn readiness_v1(&mut self, epoch: i64) -> Option<&mut Readiness> {
-        if self.draining || self.session.is_some() {
-            return None;
-        }
-        self.pending
-            .as_mut()
-            .filter(|pending| pending.epoch == epoch)
-            .and_then(|pending| pending.actuation.readiness())
-    }
-
     /// Finalize the V1 readiness exchange before `starts_at` without publishing
     /// the route. Activation remains a separate caller-owned seam.
     pub(crate) fn finish_v1(
@@ -482,17 +471,18 @@ impl LogicalEpochs {
         state: &AppState,
         epoch: i64,
         exchange_complete: bool,
-    ) -> Result<(), ActuationError> {
+    ) -> Result<crate::offload_actuation::ActivationOutcome, ActuationError> {
         if self.draining || self.session.is_some() || self.latest != Some(epoch) {
             return Err(ActuationError::Phase);
         }
-        self.pending
+        let actuation = &mut self
+            .pending
             .as_mut()
             .filter(|pending| pending.epoch == epoch)
             .ok_or(ActuationError::Phase)?
-            .actuation
-            .finish(state, exchange_complete)?;
-        Ok(())
+            .actuation;
+        actuation.finish(state, exchange_complete)?;
+        actuation.activation_outcome().ok_or(ActuationError::Phase)
     }
 
     #[cfg(all(feature = "forecasting", offload_profiles))]

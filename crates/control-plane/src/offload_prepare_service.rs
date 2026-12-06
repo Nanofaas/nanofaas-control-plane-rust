@@ -7,10 +7,11 @@ use tokio::{
     time::Instant,
 };
 
-use super::{Owner, receive_prior_epoch};
+use super::{LegacyRouteClock, Owner, receive_prior_epoch};
+use crate::offload_actuation::LegacyWindow;
 use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
 use crate::offload_coordinator::Progress;
-use crate::offload_settings::LogicalWindow;
+use crate::offload_settings::{LogicalWindow, Snapshot};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PeerContact {
@@ -87,6 +88,16 @@ pub(super) struct Preparation {
     pub(super) members: Option<Members>,
 }
 
+pub(super) struct LegacyPreparation {
+    pub(super) epoch: i64,
+    pub(super) starts_at: jiff::Timestamp,
+    pub(super) ends_at: jiff::Timestamp,
+    pub(super) started: Instant,
+    pub(super) incarnation: Arc<str>,
+    pub(super) local: LocalContact,
+    pub(super) membership: Membership,
+}
+
 pub(super) enum PrepareError {
     Invalid(&'static str),
     Conflict,
@@ -153,6 +164,119 @@ impl Owner {
             });
         }
         result
+    }
+
+    pub(super) async fn prepare_legacy_auction<S, F>(
+        &mut self,
+        work: LegacyPreparation,
+        snapshot: Arc<Snapshot>,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+        clock: &LegacyRouteClock,
+    ) -> Result<(LegacyWindow, PeerFence), PrepareError>
+    where
+        S: Fn(String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        let LegacyPreparation {
+            epoch,
+            starts_at,
+            ends_at,
+            started,
+            incarnation,
+            local,
+            membership,
+        } = work;
+        let window_open = || clock().is_some_and(|now| now < starts_at);
+        if epoch < 0 || ends_at <= starts_at || !window_open() {
+            return Err(PrepareError::Failed("INVALID_WINDOW_OR_CLOCK"));
+        }
+        if self.last_prepared_epoch.is_some_and(|last| epoch <= last) {
+            return Err(PrepareError::Failed("EPOCH_NOT_MONOTONIC"));
+        }
+        let peers = PeerFence::capture(local, Arc::clone(&incarnation), membership, None);
+        let current = || peers_current() && peers.current() && window_open();
+        if !current() {
+            return Err(PrepareError::Failed("PEER_CHANGED"));
+        }
+
+        let state = self.state.clone();
+        let observe = Arc::clone(clock);
+        let members = peers.incarnations();
+        let configured = tokio::task::spawn_blocking(move || {
+            let node = &state.config().forecasting.node_id;
+            let input = state
+                .freeze_one_shot_inputs(
+                    &snapshot,
+                    node,
+                    starts_at.as_nanosecond(),
+                    ends_at.as_nanosecond(),
+                )
+                .map_err(|_| {
+                    PrepareError::Invalid("incompatible calibration or unavailable forecast")
+                })?;
+            let observed = observe().ok_or(PrepareError::Failed("CLOCK_UNAVAILABLE"))?;
+            Ok(ConfiguredEpoch::begin_v1(
+                input,
+                &snapshot,
+                epoch,
+                incarnation.to_string(),
+                members,
+                started,
+                (observed, Instant::now()),
+            ))
+        })
+        .await
+        .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
+        if matches!(
+            &configured,
+            Ok(_) | Err(StartError::Solver(_) | StartError::AttemptExpired)
+        ) {
+            self.last_prepared_epoch = self.last_prepared_epoch.max(Some(epoch));
+        }
+        let mut configured = configured.map_err(|error| match error {
+            StartError::Invalid => PrepareError::Failed("INVALID_AUCTION_INPUTS"),
+            StartError::Expired | StartError::AttemptExpired => {
+                PrepareError::Failed("AUCTION_EXPIRED")
+            }
+            StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
+        })?;
+        let lifecycle = &mut self.lifecycle;
+        let state = &self.state;
+        let progress = configured
+            .drive(&mut self.inbound, send, current, |incoming| {
+                receive_prior_epoch(lifecycle, state, incoming, peers_current());
+            })
+            .await;
+        match progress {
+            Progress::Completed if current() => {}
+            Progress::Expired => return Err(PrepareError::Failed("AUCTION_EXPIRED")),
+            Progress::PeerChanged | Progress::Completed if !window_open() => {
+                return Err(PrepareError::Failed("INVALID_WINDOW_OR_CLOCK"));
+            }
+            Progress::PeerChanged | Progress::Completed => {
+                return Err(PrepareError::Failed("PEER_CHANGED"));
+            }
+            _ => return Err(PrepareError::Failed("AUCTION_FAILED")),
+        }
+        let (coordinator, forecasts, snapshot, window) = configured
+            .into_v1_activation()
+            .ok_or(PrepareError::Failed("STAGING_FAILED"))?;
+        let local_fallback = coordinator.auction().local_fallback();
+        let observed = clock().ok_or(PrepareError::Failed("CLOCK_UNAVAILABLE"))?;
+        lifecycle
+            .stage_v1(
+                state,
+                coordinator,
+                forecasts,
+                local_fallback,
+                Some(snapshot),
+                window,
+                observed,
+            )
+            .await
+            .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
+        Ok((window, peers))
     }
 
     async fn prepare_epoch<S, F>(

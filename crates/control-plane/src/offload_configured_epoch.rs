@@ -120,7 +120,6 @@ impl ConfiguredEpoch {
     /// the original monotonic start and paired clocks sampled after freezing
     /// input. Auction budgeting uses the original start. Projection of the
     /// replica window uses the monotonic sample paired with UTC.
-    #[cfg_attr(not(test), allow(dead_code))] // runtime integration supplies the caller
     pub(crate) fn begin_v1(
         input: PreparedEpoch,
         snapshot: &Arc<Snapshot>,
@@ -327,7 +326,6 @@ impl ConfiguredEpoch {
         (self.coordinator, self.forecasts, self.configuration)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // runtime integration supplies the caller
     pub(crate) fn into_v1_activation(
         self,
     ) -> Option<(

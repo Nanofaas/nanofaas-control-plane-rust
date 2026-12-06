@@ -114,6 +114,16 @@ pub(crate) struct Snapshot {
 #[cfg(all(unix, feature = "forecasting", offload_profiles))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LegacyUtcWindow {
+    #[serde(deserialize_with = "instant")]
+    pub(crate) starts_at: Timestamp,
+    #[serde(deserialize_with = "instant")]
+    pub(crate) ends_at: Timestamp,
+}
+
+#[cfg(all(unix, feature = "forecasting", offload_profiles))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LogicalWindow {
     #[serde(deserialize_with = "instant")]
     pub(crate) starts_at: Timestamp,

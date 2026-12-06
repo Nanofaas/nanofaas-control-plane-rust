@@ -137,12 +137,24 @@ enum ConfigureError {
     Invalid(&'static str),
 }
 
+#[cfg(all(feature = "forecasting", offload_profiles))]
+struct LegacyPrepare {
+    epoch: i64,
+    window: crate::offload_settings::LegacyUtcWindow,
+    local: prepare_service::LocalContact,
+    membership: prepare_service::Membership,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    reply: oneshot::Sender<Result<ActivationOutcome, prepare_service::PrepareError>>,
+}
+
 enum Command {
     Stage(Box<Stage>),
     #[cfg(all(feature = "forecasting", offload_profiles))]
     Configure(Box<Configure>),
     #[cfg(all(feature = "forecasting", offload_profiles))]
     Prepare(prepare_service::Prepare),
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    PrepareLegacy(LegacyPrepare),
     #[cfg(all(feature = "forecasting", offload_profiles))]
     Arm(scheduled_service::Start),
     #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -424,6 +436,8 @@ impl Owner {
                     #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::Prepare(command)) => self.prepare(command, &send_auction, &peers_current).await,
                     #[cfg(all(feature = "forecasting", offload_profiles))]
+                    Some(Command::PrepareLegacy(command)) => self.prepare_legacy(command, &send, &peers_current, &legacy_clock).await,
+                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::Arm(command)) => self.arm(command),
                     #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::DrainAndRelease { permit, reply }) => {
@@ -465,6 +479,103 @@ impl Owner {
                 }
             }
         }
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    async fn prepare_legacy<S, F>(
+        &mut self,
+        command: LegacyPrepare,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+        clock: &LegacyRouteClock,
+    ) where
+        S: Fn(EpochTopic, String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        use prepare_service::{LegacyPreparation, PrepareError};
+        let LegacyPrepare {
+            epoch,
+            window,
+            local,
+            membership,
+            permit,
+            reply,
+        } = command;
+        let result = async {
+            let snapshot = self
+                .state
+                .offload_inputs()
+                .snapshot()
+                .ok_or(PrepareError::Conflict)?;
+            if snapshot.settings.schema_version != 1
+                || snapshot.settings.scheduled
+                || self.lifecycle.session.is_some()
+            {
+                return Err(PrepareError::Conflict);
+            }
+            let incarnation: Arc<str> = (local)()
+                .ok_or(PrepareError::Failed("LOCAL_ENDPOINT_UNAVAILABLE"))?
+                .incarnation
+                .into();
+            let started = tokio::time::Instant::now();
+            self.administration.send_modify(|admin| admin.busy = true);
+            let send_auction = |peer, bytes| send(EpochTopic::LegacyAuction, peer, bytes);
+            let send_ready = |peer, bytes| send(EpochTopic::LegacyReadiness, peer, bytes);
+            let ready = async {
+                let (window_projection, fence) = self
+                    .prepare_legacy_auction(
+                        LegacyPreparation {
+                            epoch,
+                            starts_at: window.starts_at,
+                            ends_at: window.ends_at,
+                            started,
+                            incarnation: Arc::clone(&incarnation),
+                            local,
+                            membership,
+                        },
+                        snapshot,
+                        &send_auction,
+                        peers_current,
+                        clock,
+                    )
+                    .await?;
+                let current = || {
+                    peers_current()
+                        && fence.current()
+                        && clock().is_some_and(|now| now < window.starts_at)
+                };
+                self.lifecycle
+                    .confirm_v1(
+                        &self.state,
+                        epoch,
+                        window_projection,
+                        &mut self.inbound,
+                        &send_ready,
+                        current,
+                    )
+                    .await
+                    .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))
+            }
+            .await;
+            let status = ready
+                .as_ref()
+                .map_or("FAILED", |report| report.status.as_str());
+            self.record_event(
+                epoch,
+                &incarnation,
+                status,
+                status != "PREPARED",
+                started.elapsed(),
+            );
+            self.administration.send_modify(|admin| {
+                admin.busy = false;
+                admin.state = status;
+            });
+            ready
+        }
+        .await;
+        drop(permit);
+        let _ = reply.send(result);
     }
 
     #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -627,9 +738,9 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
-        if settings.schema_version != 2 || settings.scheduled && self.scheduled.is_none() {
+        if settings.scheduled && (settings.schema_version == 1 || self.scheduled.is_none()) {
             return Err(ConfigureError::Invalid(
-                "this service requires V2 and a transport for scheduled mode",
+                "scheduled mode requires a supported scheduler",
             ));
         }
         if settings.scheduled
@@ -641,10 +752,11 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
-        if !settings
-            .session_id
-            .as_deref()
-            .is_some_and(|session| lifecycle.accepts_session(session))
+        let matches_protocol = match settings.session_id.as_deref() {
+            Some(session) => lifecycle.accepts_session(session),
+            None => lifecycle.session.is_none(),
+        };
+        if !matches_protocol
             || lifecycle
                 .grid
                 .is_some_and(|grid| grid != (settings.anchor, settings.period))

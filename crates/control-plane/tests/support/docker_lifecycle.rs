@@ -3057,9 +3057,23 @@ async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
         )
     };
     assert!(!lifecycle.activate_v1(&clock));
-    lifecycle.prepare_v1(&state, 1).await.unwrap();
+    let (_keep_open, mut readiness_inbox) = tokio::sync::mpsc::channel(1);
+    let no_peer = |_, _| -> std::future::Ready<Option<Vec<u8>>> {
+        panic!("a solo V1 auction has no readiness destinations")
+    };
+    assert!(
+        lifecycle
+            .confirm_v1(&state, 1, window, &mut readiness_inbox, &no_peer, || false)
+            .await
+            .is_err()
+    );
     assert!(lifecycle.legacy_publication_window().is_none());
-    lifecycle.finish_v1(&state, 1, true).unwrap();
+    let outcome = lifecycle
+        .confirm_v1(&state, 1, window, &mut readiness_inbox, &no_peer, || true)
+        .await
+        .unwrap();
+    assert_eq!(outcome.status.as_str(), "PREPARED");
+    assert_eq!(outcome.ready_replicas["echo"], 1);
     assert_eq!(
         lifecycle.legacy_publication_window(),
         Some((window.starts_at, window.ends_at))

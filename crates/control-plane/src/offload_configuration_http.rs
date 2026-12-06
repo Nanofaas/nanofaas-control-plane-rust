@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 #[path = "offload_diagnostics_http.rs"]
 mod diagnostics_http;
@@ -25,14 +25,14 @@ use super::prepare_service::{
 use super::scheduled_service::{Start, StartBody};
 use super::{
     ActivationFailure, ActivationTicket, Administration, ClockHealth, Command, Configure,
-    ConfigureError, LogicalEpochService,
+    ConfigureError, LegacyPrepare, LogicalEpochService,
 };
 use crate::AppState;
 use crate::offload_actuation::ActivationOutcome;
 use crate::offload_epoch_lifecycle::RouteView;
 use crate::offload_profile_http::{conflict, document, invalid, json_revision, require_json};
 use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
-use crate::offload_settings::{LogicalWindow, MAX_BYTES, OneShotSettings};
+use crate::offload_settings::{LegacyUtcWindow, LogicalWindow, MAX_BYTES, OneShotSettings};
 use crate::service_profiles::content_hash;
 
 #[derive(Clone)]
@@ -70,6 +70,10 @@ impl LogicalEpochService {
             .route(
                 "/v1/admin/offload/one-shot/epochs/{epoch}/events",
                 get(events),
+            )
+            .route(
+                "/v1/admin/offload/one-shot/epochs/{epoch}/prepare",
+                post(prepare_legacy),
             )
             .route("/v1/admin/offload/one-shot/clock-health", put(clock_health))
             .route(
@@ -306,6 +310,66 @@ async fn start(
     }
 }
 
+async fn prepare_request<W>(
+    preparation: Arc<Semaphore>,
+    request: Request,
+    invalid_window: &'static str,
+) -> Result<(OwnedSemaphorePermit, W), Response>
+where
+    W: serde::de::DeserializeOwned + Send + 'static,
+{
+    require_json(request.headers()).map_err(IntoResponse::into_response)?;
+    let body = document(request, MAX_BYTES)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let permit = preparation.try_acquire_owned().map_err(|_| conflict())?;
+    match tokio::task::spawn_blocking(move || serde_json::from_slice::<W>(&body)).await {
+        Ok(Ok(window)) => Ok((permit, window)),
+        Ok(Err(_)) => Err(invalid(invalid_window)),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    }
+}
+
+async fn prepare_legacy(
+    State(admin): State<Admin>,
+    Path(epoch): Path<String>,
+    request: Request,
+) -> Response {
+    let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let (permit, window) =
+        match prepare_request::<LegacyUtcWindow>(admin.preparation, request, "invalid UTC window")
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
+    let (reply, result) = oneshot::channel();
+    if admin
+        .commands
+        .send(Command::PrepareLegacy(LegacyPrepare {
+            epoch,
+            window,
+            local: admin.active_endpoint,
+            membership: admin.membership,
+            permit,
+            reply,
+        }))
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match result.await {
+        Ok(Ok(outcome)) => activation_response(&outcome),
+        Ok(Err(PrepareError::Invalid(message))) => invalid(message),
+        Ok(Err(PrepareError::Conflict)) => conflict(),
+        Ok(Err(PrepareError::Failed(reason))) => failed(reason, jiff::Timestamp::now()),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 async fn prepare(
     State(admin): State<Admin>,
     Path((session, epoch)): Path<(String, String)>,
@@ -314,24 +378,16 @@ async fn prepare(
     let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if let Err(status) = require_json(request.headers()) {
-        return status.into_response();
-    }
-    let body = match document(request, MAX_BYTES).await {
-        Ok(body) => body,
-        Err(status) => return status.into_response(),
+    let (permit, window) = match prepare_request::<LogicalWindow>(
+        admin.preparation,
+        request,
+        "invalid logical window",
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(response) => return response,
     };
-    let Ok(permit) = admin.preparation.try_acquire_owned() else {
-        return conflict();
-    };
-    let window =
-        match tokio::task::spawn_blocking(move || serde_json::from_slice::<LogicalWindow>(&body))
-            .await
-        {
-            Ok(Ok(window)) => window,
-            Ok(Err(_)) => return invalid("invalid logical window"),
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        };
     let Some(local) = (admin.active_endpoint)() else {
         return conflict();
     };
