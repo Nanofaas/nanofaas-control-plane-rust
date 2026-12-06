@@ -9,6 +9,16 @@ in locale con lo SDK Rust originale. Le prove coprono V1 manuale e
 schedulato e l’inoltro tra due nodi in V1 e V2. La composizione, i limiti
 e il lavoro ancora aperto sono nella [roadmap](docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo).
 
+Il core release Linux x86_64 occupa **7,24 MiB**. La ripetizione del
+carico di riferimento ha misurato **7,95 MiB di picco RSS mediano** e
+ha completato tutte le 209.999 richieste inviate. Il generatore ha
+saltato uno slot. I risultati valgono per richieste JSON da 1 KiB,
+concorrenza 16 e retry disabilitato. [Misura e protocollo](docs/testing/composition-progress.md#ripetizione-nominale-con-affinità-cpu)
+
+Il [bundle locale Docker one-shot](docs/testing/composition-progress.md#bundle-locale-docker-one-shot)
+include il control plane, la funzione di prova originale, l’OpenAPI
+servito, i manifest e i checksum.
+
 **Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.
 
 L’incremento [async-queue HTTP/ownership](docs/testing/m3-async-queue-progress.md)
