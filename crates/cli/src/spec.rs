@@ -219,9 +219,59 @@ pub(crate) fn read_spec_document(path: &Path) -> Result<Value, CliError> {
         .map_err(|_| CliError::Runtime(io_message))
 }
 
-pub(crate) fn decode_spec(path: &Path, document: Value) -> Result<Spec, CliError> {
+pub(crate) fn decode_spec(path: &Path, mut document: Value) -> Result<Spec, CliError> {
+    // Java's file reader ignores unknown properties at each nesting level.
+    // Keep that policy at the file boundary so the shared HTTP DTOs stay strict.
+    if let Some(resources) = document.get_mut("resources") {
+        keep_file_fields(Some(resources), &["requests", "limits"]);
+        for kind in ["requests", "limits"] {
+            keep_file_fields(resources.get_mut(kind), &["cpu", "memoryMiB"]);
+        }
+    }
+    if let Some(scaling) = document.get_mut("scalingConfig") {
+        keep_file_fields(
+            Some(scaling),
+            &[
+                "strategy",
+                "minReplicas",
+                "maxReplicas",
+                "metrics",
+                "concurrencyControl",
+            ],
+        );
+        if let Some(metrics) = scaling.get_mut("metrics").and_then(Value::as_array_mut) {
+            for metric in metrics {
+                keep_file_fields(Some(metric), &["type", "target", "query"]);
+            }
+        }
+        keep_file_fields(
+            scaling.get_mut("concurrencyControl"),
+            &[
+                "mode",
+                "targetInFlightPerPod",
+                "minTargetInFlightPerPod",
+                "maxTargetInFlightPerPod",
+                "upscaleCooldownMs",
+                "downscaleCooldownMs",
+                "highLoadThreshold",
+                "lowLoadThreshold",
+                "targetLatencyMs",
+                "weight",
+            ],
+        );
+    }
+    keep_file_fields(
+        document.get_mut("offload"),
+        &["enabled", "targetUrl", "mode"],
+    );
     serde_json::from_value(document)
         .map_err(|_| CliError::Runtime(format!("Failed to read YAML: {}", path.display())))
+}
+
+fn keep_file_fields(value: Option<&mut Value>, known: &[&str]) {
+    if let Some(fields) = value.and_then(Value::as_object_mut) {
+        fields.retain(|name, _| known.contains(&name.as_str()));
+    }
 }
 
 // CPU quantities have Java BigDecimal semantics, including scale. serde_yaml's

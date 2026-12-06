@@ -2237,6 +2237,91 @@ futureField: ignored
 }
 
 #[test]
+fn apply_ignores_unknown_nested_file_fields_without_rounding_cpu() {
+    let home = TempDir::new();
+    let spec = home.write(
+        "spec.yaml",
+        "\
+name: echo
+image: example/echo:1
+executionMode: EXTERNAL
+endpointUrl: http://127.0.0.1:1/echo
+maxRetries: 0
+env:
+  futureField: keep-as-environment-key
+resources:
+  futureField: ignore-at-resources
+  requests:
+    cpu: 1.000000000000000000001
+    memoryMiB: 32
+    futureField: ignore-at-quantity
+scalingConfig:
+  minReplicas: 2
+  futureField: ignore-at-scaling
+  metrics:
+    - type: cpu
+      query: rate(example[1m])
+      futureField: ignore-at-metric
+  concurrencyControl:
+    mode: FIXED
+    targetInFlightPerPod: 3
+    futureField: ignore-at-controller
+offload:
+  enabled: true
+  mode: ALWAYS
+  futureField: ignore-at-offload
+",
+    );
+    let server = FakeServer::start(vec![FakeResponse::json(
+        201,
+        function_details("echo", "example/echo:1"),
+    )]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let body = requests[0].json();
+    for path in [
+        "/resources/futureField",
+        "/resources/requests/futureField",
+        "/scalingConfig/futureField",
+        "/scalingConfig/metrics/0/futureField",
+        "/scalingConfig/concurrencyControl/futureField",
+        "/offload/futureField",
+    ] {
+        assert!(body.pointer(path).is_none(), "{path} was forwarded");
+    }
+    assert_eq!(body["env"]["futureField"], "keep-as-environment-key");
+    assert_eq!(
+        body["resources"]["requests"]["cpu"].to_string(),
+        "1.000000000000000000001"
+    );
+    assert_eq!(body["resources"]["requests"]["memoryMiB"], 32);
+    assert_eq!(body["scalingConfig"]["minReplicas"], 2);
+    assert_eq!(
+        body["scalingConfig"]["metrics"][0]["query"],
+        "rate(example[1m])"
+    );
+    assert_eq!(
+        body["scalingConfig"]["concurrencyControl"]["targetInFlightPerPod"],
+        3
+    );
+    assert_eq!(body["offload"]["mode"], "ALWAYS");
+}
+
+#[test]
 fn apply_rejects_malformed_yaml() {
     let home = TempDir::new();
     let spec = home.write("spec.yaml", "name: [\n");
