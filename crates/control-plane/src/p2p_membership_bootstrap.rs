@@ -10,7 +10,7 @@ use crate::{
     generation::format_uuid_v4,
     p2p_membership_admission::{MembershipAdmission, namespaces_related},
     p2p_membership_sync::{
-        Member, MembershipRecord, MembershipSync, SyncKind,
+        Member, MemberStatus, MembershipRecord, MembershipSync, SyncKind,
         metadata::{MetadataEnvelope, Payload},
     },
 };
@@ -52,6 +52,14 @@ impl MembershipBootstrap {
 
     pub(crate) fn local_member(&self) -> &Arc<Member> {
         &self.local.member
+    }
+
+    pub(crate) fn departure(&self) -> Arc<MembershipRecord> {
+        Arc::new(MembershipRecord {
+            status: MemberStatus::Leaving,
+            incarnation: self.local.incarnation.wrapping_add(1),
+            ..(*self.local).clone()
+        })
     }
 
     pub(crate) fn sync(

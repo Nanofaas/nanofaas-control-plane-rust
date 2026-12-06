@@ -12,7 +12,7 @@ use tokio::{
 
 use crate::p2p_frame::{read_frame, write_frame};
 
-const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct PeerTransport {
     address: SocketAddr,

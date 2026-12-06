@@ -13,7 +13,7 @@ use rand::seq::IteratorRandom;
 use tokio::{
     sync::{oneshot, watch},
     task::{JoinHandle, JoinSet},
-    time::{Instant as TokioInstant, sleep_until},
+    time::{Instant as TokioInstant, sleep_until, timeout},
 };
 
 use crate::{
@@ -25,10 +25,10 @@ use crate::{
         self as membership, MAX_RECORDS, Member, MemberStatus, MembershipRecord, MembershipSync,
         SyncKind,
         detector::{self, AckType, DetectorMessage, Kind},
-        gossip::{self, MembershipGossip},
+        gossip::{self, Gossip, MembershipGossip},
         metadata::{self, MetadataEnvelope, Payload},
     },
-    p2p_transport::{self, PeerTransport},
+    p2p_transport::{self, FRAME_TIMEOUT, PeerTransport},
 };
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
@@ -142,7 +142,7 @@ impl Owner {
         let mut initial_seeds = seeds.as_slice();
         let mut next_sync = Instant::now() + SYNC_INTERVAL;
 
-        loop {
+        let graceful = loop {
             self.expire_suspicions(Instant::now());
             while sends.len() < self.capacity {
                 let now = Instant::now();
@@ -201,7 +201,7 @@ impl Owner {
             let suspicion_deadline = self.suspicions.values().copied().min();
             tokio::select! {
                 biased;
-                _ = &mut stop => break,
+                signal = &mut stop => break signal.is_ok(),
                 joined = sends.join_next(), if !sends.is_empty() => {
                     if let Some(Ok(Some(correlation))) = joined {
                         self.probes.send_failed(&correlation, Instant::now());
@@ -210,14 +210,60 @@ impl Owner {
                 _ = wait_for_deadline(suspicion_deadline) => {}
                 _ = wait_for_deadline(deadline), if sends.len() < self.capacity => {}
                 frame = self.transport.receive(), if outgoing.is_empty() => {
-                    let Some(frame) = frame else { break; };
+                    let Some(frame) = frame else { break false; };
                     outgoing = self.receive(&frame, Instant::now());
                 }
             }
-        }
+        };
 
         sends.shutdown().await;
-        self.transport.close().await
+        let departure = if graceful {
+            self.announce_departure().await
+        } else {
+            Ok(())
+        };
+        let listener = self.transport.close().await;
+        departure.and(listener)
+    }
+
+    async fn announce_departure(&self) -> io::Result<()> {
+        let destinations: BTreeSet<_> = self
+            .confirmed
+            .values()
+            .filter(|record| record.status != MemberStatus::Leaving)
+            .map(|record| &record.member.address)
+            .collect();
+        if destinations.is_empty() {
+            return Ok(());
+        }
+        let record = self.bootstrap.departure();
+        let bytes: Arc<[u8]> = gossip::encode(&MembershipGossip {
+            sender: record.member.address.clone(),
+            from: record.member.id.clone(),
+            entries: vec![Gossip {
+                gossiper_id: record.member.id.clone(),
+                // This is the service's only locally originated gossip.
+                sequence: 0,
+                record,
+            }],
+        })?
+        .into();
+        let mut sends = JoinSet::new();
+        // Confirmed records share the service's capacity. Deduplication can
+        // only reduce this set, and every send shares the same encoded frame.
+        for destination in destinations {
+            let address = destination.clone();
+            let bytes = Arc::clone(&bytes);
+            sends.spawn(async move {
+                let _ = p2p_transport::send(&address, &bytes).await;
+            });
+        }
+        let _ = timeout(FRAME_TIMEOUT, async {
+            while sends.join_next().await.is_some() {}
+        })
+        .await;
+        sends.shutdown().await;
+        Ok(())
     }
 
     fn next_control_message(
@@ -350,8 +396,10 @@ impl Owner {
                 continue;
             };
             match record.status {
-                MemberStatus::Leaving if previous.status != MemberStatus::Leaving => {
-                    // A normal ScalaCube departure carries the current incarnation.
+                MemberStatus::Leaving
+                    if previous.status != MemberStatus::Leaving
+                        && record.overrides(Some(previous)) =>
+                {
                     let leaving = Arc::new(MembershipRecord {
                         member: Arc::clone(&previous.member),
                         ..(*record).clone()
@@ -573,7 +621,13 @@ mod tests {
         let Some((_, Message::Metadata(late_request))) = requests.pop_front() else {
             panic!("new ALIVE incarnation must use metadata admission");
         };
-        let leaving = announce(MemberStatus::Leaving, 0);
+        owner.receive(
+            &announce(MemberStatus::Leaving, 0),
+            now + Duration::from_secs(1),
+        );
+        assert!(!members.has_changed().unwrap());
+
+        let leaving = announce(MemberStatus::Leaving, 1);
         owner.receive(&leaving, now + Duration::from_secs(1));
         assert!(members.has_changed().unwrap());
         assert!(members.borrow_and_update().is_empty());
@@ -678,6 +732,59 @@ mod tests {
         joining.close().await.unwrap();
         assert!(TcpStream::connect(seed_address).await.is_err());
         assert!(TcpStream::connect(joining_address).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_explicit_close_notifies_a_reachable_peer_after_another_disappears() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 4)
+            .await
+            .unwrap();
+        let address = seed.address();
+        let seeds = vec![address.to_string()];
+        let lost = MembershipService::start(bind, local("a-lost"), seeds.clone(), 4)
+            .await
+            .unwrap();
+        let remaining = MembershipService::start(bind, local("z-remaining"), seeds, 4)
+            .await
+            .unwrap();
+
+        let mut seed_view = seed.subscribe();
+        let mut remaining_view = remaining.subscribe();
+        timeout(Duration::from_secs(8), async {
+            seed_view.wait_for(|peers| peers.len() == 2).await.unwrap();
+            remaining_view
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "seed"))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("all peers must complete admission");
+        let lost_address = lost.address();
+        drop(lost);
+        // An abrupt drop closes the listener without announcing departure.
+        timeout(Duration::from_secs(1), async {
+            while TcpStream::connect(lost_address).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("dropping the handle must stop the listener");
+        assert!(seed_view.borrow().iter().any(|peer| peer.id == "a-lost"));
+
+        timeout(Duration::from_secs(4), seed.close())
+            .await
+            .expect("close did not finish in its shared deadline")
+            .unwrap();
+        assert!(TcpStream::connect(address).await.is_err());
+        timeout(
+            Duration::from_secs(2),
+            remaining_view.wait_for(|peers| peers.iter().all(|peer| peer.id != "seed")),
+        )
+        .await
+        .expect("the reachable peer must see the explicit departure")
+        .unwrap();
+        remaining.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -930,7 +1037,7 @@ mod tests {
             assert_eq!(peers[0].id, "seed");
         }
 
-        seed.close().await.unwrap();
+        drop(seed);
         assert!(
             timeout(
                 Duration::from_secs(2),

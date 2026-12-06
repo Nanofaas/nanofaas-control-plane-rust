@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Scadenza dei sospetti, sincronizzazione periodica e ricezione del gossip verificate sul TCP locale. Restano il servizio nel binario e la diffusione del gossip. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Scadenza dei sospetti, sincronizzazione periodica e uscita ordinata in entrambe le direzioni verificate sul TCP locale. Restano il servizio nel binario e la propagazione del gossip su più peer. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1243,10 +1243,9 @@ le prove Java/Rust avviano quel servizio.
 L’ammissione applica le relazioni fra namespace di ScalaCube prima di
 chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i
-riferimenti condivisi e le sequenze a 64 bit. Nella
-prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
-al seed Java. Restano il servizio Rust nel binario e la diffusione del
-gossip. La precedenza dei record con lo stesso ID
+riferimenti condivisi e le sequenze a 64 bit. Nella prova TCP, la chiusura
+esplicita di Rust invia `LEAVING` e fa emettere `REMOVED` al seed Java.
+Restano il servizio Rust nel binario e la propagazione del gossip su più nodi. La precedenza dei record con lo stesso ID
 coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
 del tipo. Il servizio nei test risponde al ping ScalaCube con
 `DEST_OK` per l'identità corrente e `DEST_GONE` per un'identità

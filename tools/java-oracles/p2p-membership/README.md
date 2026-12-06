@@ -252,8 +252,8 @@ Java must emit `ADDED` for the Rust ID and report the address in its
 membership list. Rust independently requests metadata from the Java seed,
 which advertises `localhost` as its host. The Rust neighbor table exposes
 the seed only after a response for the pending membership record.
-Rust then publishes a `LEAVING` membership record over gossip. Java must emit `REMOVED` and omit the Rust node from its
-visible membership. The Rust side uses the project codecs and TCP
+Explicit service shutdown publishes a `LEAVING` membership record over gossip.
+Java must emit `REMOVED` and omit the Rust node from its visible membership. The Rust side uses the project codecs and TCP
 framing from the test composition. Separate unit tests exercise duplicate
 records, late replies after replacement, the three-second deadline and
 capacity reuse. A running Rust membership service still needs its own
@@ -400,4 +400,10 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
 ```
 
 The acceptance scope is incoming gossip in the test-only service.
-Rust gossip dissemination and production composition remain open.
+The reverse TCP probe verifies that explicit Rust shutdown announces departure
+using the next incarnation, as ScalaCube does. The owner cancels ordinary sends first, encodes
+one frame, and shares it between the bounded sends. They use a common
+three-second budget. A Rust test verifies continued delivery to a reachable
+peer when another has stopped abruptly.
+
+Periodic gossip propagation between peers and production composition remain open.
