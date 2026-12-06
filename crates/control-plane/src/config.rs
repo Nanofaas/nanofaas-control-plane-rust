@@ -620,6 +620,31 @@ pub struct P2pMembershipConfig {
     pub invocation_uri: Option<String>,
 }
 
+#[cfg(feature = "offload-runtime-preview")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OneShotRuntimeConfig {
+    pub enabled: bool,
+    pub peer_timeout: Duration,
+    pub preparation_budget: Duration,
+    pub drain_grace: Duration,
+    pub clock_threshold: Option<Duration>,
+    pub clock_max_age: Duration,
+}
+
+#[cfg(feature = "offload-runtime-preview")]
+impl Default for OneShotRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            peer_timeout: Duration::ZERO,
+            preparation_budget: Duration::ZERO,
+            drain_grace: Duration::from_secs(30),
+            clock_threshold: None,
+            clock_max_age: Duration::ZERO,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(not(feature = "forecasting"), derive(Eq))]
 pub struct Config {
@@ -649,6 +674,8 @@ pub struct Config {
     pub runtime_config_enabled: bool,
     #[cfg(feature = "p2p-membership-preview")]
     pub p2p_membership: P2pMembershipConfig,
+    #[cfg(feature = "offload-runtime-preview")]
+    pub offload_one_shot: OneShotRuntimeConfig,
     #[cfg(feature = "forecasting")]
     pub forecasting: ForecastingConfig,
     /// `nanofaas.concurrency-control.poll-interval-ms`, normalized to a
@@ -812,6 +839,8 @@ impl Default for Config {
             runtime_config_enabled: false,
             #[cfg(feature = "p2p-membership-preview")]
             p2p_membership: P2pMembershipConfig::default(),
+            #[cfg(feature = "offload-runtime-preview")]
+            offload_one_shot: OneShotRuntimeConfig::default(),
             #[cfg(feature = "forecasting")]
             forecasting: ForecastingConfig::default(),
             #[cfg(feature = "concurrency-control")]
@@ -915,6 +944,8 @@ pub enum ConfigError {
     InvalidContainerd(String),
     #[cfg(feature = "p2p-membership-preview")]
     InvalidP2p(&'static str),
+    #[cfg(feature = "offload-runtime-preview")]
+    InvalidOffloadOneShot(&'static str),
     ClientBuild,
 }
 
@@ -931,6 +962,8 @@ impl fmt::Display for ConfigError {
             }
             #[cfg(feature = "p2p-membership-preview")]
             Self::InvalidP2p(message) => formatter.write_str(message),
+            #[cfg(feature = "offload-runtime-preview")]
+            Self::InvalidOffloadOneShot(message) => formatter.write_str(message),
             Self::InvalidCatalogPath => formatter.write_str("catalog path must not be empty"),
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
@@ -1024,6 +1057,41 @@ impl Config {
             if !valid_host {
                 return Err(ConfigError::InvalidP2p(
                     "nanofaas.p2p.external-host requires a hostname or non-wildcard IP address",
+                ));
+            }
+        }
+
+        #[cfg(feature = "offload-runtime-preview")]
+        if self.offload_one_shot.enabled {
+            let settings = &self.offload_one_shot;
+            if !self.p2p_membership.enabled || self.p2p_membership.invocation_uri.is_none() {
+                return Err(ConfigError::InvalidOffloadOneShot(
+                    "the one-shot preview requires P2P and an invocation URI",
+                ));
+            }
+            if !self.forecasting.enabled {
+                return Err(ConfigError::InvalidOffloadOneShot(
+                    "the one-shot preview requires forecasting",
+                ));
+            }
+            if settings.peer_timeout.is_zero() {
+                return Err(ConfigError::InvalidOffloadOneShot(
+                    "nanofaas.offload.one-shot.peer-timeout is required",
+                ));
+            }
+            if settings.preparation_budget.is_zero() {
+                return Err(ConfigError::InvalidOffloadOneShot(
+                    "nanofaas.offload.one-shot.preparation-budget is required",
+                ));
+            }
+            if settings.clock_max_age.is_zero() {
+                return Err(ConfigError::InvalidOffloadOneShot(
+                    "nanofaas.offload.one-shot.clock-max-age is required",
+                ));
+            }
+            if settings.clock_threshold.is_none() {
+                return Err(ConfigError::InvalidOffloadOneShot(
+                    "nanofaas.offload.one-shot.clock-threshold is required",
                 ));
             }
         }

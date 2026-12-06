@@ -11,6 +11,8 @@ mod exchange;
 mod service;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 pub(crate) use service::ClockHealth;
+#[cfg(feature = "offload-runtime-preview")]
+pub(crate) use service::EpochTopic;
 pub(crate) use service::LogicalEpochService;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 pub(crate) use service::{PeerContact, ScheduleTransport};

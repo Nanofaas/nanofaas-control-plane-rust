@@ -3089,6 +3089,16 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
 
 #[tokio::test]
 async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disconnects() {
+    exercise_one_shot_owner_shutdown(false).await;
+}
+
+#[cfg(feature = "offload-runtime-preview")]
+#[tokio::test]
+async fn docker_one_shot_server_joins_owner_when_the_final_drain_fails() {
+    exercise_one_shot_owner_shutdown(true).await;
+}
+
+async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     use crate::catalog_coordinator::TestPause;
     use crate::offload_actuation::ActivationStatus;
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
@@ -3364,12 +3374,34 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
         assert_eq!(fake.requests().len(), 7);
     }
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
+    #[cfg(feature = "offload-runtime-preview")]
+    if _terminal {
+        state.begin_shutdown_with_catalog(false);
+        state.join_invocation_owners().await.unwrap();
+        assert!(service.shutdown_final().await.is_err());
+        assert_eq!(select(), Ok(None));
+        assert!(service.shutdown().await.is_ok());
+        assert_eq!(fake.requests().len(), 7);
+        drop(occupied);
+        state.close_catalog();
+        state.join_catalog_mutations().await.unwrap();
+        state.join_shutdown().await.unwrap();
+        runtime.shutdown().await;
+        return;
+    }
     assert!(service.shutdown().await.is_err());
     assert_eq!(select(), Ok(None));
     assert!(service.activate("session", 2).await.is_err());
     drop(occupied);
+    state.begin_shutdown_with_catalog(false);
+    state.join_invocation_owners().await.unwrap();
+    #[cfg(feature = "offload-runtime-preview")]
+    service.shutdown_final().await.unwrap();
+    #[cfg(not(feature = "offload-runtime-preview"))]
     service.shutdown().await.unwrap();
     assert_eq!(fake.requests().len(), 9);
+    state.close_catalog();
+    state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }

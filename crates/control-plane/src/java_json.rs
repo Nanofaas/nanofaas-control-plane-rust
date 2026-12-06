@@ -52,7 +52,7 @@ fn bounded_digits(raw: &str) -> bool {
 
 /// Convert an already validated JSON decimal number in seconds to nanos.
 /// Keep all decimal digits until truncating subnanosecond precision.
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 pub(crate) fn decimal_seconds_nanos(raw: &str) -> Option<i128> {
     if !bounded_digits(raw) {
         return None;

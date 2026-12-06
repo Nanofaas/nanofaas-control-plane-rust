@@ -185,7 +185,10 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
 #[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
 #[tokio::test]
 async fn offload_cloud_dispatch_and_direct_fallback_keep_origin_id() {
+    #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
     exercise_cloud_fallback(crate::config::AdmissionProfile::Direct).await;
+    #[cfg(not(any(feature = "sync-queue", feature = "async-queue")))]
+    exercise_cloud_fallback().await;
 }
 
 #[cfg(all(
@@ -211,7 +214,10 @@ async fn offload_function_queue_pressure_falls_back_before_accepting_a_ticket() 
 }
 
 #[cfg(all(test, feature = "forecasting", feature = "offload-profile-api"))]
-async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
+async fn exercise_cloud_fallback(
+    #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
+    profile: crate::config::AdmissionProfile,
+) {
     use crate::kubernetes_http_fixture::{Fixture, Reply};
     use crate::offload_auction_state::RoundEnvelope;
     use crate::offload_invocation::{IngressRoute, OffloadIngress, RouteRefusal};
@@ -262,6 +268,7 @@ async fn exercise_cloud_fallback(profile: crate::config::AdmissionProfile) {
     );
     let state = crate::AppState::new(crate::Config {
         experimental_in_memory: true,
+        #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
         admission_profile: profile,
         #[cfg(feature = "sync-queue")]
         sync_queue: crate::config::SyncQueueConfig {

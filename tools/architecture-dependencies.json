@@ -19,7 +19,7 @@
     "runtime-config",
     "sync-queue"
   ],
-  "standalone_features": ["containerd-backend", "offload-profile-api", "p2p-membership-preview"],
+  "standalone_features": ["containerd-backend", "offload-profile-api", "offload-runtime-preview", "p2p-membership-preview"],
   "requires_any": {
     "autoscaler": ["async-queue", "sync-queue"],
     "concurrency-control": ["async-queue", "sync-queue"]
@@ -30,6 +30,7 @@
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
     "p2p-membership-preview": ["jiff", "jiff-core"],
+    "offload-runtime-preview": ["jiff", "jiff-core", "reqwest"],
     "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],
     "k8s-deployment-provider": [
       "jiff",

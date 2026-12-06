@@ -116,6 +116,58 @@ Con una ricevuta valida entrambi confermano il grant. Trattenendo la
 ricevuta finché l’attesa di risposta sul venditore scade, il compratore
 non conferma il grant e il venditore conserva la capacità già impegnata.
 
+La feature privata `offload-runtime-preview` collega il coordinatore,
+il catalogo Docker e il trasporto P2P. Il binario monta le rotte
+amministrative quando `nanofaas.offload.one-shot.enabled=true`.
+Il test di processo verifica il 404 quando l’offload è disabilitato,
+lo stato `UNCONFIGURED` all’avvio, un campione di clock valido e
+l’uscita pulita a SIGTERM. Usa uno stub per la sonda di versione del
+provider e avvia i listener su loopback. La suite include il fallback
+diretto con entrambe le code disattivate. Rimangono da collegare il
+dispatch HTTP verso le repliche dei peer e l’avvio pianificato su P2P.
+
+Il controllo Cargo analizza 628 profili risolti, incluse le dipendenze
+normali e di build. Nel profilo host verificato, il core ha 110
+pacchetti e l’anteprima ne ha 133. Entrambi escludono `kube` e
+`k8s-openapi`.
+
+La prova nativa con Docker rootless usa il workload originale
+`one-shot-workload` e un profilo sintetico. Registra la funzione,
+carica profilo e configurazione, ottiene `NEGOTIATED` e `PREPARED`,
+invoca una replica reale e riceve il valore atteso 42. Dopo
+SIGTERM il control plane esce con codice 0 e la replica viene rimossa.
+Nel campione dopo l’invocazione il control plane occupava 13 052 KiB
+di RSS. Il collaudo usa un solo nodo e misura il percorso locale.
+
+```sh
+sh scripts/test-offload-preview-native.sh \
+  "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive"
+```
+
+Il package usa l’eseguibile release della feature privata e lo stesso
+packager locale del control plane. Il workload è l’archivio Docker
+prodotto dal Dockerfile della ricetta originale.
+
+La release locale Linux x86-64 del checkpoint 79173b0 misura
+14 846 072 byte. Dieci campioni di VmRSS a intervalli di 100 ms
+danno una mediana di 9 748 KiB a offload disabilitato e 10 564 KiB
+a offload abilitato. Entrambi i
+processi sono a riposo, con catalogo volatile e senza repliche
+registrate. Per riprodurre la misura si può avviare la release con gli
+argomenti di offload_runtime_process.rs, attendere /actuator/health
+e leggere VmRSS da /proc/<pid>/status.
+
+```sh
+cargo build --release --locked --offline -p nanofaas-control-plane --no-default-features --features offload-runtime-preview --bin nanofaas-control-plane
+cargo check --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --bin nanofaas-control-plane
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --lib
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --test offload_runtime_process
+python3 scripts/check_architecture_dependencies.py
+```
+
 Per riprodurre anche la prova con un inbox V2 a un solo posto:
 
 ```sh

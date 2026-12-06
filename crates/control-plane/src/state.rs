@@ -250,9 +250,15 @@ struct AppStateInner {
     forecast: Option<Arc<Forecasting>>,
     #[cfg(feature = "offload-profile-api")]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
 
@@ -690,15 +696,24 @@ impl AppState {
                 forecast,
                 #[cfg(feature = "offload-profile-api")]
                 offload_profiles: Arc::default(),
-                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                #[cfg(any(
+                    feature = "offload-runtime-preview",
+                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                ))]
                 offload_inputs: Arc::default(),
-                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                #[cfg(any(
+                    feature = "offload-runtime-preview",
+                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                ))]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
         })
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn attach_offload_ingress(
         &self,
         ingress: crate::offload_invocation::OffloadIngress,
@@ -709,19 +724,28 @@ impl AppState {
         );
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::OffloadIngress> {
         self.inner.offload_invocation.get()
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn offload_inputs(
         &self,
     ) -> &Arc<crate::offload_settings::OneShotConfigurationStore> {
         &self.inner.offload_inputs
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn offload_catalog_generations(&self) -> std::collections::BTreeMap<String, u64> {
         self.with_registry(|registry| registry.forecast_generations())
             .into_iter()
@@ -734,7 +758,10 @@ impl AppState {
         &self.inner.offload_profiles
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn configure_one_shot_inputs(
         &self,
         expected: i64,
@@ -768,7 +795,10 @@ impl AppState {
             .map_err(InputError::Settings)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn freeze_one_shot_inputs(
         &self,
         snapshot: &crate::offload_settings::Snapshot,
@@ -788,7 +818,10 @@ impl AppState {
         prepare(snapshot, self.offload_profiles(), &window, &registrations)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     fn offload_registrations<'a>(
         &self,
         settings: &'a crate::offload_settings::OneShotSettings,
@@ -1125,7 +1158,7 @@ impl AppState {
         Err(MutationError::Provider)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) fn one_shot_desired_replicas(
         &self,
         target: &FunctionGeneration,
@@ -1146,7 +1179,7 @@ impl AppState {
         })
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn prepare_one_shot_replicas(
         &self,
         target: FunctionGeneration,
@@ -1162,7 +1195,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn publish_one_shot_replicas(
         &self,
         change: crate::catalog_coordinator::PreparedOneShot,
@@ -1175,7 +1208,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn release_one_shot_replicas(
         &self,
         target: FunctionGeneration,
@@ -1514,6 +1547,10 @@ impl AppState {
     /// joined by [`AppState::join_catalog_mutations`]; physical ownership is
     /// observed by [`AppState::join_shutdown`].
     pub fn begin_shutdown(&self) {
+        self.begin_shutdown_with_catalog(true);
+    }
+
+    pub(crate) fn begin_shutdown_with_catalog(&self, close_catalog: bool) {
         #[cfg(feature = "runtime-config")]
         if let Some(admin) = self.runtime_config() {
             admin.begin_shutdown();
@@ -1533,8 +1570,8 @@ impl AppState {
             }
         }
         self.inner.invocation.pool().close();
-        if let Some(catalog) = &self.inner.catalog {
-            catalog.begin_shutdown();
+        if close_catalog {
+            self.close_catalog();
         }
         // Admission is closed and every live record is drained before the
         // engine delivers its removal callouts. No queued admission can slip
@@ -1550,6 +1587,25 @@ impl AppState {
         }
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         self.inner.queue.dispose();
+    }
+
+    pub(crate) fn close_catalog(&self) {
+        if let Some(catalog) = &self.inner.catalog {
+            catalog.begin_shutdown();
+        }
+    }
+
+    pub(crate) async fn join_invocation_owners(&self) -> Result<(), String> {
+        let mut failure = None;
+        for task in self.inner.invocation.take_shutdown_handles() {
+            if let Err(error) = task.await
+                && !error.is_cancelled()
+                && failure.is_none()
+            {
+                failure = Some(format!("execution coordinator failed: {error}"));
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Joins every accepted catalog mutation. The caller bounds the wait; a
@@ -1609,16 +1665,9 @@ impl AppState {
                 }
             }
         }
-        for task in self.inner.invocation.take_shutdown_handles() {
-            // A task attached after its record was drained is intentionally
-            // aborted. Observe its drop, but report only unexpected failures.
-            // Keep joining the remaining owners even after a panic.
-            if let Err(error) = task.await
-                && !error.is_cancelled()
-                && failure.is_none()
-            {
-                failure = Some(format!("execution coordinator failed: {error}"));
-            }
+        let invocations = self.join_invocation_owners().await;
+        if failure.is_none() {
+            failure = invocations.err();
         }
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_container
