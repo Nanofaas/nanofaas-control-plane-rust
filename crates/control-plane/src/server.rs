@@ -41,8 +41,18 @@ pub async fn serve_with_shutdown(
     management_listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    #[cfg(feature = "p2p-membership-preview")]
+    #[cfg(all(
+        feature = "p2p-membership-preview",
+        not(feature = "offload-runtime-preview")
+    ))]
     let p2p = crate::p2p_membership_runtime::MembershipRuntime::start(&state).await?;
+    #[cfg(feature = "offload-runtime-preview")]
+    let (p2p, mut offload) =
+        crate::offload_runtime::OffloadRuntime::start_with_membership(&state).await?;
+    #[cfg(feature = "offload-runtime-preview")]
+    let preserve_catalog = offload.is_some();
+    #[cfg(not(feature = "offload-runtime-preview"))]
+    let preserve_catalog = false;
     state.start_background();
     let api_permits = Arc::new(Semaphore::new(state.config().max_connections));
     let management_permits = Arc::new(Semaphore::new(MANAGEMENT_MAX_CONNECTIONS));
@@ -52,6 +62,11 @@ pub async fn serve_with_shutdown(
     #[cfg(feature = "p2p-membership-preview")]
     let application = match p2p.as_ref().and_then(|runtime| runtime.admin_routes()) {
         Some(admin) => application.merge(admin),
+        None => application,
+    };
+    #[cfg(feature = "offload-runtime-preview")]
+    let application = match &offload {
+        Some(runtime) => application.merge(runtime.admin_routes()),
         None => application,
     };
     let api = run_server(api_listener, application, api_permits, shutdown_rx.clone());
@@ -82,7 +97,7 @@ pub async fn serve_with_shutdown(
             (result, api_done, management_done)
         } => {
             let (result, api_done, management_done) = outcome;
-            state.begin_shutdown();
+            state.begin_shutdown_with_catalog(!preserve_catalog);
             // The other listener may still be serving admitted requests. Stop
             // it before awaiting physical ownership so no new execution can
             // hold the drain open. A listener that already returned is never
@@ -94,21 +109,20 @@ pub async fn serve_with_shutdown(
             if !management_done {
                 let _ = (&mut management).await;
             }
+            #[cfg(feature = "offload-runtime-preview")]
+            let offload_result = finish_offload(&state, offload.take()).await;
+            #[cfg(not(feature = "offload-runtime-preview"))]
+            let offload_result = Ok(());
             let catalog = join_catalog(&state).await;
-            let ownership = state.join_shutdown().await;
-            match (result, catalog, ownership) {
-                (Err(error), _, _) => Err(error),
-                (Ok(()), Err(error), _) => Err(error),
-                (Ok(()), Ok(()), Err(error)) => Err(io::Error::other(error)),
-                (Ok(()), Ok(()), Ok(())) => Ok(()),
-            }
+            let ownership = state.join_shutdown().await.map_err(io::Error::other);
+            result.and(offload_result).and(catalog).and(ownership)
         },
         _ = shutdown => {
             // Close the pool and stop the retention sweep, then stop accepting
             // and abort connection tasks. The deadline bounds only listener
             // shutdown; physical ownership and accepted catalog writes have
             // their own joins below.
-            state.begin_shutdown();
+            state.begin_shutdown_with_catalog(!preserve_catalog);
             let _ = shutdown_tx.send(true);
             let _ = tokio::time::timeout(drain, async {
                 let _ = tokio::join!(&mut api, &mut management);
@@ -118,13 +132,13 @@ pub async fn serve_with_shutdown(
             // without a transport-drain deadline: abandoning an acknowledged
             // write would leave disk and memory divergent. Physical ownership
             // is still joined even if the catalog join reports a failure.
+            #[cfg(feature = "offload-runtime-preview")]
+            let offload_result = finish_offload(&state, offload.take()).await;
+            #[cfg(not(feature = "offload-runtime-preview"))]
+            let offload_result = Ok(());
             let catalog = join_catalog(&state).await;
-            let ownership = state.join_shutdown().await;
-            match (catalog, ownership) {
-                (Err(error), _) => Err(error),
-                (Ok(()), Err(error)) => Err(io::Error::other(error)),
-                (Ok(()), Ok(())) => Ok(()),
-            }
+            let ownership = state.join_shutdown().await.map_err(io::Error::other);
+            offload_result.and(catalog).and(ownership)
         }
     };
     #[cfg(feature = "p2p-membership-preview")]
@@ -132,6 +146,25 @@ pub async fn serve_with_shutdown(
         return served.and(p2p.close().await);
     }
     served
+}
+
+#[cfg(feature = "offload-runtime-preview")]
+async fn finish_offload(
+    state: &AppState,
+    offload: Option<crate::offload_runtime::OffloadRuntime>,
+) -> io::Result<()> {
+    let Some(runtime) = offload else {
+        return Ok(());
+    };
+    // A one-shot catalog mutation may release its generation only after
+    // all physically owned invocation attempts have dropped their leases.
+    let invocations = state
+        .join_invocation_owners()
+        .await
+        .map_err(io::Error::other);
+    let released = runtime.close().await;
+    state.close_catalog();
+    invocations.and(released)
 }
 
 async fn join_catalog(state: &AppState) -> io::Result<()> {

@@ -116,20 +116,37 @@ Con una ricevuta valida entrambi confermano il grant. Trattenendo la
 ricevuta finché l’attesa di risposta sul venditore scade, il compratore
 non conferma il grant e il venditore conserva la capacità già impegnata.
 
-La feature privata `offload-runtime-preview` compila il coordinatore,
-il catalogo Docker, il dispatch calibrato e il trasporto P2P nella stessa
-build. Le rotte amministrative del ciclo one-shot attendono il montaggio
-nel server. La suite della feature include il fallback diretto con entrambe
-le code disattivate. Il controllo Cargo analizza 628 profili risolti,
-incluse le dipendenze normali e di build. Nel profilo host verificato,
-il core ha 110 pacchetti e l’anteprima ne ha 133. Entrambi escludono
-`kube` e `k8s-openapi`.
+La feature privata `offload-runtime-preview` collega il coordinatore,
+il catalogo Docker e il trasporto P2P. Il binario monta le rotte
+amministrative quando `nanofaas.offload.one-shot.enabled=true`.
+Il test di processo verifica il 404 quando l’offload è disabilitato,
+lo stato `UNCONFIGURED` all’avvio, un campione di clock valido e
+l’uscita pulita a SIGTERM. Usa uno stub per la sonda di versione del
+provider e avvia i listener su loopback. La suite include il fallback
+diretto con entrambe le code disattivate. Rimangono da collegare il
+dispatch HTTP verso le repliche dei peer e l’avvio pianificato su P2P.
+
+Il controllo Cargo analizza 628 profili risolti, incluse le dipendenze
+normali e di build. Nel profilo host verificato, il core ha 110
+pacchetti e l’anteprima ne ha 133. Entrambi escludono `kube` e
+`k8s-openapi`.
+
+La release locale Linux x86-64 misura 14 444 008 byte. Dieci campioni
+di VmRSS a intervalli di 100 ms danno una mediana di 9 584 KiB a
+offload disabilitato e 10 116 KiB a offload abilitato. Entrambi i
+processi sono a riposo, con catalogo volatile e senza repliche
+registrate. Per riprodurre la misura si può avviare la release con gli
+argomenti di offload_runtime_process.rs, attendere /actuator/health
+e leggere VmRSS da /proc/<pid>/status.
 
 ```sh
+cargo build --release --locked --offline -p nanofaas-control-plane --no-default-features --features offload-runtime-preview --bin nanofaas-control-plane
 cargo check --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview --bin nanofaas-control-plane
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview --lib
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --test offload_runtime_process
 python3 scripts/check_architecture_dependencies.py
 ```
 

@@ -3368,8 +3368,12 @@ async fn docker_one_shot_service_completes_after_the_last_activation_waiter_disc
     assert_eq!(select(), Ok(None));
     assert!(service.activate("session", 2).await.is_err());
     drop(occupied);
+    state.begin_shutdown_with_catalog(false);
+    state.join_invocation_owners().await.unwrap();
     service.shutdown().await.unwrap();
     assert_eq!(fake.requests().len(), 9);
+    state.close_catalog();
+    state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }

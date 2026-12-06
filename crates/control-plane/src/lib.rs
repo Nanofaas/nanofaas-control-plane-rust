@@ -575,6 +575,9 @@ mod p2p_application_requests_tests;
 #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 mod offload_p2p_ingress;
 
+#[cfg(feature = "offload-runtime-preview")]
+mod offload_runtime;
+
 #[cfg(all(test, unix))]
 #[path = "../tests/support/offload_p2p_ingress.rs"]
 mod offload_p2p_ingress_tests;

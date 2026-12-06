@@ -76,6 +76,36 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.enabled", "NANOFAAS_P2P_ENABLED"),
+    #[cfg(feature = "offload-runtime-preview")]
+    (
+        "nanofaas.offload.one-shot.enabled",
+        "NANOFAAS_OFFLOAD_ONESHOT_ENABLED",
+    ),
+    #[cfg(feature = "offload-runtime-preview")]
+    (
+        "nanofaas.offload.one-shot.peer-timeout",
+        "NANOFAAS_OFFLOAD_ONESHOT_PEERTIMEOUT",
+    ),
+    #[cfg(feature = "offload-runtime-preview")]
+    (
+        "nanofaas.offload.one-shot.preparation-budget",
+        "NANOFAAS_OFFLOAD_ONESHOT_PREPARATIONBUDGET",
+    ),
+    #[cfg(feature = "offload-runtime-preview")]
+    (
+        "nanofaas.offload.one-shot.drain-grace",
+        "NANOFAAS_OFFLOAD_ONESHOT_DRAINGRACE",
+    ),
+    #[cfg(feature = "offload-runtime-preview")]
+    (
+        "nanofaas.offload.one-shot.clock-threshold",
+        "NANOFAAS_OFFLOAD_ONESHOT_CLOCKTHRESHOLD",
+    ),
+    #[cfg(feature = "offload-runtime-preview")]
+    (
+        "nanofaas.offload.one-shot.clock-max-age",
+        "NANOFAAS_OFFLOAD_ONESHOT_CLOCKMAXAGE",
+    ),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.port", "NANOFAAS_P2P_PORT"),
     #[cfg(feature = "p2p-membership-preview")]
@@ -1190,6 +1220,34 @@ fn apply_canonical_value(
         property if property.starts_with("nanofaas.forecasting.") => {
             apply_forecasting(property, value, source, &mut state.config.forecasting)?;
         }
+        #[cfg(feature = "offload-runtime-preview")]
+        property if property.starts_with("nanofaas.offload.one-shot.") => {
+            let settings = &mut state.config.offload_one_shot;
+            match property {
+                "nanofaas.offload.one-shot.enabled" => {
+                    settings.enabled = parse_spring_bool(source, value)?;
+                }
+                "nanofaas.offload.one-shot.peer-timeout" => {
+                    settings.peer_timeout = parse_positive_duration(source, value, Duration::ZERO)?;
+                }
+                "nanofaas.offload.one-shot.preparation-budget" => {
+                    settings.preparation_budget =
+                        parse_positive_duration(source, value, Duration::ZERO)?;
+                }
+                "nanofaas.offload.one-shot.drain-grace" => {
+                    settings.drain_grace = parse_nonnegative_duration(source, value)?
+                        .unwrap_or(Duration::from_secs(30));
+                }
+                "nanofaas.offload.one-shot.clock-threshold" => {
+                    settings.clock_threshold = parse_nonnegative_duration(source, value)?;
+                }
+                "nanofaas.offload.one-shot.clock-max-age" => {
+                    settings.clock_max_age =
+                        parse_positive_duration(source, value, Duration::ZERO)?;
+                }
+                _ => unreachable!("only canonical, supported properties reach this arm"),
+            }
+        }
         "nanofaas.rate.max-per-second" => {
             // Java `RateLimiter.maxPerSecond` is a primitive `int` with no
             // constructor validation: zero and negative values are accepted
@@ -2159,6 +2217,17 @@ fn parse_positive_duration(
             "{source} requires a positive duration, got {value}"
         )),
         Err(()) => Err(format!("{source} is not a valid duration, got {value}")),
+    }
+}
+
+#[cfg(feature = "offload-runtime-preview")]
+fn parse_nonnegative_duration(source: &str, value: &str) -> Result<Option<Duration>, String> {
+    match parse_boot_duration(value) {
+        Ok(ParsedDuration::Absent) => Ok(None),
+        Ok(ParsedDuration::Nanos(nanos)) if nanos >= 0 => Ok(Some(positive_duration(nanos))),
+        _ => Err(format!(
+            "{source} requires a nonnegative duration, got {value}"
+        )),
     }
 }
 

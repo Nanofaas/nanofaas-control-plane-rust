@@ -1547,6 +1547,10 @@ impl AppState {
     /// joined by [`AppState::join_catalog_mutations`]; physical ownership is
     /// observed by [`AppState::join_shutdown`].
     pub fn begin_shutdown(&self) {
+        self.begin_shutdown_with_catalog(true);
+    }
+
+    pub(crate) fn begin_shutdown_with_catalog(&self, close_catalog: bool) {
         #[cfg(feature = "runtime-config")]
         if let Some(admin) = self.runtime_config() {
             admin.begin_shutdown();
@@ -1566,8 +1570,8 @@ impl AppState {
             }
         }
         self.inner.invocation.pool().close();
-        if let Some(catalog) = &self.inner.catalog {
-            catalog.begin_shutdown();
+        if close_catalog {
+            self.close_catalog();
         }
         // Admission is closed and every live record is drained before the
         // engine delivers its removal callouts. No queued admission can slip
@@ -1583,6 +1587,25 @@ impl AppState {
         }
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         self.inner.queue.dispose();
+    }
+
+    pub(crate) fn close_catalog(&self) {
+        if let Some(catalog) = &self.inner.catalog {
+            catalog.begin_shutdown();
+        }
+    }
+
+    pub(crate) async fn join_invocation_owners(&self) -> Result<(), String> {
+        let mut failure = None;
+        for task in self.inner.invocation.take_shutdown_handles() {
+            if let Err(error) = task.await
+                && !error.is_cancelled()
+                && failure.is_none()
+            {
+                failure = Some(format!("execution coordinator failed: {error}"));
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Joins every accepted catalog mutation. The caller bounds the wait; a
@@ -1642,16 +1665,9 @@ impl AppState {
                 }
             }
         }
-        for task in self.inner.invocation.take_shutdown_handles() {
-            // A task attached after its record was drained is intentionally
-            // aborted. Observe its drop, but report only unexpected failures.
-            // Keep joining the remaining owners even after a panic.
-            if let Err(error) = task.await
-                && !error.is_cancelled()
-                && failure.is_none()
-            {
-                failure = Some(format!("execution coordinator failed: {error}"));
-            }
+        let invocations = self.join_invocation_owners().await;
+        if failure.is_none() {
+            failure = invocations.err();
         }
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_container
