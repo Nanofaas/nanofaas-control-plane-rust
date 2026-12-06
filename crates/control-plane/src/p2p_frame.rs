@@ -197,6 +197,122 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
+    async fn java_seed_admits_a_rust_peer_after_sync_and_metadata() {
+        use std::{process::Stdio, sync::Arc, time::Duration};
+
+        use tokio::{
+            io::{AsyncBufReadExt, BufReader},
+            net::{TcpListener, TcpStream},
+            process::Command,
+        };
+
+        use crate::child_process::ChildProcess;
+        use crate::p2p_membership_sync::{
+            self as membership, Member, MemberStatus, MembershipRecord, MembershipSync, SyncKind,
+            metadata::{self, MetadataEnvelope, Payload},
+        };
+
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe";
+        let classpath = std::env::var_os("NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH")
+            .expect("set the probe classpath as described in the Java membership oracle README");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let mut command = Command::new("java");
+        command
+            .args([
+                "-Dreactor.netty.ioWorkerCount=2",
+                "-Dio.netty.transport.noNative=true",
+                "-cp",
+            ])
+            .arg(classpath)
+            .args([CLASS, &address])
+            .stdout(Stdio::piped());
+        let mut java = ChildProcess::spawn(command).unwrap();
+        let mut lines = BufReader::new(java.child().stdout.take().unwrap()).lines();
+
+        let exchange = tokio::time::timeout(Duration::from_secs(20), async {
+            let ready = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("Java seed did not start");
+            let anchor = ready.strip_prefix("READY ").expect("Java seed address");
+            let local = Arc::new(Member {
+                id: "rust-probe".into(),
+                alias: Some("rust-probe".into()),
+                address: address.clone(),
+                namespace: "default".into(),
+            });
+            let sync = membership::encode(&MembershipSync {
+                kind: SyncKind::Sync,
+                sender: address.clone(),
+                correlation: "rust-join".into(),
+                records: vec![Arc::new(MembershipRecord {
+                    member: Arc::clone(&local),
+                    status: MemberStatus::Alive,
+                    incarnation: 0,
+                })],
+            })
+            .unwrap();
+            let mut outbound = TcpStream::connect(anchor).await.unwrap();
+            write_frame(&mut outbound, &sync).await.unwrap();
+
+            let (mut inbound, _) = listener.accept().await.unwrap();
+            let mut acknowledged = false;
+            let mut responded = false;
+            while !(acknowledged && responded) {
+                let frame = read_frame(&mut inbound)
+                    .await
+                    .unwrap()
+                    .expect("Java closed the transport");
+                if let Ok(ack) = membership::decode(&frame) {
+                    assert_eq!(ack.kind, SyncKind::Ack);
+                    assert_eq!(ack.sender, anchor);
+                    assert_eq!(ack.correlation, "rust-join");
+                    assert!(
+                        ack.records
+                            .iter()
+                            .any(|record| record.member.id == "java-anchor")
+                    );
+                    acknowledged = true;
+                } else if let Ok(request) = metadata::decode(&frame) {
+                    let Payload::Request(target) = request.payload else {
+                        panic!("expected metadata request");
+                    };
+                    assert_eq!(target, local);
+                    assert_eq!(request.sender, anchor);
+                    let response = metadata::encode(&MetadataEnvelope {
+                        sender: address.clone(),
+                        correlation: request.correlation,
+                        payload: Payload::Response {
+                            member: Arc::clone(&local),
+                            bytes: vec![0xac, 0xed, 0, 5, 0x70],
+                        },
+                    })
+                    .unwrap();
+                    write_frame(&mut outbound, &response).await.unwrap();
+                    responded = true;
+                }
+            }
+
+            let result = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("no Java membership event");
+            assert_eq!(result, format!("ADDED {address}"));
+            assert!(java.wait().await.unwrap().success());
+        })
+        .await;
+        if exchange.is_err() {
+            let _ = java.child().start_kill();
+            let _ = java.wait().await;
+        }
+        exchange.expect("mixed membership probe timed out");
+    }
+
+    #[tokio::test]
     async fn framing_rejects_truncation_and_oversize() {
         for mut bytes in [&[0, 0][..], &[0, 0, 0, 2, 1][..]] {
             let error = read_frame(&mut bytes).await.unwrap_err();

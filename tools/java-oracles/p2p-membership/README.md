@@ -162,3 +162,26 @@ the remaining input inside the ScalaCube frame limit. The codec tests
 cover wire format. The Java correlation probe above covers admission
 behavior in Java. Rust transport still needs its own correlated exchange
 and mixed-node lifecycle test.
+
+## Admission by a Java seed after Rust sync and metadata
+
+The optional Rust test starts the original Java `PeerCluster` as a seed.
+Rust sends `sync` with its local member, checks that Java's `syncAck`
+matches the request and advertises the seed, then answers the seed's
+metadata request with the returned correlation ID and serialized null.
+Java must emit `ADDED` for the Rust ID and report the address in its
+membership list. The Rust side uses the production-intended codecs and
+the project TCP framing from the test composition. The probe covers
+initial admission by Java. A running Rust membership service still needs
+peer lifecycle, failure detection and gossip.
+
+With the pinned sources, jars and classes compiled as above, leave
+`TRACE_MEMBERSHIP` unset for the build and run the test in a loopback-only
+namespace. The directory containing JDK 25's `java` must be on `PATH`.
+
+```sh
+export NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH="$scratch/classes:$JARS/*"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec cargo test --locked --offline -p nanofaas-control-plane \
+    --no-default-features --lib java_seed_admits_a_rust_peer_after_sync_and_metadata -- --ignored'
+```

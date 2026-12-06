@@ -1227,7 +1227,11 @@ Il codec Rust tipizzato legge e riscrive byte per byte richiesta e risposta
 del join Java. Una prova con il codec Java originale verifica anche una
 risposta con dati opachi suddivisi in tre blocchi. Il codec resta nei test.
 La correlazione della risposta con il tentativo corrente e l’ammissione
-del peer vanno collegate al trasporto.
+del peer vanno collegate al trasporto. Una prova locale su loopback
+usa framing e codec Rust per inviare sync a un seed Java originale,
+verificare syncAck e rispondere alla sua richiesta metadata. Java
+pubblica il peer Rust all’indirizzo previsto. Restano il servizio Rust
+nel binario, il ciclo di membership completo e il recupero dei guasti.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
