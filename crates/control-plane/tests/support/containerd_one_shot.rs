@@ -11,7 +11,7 @@ use tower::ServiceExt;
 
 use crate::{
     AppState, Config,
-    catalog::{Catalog, CatalogLimits},
+    catalog::{Catalog, CatalogLimits, test_hooks::FaultPoint},
     container_readiness::{ExecutionProof, ReadinessProbe},
     containerd_lifecycle::{ContainerdConfig, ContainerdLease, cleanup},
     containerd_recovery::{AttemptIntent, AttemptPhase, read},
@@ -68,6 +68,24 @@ async fn invoke(router: &axum::Router, name: &str, seed: u64) -> (u16, Value) {
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
+async fn request_growth(router: &axum::Router, name: &str) -> (u16, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::put(format!("/v1/functions/{name}/replicas"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"replicas":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
 pub(crate) async fn verify_one_shot_admission(
     fixture: &Path,
     config: Arc<ContainerdConfig>,
@@ -101,7 +119,7 @@ pub(crate) async fn verify_one_shot_admission(
             "executionMode": "DEPLOYMENT",
             "timeoutMs": FUNCTION_TIMEOUT_MS,
             "concurrency": 1,
-            "scalingConfig": {"minReplicas": 1, "maxReplicas": 1},
+            "scalingConfig": {"minReplicas": 1, "maxReplicas": 2},
             "env": {
                 "NANOFAAS_ONE_SHOT_PROFILE": "true",
                 "NANOFAAS_MAX_CONCURRENT_HANDLERS": "1"
@@ -260,6 +278,110 @@ pub(crate) async fn verify_one_shot_admission(
     .expect("the restored slot reopens after its SDK receipt");
     assert!(matches!(reserved, ContainerdLease::OneShot(_)));
 
+    let before_growth = catalog.load(LIMITS).unwrap();
+    let state_before_growth = fs::read_dir(&config.location.state_directory)
+        .unwrap()
+        .count();
+    let receipts_before_growth = fs::read_dir(&config.location.receipt_directory)
+        .unwrap()
+        .count();
+    restored.arm_catalog_fault(FaultPoint::AfterFileSync);
+    let (status, error) = request_growth(&router, name).await;
+    assert_eq!(status, 503, "{error}");
+    let after_rejection = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        after_rejection[0].deployment_metadata.desired_replicas,
+        Some(1)
+    );
+    assert_eq!(
+        after_rejection[0].deployment_metadata.deployment_objects,
+        before_growth[0].deployment_metadata.deployment_objects
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.state_directory)
+            .unwrap()
+            .count(),
+        state_before_growth
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.receipt_directory)
+            .unwrap()
+            .count(),
+        receipts_before_growth
+    );
+    assert!(
+        admission
+            .acquire(name, "no-growth-after-rejected-save", 1)
+            .is_none()
+    );
+
+    let (status, response) = request_growth(&router, name).await;
+    assert_eq!(status, 200, "{response}");
+    let grown = catalog.load(LIMITS).unwrap();
+    let [grown] = grown.as_slice() else {
+        panic!("growth must leave one function in the catalog");
+    };
+    assert_eq!(grown.deployment_metadata.desired_replicas, Some(2));
+    let grown_record = read(
+        &grown.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(grown_record.intent, AttemptIntent::Desired);
+    assert_eq!(grown_record.attempts.len(), 2);
+    assert_eq!(&grown_record.attempts[&1], attempt);
+    let new_attempt = &grown_record.attempts[&2];
+    assert_eq!(new_attempt.phase, AttemptPhase::Published);
+    assert_ne!(
+        new_attempt.identity.container_id,
+        attempt.identity.container_id
+    );
+    let current_task = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current_task.pid, original_task.pid);
+    let new_task = Task::new(&namespace, &new_attempt.identity.container_id).unwrap();
+    let new_pid = new_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap()
+        .pid;
+
+    let added_lease = admission.acquire(name, "new-slot-after-growth", 1).unwrap();
+    assert!(matches!(added_lease, ContainerdLease::OneShot(_)));
+    assert_ne!(added_lease.endpoint_url(), reserved.endpoint_url());
+    assert!(admission.acquire(name, "no-third-slot", 1).is_none());
+    drop(added_lease);
+    let (status, after_growth) = invoke(&router, name, 47).await;
+    assert_eq!(status, 200, "{after_growth}");
+    assert_eq!(after_growth["output"], 47);
+
+    let (status, response) = request_growth(&router, name).await;
+    assert_eq!(status, 200, "{response}");
+    let repeated = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        read(
+            &repeated[0].deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        grown_record
+    );
+    assert_eq!(
+        new_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .pid,
+        new_pid
+    );
+
     let mut deletion = Box::pin(
         router.oneshot(
             Request::delete(format!("/v1/functions/{name}"))
@@ -284,7 +406,7 @@ pub(crate) async fn verify_one_shot_admission(
         )
         .unwrap()
         .unwrap(),
-        record,
+        grown_record,
         "startup must still see Desired while physical dispatch is fenced",
     );
     let draining_task = task
@@ -304,6 +426,13 @@ pub(crate) async fn verify_one_shot_admission(
     assert!(catalog.load(LIMITS).unwrap().is_empty());
     assert!(
         task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        new_task
+            .observe(&client, config.timeout)
             .await
             .unwrap()
             .is_none()

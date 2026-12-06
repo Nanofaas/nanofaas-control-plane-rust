@@ -408,10 +408,31 @@ impl ReadyMembership {
             }),
         }
     }
+
+    /// Publish growth after the new exact attempts have been saved.
+    pub(crate) fn add(
+        self,
+        admission: Option<&Arc<ContainerdAdmission>>,
+        function: &str,
+        concurrency: Option<i32>,
+    ) -> bool {
+        match self {
+            Self::Ordinary(members) => {
+                if let Some(admission) = admission {
+                    admission.add_members(function, members, concurrency);
+                }
+                true
+            }
+            #[cfg(test)]
+            Self::OneShot { slots, .. } => {
+                admission.is_some_and(|admission| admission.extend_one_shot(function, slots))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
-async fn prove_one_shot_membership(
+pub(crate) async fn prove_one_shot_membership(
     members: Vec<RecoveredReplica>,
     admission: &ContainerdAdmission,
 ) -> Result<ReadyMembership, LifecycleError> {
@@ -1280,6 +1301,53 @@ impl ContainerdAdmission {
     }
 
     #[cfg(test)]
+    pub(crate) fn can_grow_one_shot(&self, function: &str, attempts: &ScaleAttempts) -> bool {
+        let functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(FunctionMembership::OneShot(slots)) = functions.get(function) else {
+            return false;
+        };
+        let published = attempts.published_indices();
+        !slots.is_empty()
+            && slots.len() == published.len()
+            && published.into_iter().all(|index| {
+                attempts.attempt_id(index).is_some_and(|id| {
+                    slots
+                        .iter()
+                        .any(|slot| slot.engine_id() == id && slot.routable())
+                })
+            })
+    }
+
+    #[cfg(test)]
+    fn extend_one_shot(&self, function: &str, new_slots: Vec<Arc<OneShotReplica>>) -> bool {
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !matches!(*observer, ObserverLifecycle::Running(_)) {
+            return false;
+        }
+        let mut functions = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(FunctionMembership::OneShot(slots)) = functions.get_mut(function) else {
+            return false;
+        };
+        if new_slots
+            .iter()
+            .any(|new| slots.iter().any(|old| old.engine_id() == new.engine_id()))
+        {
+            return false;
+        }
+        slots.extend(new_slots);
+        true
+    }
+
+    #[cfg(test)]
     fn fence_one_shot(
         &self,
         function: &str,
@@ -1294,12 +1362,12 @@ impl ContainerdAdmission {
             Some(FunctionMembership::Ordinary(_)) => return Err(LifecycleError::DrainPending),
             None => return Ok(None),
         };
-        if slots.len() != record.attempts.len()
-            || !slots
-                .iter()
-                .zip(record.attempts.values())
-                .all(|(slot, attempt)| slot.engine_id() == attempt.identity.container_id)
-        {
+        if slots.iter().any(|slot| {
+            !record.attempts.values().any(|attempt| {
+                attempt.phase == AttemptPhase::Published
+                    && slot.engine_id() == attempt.identity.container_id
+            })
+        }) {
             return Err(LifecycleError::DrainPending);
         }
         for slot in slots {
@@ -1904,19 +1972,23 @@ pub(crate) async fn drain_one_shot_before_removal(
         .map(|admission| admission.fence_one_shot(function, &record))
         .transpose()?
         .flatten();
-    if let Some(slots) = slots {
-        for slot in slots {
-            if !slot.wait_drained(&probe, deadline).await {
-                return Err(LifecycleError::DrainPending);
-            }
+    let slots = slots.unwrap_or_default();
+    for slot in &slots {
+        if !slot.wait_drained(&probe, deadline).await {
+            return Err(LifecycleError::DrainPending);
         }
-        return Ok(());
     }
 
     // Startup can leave a function unavailable without local slots. A live
     // owned task still needs positive SDK proof, even when nobody can route to it.
     tokio::time::timeout_at(deadline, async {
         for attempt in record.attempts.values() {
+            if slots
+                .iter()
+                .any(|slot| slot.engine_id() == attempt.identity.container_id)
+            {
+                continue;
+            }
             if let Some(task) = observe_owned_attempt(config, attempt).await? {
                 let address = task.address.to_canonical();
                 if address.is_unspecified()

@@ -83,12 +83,14 @@ use tokio::time::Instant;
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig, LifecycleError, PreparedDeployment, ScaleAttempts, classify_startup,
+    ContainerdConfig, LifecycleError, PreparedDeployment, ReadyMembership, ScaleAttempts, classify_startup,
     cleanup_catalog_removal, empty_desired_objects, load_scale_attempts, observe_tracked_replicas,
     prepare_catalog_cleanup, prepare_growth, prepare_many, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::{PreparedAttempt, drain_one_shot_before_removal, prepare};
+use crate::containerd_lifecycle::{
+    PreparedAttempt, drain_one_shot_before_removal, prepare, prove_one_shot_membership,
+};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
@@ -2297,7 +2299,8 @@ impl CatalogCoordinator {
                 record.entry.deployment_metadata.desired_replicas,
             )
         };
-        if !supports_ordinary_dispatch(&spec) {
+        let one_shot = !supports_ordinary_dispatch(&spec);
+        if one_shot && !cfg!(test) {
             return Err(MutationError::Unsupported(
                 "containerd one-shot scaling is not supported".to_owned(),
             ));
@@ -2324,6 +2327,22 @@ impl CatalogCoordinator {
 
         let mut attempts = load_scale_attempts(config, &durable_objects, self.limits.max_bytes)
             .map_err(map_containerd_prepare_error)?;
+
+        let admission = self.invocation.containerd_admission.as_ref();
+        #[cfg(test)]
+        if one_shot {
+            if desired == 0
+                || saved_desired.is_some_and(|saved| replicas < saved)
+                || !attempts.departing_indices(desired).is_empty()
+            {
+                return Err(MutationError::Unsupported(
+                    "containerd one-shot shrink is not supported".to_owned(),
+                ));
+            }
+            if !admission.is_some_and(|admission| admission.can_grow_one_shot(name, &attempts)) {
+                return Err(MutationError::Provider);
+            }
+        }
 
         // A converged record needs no runtime call; replaying the same desired
         // count must not reserve or launch anything new.
@@ -2390,9 +2409,11 @@ impl CatalogCoordinator {
             for index in launch_indices {
                 match attempts.launch(config, &spec, index).await {
                     Ok(member) => {
-                        attempts
-                            .mark_published(index)
-                            .map_err(map_containerd_prepare_error)?;
+                        if !one_shot {
+                            attempts
+                                .mark_published(index)
+                                .map_err(map_containerd_prepare_error)?;
+                        }
                         ready.push((index, member));
                     }
                     Err(error) => {
@@ -2406,15 +2427,45 @@ impl CatalogCoordinator {
                 .map(|(_, member)| (member.attempt_id().to_owned(), member.endpoint.clone()))
                 .collect();
 
+            #[cfg(test)]
+            let indices: Vec<_> = ready.iter().map(|(index, _)| *index).collect();
+            let members: Vec<_> = ready.into_iter().map(|(_, member)| member).collect();
+            let membership: ReadyMembership;
+            #[cfg(test)]
+            if one_shot {
+                if let Some(error) = failure.take() {
+                    return Err(map_containerd_prepare_error(error));
+                }
+                membership = prove_one_shot_membership(
+                    members,
+                    admission.ok_or(MutationError::Provider)?,
+                )
+                .await
+                .map_err(map_containerd_prepare_error)?;
+                for index in indices {
+                    attempts.mark_published(index).map_err(map_containerd_prepare_error)?;
+                }
+            } else {
+                membership = members.into();
+            }
+            #[cfg(not(test))]
+            {
+                membership = members.into();
+            }
+
             // Publish only the attempts that became ready, with their durable
             // Published phase saved first.
-            let endpoint = self.containerd_scale_endpoint(
-                name,
-                &attempts,
-                &ready_endpoints,
-                desired,
-                current_endpoint.as_deref(),
-            );
+            let endpoint = if one_shot {
+                current_endpoint.clone()
+            } else {
+                self.containerd_scale_endpoint(
+                    name,
+                    &attempts,
+                    &ready_endpoints,
+                    desired,
+                    current_endpoint.as_deref(),
+                )
+            };
             let mut published = durable_objects.clone();
             attempts
                 .store(&mut published, self.limits.max_bytes)
@@ -2422,12 +2473,8 @@ impl CatalogCoordinator {
             self.persist_containerd_entry(name, replicas, published.clone(), endpoint)
                 .await?;
             durable_objects = published;
-            if let Some(admission) = &self.invocation.containerd_admission {
-                admission.add_members(
-                    name,
-                    ready.into_iter().map(|(_, member)| member).collect(),
-                    Some(concurrency),
-                );
+            if !membership.add(admission, name, Some(concurrency)) {
+                return Err(MutationError::Closed);
             }
             if let Some(error) = failure {
                 return Err(map_containerd_prepare_error(error));

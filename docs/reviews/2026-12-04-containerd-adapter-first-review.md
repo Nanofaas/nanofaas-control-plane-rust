@@ -948,3 +948,23 @@ che task e record `Desired` restino intatti mentre la richiesta
 attende. Dopo il rilascio, verifica HTTP 204, catalogo vuoto, task
 assente e rilascio di percorsi e ricevute CNI. Un task vivo privo
 della prova SDK resta registrato e riceve HTTP 503 al DELETE.
+
+
+### Crescita one-shot nella composizione dei test
+
+Il PUT esplicito riusa la riserva `Replacing` durevole per ogni nuovo
+attempt. Il nuovo gruppo ottiene la prova SDK di inattività prima del
+salvataggio `Published`. L’ammissione aggiunge soltanto i nuovi slot
+all’osservatore già attivo. Gli slot e le lease precedenti restano
+utilizzabili anche se il primo salvataggio fallisce.
+
+Una crescita interrotta prima della pubblicazione conserva le identità
+`Replacing`. Il PUT può riprendere gli attempt nello stesso processo.
+Al riavvio, la riadozione richiede ancora un insieme completo pubblicato.
+La funzione resta indisponibile se il gruppo era incompleto, e DELETE
+può esaminare le identità esatte, inclusi gli attempt privi di slot.
+
+La prova nativa riserva l’unica lease, induce un errore prima del
+salvataggio e ripete il PUT da una a due repliche. Verifica PID e
+identità originali, capacità del nuovo slot, PUT ripetibile e DELETE
+che rimuove entrambi i task.
