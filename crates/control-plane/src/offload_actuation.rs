@@ -116,7 +116,7 @@ pub(crate) struct EpochActuation {
     changes: BTreeMap<String, ReplicaChange>,
     draft: Option<PreparedRouting>,
     router: Option<Arc<PlanRouter>>,
-    route_from: Option<Instant>,
+    legacy_window: Option<LegacyWindow>,
     local_fallback: bool,
     retiring: bool,
     window: OneShotWindow,
@@ -166,7 +166,7 @@ impl EpochActuation {
             changes: BTreeMap::new(),
             draft: None,
             router: None,
-            route_from: None,
+            legacy_window: None,
             local_fallback: false,
             retiring: false,
             window,
@@ -202,7 +202,7 @@ impl EpochActuation {
             },
             None,
         );
-        actuation.route_from = Some(window.starts_at);
+        actuation.legacy_window = Some(window);
         Some(actuation)
     }
 
@@ -212,7 +212,8 @@ impl EpochActuation {
                 !router.logical_expired()
             } else {
                 let now = Instant::now();
-                self.route_from.is_none_or(|starts_at| now >= starts_at)
+                self.legacy_window
+                    .is_none_or(|window| now >= window.starts_at)
                     && self.window.route_until > now
             }
         })
@@ -255,11 +256,25 @@ impl EpochActuation {
     #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn legacy_publication_window(&self) -> Option<(Instant, Instant)> {
         self.finalized().then_some(())?;
-        Some((self.route_from?, self.window.route_until))
+        let window = self.legacy_window?;
+        Some((window.starts_at, window.ends_at))
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(crate) fn legacy_origin(&self) -> Option<Instant> {
+        self.legacy_window.map(|window| window.origin)
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(crate) fn legacy_replay(&mut self, utc: jiff::Timestamp) -> Option<&mut Readiness> {
+        let window = self.legacy_window?;
+        let (start, _) = self.legacy_labels()?;
+        (self.finalized() && Instant::now() < window.starts_at && utc.as_nanosecond() < start)
+            .then_some(&mut self.readiness)
     }
 
     pub(crate) fn legacy_labels(&self) -> Option<(i128, i128)> {
-        self.route_from?;
+        self.legacy_window?;
         let epoch = self.readiness.context().0;
         Some((epoch.start, epoch.end))
     }
@@ -271,7 +286,7 @@ impl EpochActuation {
 
     #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn has_live_commitment(&self) -> bool {
-        let expires_at = if self.route_from.is_some() && self.finalized() {
+        let expires_at = if self.legacy_window.is_some() && self.finalized() {
             self.window.route_until
         } else {
             self.epoch_expiry()

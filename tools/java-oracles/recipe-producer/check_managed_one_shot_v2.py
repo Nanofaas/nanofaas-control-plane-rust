@@ -16,6 +16,8 @@ BASE = "/v1/admin/offload/one-shot"
 FUNCTION = "one-shot-workload"
 PAYLOAD = {"iterations": 0, "working_set_bytes": 0, "seed": 42}
 SESSION = "native-local"
+LEGACY_MODES = ("legacy", "legacy-mesh-forward")
+FORWARD_MODES = ("mesh-forward", "legacy-mesh-forward")
 FIXTURES = Path(__file__).resolve().parents[1]
 
 
@@ -85,15 +87,16 @@ def configure(name, host, image, mode, now):
 
     settings = json.loads((FIXTURES / "one-shot-settings/workflow-test-config.json").read_text())
     settings.update(schemaVersion=2, sessionId=SESSION, period="PT30S", anchor=stamp(now),
-                    leadTime="PT10S", preparationBudget="PT5S", scheduled=mode not in ("manual", "legacy"),
+                    leadTime="PT10S", preparationBudget="PT5S", scheduled=mode not in (*LEGACY_MODES, "manual"),
                     maxOperationalFraction=0.5, memoryCapacityMiB=32, flowQuantum=0.1)
-    if mode == "legacy":
+    if mode in LEGACY_MODES:
         settings["schemaVersion"] = 1
         settings.pop("sessionId")
     settings["negotiation"].update(auctionBudget="PT1S", maxAuctionFraction=0.25, maxRounds=2)
     calibration = settings["functions"].pop("f")
     calibration.update(generation=generation, imageDigest=image, inputHash=fingerprint)
-    if mode == "mesh-forward":
+    if mode in FORWARD_MODES:
+        forecast_start = now + timedelta(seconds=12) if mode == "legacy-mesh-forward" else now
         buyer = name == "edge-a"
         # At a one-request grid resolution, the buyer's only replica can
         # carry zero complete units. The seller can carry both forecast units.
@@ -108,8 +111,8 @@ def configure(name, host, image, mode, now):
             "entries": [{
                 "function": FUNCTION,
                 "generation": generation,
-                "start": stamp(now),
-                "end": stamp(now + timedelta(seconds=30)),
+                "start": stamp(forecast_start),
+                "end": stamp(forecast_start + timedelta(seconds=30)),
                 "rate": 2.0 if buyer else 0.0,
                 "unit": "requests/s",
             }],
@@ -131,21 +134,28 @@ def activate_manually(host, now):
     print("prepare=NEGOTIATED activate=PREPARED", flush=True)
 
 
-def prepare_legacy(host):
-    start = datetime.now(timezone.utc) + timedelta(seconds=10)
-    end = start + timedelta(seconds=12)
+def prepare_legacy(host, start, solo):
+    end = start + timedelta(seconds=30)
+    if solo:
+        rejected = request(host, "POST", BASE + "/epochs/1/prepare", 400, obj={
+            "startsAt": stamp(start), "endsAt": stamp(start + timedelta(seconds=12)),
+        })
+        assert rejected["error"] == "INVALID_ONE_SHOT_INPUT", rejected
     result = request(host, "POST", BASE + "/epochs/0/prepare", obj={
         "startsAt": stamp(start), "endsAt": stamp(end),
     })
-    assert result["status"] == "PREPARED", result
-    assert result["readyReplicas"][FUNCTION] == 1, result
+    assert result["status"] == "PREPARED" or (not solo and result["status"] == "DEGRADED"), result
+    if solo:
+        assert result["readyReplicas"][FUNCTION] == 1, result
     assert datetime.now(timezone.utc) < start, result
     status = request(host, "GET", BASE + "/status")
     assert not status.get("activePlan"), status
-    status = wait(lambda: prepared(host), 15)
+    status = wait(lambda: prepared(host, not solo), 16)
     assert datetime.now(timezone.utc) >= start, status
     assert status["activePlan"]["epoch"] == 0, status
-    print("legacyPrepare=PREPARED inactiveBeforeWindow=true activeInsideWindow=true", flush=True)
+    print("legacyPrepare=" + result["status"] +
+          " inactiveBeforeWindow=true activeInsideWindow=true", flush=True)
+    return result["diagnostics"]
 
 
 def arm(host):
@@ -163,13 +173,13 @@ def prepared(host, accept_degraded=False):
     return status if ready and status.get("activePlan") else None
 
 
-def confirm_forwarding(nodes):
+def confirm_forwarding(nodes, mode, diagnostics):
     buyer, seller = nodes["edge-a"], nodes["edge-b"]
     buyer_status = prepared(buyer, True)
     seller_status = prepared(seller, True)
     buyer_plan = buyer_status["activePlan"]["functions"][FUNCTION]
     seller_plan = seller_status["activePlan"]["functions"][FUNCTION]
-    assert buyer_plan["localRate"] == buyer_plan["cloudRate"] == 0, buyer_plan
+    assert buyer_plan["localRate"] == buyer_plan["cloudRate"] == 0, (buyer_plan, diagnostics)
     grant, = buyer_plan["outbound"]
     assert grant["sellerId"] == "edge-b" and grant["readyConfirmed"], grant
     assert any(inbound["id"] == grant["id"] and inbound["readyConfirmed"]
@@ -181,14 +191,14 @@ def confirm_forwarding(nodes):
     assert terminal != response["executionId"], response
     stored = request(seller, "GET", f"/v1/executions/{terminal}")
     assert stored["executionId"] == terminal and stored["status"] == "success", stored
-    print(f"mesh-forward buyer=edge-a seller=edge-b readyAssignment=true "
+    print(f"{mode} buyer=edge-a seller=edge-b readyAssignment=true "
           f"buyerState={buyer_status['state']} sellerState={seller_status['state']} "
           "buyerLocalRate=0 buyerCloudRate=0 terminalOutput=42", flush=True)
 
 
 def main():
     image, mode, *hosts = sys.argv[1:]
-    mesh = mode in ("mesh", "mesh-forward")
+    mesh = mode in (*FORWARD_MODES, "mesh")
     names = ("edge-a", "edge-b") if mesh else ("edge",)
     nodes = dict(zip(names, hosts, strict=True))
     for host in hosts:
@@ -201,8 +211,12 @@ def main():
     for name, host in nodes.items():
         configure(name, host, image, mode, now)
 
-    if mode == "legacy":
-        prepare_legacy(hosts[0])
+    diagnostics = {}
+    if mode in LEGACY_MODES:
+        start = (now if mesh else datetime.now(timezone.utc)) + timedelta(seconds=12)
+        with ThreadPoolExecutor(max_workers=len(hosts)) as workers:
+            reports = workers.map(lambda host: prepare_legacy(host, start, not mesh), hosts)
+            diagnostics = dict(zip(names, reports, strict=True))
     elif mode == "manual":
         activate_manually(hosts[0], now)
     else:
@@ -212,8 +226,8 @@ def main():
             status = wait(lambda: prepared(host, mode == "mesh-forward"), 18)
             assert status["activePlan"]["epoch"] == 0, status
 
-    if mode == "mesh-forward":
-        confirm_forwarding(nodes)
+    if mode in FORWARD_MODES:
+        confirm_forwarding(nodes, mode, diagnostics)
         return
 
     for name, host in nodes.items():

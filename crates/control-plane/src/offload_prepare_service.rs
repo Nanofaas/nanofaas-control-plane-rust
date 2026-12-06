@@ -7,10 +7,10 @@ use tokio::{
     time::Instant,
 };
 
-use super::{LegacyRouteClock, Owner, receive_prior_epoch};
-use crate::offload_actuation::LegacyWindow;
+use super::{LegacyRouteClock, Owner, legacy_replay_clock, receive_prior_epoch};
 use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
 use crate::offload_coordinator::Progress;
+use crate::offload_round_inbox::EpochTopic;
 use crate::offload_settings::{LogicalWindow, Snapshot};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -173,7 +173,7 @@ impl Owner {
         send: &S,
         peers_current: &impl Fn() -> bool,
         clock: &LegacyRouteClock,
-    ) -> Result<(LegacyWindow, PeerFence), PrepareError>
+    ) -> Result<PeerFence, PrepareError>
     where
         S: Fn(String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
@@ -243,9 +243,15 @@ impl Owner {
         })?;
         let lifecycle = &mut self.lifecycle;
         let state = &self.state;
+        let legacy_replay = self.legacy_replay.as_ref();
         let progress = configured
             .drive(&mut self.inbound, send, current, |incoming| {
-                receive_prior_epoch(lifecycle, state, incoming, peers_current());
+                if incoming.topic == EpochTopic::LegacyReadiness {
+                    let utc = legacy_replay_clock(legacy_replay, clock, peers_current());
+                    lifecycle.receive_legacy_readiness(state, incoming, utc);
+                } else {
+                    receive_prior_epoch(lifecycle, state, incoming, peers_current());
+                }
             })
             .await;
         match progress {
@@ -276,7 +282,7 @@ impl Owner {
             )
             .await
             .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
-        Ok((window, peers))
+        Ok(peers)
     }
 
     async fn prepare_epoch<S, F>(

@@ -9,8 +9,6 @@ use tokio::{
 
 use super::LogicalEpochs;
 use crate::AppState;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-use crate::offload_actuation::LegacyWindow;
 use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::epoch_tick;
@@ -77,7 +75,6 @@ impl LogicalEpochs {
         &mut self,
         state: &AppState,
         epoch: i64,
-        window: LegacyWindow,
         inbound: &mut mpsc::Receiver<InboundPeer>,
         send: &S,
         peers_current: impl Fn() -> bool,
@@ -102,6 +99,7 @@ impl LogicalEpochs {
             .ok_or(ActuationError::Phase)?
             .actuation;
         let deadline = actuation.preparation_deadline();
+        let origin = actuation.legacy_origin().ok_or(ActuationError::Phase)?;
         if !actuation.readiness_open() || !peers_current() {
             return Err(ActuationError::Phase);
         }
@@ -110,7 +108,7 @@ impl LogicalEpochs {
             readiness,
             inbound,
             deadline,
-            origin: window.origin,
+            origin,
             peers_current: &peers_current,
             generation: |name: &str, generation| generation_is_current(state, name, generation),
         };
@@ -119,6 +117,32 @@ impl LogicalEpochs {
             return Err(ActuationError::Phase);
         }
         self.finish_v1(state, epoch, complete)
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(crate) fn receive_legacy_readiness(
+        &mut self,
+        state: &AppState,
+        incoming: InboundPeer,
+        utc: Option<jiff::Timestamp>,
+    ) {
+        let receipt = self
+            .pending
+            .as_mut()
+            .and_then(|pending| {
+                let actuation = &mut pending.actuation;
+                let origin = actuation.legacy_origin()?;
+                let readiness = actuation.legacy_replay(utc?)?;
+                Some(readiness.receive(
+                    &incoming.sender,
+                    &incoming.bytes,
+                    epoch_tick(origin, Instant::now()),
+                    true,
+                    |name, generation| generation_is_current(state, name, generation),
+                ))
+            })
+            .unwrap_or(Receipt::Rejected);
+        let _ = incoming.reply.send(receipt);
     }
 
     /// Keep processing correlated retries after finalizing the published picker.

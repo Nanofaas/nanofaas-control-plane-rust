@@ -237,6 +237,8 @@ impl LogicalEpochService {
             #[cfg(all(feature = "forecasting", offload_profiles))]
             last_prepared_epoch: None,
             #[cfg(all(feature = "forecasting", offload_profiles))]
+            legacy_replay: None,
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             scheduled,
         };
         Self {
@@ -390,6 +392,8 @@ struct Owner {
     #[cfg(all(feature = "forecasting", offload_profiles))]
     last_prepared_epoch: Option<i64>,
     #[cfg(all(feature = "forecasting", offload_profiles))]
+    legacy_replay: Option<prepare_service::PeerFence>,
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     scheduled: Option<Scheduled>,
 }
 
@@ -475,6 +479,12 @@ impl Owner {
                 }
                 () = legacy_due => {}
                 Some(incoming) = self.inbound.recv() => {
+                    #[cfg(all(feature = "forecasting", offload_profiles))]
+                    if incoming.topic == EpochTopic::LegacyReadiness {
+                        let utc = legacy_replay_clock(self.legacy_replay.as_ref(), &legacy_clock, peers_current());
+                        self.lifecycle.receive_legacy_readiness(&self.state, incoming, utc);
+                        continue;
+                    }
                     receive_prior_epoch(&mut self.lifecycle, &self.state, incoming, peers_current());
                 }
             }
@@ -522,7 +532,7 @@ impl Owner {
             let send_auction = |peer, bytes| send(EpochTopic::LegacyAuction, peer, bytes);
             let send_ready = |peer, bytes| send(EpochTopic::LegacyReadiness, peer, bytes);
             let ready = async {
-                let (window_projection, fence) = self
+                let fence = self
                     .prepare_legacy_auction(
                         LegacyPreparation {
                             epoch,
@@ -544,17 +554,13 @@ impl Owner {
                         && fence.current()
                         && clock().is_some_and(|now| now < window.starts_at)
                 };
-                self.lifecycle
-                    .confirm_v1(
-                        &self.state,
-                        epoch,
-                        window_projection,
-                        &mut self.inbound,
-                        &send_ready,
-                        current,
-                    )
+                let outcome = self
+                    .lifecycle
+                    .confirm_v1(&self.state, epoch, &mut self.inbound, &send_ready, current)
                     .await
-                    .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))
+                    .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))?;
+                self.legacy_replay = Some(fence);
+                Ok(outcome)
             }
             .await;
             let status = ready
@@ -588,9 +594,11 @@ impl Owner {
             return Some(start);
         }
         if now >= end {
+            self.legacy_replay = None;
             return None;
         }
         if self.lifecycle.activate_v1(clock) {
+            self.legacy_replay = None;
             if let Err(error) = self.lifecycle.retire_previous(&self.state).await {
                 eprintln!("one-shot retirement remains pending after V1 publication: {error:?}");
             }
@@ -698,6 +706,10 @@ impl Owner {
     async fn drain(&mut self) -> Result<(), ActuationError> {
         self.published.send_replace(None);
         self.slot = None;
+        #[cfg(all(feature = "forecasting", offload_profiles))]
+        {
+            self.legacy_replay = None;
+        }
         self.lifecycle.drain(&self.state).await
     }
 
@@ -886,6 +898,19 @@ impl Owner {
                 peers_current,
             )
             .await
+    }
+}
+
+#[cfg(all(feature = "forecasting", offload_profiles))]
+fn legacy_replay_clock(
+    replay: Option<&prepare_service::PeerFence>,
+    clock: &LegacyRouteClock,
+    peers_current: bool,
+) -> Option<jiff::Timestamp> {
+    if peers_current && replay.is_some_and(prepare_service::PeerFence::current) {
+        clock()
+    } else {
+        None
     }
 }
 

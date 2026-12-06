@@ -3,13 +3,13 @@
 set -eu
 
 if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled|mesh|mesh-forward|legacy]\n' "$0" >&2
+    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled|mesh|mesh-forward|legacy|legacy-mesh-forward]\n' "$0" >&2
     exit 2
 fi
 mode=${4:-manual}
 case "$mode" in
-    manual|scheduled|mesh|mesh-forward|legacy) ;;
-    *) printf 'error: expected manual, scheduled, mesh, mesh-forward or legacy\n' >&2; exit 2 ;;
+    manual|scheduled|mesh|mesh-forward|legacy|legacy-mesh-forward) ;;
+    *) printf 'error: expected manual, scheduled, mesh, mesh-forward, legacy or legacy-mesh-forward\n' >&2; exit 2 ;;
 esac
 
 socket=$(realpath "$1")
@@ -73,7 +73,7 @@ start() {
     seed=$2
     name="$id-$network"
     set --
-    if [ "$mode" = mesh-forward ]; then
+    if [ "$mode" = mesh-forward ] || [ "$mode" = legacy-mesh-forward ]; then
         set -- --nanofaas.forecasting.provider=oracle
     fi
     runtime run -d --name "$name" --network "$network" --read-only \
@@ -101,7 +101,7 @@ address() {
 }
 
 probe="$root/tools/java-oracles/recipe-producer/check_managed_one_shot_v2.py"
-if [ "$mode" = mesh ] || [ "$mode" = mesh-forward ]; then
+if [ "$mode" = mesh ] || [ "$mode" = mesh-forward ] || [ "$mode" = legacy-mesh-forward ]; then
     plane=$(start edge-a "")
     peer=$(start edge-b "edge-a-$network:7946")
     python3 -B "$probe" "$function" "$mode" "$(address "$plane")" "$(address "$peer")"

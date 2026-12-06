@@ -3063,13 +3063,13 @@ async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
     };
     assert!(
         lifecycle
-            .confirm_v1(&state, 1, window, &mut readiness_inbox, &no_peer, || false)
+            .confirm_v1(&state, 1, &mut readiness_inbox, &no_peer, || false)
             .await
             .is_err()
     );
     assert!(lifecycle.legacy_publication_window().is_none());
     let outcome = lifecycle
-        .confirm_v1(&state, 1, window, &mut readiness_inbox, &no_peer, || true)
+        .confirm_v1(&state, 1, &mut readiness_inbox, &no_peer, || true)
         .await
         .unwrap();
     assert_eq!(outcome.status.as_str(), "PREPARED");

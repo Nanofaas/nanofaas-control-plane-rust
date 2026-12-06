@@ -1012,8 +1012,9 @@ resta una risposta `PlanActivation`, anche per clock indisponibile o
 finestra già iniziata. Un corpo non decodificabile produce HTTP 400.
 Una configurazione mancante o un conflitto di modalità produce HTTP
 409. La fixture HTTP
-deve usare una finestra fuori griglia e verificare che la risposta
-preceda l’apertura del dispatch. Il test di processo deve esercitare
+deve usare un inizio fuori griglia, mantenendo la durata del periodo
+configurato richiesta da `ProfileEpochInputFactory`, e verificare che
+la risposta preceda l’apertura del dispatch. Il test di processo deve esercitare
 il percorso quando il profilo one-shot è abilitato.
 
 La configurazione schedulata V1 seleziona l’indice di griglia che
@@ -1065,3 +1066,20 @@ passare dopo il collegamento dell’API manuale.
 TMPDIR="$test_scratch" sh scripts/test-offload-preview-native.sh \
   "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" legacy
 ```
+
+La release `0caf9a2` ha superato la prova `legacy` su un nodo con
+Docker rootless. Una durata diversa dal periodo ha dato HTTP 400.
+Una finestra con inizio fuori griglia e durata esatta ha prodotto
+`PREPARED` prima di `startsAt`. Il piano è diventato attivo dentro
+la finestra, il workload SDK originale ha restituito `42` e il
+replay idempotente ha mantenuto lo stesso ID di esecuzione. Il
+control plane è uscito con codice 0 e ha rimosso le proprie repliche.
+La stessa release ha passato `mesh-forward` V2.
+
+La prova `legacy-mesh-forward` su `0caf9a2` ha isolato una regressione
+Rust. L’acquirente aveva ricevuto READY per due unità, ma il venditore
+aveva finito la preparazione e ha rifiutato il successivo READY_ACK.
+L’acquirente ha registrato `PEER_REFUSED` e un residuo cloud di 2
+richieste al secondo. La prova verifica che l’ACK arrivi ancora al piano
+V1 preparato prima dell’inizio della finestra, che restino zero unità
+locali o cloud e che l’esecuzione terminale risulti sul venditore.
