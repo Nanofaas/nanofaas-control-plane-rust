@@ -1207,6 +1207,10 @@ La rotta `GET /v1/admin/p2p/peers` legge il roster direttamente
 dall’owner della selezione quando sono attivi P2P e le sue API
 amministrative. La prova su TCP verifica, attraverso il router,
 il peer selezionato e il suo ritiro dopo la disconnessione.
+Gli intervalli dei test Java one-shot sono accettati tramite
+`nanofaas.p2p.ping-interval` e `nanofaas.p2p.ping-timeout`,
+con default rispettivamente di 1 e 2 secondi. Il refresh degli
+endpoint mantiene la propria cadenza di un secondo.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \

@@ -103,6 +103,12 @@ fn print_usage() {
             "  --nanofaas.p2p.seeds ADDRESSES      Comma-separated host:port seed list (NANOFAAS_P2P_SEEDS)."
         );
         println!(
+            "  --nanofaas.p2p.ping-interval DURATION  Interval between latency probes (NANOFAAS_P2P_PINGINTERVAL, default 1s)."
+        );
+        println!(
+            "  --nanofaas.p2p.ping-timeout DURATION   Deadline for a latency probe (NANOFAAS_P2P_PINGTIMEOUT, default 2s)."
+        );
+        println!(
             "  --nanofaas.p2p.state-file PATH      Persist membership identity and peer hints (NANOFAAS_P2P_STATEFILE)."
         );
     }

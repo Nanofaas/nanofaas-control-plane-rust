@@ -76,6 +76,10 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.enabled", "NANOFAAS_P2P_ENABLED"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.ping-interval", "NANOFAAS_P2P_PINGINTERVAL"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.ping-timeout", "NANOFAAS_P2P_PINGTIMEOUT"),
     #[cfg(feature = "offload-runtime-preview")]
     (
         "nanofaas.offload.one-shot.enabled",
@@ -660,11 +664,13 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_P2P_MAXLATENCYMS",
         area: "the p2p-discovery module",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.ping-interval",
         env: "NANOFAAS_P2P_PINGINTERVAL",
         area: "the p2p-discovery module",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.ping-timeout",
         env: "NANOFAAS_P2P_PINGTIMEOUT",
@@ -1156,6 +1162,16 @@ fn apply_canonical_value(
         #[cfg(feature = "p2p-membership-preview")]
         "nanofaas.p2p.enabled" => {
             state.config.p2p_membership.enabled = parse_spring_bool(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.ping-interval" => {
+            state.config.p2p_membership.ping_interval =
+                parse_positive_duration(source, value, crate::config::DEFAULT_P2P_PING_INTERVAL)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.ping-timeout" => {
+            state.config.p2p_membership.ping_timeout =
+                parse_positive_duration(source, value, crate::config::DEFAULT_P2P_PING_TIMEOUT)?;
         }
         #[cfg(feature = "p2p-membership-preview")]
         "nanofaas.p2p.port" => {
@@ -2504,12 +2520,14 @@ mod tests {
             &[
                 "--nanofaas.p2p.enabled=yes",
                 "--nanofaas.p2p.port=0x1f0a",
+                "--nanofaas.p2p.ping-interval=250ms",
                 "--nanofaas.p2p.seeds=first:7946, second:7946",
             ],
             &[
                 ("NANOFAAS_P2P_ENABLED", "invalid but shadowed"),
                 ("NANOFAAS_P2P_EXTERNALHOST", "127.0.0.1"),
                 ("NANOFAAS_P2P_NODEID", "edge-a"),
+                ("NANOFAAS_P2P_PINGTIMEOUT", "500ms"),
             ],
         );
         assert!(config.p2p_membership.enabled);
@@ -2522,8 +2540,21 @@ mod tests {
         assert_eq!(config.p2p_membership.seeds, ["first:7946", "second:7946"]);
         assert!(config.validate().is_ok());
 
+        assert_eq!(
+            config.p2p_membership.ping_interval,
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            config.p2p_membership.ping_timeout,
+            Duration::from_millis(500)
+        );
+        let defaults = parse_ok(&[], &[]).p2p_membership;
+        assert_eq!(defaults.ping_interval, Duration::from_secs(1));
+        assert_eq!(defaults.ping_timeout, Duration::from_secs(2));
+
         assert!(parse_err(&["--nanofaas.p2p.enabled=true"], &[]).contains("external-host"));
-        assert!(parse_err(&["--nanofaas.p2p.ping-timeout=5s"], &[]).contains("not implemented"));
+        assert!(parse_err(&["--nanofaas.p2p.ping-timeout=0s"], &[]).contains("positive duration"));
+        assert!(parse_err(&["--nanofaas.p2p.max-neighbors=2"], &[]).contains("not implemented"));
     }
 
     #[test]

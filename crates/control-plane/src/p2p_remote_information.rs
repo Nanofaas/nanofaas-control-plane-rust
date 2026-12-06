@@ -26,7 +26,7 @@ use crate::{
 
 pub(crate) const TOPIC: &str = "nanofaas.node-info.v1";
 pub(crate) const PING_TOPIC: &str = "p2p.ping";
-const PING_INTERVAL: Duration = Duration::from_secs(1);
+const ENDPOINT_INTERVAL: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const TTL: Duration = Duration::from_secs(15);
@@ -181,6 +181,11 @@ impl From<PeerSnapshot<'_>> for PeerView {
 
 type RosterReply = oneshot::Sender<Vec<PeerView>>;
 
+pub(crate) struct LatencySchedule {
+    pub(crate) interval: Duration,
+    pub(crate) timeout: Duration,
+}
+
 pub(crate) struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
     roster: mpsc::Sender<RosterReply>,
@@ -195,22 +200,19 @@ impl RemoteNodeInformation {
         members: watch::Receiver<Members>,
         node: P2pNode,
         publication: RemotePublication,
+        latency: LatencySchedule,
     ) -> Self {
         let (stop, stopping) = watch::channel(());
         let (roster, requests) = mpsc::channel(1);
-        let RemotePublication {
-            publisher,
-            observations,
-            ping,
-        } = publication;
+        let observations = publication.observations.clone();
         let task = tokio::spawn(poll(
             client,
             members.clone(),
             node,
-            publisher,
-            ping,
+            publication,
             stopping,
             requests,
+            latency,
         ));
         Self {
             members,
@@ -390,11 +392,14 @@ async fn poll(
     client: ApplicationClient,
     mut members: watch::Receiver<Members>,
     mut node: P2pNode,
-    publisher: watch::Sender<Arc<Peers>>,
-    ping: watch::Sender<[u8; 32]>,
+    publication: RemotePublication,
     mut stop: watch::Receiver<()>,
     mut roster: mpsc::Receiver<RosterReply>,
+    latency: LatencySchedule,
 ) {
+    let RemotePublication {
+        publisher, ping, ..
+    } = publication;
     let mut peers = Peers::new();
     reconcile(
         &mut peers,
@@ -408,8 +413,11 @@ async fn poll(
     let mut endpoints = JoinSet::new();
     let mut ticks = interval(POLL_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut ping_ticks = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    let mut ping_ticks = interval_at(Instant::now() + latency.interval, latency.interval);
     ping_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut endpoint_ticks = interval_at(Instant::now() + ENDPOINT_INTERVAL, ENDPOINT_INTERVAL);
+    endpoint_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let ping_timeout = latency.timeout;
 
     loop {
         while active.len() + pings.len() + endpoints.len() < MAX_IN_FLIGHT {
@@ -433,7 +441,7 @@ async fn poll(
                     pings.spawn(async move {
                         let started = Instant::now();
                         let result = client
-                            .request(&target.id, PING_TOPIC, payload, REQUEST_TIMEOUT)
+                            .request(&target.id, PING_TOPIC, payload, ping_timeout)
                             .await;
                         (target, started.elapsed(), result)
                     });
@@ -482,7 +490,7 @@ async fn poll(
                             accepted
                         }
                         Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound | io::ErrorKind::BrokenPipe) => false,
-                        Err(_) => node.record_timeout(&target, REQUEST_TIMEOUT),
+                        Err(_) => node.record_timeout(&target, ping_timeout),
                     };
                     if recorded && sync_activation(&mut peers, node.peers()) {
                         publisher.send_replace(Arc::new(peers.clone()));
@@ -500,6 +508,8 @@ async fn poll(
                 if pings.is_empty() && pending.latency.is_empty() {
                     pending.latency.extend(peers.keys().filter_map(|id| node.peers().ping_target(id)));
                 }
+            }
+            _ = endpoint_ticks.tick() => {
                 if endpoints.is_empty() && pending.endpoints.is_empty() {
                     pending.endpoints.extend(selected(&peers));
                 }

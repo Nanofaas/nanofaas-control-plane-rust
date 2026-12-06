@@ -605,7 +605,12 @@ impl ForecastingConfig {
 }
 
 #[cfg(feature = "p2p-membership-preview")]
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) const DEFAULT_P2P_PING_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(feature = "p2p-membership-preview")]
+pub(crate) const DEFAULT_P2P_PING_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(feature = "p2p-membership-preview")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct P2pMembershipConfig {
     pub enabled: bool,
     pub admin_enabled: bool,
@@ -618,6 +623,29 @@ pub struct P2pMembershipConfig {
     pub seeds: Vec<String>,
     pub state_file: Option<PathBuf>,
     pub invocation_uri: Option<String>,
+    pub ping_interval: Duration,
+    pub ping_timeout: Duration,
+}
+
+#[cfg(feature = "p2p-membership-preview")]
+impl Default for P2pMembershipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            admin_enabled: false,
+            share_functions: false,
+            share_images: false,
+            share_resources: false,
+            port: 0,
+            external_host: None,
+            node_id: None,
+            seeds: Vec::new(),
+            state_file: None,
+            invocation_uri: None,
+            ping_interval: DEFAULT_P2P_PING_INTERVAL,
+            ping_timeout: DEFAULT_P2P_PING_TIMEOUT,
+        }
+    }
 }
 
 #[cfg(feature = "offload-runtime-preview")]
@@ -1040,6 +1068,23 @@ impl Config {
         self.forecasting.validate()?;
         #[cfg(feature = "p2p-membership-preview")]
         if self.p2p_membership.enabled {
+            for (name, value) in [
+                (
+                    "nanofaas.p2p.ping-interval",
+                    self.p2p_membership.ping_interval,
+                ),
+                (
+                    "nanofaas.p2p.ping-timeout",
+                    self.p2p_membership.ping_timeout,
+                ),
+            ] {
+                if value.is_zero() {
+                    return Err(ConfigError::InvalidLimit(name));
+                }
+                if value.as_nanos() > i64::MAX as u128 {
+                    return Err(ConfigError::DurationOutOfRange(name));
+                }
+            }
             let Some(host) = self.p2p_membership.external_host.as_deref() else {
                 return Err(ConfigError::InvalidP2p(
                     "nanofaas.p2p.external-host is required for the membership preview",

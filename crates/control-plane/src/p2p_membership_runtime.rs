@@ -28,7 +28,7 @@ use crate::{
     p2p_node_cache::LocalNodeInformation,
     p2p_peer_mode::PeerMode,
     p2p_remote_information::{
-        PING_TOPIC, PeerSelection, RemoteNodeInformation, RemotePublication, TOPIC,
+        LatencySchedule, PING_TOPIC, PeerSelection, RemoteNodeInformation, RemotePublication, TOPIC,
     },
     p2p_settings::Sharing,
     p2p_state_file::P2pStateFile,
@@ -198,6 +198,10 @@ impl MembershipRuntime {
             service.subscribe(),
             node,
             publication,
+            LatencySchedule {
+                interval: settings.ping_interval,
+                timeout: settings.ping_timeout,
+            },
         );
         let writer = if let Some(store) = store {
             let mut state = file.state;
@@ -421,6 +425,8 @@ mod tests {
                 external_host: Some("127.0.0.1".into()),
                 node_id: Some("edge".into()),
                 invocation_uri: Some("http://127.0.0.1:8080".into()),
+                // Roster discovery keeps its own cadence even with rare latency probes.
+                ping_interval: Duration::from_secs(60),
                 seeds: vec![peer.address().to_string()],
                 ..P2pMembershipConfig::default()
             },
