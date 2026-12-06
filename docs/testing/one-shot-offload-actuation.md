@@ -797,3 +797,27 @@ CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- \
   build --modules offload,container-deployment-provider,forecasting,p2p-discovery,build-metadata,sync-queue \
   --profile dev --output artifacts/offload-prototype-one-shot
 ```
+
+La verifica architetturale del prototipo ha coperto 2.501 profili Cargo
+su Linux x86-64, con dipendenze normali e di build. Il controllo sorgente
+ha passato le sue 10 regole e ha riportato 8.599 riferimenti che
+l’estrattore non ha risolto, fuori dalla copertura verificata.
+
+### Identità della sessione nelle informazioni P2P e offload
+
+L’owner della membership pubblica l’endpoint dell’applicazione dopo il
+bind e a ogni rientro riuscito. L’annuncio P2P e lo stato offload leggono
+la stessa pubblicazione. L’isolamento, la partenza e lo shutdown la
+svuotano. La preparazione manuale acquisisce l’incarnazione corrente
+prima di inviare il comando al proprietario dell’epoca.
+
+La prova di processo verifica lo stato vuoto durante `ISOLATED` e `LEFT`,
+il rinnovo dell’incarnazione e la stabilità durante un `ACTIVE` idempotente.
+Occupa poi la porta durante `LEFT` e verifica il `409` e lo stato vuoto
+prima del rientro riuscito. Restano da collegare alla stessa identità gli
+invii schedulati, i piani già pubblicati e l’origine del fallback cloud.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --test offload_runtime_process
+```

@@ -35,11 +35,13 @@ use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
 use crate::offload_settings::{LogicalWindow, MAX_BYTES, OneShotSettings};
 use crate::service_profiles::content_hash;
 
+type ActiveEndpointReader = Arc<dyn Fn() -> Option<PeerContact> + Send + Sync>;
+
 #[derive(Clone)]
 struct Admin {
     commands: mpsc::Sender<Command>,
     activation: watch::Receiver<Option<ActivationTicket>>,
-    local: PeerContact,
+    active_endpoint: ActiveEndpointReader,
     membership: Membership,
     preparation: Arc<Semaphore>,
     administration: watch::Receiver<Administration>,
@@ -50,10 +52,19 @@ struct Admin {
 }
 
 impl LogicalEpochService {
+    #[cfg(test)]
     pub(crate) fn administrative_routes(
         &self,
         local: PeerContact,
         membership: impl Fn() -> Members + Send + Sync + 'static,
+    ) -> Router {
+        self.administrative_routes_with_active_endpoint(membership, move || Some(local.clone()))
+    }
+
+    pub(crate) fn administrative_routes_with_active_endpoint(
+        &self,
+        membership: impl Fn() -> Members + Send + Sync + 'static,
+        active_endpoint: impl Fn() -> Option<PeerContact> + Send + Sync + 'static,
     ) -> Router {
         Router::new()
             .route("/v1/admin/offload/one-shot/config", put(replace))
@@ -82,7 +93,7 @@ impl LogicalEpochService {
             .with_state(Admin {
                 commands: self.commands.clone(),
                 activation: self.current.clone(),
-                local,
+                active_endpoint: Arc::new(active_endpoint),
                 membership: Arc::new(membership),
                 preparation: Arc::clone(&self.preparation),
                 administration: self.administration.clone(),
@@ -323,6 +334,9 @@ async fn prepare(
             Ok(Err(_)) => return invalid("invalid logical window"),
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
+    let Some(local) = (admin.active_endpoint)() else {
+        return conflict();
+    };
     let (reply, result) = oneshot::channel();
     if admin
         .commands
@@ -332,7 +346,7 @@ async fn prepare(
                 epoch,
                 window,
                 scheduled_at: None,
-                incarnation: admin.local.incarnation,
+                incarnation: local.incarnation,
                 membership: admin.membership,
                 members: None,
             },
@@ -437,6 +451,10 @@ async fn status(State(admin): State<Admin>) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let members = (admin.membership)();
+    let local = (admin.active_endpoint)();
+    let local_endpoint = local.as_ref().and_then(|contact| {
+        Endpoint::advertised(&admin.state.config().forecasting.node_id, contact)
+    });
     Json(Status {
         schema_version: settings.map_or(1, |settings| settings.schema_version),
         session_id: settings.and_then(|settings| settings.session_id.as_deref()),
@@ -448,10 +466,7 @@ async fn status(State(admin): State<Admin>) -> Response {
             .iter()
             .filter_map(|(id, contact)| Endpoint::advertised(id, contact))
             .collect(),
-        local_endpoint: Endpoint::advertised(
-            &admin.state.config().forecasting.node_id,
-            &admin.local,
-        ),
+        local_endpoint,
         revision,
         active_plan,
         automatic_armed: administration.automatic_armed,

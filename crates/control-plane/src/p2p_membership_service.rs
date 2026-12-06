@@ -23,6 +23,7 @@ use crate::{
     java_text::java_is_blank,
     p2p_application_envelope::{self, ApplicationMessage, InboundApplication},
     p2p_application_requests::{self, ApplicationClient, ApplicationRequests, OutboundRequest},
+    p2p_endpoint::{ApplicationEndpoint, Endpoint},
     p2p_failure_probe::{FailureProbe, PROBE_INTERVAL, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
     p2p_gossip_rounds::{FANOUT, GossipRounds},
@@ -213,6 +214,31 @@ fn owner_closed() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "P2P membership owner closed")
 }
 
+/// Immutable application incarnation published by the membership owner. The
+/// runtime keeps the receiver; the owner is the only writer, so the endpoint
+/// wire responder and offload readers share one lifecycle source.
+pub(crate) struct ApplicationEndpointPublication {
+    endpoint: ApplicationEndpoint,
+    state: watch::Sender<Option<Arc<Endpoint>>>,
+}
+
+impl ApplicationEndpointPublication {
+    pub(crate) fn new(
+        endpoint: ApplicationEndpoint,
+    ) -> (Self, watch::Receiver<Option<Arc<Endpoint>>>) {
+        let (state, receiver) = watch::channel(None);
+        (Self { endpoint, state }, receiver)
+    }
+
+    fn publish(&self) {
+        self.state.send_replace(Some(self.endpoint.snapshot()));
+    }
+
+    fn clear(&self) {
+        self.state.send_replace(None);
+    }
+}
+
 pub(crate) struct MembershipService {
     #[cfg(test)]
     address: SocketAddr,
@@ -235,13 +261,35 @@ impl MembershipService {
         Self::start_with_host(bind, local, seeds, capacity, None, None).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn start_with_host(
+        bind: SocketAddr,
+        local: Member,
+        seeds: Vec<String>,
+        capacity: usize,
+        advertised_host: Option<&str>,
+        application: Option<ApplicationResponder>,
+    ) -> io::Result<Self> {
+        Self::start_with_host_and_publication(
+            bind,
+            local,
+            seeds,
+            capacity,
+            advertised_host,
+            application,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_host_and_publication(
         bind: SocketAddr,
         mut local: Member,
         seeds: Vec<String>,
         capacity: usize,
         advertised_host: Option<&str>,
         application: Option<ApplicationResponder>,
+        application_session: Option<ApplicationEndpointPublication>,
     ) -> io::Result<Self> {
         if capacity >= MAX_RECORDS || java_is_blank(&local.id) {
             return Err(io::Error::new(
@@ -290,11 +338,15 @@ impl MembershipService {
             publisher,
             participation_states,
             application,
+            application_session,
             requests,
             participation: participation_commands,
             state: ParticipationState::Active,
             capacity,
         };
+        // The transport bind above is the first successful join, so publish its
+        // session before the owner starts admitting peers.
+        owner.publish_application_session();
         let task = tokio::spawn(owner.run(seeds, stop));
         Ok(Self {
             #[cfg(test)]
@@ -365,6 +417,7 @@ struct Owner {
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
     participation_states: watch::Sender<ParticipationState>,
     application: Option<ApplicationResponder>,
+    application_session: Option<ApplicationEndpointPublication>,
     requests: ApplicationRequests,
     participation: mpsc::Receiver<ParticipationRequest>,
     state: ParticipationState,
@@ -598,6 +651,7 @@ impl Owner {
             }
         };
 
+        self.clear_application_session();
         sends.shutdown().await;
         self.requests.close();
         let departure = if graceful && self.state == ParticipationState::Active {
@@ -670,6 +724,7 @@ impl Owner {
         self.publish_members();
         self.state = ParticipationState::Active;
         self.publish_participation();
+        self.publish_application_session();
         Ok(())
     }
 
@@ -679,6 +734,7 @@ impl Owner {
         sends: &mut JoinSet<Option<SendFailure>>,
     ) -> io::Result<()> {
         self.transport.set_isolated(true).await?;
+        self.clear_application_session();
         outgoing.clear();
         sends.shutdown().await;
         self.requests.suspend();
@@ -698,6 +754,7 @@ impl Owner {
         sends: &mut JoinSet<Option<SendFailure>>,
         seeds: &[String],
     ) -> io::Result<()> {
+        self.clear_application_session();
         outgoing.clear();
         sends.shutdown().await;
         self.requests.suspend();
@@ -1168,6 +1225,18 @@ impl Owner {
         self.participation_states.send_replace(self.state);
     }
 
+    fn publish_application_session(&self) {
+        if let Some(session) = &self.application_session {
+            session.publish();
+        }
+    }
+
+    fn clear_application_session(&self) {
+        if let Some(session) = &self.application_session {
+            session.clear();
+        }
+    }
+
     fn publish_members(&self) {
         if self.publisher.receiver_count() == 0 {
             return;
@@ -1253,6 +1322,7 @@ mod tests {
                 Some(0),
                 |_| Some(Vec::new()),
             )])),
+            application_session: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
             state: ParticipationState::Active,
@@ -1312,6 +1382,7 @@ mod tests {
             publisher,
             participation_states: participation_publisher(),
             application: None,
+            application_session: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
             state: ParticipationState::Active,
@@ -1442,6 +1513,7 @@ mod tests {
             publisher,
             participation_states: participation_publisher(),
             application: None,
+            application_session: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
             state: ParticipationState::Active,
@@ -2100,6 +2172,7 @@ mod tests {
             publisher,
             participation_states: participation_publisher(),
             application: None,
+            application_session: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
             state: ParticipationState::Active,
@@ -2584,5 +2657,69 @@ mod tests {
         assert!(tokio::net::TcpStream::connect(&address).await.is_err());
         edge.close().await.unwrap();
         witness.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_application_session_is_absent_outside_active_and_renews_on_rejoin() {
+        let template = ApplicationEndpoint::new("edge", "http://127.0.0.1:8080/").unwrap();
+        let (publication, session) = ApplicationEndpointPublication::new(template);
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let service = MembershipService::start_with_host_and_publication(
+            bind,
+            local("edge"),
+            Vec::new(),
+            4,
+            None,
+            None,
+            Some(publication),
+        )
+        .await
+        .unwrap();
+        let current = || session.borrow().as_ref().map(Arc::clone);
+
+        let initial = current().expect("the initial bind publishes a session");
+        assert_eq!(initial.node_id, "edge");
+        assert_eq!(initial.invocation_url().as_str(), "http://127.0.0.1:8080/");
+
+        service
+            .set_participation(ParticipationState::Isolated)
+            .await
+            .unwrap();
+        assert!(current().is_none());
+
+        service
+            .set_participation(ParticipationState::Active)
+            .await
+            .unwrap();
+        let rejoined = current().expect("a successful rejoin publishes a session");
+        assert_ne!(rejoined.incarnation, initial.incarnation);
+
+        service
+            .set_participation(ParticipationState::Active)
+            .await
+            .unwrap();
+        assert_eq!(current().unwrap().incarnation, rejoined.incarnation);
+
+        service
+            .set_participation(ParticipationState::Left)
+            .await
+            .unwrap();
+        assert!(current().is_none());
+
+        let occupied = tokio::net::TcpListener::bind(service.address())
+            .await
+            .unwrap();
+        assert!(
+            service
+                .set_participation(ParticipationState::Active)
+                .await
+                .is_err()
+        );
+        assert!(
+            current().is_none(),
+            "a failed bind must not publish a session"
+        );
+        drop(occupied);
+        service.close().await.unwrap();
     }
 }

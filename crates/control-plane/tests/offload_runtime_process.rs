@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::process::{ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
+use common::process::{ServerProcess, free_addr, free_addr_pair, volatile_args, wait_until_ready};
 use common::request;
 use serde_json::json;
 use std::time::Duration;
@@ -32,10 +32,12 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
 
     let (api, management) = free_addr_pair();
     let invocation_uri = format!("http://{api}/");
+    let p2p_address = free_addr();
     let mut args = startup_args(api, management);
     args.extend(
         [
             "--nanofaas.p2p.enabled=true",
+            "--nanofaas.p2p.admin.enabled=true",
             "--nanofaas.p2p.external-host=127.0.0.1",
             "--nanofaas.p2p.node-id=edge",
             "--nanofaas.forecasting.enabled=true",
@@ -53,6 +55,7 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
         .map(str::to_owned),
     );
     args.push(format!("--nanofaas.p2p.invocation-uri={invocation_uri}"));
+    args.push(format!("--nanofaas.p2p.port={}", p2p_address.port()));
     let mut server = ServerProcess::spawn(&args, &[]);
     wait_until_ready(management).await;
 
@@ -83,6 +86,50 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
         request(api, "GET", STATUS, &[], &[]).await.json()["clockHealthy"],
         true
     );
+
+    let mut incarnation = status["localEndpoint"]["incarnation"].clone();
+    assert!(incarnation.as_str().is_some_and(|id| !id.is_empty()));
+    let set_state = |state: &'static str| async move {
+        request(
+            api,
+            "PUT",
+            "/v1/admin/p2p/state",
+            &[("Content-Type".into(), "application/json".into())],
+            &serde_json::to_vec(&json!({"state": state})).unwrap(),
+        )
+        .await
+    };
+    for (state, new_session) in [
+        ("ACTIVE", false),
+        ("ISOLATED", false),
+        ("ACTIVE", true),
+        ("LEFT", false),
+        ("ACTIVE", true),
+    ] {
+        let response = set_state(state).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let response = request(api, "GET", STATUS, &[], &[]).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let endpoint = &response.json()["localEndpoint"];
+        if state == "ACTIVE" {
+            assert_eq!(endpoint["invocationUri"], invocation_uri);
+            let current = &endpoint["incarnation"];
+            assert!(current.as_str().is_some_and(|id| !id.is_empty()));
+            assert_eq!(current != &incarnation, new_session, "state {state}");
+            incarnation = current.clone();
+        } else {
+            assert_eq!(*endpoint, json!({}), "state {state}");
+        }
+        if state == "LEFT" {
+            let occupied = std::net::TcpListener::bind(p2p_address)
+                .expect("leaving releases the P2P listener");
+            assert_eq!(set_state("ACTIVE").await.status, 409);
+            let response = request(api, "GET", STATUS, &[], &[]).await;
+            assert_eq!(response.status, 200, "{}", response.text());
+            assert_eq!(response.json()["localEndpoint"], json!({}));
+            drop(occupied);
+        }
+    }
 
     server.sigterm();
     let output = server.wait(Duration::from_secs(5)).await;

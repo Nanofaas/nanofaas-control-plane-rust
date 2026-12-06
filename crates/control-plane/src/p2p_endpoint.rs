@@ -1,10 +1,10 @@
 //! Invocation endpoint announcements. Membership and activation live with the caller.
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, sync::Arc};
 
 use url::{Host, Url};
 
-use crate::java_text::java_is_blank;
+use crate::{generation::format_uuid_v4, java_text::java_is_blank};
 
 pub(crate) const TOPIC: &str = "nanofaas.endpoint.v1";
 const MAX_BYTES: usize = 4096;
@@ -67,6 +67,37 @@ impl Endpoint {
         (node_id == peer)
             .then(|| Self::new(node_id, incarnation, uri))
             .flatten()
+    }
+}
+
+/// Validated application address. The membership owner stamps a fresh
+/// incarnation for every successful join, so the node identity and URI are
+/// parsed once at startup and never revalidated on a lifecycle transition.
+#[derive(Clone, Debug)]
+pub(crate) struct ApplicationEndpoint {
+    node_id: String,
+    invocation_uri: String,
+}
+
+impl ApplicationEndpoint {
+    pub(crate) fn new(node_id: &str, invocation_uri: &str) -> Option<Self> {
+        if java_is_blank(node_id) || node_id.contains('\n') || !valid_invocation_uri(invocation_uri)
+        {
+            return None;
+        }
+        Some(Self {
+            node_id: node_id.into(),
+            invocation_uri: invocation_uri.into(),
+        })
+    }
+
+    /// Build the immutable announcement for one application session.
+    pub(crate) fn snapshot(&self) -> Arc<Endpoint> {
+        Arc::new(Endpoint {
+            node_id: self.node_id.clone(),
+            incarnation: format_uuid_v4(rand::random()),
+            invocation_uri: self.invocation_uri.clone(),
+        })
     }
 }
 
@@ -170,6 +201,22 @@ mod tests {
         assert!(Endpoint::decode(b"1\npeer\n\nhttps://example.test", "peer").is_none());
         assert!(Endpoint::decode(b"1\npeer\nrun\nhttps://example.test\n", "peer").is_none());
         assert!(Endpoint::decode(&vec![0; MAX_BYTES + 1], "peer").is_none());
+    }
+
+    #[test]
+    fn application_endpoint_reuses_the_validated_address_with_a_fresh_incarnation() {
+        let template =
+            ApplicationEndpoint::new("peer", "https://example.test:8443/invoke").unwrap();
+        let first = template.snapshot();
+        let second = template.snapshot();
+        assert_eq!(first.node_id, "peer");
+        assert_eq!(
+            first.invocation_url().as_str(),
+            "https://example.test:8443/invoke"
+        );
+        assert_ne!(first.incarnation, second.incarnation);
+        assert!(ApplicationEndpoint::new("peer\n", "https://example.test").is_none());
+        assert!(ApplicationEndpoint::new("peer", "ftp://example.test").is_none());
     }
 
     #[test]
