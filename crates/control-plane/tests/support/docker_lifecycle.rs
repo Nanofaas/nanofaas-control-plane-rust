@@ -2140,7 +2140,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
-    use crate::offload_p2p_ingress::{AuctionIngress, TOPIC};
+    use crate::offload_p2p_ingress::{AuctionIngress, READY_TOPIC, TOPIC};
     use crate::offload_round_inbox::{InboundPeer, Receipt};
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
@@ -2432,6 +2432,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         u64::try_from(selected.settings.negotiation.peer_timeout.as_nanos()).unwrap(),
     );
     let edge_ingress = AuctionIngress::new();
+    let edge_readiness = AuctionIngress::new();
     let edge = MembershipService::start_with_host(
         bind,
         member("edge"),
@@ -2440,11 +2441,13 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         None,
         Some(ApplicationResponder::new(vec![
             edge_ingress.route(|p| p.id == "neighbor", peer_timeout),
+            edge_readiness.readiness_route(|p| p.id == "neighbor", peer_timeout),
         ])),
     )
     .await
     .unwrap();
     let neighbor_ingress = AuctionIngress::new();
+    let neighbor_readiness = AuctionIngress::new();
     let neighbor_service = MembershipService::start_with_host(
         bind,
         member("neighbor"),
@@ -2453,6 +2456,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         None,
         Some(ApplicationResponder::new(vec![
             neighbor_ingress.route(|p| p.id == "edge", peer_timeout),
+            neighbor_readiness.readiness_route(|p| p.id == "edge", peer_timeout),
         ])),
     )
     .await
@@ -2548,8 +2552,6 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(neighbor_outcome, Progress::Completed);
     edge_ingress.publish(None);
     neighbor_ingress.publish(None);
-    edge.close().await.unwrap();
-    neighbor_service.close().await.unwrap();
     let captured = captured.into_inner().unwrap();
     assert_eq!(captured.len(), 10);
     assert!(Arc::ptr_eq(&captured[1], &captured[2]));
@@ -2612,6 +2614,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         )
     };
     let (to_readiness, mut readiness_inbox) = tokio::sync::mpsc::channel(1);
+    let (to_neighbor_ready, mut neighbor_ready_inbox) = tokio::sync::mpsc::channel(1);
     let send_started = std::cell::Cell::new(false);
     let stalled_send = |_, _| {
         send_started.set(true);
@@ -2638,35 +2641,59 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     }
     assert!(lifecycle.router().is_some());
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(0))));
-    let send_ready = |peer: String, _packet: Arc<[u8]>| {
-        let to_readiness = &to_readiness;
-        let neighbor_packet = Arc::clone(&neighbor_packet);
+    edge_readiness.publish(Some(to_readiness));
+    neighbor_readiness.publish(Some(to_neighbor_ready));
+    let send_ready = |peer: String, packet: Arc<[u8]>| {
+        let client = &edge_client;
         async move {
-            assert_eq!(peer, "neighbor");
-            let (reply, result) = tokio::sync::oneshot::channel();
-            to_readiness
-                .send(InboundPeer {
-                    sender: peer,
-                    bytes: neighbor_packet,
-                    reply,
-                })
+            client
+                .request(&peer, READY_TOPIC, packet.to_vec(), peer_timeout)
                 .await
-                .unwrap();
-            assert_eq!(result.await.unwrap(), Receipt::Accepted);
-            None
+                .ok()
         }
     };
-    let report = lifecycle
-        .activate(
+    let (report, held_receipt) = tokio::join!(
+        lifecycle.activate(
             &state,
             "session",
             0,
             &mut readiness_inbox,
             &send_ready,
-            || true,
-        )
-        .await
-        .unwrap();
+            || true
+        ),
+        async {
+            let announce = neighbor_client.request(
+                "edge",
+                READY_TOPIC,
+                neighbor_packet.to_vec(),
+                peer_timeout,
+            );
+            let deliver_without_reply = async {
+                let ready = tokio::time::timeout(peer_timeout, neighbor_ready_inbox.recv())
+                    .await
+                    .expect("edge READY reached the peer")
+                    .unwrap();
+                let now = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+                let current = |name: &str, generation: i64| {
+                    name == "f" && u64::try_from(generation) == Ok(target.id)
+                };
+                assert_eq!(
+                    neighbor_ready.receive(&ready.sender, &ready.bytes, now, true, current),
+                    Receipt::Accepted
+                );
+                ready.reply
+            };
+            let (receipt, held) = tokio::join!(announce, deliver_without_reply);
+            assert_eq!(receipt.unwrap(), [1]);
+            held
+        },
+    );
+    drop(held_receipt);
+    let report = report.unwrap();
+    edge_readiness.publish(None);
+    neighbor_readiness.publish(None);
+    edge.close().await.unwrap();
+    neighbor_service.close().await.unwrap();
     assert_eq!(report.status, ActivationStatus::Degraded);
     assert_eq!(report.desired_replicas, report.ready_replicas);
     assert_eq!(report.ready_replicas["f"], 1);

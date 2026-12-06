@@ -893,8 +893,8 @@ dell’ultima asta conclusa con successo. Fino alla scadenza di attivazione
 il peer corrente può ritentare gli stessi byte. La prova verifica il
 ritentativo dopo la pubblicazione, il rifiuto di byte alterati e la
 scadenza della ricevuta mentre il piano è ancora attivo. Restano aperti
-il montaggio delle API di preparazione, la scoperta degli endpoint dei
-vicini e il trasporto degli scambi di attivazione.
+il montaggio delle API di preparazione e il collegamento al roster
+scoperto dal servizio P2P.
 
 Il driver degli scambi V2 avanza le fasi servendo un canale in ingresso
 limitato e le richieste in uscita entro il parallelismo configurato.
@@ -911,8 +911,10 @@ risposta a READY_ACK va persa, il venditore conserva la capacità
 prenotata e il compratore lascia il traffico senza conferma al percorso
 cloud. Il piano locale già pubblicato può essere finalizzato dopo il
 budget di preparazione. Le ricevute restano valide fino alla scadenza
-dell’epoca. READY e READY_ACK usano ancora un adattatore simulato nella
-prova locale. Una nuova candidatura
+dell’epoca. Le prove usano il topic `nanofaas.oneshot.ready.v2` su TCP
+locale. Verificano la conferma in entrambi i nodi quando la ricevuta
+arriva e la conservazione della capacità sul venditore quando la
+ricevuta dell’ACK scade prima di essere inviata. Una nuova candidatura
 fa ritirare una preparazione scaduta, anche dopo la cancellazione
 dell’attesa. Il catalogo conferma il rilascio prima che il successore
 possa essere registrato. La prova mantiene un’invocazione in corso

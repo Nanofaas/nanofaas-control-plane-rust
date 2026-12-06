@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub(crate) const TOPIC: &str = "nanofaas.oneshot.v2";
+pub(crate) const READY_TOPIC: &str = "nanofaas.oneshot.ready.v2";
 
 pub(crate) struct AuctionIngress {
     active: watch::Sender<Option<mpsc::Sender<InboundPeer>>>,
@@ -34,8 +35,25 @@ impl AuctionIngress {
         selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
         wait: Duration,
     ) -> ApplicationRoute {
+        self.route_for(TOPIC, selected, wait)
+    }
+
+    pub(crate) fn readiness_route(
+        &self,
+        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
+        wait: Duration,
+    ) -> ApplicationRoute {
+        self.route_for(READY_TOPIC, selected, wait)
+    }
+
+    fn route_for(
+        &self,
+        topic: &'static str,
+        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
+        wait: Duration,
+    ) -> ApplicationRoute {
         let active = self.active.subscribe();
-        ApplicationRoute::deferred(TOPIC, wait, move |member, payload| {
+        ApplicationRoute::deferred(topic, wait, move |member, payload| {
             if !selected(member) {
                 return None;
             }

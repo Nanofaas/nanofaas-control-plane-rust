@@ -96,13 +96,24 @@ Il topic `nanofaas.oneshot.v2` porta i batch al coordinatore e restituisce
 la ricevuta al mittente. Il test scarta una ricevuta dopo l’accettazione
 e completa l’asta dopo il ritentativo degli stessi byte. Lo stub Docker
 e il roster di prova rendono il collaudo indipendente da un cluster.
-Gli scambi READY e READY_ACK restano simulati.
+La stessa prova usa anche il topic `nanofaas.oneshot.ready.v2` per
+scambiare READY e mantenere il fallback locale quando una ricevuta
+non arriva. Una seconda prova installa un grant nel modello di
+readiness e fa passare READY e READY_ACK tra due servizi P2P.
+Con una ricevuta valida entrambi confermano il grant. Trattenendo la
+ricevuta finché l’attesa di risposta sul venditore scade, il compratore
+non conferma il grant e il venditore conserva la capacità già impegnata.
 
 Per riprodurre anche la prova con un inbox V2 a un solo posto:
 
 ```sh
-cargo test --locked --offline -p nanofaas-control-plane --no-default-features   --lib v2_auction_receipts_cross_the_owned_p2p_services
-cargo test --locked --offline -p nanofaas-control-plane --no-default-features   --features forecasting,offload-profile-api,sync-queue   --lib docker_one_shot_freezes_uploaded_profile_and_app_forecast
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib v2_auction_receipts_cross_the_owned_p2p_services
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib v2_ready_ack_can_commit_the_seller_without_confirming_the_buyer
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features forecasting,offload-profile-api,sync-queue \
+  --lib docker_one_shot_freezes_uploaded_profile_and_app_forecast
 ```
 
 La prova mirata verifica `[0]` quando l’inbox è pieno o non è pubblicato
