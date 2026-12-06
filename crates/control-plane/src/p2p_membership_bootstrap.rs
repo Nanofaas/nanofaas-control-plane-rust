@@ -1,7 +1,7 @@
-//! Initial outbound membership sync and the correlated metadata exchange.
+//! Initial membership sync and the correlated metadata exchange.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -23,11 +23,19 @@ pub(crate) enum MetadataOutcome {
     Admitted(Arc<MembershipRecord>),
 }
 
+struct IncomingSync {
+    sender: String,
+    correlation: String,
+    deadline: Instant,
+    pending_peers: BTreeSet<String>,
+}
+
 /// The caller owns current records, routes messages and publishes admitted peers.
 pub(crate) struct MembershipBootstrap {
     local: Arc<MembershipRecord>,
     capacity: usize,
     syncs: BTreeMap<String, Instant>,
+    incoming: Vec<IncomingSync>,
     admission: MembershipAdmission,
 }
 
@@ -38,6 +46,7 @@ impl MembershipBootstrap {
             local,
             capacity,
             syncs: BTreeMap::new(),
+            incoming: Vec::new(),
         }
     }
 
@@ -79,6 +88,71 @@ impl MembershipBootstrap {
                 self.admission.request(record, previous, now)
             })
             .collect()
+    }
+
+    pub(crate) fn receive_sync(
+        &mut self,
+        sync: MembershipSync,
+        current: &BTreeMap<String, Arc<MembershipRecord>>,
+        now: Instant,
+    ) -> Vec<MetadataEnvelope> {
+        if sync.kind != SyncKind::Sync
+            || self.incoming.len() == self.capacity
+            || self
+                .incoming
+                .iter()
+                .any(|entry| entry.sender == sync.sender && entry.correlation == sync.correlation)
+        {
+            return Vec::new();
+        }
+        let Some(deadline) = now.checked_add(SYNC_TIMEOUT) else {
+            return Vec::new();
+        };
+        let mut pending_peers = BTreeSet::new();
+        let mut requests = Vec::new();
+        for record in sync.records {
+            let previous = current.get(&record.member.id).map(Arc::as_ref);
+            if let Some(request) = self.admission.request(Arc::clone(&record), previous, now) {
+                requests.push(request);
+            }
+            if self.admission.waits_for(&record, now) {
+                pending_peers.insert(record.member.id.clone());
+            }
+        }
+        self.incoming.push(IncomingSync {
+            sender: sync.sender,
+            correlation: sync.correlation,
+            deadline,
+            pending_peers,
+        });
+        requests
+    }
+
+    pub(crate) fn take_sync_ack(
+        &mut self,
+        current: &BTreeMap<String, Arc<MembershipRecord>>,
+        now: Instant,
+    ) -> Option<(String, MembershipSync)> {
+        let ready = self.incoming.iter().position(|entry| {
+            now >= entry.deadline
+                || entry
+                    .pending_peers
+                    .iter()
+                    .all(|id| !self.admission.is_pending(id, now))
+        })?;
+        let sync = self.incoming.swap_remove(ready);
+        let mut records = Vec::with_capacity(current.len() + 1);
+        records.push(Arc::clone(&self.local));
+        records.extend(current.values().cloned());
+        Some((
+            sync.sender,
+            MembershipSync {
+                kind: SyncKind::Ack,
+                sender: self.local.member.address.clone(),
+                correlation: sync.correlation,
+                records,
+            },
+        ))
     }
 
     pub(crate) fn metadata(
@@ -234,4 +308,80 @@ mod tests {
         assert_eq!(request.payload, Payload::Request(Arc::clone(&seed.member)));
     }
 
+    #[test]
+    fn membership_seed_ack_waits_for_metadata_and_includes_the_admitted_peer() {
+        let local = alive("local", 7733);
+        let remote = alive("joining", 7734);
+        let mut current = BTreeMap::new();
+        let mut bootstrap = MembershipBootstrap::new(Arc::clone(&local), 2);
+        let now = Instant::now();
+        let sync = MembershipSync {
+            kind: SyncKind::Sync,
+            sender: remote.member.address.clone(),
+            correlation: "incoming-sync".into(),
+            records: vec![Arc::clone(&remote)],
+        };
+
+        let requests = bootstrap.receive_sync(sync, &current, now);
+        let [request] = requests.as_slice() else {
+            panic!("expected metadata request");
+        };
+        assert!(bootstrap.take_sync_ack(&current, now).is_none());
+        let reply = MetadataEnvelope {
+            sender: remote.member.address.clone(),
+            correlation: request.correlation.clone(),
+            payload: Payload::Response {
+                member: Arc::clone(&remote.member),
+                bytes: JAVA_NULL_METADATA.to_vec(),
+            },
+        };
+        let Some(MetadataOutcome::Admitted(peer)) = bootstrap.metadata(reply, &current, now) else {
+            panic!("expected admitted peer");
+        };
+        current.insert(peer.member.id.clone(), peer);
+
+        let (destination, ack) = bootstrap.take_sync_ack(&current, now).unwrap();
+        assert_eq!(destination, remote.member.address);
+        assert_eq!(ack.kind, SyncKind::Ack);
+        assert_eq!(ack.correlation, "incoming-sync");
+        assert!(ack.records.contains(&remote));
+        assert!(ack.records.contains(&local));
+        assert!(bootstrap.take_sync_ack(&current, now).is_none());
+    }
+
+    #[test]
+    fn membership_seed_coalesces_metadata_and_replies_to_each_sync_on_timeout() {
+        let local = alive("local", 7733);
+        let remote = alive("joining", 7734);
+        let current = BTreeMap::new();
+        let mut bootstrap = MembershipBootstrap::new(Arc::clone(&local), 2);
+        let now = Instant::now();
+        for (index, correlation) in ["first", "second"].into_iter().enumerate() {
+            let requests = bootstrap.receive_sync(
+                MembershipSync {
+                    kind: SyncKind::Sync,
+                    sender: remote.member.address.clone(),
+                    correlation: correlation.into(),
+                    records: vec![Arc::clone(&remote)],
+                },
+                &current,
+                now,
+            );
+            assert_eq!(requests.len(), usize::from(index == 0));
+        }
+
+        assert!(bootstrap.take_sync_ack(&current, now).is_none());
+        let deadline = now + SYNC_TIMEOUT;
+        let mut acknowledgements = BTreeSet::new();
+        for _ in 0..2 {
+            let (_, ack) = bootstrap.take_sync_ack(&current, deadline).unwrap();
+            assert_eq!(ack.records, vec![Arc::clone(&local)]);
+            acknowledgements.insert(ack.correlation);
+        }
+        assert_eq!(
+            acknowledgements,
+            BTreeSet::from(["first".into(), "second".into()])
+        );
+        assert!(bootstrap.take_sync_ack(&current, deadline).is_none());
+    }
 }

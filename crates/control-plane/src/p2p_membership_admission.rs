@@ -81,6 +81,21 @@ impl MembershipAdmission {
         })
     }
 
+    pub(crate) fn waits_for(&self, record: &MembershipRecord, now: Instant) -> bool {
+        record.status == MemberStatus::Alive
+            && self.pending.get(&record.member.id).is_some_and(|pending| {
+                now < pending.deadline
+                    && record.member.address == pending.record.member.address
+                    && record.member.namespace == pending.record.member.namespace
+            })
+    }
+
+    pub(crate) fn is_pending(&self, id: &str, now: Instant) -> bool {
+        self.pending
+            .get(id)
+            .is_some_and(|pending| now < pending.deadline)
+    }
+
     pub(crate) fn confirm(
         &mut self,
         response: MetadataEnvelope,

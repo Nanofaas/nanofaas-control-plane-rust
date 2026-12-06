@@ -1,0 +1,20 @@
+package it.unimib.datai.nanofaas.modules.p2pdiscovery;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+public final class PeerJavaJoinProbe {
+    public static void main(String[] args) throws Exception {
+        try (var joining = new PeerCluster("java-joining", 0, "localhost", List.of(args[0]))) {
+            var seed = joining.events().filter(event -> event.type() == PeerCluster.Type.ADDED
+                && event.id().equals("rust-seed")).next().toFuture();
+            joining.start().block(Duration.ofSeconds(9));
+            var event = seed.get(8, TimeUnit.SECONDS);
+            if (!event.address().equals(args[0]) || !joining.members().contains(event)) {
+                throw new AssertionError("Java published a different seed " + event);
+            }
+            System.out.println("ADDED " + event.address());
+        }
+    }
+}

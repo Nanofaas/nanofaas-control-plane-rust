@@ -210,9 +210,12 @@ cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_me
 
 The bootstrap owns outgoing sync correlations and accepts each
 matching ack once before ScalaCube's three-second timeout. Metadata
-requests use the separate admission owner. The TCP caller retains
-current records, sends the messages and publishes confirmed peers.
-The probe below drives that bootstrap against the original Java seed.
+requests use the separate admission owner. As a seed, the bootstrap
+holds each incoming acknowledgement until its metadata requests have
+settled or the three-second deadline passes. Overlapping syncs reuse a
+pending request for the same peer. The TCP caller retains current
+records, sends the messages and publishes confirmed peers. The probes
+below use the bootstrap both as a seed and as a joining peer.
 
 ScalaCube compares namespace path components for equality or ancestry.
 The pinned Linux reference produces [namespace-relations.tsv](namespace-relations.tsv).
@@ -258,4 +261,23 @@ export NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH="$scratch/classes:$JARS/*"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec cargo test --locked --offline -p nanofaas-control-plane \
     --no-default-features --lib java_seed_admits_and_removes_a_rust_peer_over_tcp -- --ignored'
+```
+
+
+## Java peer joining a Rust seed
+
+The second loopback probe starts the original Java `PeerCluster` with
+the Rust listener address as a seed. Rust receives the startup `sync`,
+requests metadata and waits for admission before producing `syncAck`
+with the current membership records. Java then requests the Rust seed's
+metadata and reports `ADDED` for the expected address. The unit test
+`membership_seed_coalesces_metadata_and_replies_to_each_sync_on_timeout`
+checks shared pending work and the acknowledgement after expiry.
+
+Run both TCP directions in a local namespace using the same compiled
+classes and classpath as above.
+
+```sh
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec cargo test --locked --offline -p nanofaas-control-plane     --no-default-features --lib peer_over_tcp -- --ignored'
 ```

@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione reciproca e uscita di un peer Rust presso un seed Java](../tools/java-oracles/p2p-membership/README.md#mutual-admission-and-graceful-departure-at-a-java-seed). Restano il servizio nel binario, la diffusione del gossip e il recupero dei guasti. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Restano il servizio nel binario, la diffusione del gossip e il recupero dei guasti. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1232,8 +1232,11 @@ sua richiesta metadata. Java pubblica il peer Rust all’indirizzo
 previsto. Rust chiede i metadata al seed Java e lo pubblica nella
 tabella vicini solo dopo la risposta correlata. L’ammissione lascia
 una sola richiesta pendente per ID, con capacità limitata e scadenza
-monotona. Il componente di bootstrap gestisce sync, ack e metadata nella
-prova TCP e lascia socket e pubblicazione dei peer al chiamante.
+monotona. Il componente di bootstrap gestisce sync, ack e metadata in
+entrambe le direzioni nelle prove TCP. Come seed, Rust attende i metadata
+prima di inviare syncAck con l'istantanea corrente. Sync concorrenti
+riusano la richiesta pendente per lo stesso peer. I socket e la
+pubblicazione dei peer appartengono al chiamante.
 L’ammissione applica le relazioni fra namespace di ScalaCube prima di
 chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i

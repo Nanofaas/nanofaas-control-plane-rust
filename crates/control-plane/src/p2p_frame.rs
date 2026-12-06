@@ -196,12 +196,35 @@ mod tests {
         );
     }
 
+    fn start_java_membership_probe(
+        class: &str,
+        args: &[&str],
+    ) -> crate::child_process::ChildProcess {
+        use std::process::Stdio;
+
+        use tokio::process::Command;
+
+        let classpath = std::env::var_os("NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH")
+            .expect("set the probe classpath as described in the Java membership oracle README");
+        let mut command = Command::new("java");
+        command
+            .args([
+                "-Dreactor.netty.ioWorkerCount=2",
+                "-Dio.netty.transport.noNative=true",
+                "-cp",
+            ])
+            .arg(classpath)
+            .arg(class)
+            .args(args)
+            .stdout(Stdio::piped());
+        crate::child_process::ChildProcess::spawn(command).unwrap()
+    }
+
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
     async fn java_seed_admits_and_removes_a_rust_peer_over_tcp() {
         use std::{
             collections::BTreeMap,
-            process::Stdio,
             sync::Arc,
             time::{Duration, Instant},
         };
@@ -209,10 +232,8 @@ mod tests {
         use tokio::{
             io::{AsyncBufReadExt, BufReader},
             net::{TcpListener, TcpStream},
-            process::Command,
         };
 
-        use crate::child_process::ChildProcess;
         use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
         use crate::p2p_membership_sync::{
             self as membership, Member, MemberStatus, MembershipRecord,
@@ -222,21 +243,9 @@ mod tests {
         use crate::p2p_neighbors::{NeighborSettings, PeerTable};
 
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe";
-        let classpath = std::env::var_os("NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH")
-            .expect("set the probe classpath as described in the Java membership oracle README");
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let mut command = Command::new("java");
-        command
-            .args([
-                "-Dreactor.netty.ioWorkerCount=2",
-                "-Dio.netty.transport.noNative=true",
-                "-cp",
-            ])
-            .arg(classpath)
-            .args([CLASS, &address, "localhost"])
-            .stdout(Stdio::piped());
-        let mut java = ChildProcess::spawn(command).unwrap();
+        let mut java = start_java_membership_probe(CLASS, &[&address, "localhost"]);
         let mut lines = BufReader::new(java.child().stdout.take().unwrap()).lines();
 
         let exchange = tokio::time::timeout(Duration::from_secs(20), async {
@@ -344,6 +353,114 @@ mod tests {
             let _ = java.wait().await;
         }
         exchange.expect("mixed membership probe timed out");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerJavaJoinProbe classpath"]
+    async fn rust_seed_admits_a_joining_java_peer_over_tcp() {
+        use std::{
+            collections::BTreeMap,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        use tokio::{
+            io::{AsyncBufReadExt, BufReader},
+            net::{TcpListener, TcpStream},
+        };
+
+        use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
+        use crate::p2p_membership_sync::{
+            self as membership, Member, MemberStatus, MembershipRecord, SyncKind, metadata,
+        };
+
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerJavaJoinProbe";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let mut java = start_java_membership_probe(CLASS, &[&address]);
+        let mut output = BufReader::new(java.child().stdout.take().unwrap()).lines();
+
+        let exchange = tokio::time::timeout(Duration::from_secs(22), async {
+            let local = Arc::new(Member {
+                id: "rust-seed".into(),
+                alias: Some("rust-seed".into()),
+                address: address.clone(),
+                namespace: "default".into(),
+            });
+            let mut bootstrap = MembershipBootstrap::new(
+                Arc::new(MembershipRecord {
+                    member: Arc::clone(&local),
+                    status: MemberStatus::Alive,
+                    incarnation: 0,
+                }),
+                4,
+            );
+            let mut records = BTreeMap::new();
+            let (mut inbound, _) = listener.accept().await.unwrap();
+            let frame = read_frame(&mut inbound).await.unwrap().expect("Java sync");
+            let sync = membership::decode(&frame).unwrap();
+            assert_eq!(sync.kind, SyncKind::Sync);
+            let joining_address = sync.sender.clone();
+            let correlation = sync.correlation.clone();
+            let mut outbound = TcpStream::connect(&joining_address).await.unwrap();
+            let requests = bootstrap.receive_sync(sync, &records, Instant::now());
+            let [request] = requests.as_slice() else {
+                panic!("expected metadata request");
+            };
+            assert!(bootstrap.take_sync_ack(&records, Instant::now()).is_none());
+            write_frame(&mut outbound, &metadata::encode(request).unwrap())
+                .await
+                .unwrap();
+
+            let mut sent_ack = false;
+            let mut sent_metadata = false;
+            while !(sent_ack && sent_metadata) {
+                let frame = read_frame(&mut inbound)
+                    .await
+                    .unwrap()
+                    .expect("Java closed incoming transport");
+                if let Ok(message) = metadata::decode(&frame) {
+                    match bootstrap.metadata(message, &records, Instant::now()) {
+                        Some(MetadataOutcome::Reply(response)) => {
+                            write_frame(&mut outbound, &metadata::encode(&response).unwrap())
+                                .await
+                                .unwrap();
+                            sent_metadata = true;
+                        }
+                        Some(MetadataOutcome::Admitted(peer)) => {
+                            assert_eq!(peer.member.id, "java-joining");
+                            assert_eq!(peer.member.address, joining_address);
+                            records.insert(peer.member.id.clone(), peer);
+                        }
+                        None => {}
+                    }
+                }
+                if let Some((destination, ack)) = bootstrap.take_sync_ack(&records, Instant::now())
+                {
+                    assert_eq!(destination, joining_address);
+                    assert_eq!(ack.correlation, correlation);
+                    assert!(records.contains_key("java-joining"));
+                    write_frame(&mut outbound, &membership::encode(&ack).unwrap())
+                        .await
+                        .unwrap();
+                    sent_ack = true;
+                }
+            }
+
+            let result = output
+                .next_line()
+                .await
+                .unwrap()
+                .expect("Java did not admit Rust seed");
+            assert_eq!(result, format!("ADDED {address}"));
+            assert!(java.wait().await.unwrap().success());
+        })
+        .await;
+        if exchange.is_err() {
+            let _ = java.child().start_kill();
+            let _ = java.wait().await;
+        }
+        exchange.expect("Java joining Rust seed timed out");
     }
 
     #[tokio::test]
