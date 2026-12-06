@@ -53,6 +53,7 @@ pub(crate) enum CniError {
     NamespaceIo(io::Error),
     NamespaceBind(PluginFailure),
     NamespaceUnmount(PluginFailure),
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     NamespaceMountCheck(PluginFailure),
     InvalidTarget(&'static str),
     MissingNamespace,
@@ -342,6 +343,7 @@ impl CniTarget {
     }
 
     /// Checks the owned path without treating a reserved file as a namespace.
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) async fn namespace_mounted(&self) -> Result<bool, CniError> {
         let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
         let metadata = tokio::task::spawn_blocking({
@@ -441,6 +443,7 @@ impl fmt::Display for CniError {
             Self::NamespaceUnmount(failure) => {
                 write!(formatter, "cannot unmount network namespace: {failure}")
             }
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             Self::NamespaceMountCheck(failure) => {
                 write!(
                     formatter,
@@ -473,21 +476,19 @@ impl fmt::Display for CniError {
 
 impl std::error::Error for CniError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::ReadConfiguration(error) | Self::NamespaceIo(error) => Some(error),
+        let command = match self {
+            Self::ReadConfiguration(error) | Self::NamespaceIo(error) => return Some(error),
             Self::AddFailed { failure, .. }
             | Self::NamespaceBind(failure)
-            | Self::NamespaceUnmount(failure)
-            | Self::NamespaceMountCheck(failure) => failure
-                .command
-                .as_ref()
-                .map(|error| error as &(dyn std::error::Error + 'static)),
-            Self::DelFailed { failures } => failures
-                .iter()
-                .find_map(|failure| failure.command.as_ref())
-                .map(|error| error as &(dyn std::error::Error + 'static)),
+            | Self::NamespaceUnmount(failure) => failure.command.as_ref(),
+            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            Self::NamespaceMountCheck(failure) => failure.command.as_ref(),
+            Self::DelFailed { failures } => {
+                failures.iter().find_map(|failure| failure.command.as_ref())
+            }
             _ => None,
-        }
+        };
+        command.map(|error| error as &(dyn std::error::Error + 'static))
     }
 }
 

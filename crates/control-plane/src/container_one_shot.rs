@@ -126,7 +126,7 @@ impl OneShotReplica {
     }
 
     /// Exact Engine identity used to key containerd one-shot membership.
-    #[cfg(any(test, all(feature = "containerd-backend", target_os = "linux")))]
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) fn engine_id(&self) -> &str {
         &self.0.engine_id
     }

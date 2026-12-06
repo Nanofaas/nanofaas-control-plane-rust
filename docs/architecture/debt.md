@@ -15,6 +15,13 @@ foundations. Not an exhaustive audit of CLI, every optional module or real clust
 | A5 | Unproven risk, not a requested fix | Hypothesized panic after catalog commit; no reachable panic demonstrated, listener panics already contained | Revisit only with concrete failure evidence; no blanket catch_unwind |
 | A9 | P2 cleanup of the optional test composition | Strict Clippy with `--workspace --all-targets` reports 19 unused items and four other warnings in the control-plane test build. The 13 files containing the warnings were unchanged from the release checkpoint when the final OpenAPI change was verified. | Review the unused preview and test-only paths by feature before deleting or narrowing them. Keep targeted tests for live paths. Remove the entry when the full command with `-D warnings` passes. |
 
+A9 follow-up. Matching the private CNI mount check and the slot identity
+accessor to their only containerd consumer configuration removed three
+unused-item warnings. The strict test build still reports 20 warnings.
+Locally, 15 CNI tests passed with default features absent, and 44 tests
+passed with the public containerd feature selected, with two native
+tests ignored. The public provider also compiled with `protoc` 3.21.12.
+
 The source checks cover the dependencies described in the versioned rule
 table. Their scope is the selected modules and source-visible references.
 
