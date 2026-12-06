@@ -108,8 +108,10 @@ impl OffloadRuntime {
         };
         let peer_timeout = settings.peer_timeout;
         let schedule_client = client.clone();
-        let schedule =
-            ScheduleTransport::new(contact(endpoint), roster.clone(), move |peer, bytes| {
+        let schedule = ScheduleTransport::new(
+            contact(endpoint.as_ref()),
+            roster.clone(),
+            move |peer, bytes| {
                 let client = schedule_client.clone();
                 async move {
                     client
@@ -117,7 +119,8 @@ impl OffloadRuntime {
                         .await
                         .ok()
                 }
-            });
+            },
+        );
         let owner = LogicalEpochService::start(
             LogicalEpochs::unclaimed(
                 settings.drain_grace,
@@ -145,7 +148,9 @@ impl OffloadRuntime {
             clock,
             Some(schedule),
         );
-        let admin = owner.administrative_routes(contact(endpoint), roster);
+        let active_endpoint = membership.active_endpoint_reader();
+        let active_contact = move || active_endpoint().map(|endpoint| contact(endpoint.as_ref()));
+        let admin = owner.administrative_routes_with_active_endpoint(roster, active_contact);
         state.attach_offload_ingress(OffloadIngress::new(
             Arc::clone(state.offload_inputs()),
             owner.route_view(),

@@ -26,10 +26,11 @@ use crate::{
     generation::format_uuid_v4,
     p2p_admin_settings::{AdminSettingsHandle, AdminSettingsRuntime, PatchFailure},
     p2p_bootstrap_policy::{StartupInput, resolve},
-    p2p_endpoint::{self, Endpoint},
+    p2p_endpoint::{self, ApplicationEndpoint, Endpoint},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
     p2p_membership_service::{
-        ApplicationResponder, ApplicationRoute, MembershipService, ParticipationState,
+        ApplicationEndpointPublication, ApplicationResponder, ApplicationRoute, MembershipService,
+        ParticipationState,
     },
     p2p_membership_sync::Member,
     p2p_neighbors::{NeighborSettings, PeerTable},
@@ -57,7 +58,7 @@ pub(crate) struct MembershipRuntime {
     local_information: LocalInformationReader,
     remote_information: RemoteNodeInformation,
     #[cfg(offload_one_shot)]
-    local_endpoint: Option<Endpoint>,
+    application_session: Option<watch::Receiver<Option<Arc<Endpoint>>>>,
     admin: Option<AdminSettingsRuntime>,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
@@ -150,12 +151,11 @@ impl MembershipRuntime {
         for (id, mode) in &file.state.peer_modes {
             neighbors.set_api_mode(id, Some(*mode));
         }
-        let local_endpoint = settings
+        let application_endpoint = settings
             .invocation_uri
             .as_deref()
             .map(|uri| {
-                let incarnation = format_uuid_v4(rand::random());
-                Endpoint::new(&id, &incarnation, uri).ok_or_else(|| {
+                ApplicationEndpoint::new(&id, uri).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "invalid P2P invocation endpoint",
@@ -163,6 +163,13 @@ impl MembershipRuntime {
                 })
             })
             .transpose()?;
+        let (application_publication, application_session) = match application_endpoint {
+            Some(endpoint) => {
+                let (publication, session) = ApplicationEndpointPublication::new(endpoint);
+                (Some(publication), Some(session))
+            }
+            None => (None, None),
+        };
         let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
         let reader = information.reader();
         let local_information = reader.clone();
@@ -181,23 +188,30 @@ impl MembershipRuntime {
             }),
             ApplicationRoute::new(PING_TOPIC, None, move |_| Some(ping_response())),
         ];
-        if let Some(endpoint) = &local_endpoint {
-            let wire = endpoint.encode();
+        if let Some(session) = &application_session {
+            let session = session.clone();
             let selects_endpoint = Arc::clone(&selected);
             routes.push(ApplicationRoute::new(
                 p2p_endpoint::TOPIC,
                 Some(0),
-                move |member| selects_endpoint(member).then(|| wire.clone()),
+                move |member| {
+                    if !selects_endpoint(member) {
+                        return None;
+                    }
+                    let endpoint = session.borrow().clone();
+                    endpoint.map(|endpoint| endpoint.encode())
+                },
             ));
         }
         routes.extend(extra_routes(selected));
-        let service = MembershipService::start_with_host(
+        let service = MembershipService::start_with_host_and_publication(
             SocketAddr::new(bind_ip, settings.port),
             local,
             resolved.seeds,
             PREVIEW_CAPACITY,
             Some(host),
             Some(ApplicationResponder::new(routes)),
+            application_publication,
         )
         .await;
         let service = match service {
@@ -261,7 +275,7 @@ impl MembershipRuntime {
             local_information,
             remote_information,
             #[cfg(offload_one_shot)]
-            local_endpoint,
+            application_session,
             admin,
             writer,
         }))
@@ -329,8 +343,22 @@ impl MembershipRuntime {
     }
 
     #[cfg(offload_one_shot)]
-    pub(crate) fn local_endpoint(&self) -> Option<&Endpoint> {
-        self.local_endpoint.as_ref()
+    pub(crate) fn local_endpoint(&self) -> Option<Arc<Endpoint>> {
+        self.active_endpoint_reader()()
+    }
+
+    /// Read the membership owner's current application session without I/O.
+    /// The same publication serves the endpoint wire responder.
+    #[cfg(offload_one_shot)]
+    pub(crate) fn active_endpoint_reader(
+        &self,
+    ) -> impl Fn() -> Option<Arc<Endpoint>> + Clone + Send + Sync + use<> {
+        let session = self.application_session.clone();
+        move || {
+            let session = session.as_ref()?;
+            session.has_changed().ok()?;
+            session.borrow().clone()
+        }
     }
 
     #[cfg(offload_one_shot)]

@@ -760,3 +760,64 @@ e `504 OFFLOAD_TIMEOUT`. Il replay continua a omettere l’header. Le prove
 HTTP verificano invocazione inoltrata, errore della destinazione e timeout
 su loopback. La prova del compositore verifica che il core non dichiari
 l’header e che l’anteprima ordinaria non dichiari le rotte one-shot.
+
+### Prototipo di composizione `offload`
+
+Il commit di prova `427ec0b` nel ramo `codex/offload-feature-decouple-reviewed`
+assembla `java-default` con l’offload ordinario e il profilo delle ricette
+one-shot con il runtime esistente. La combinazione one-shot usa
+`offload`, `container-deployment-provider`, `forecasting` e `p2p-discovery`.
+Nella baseline Java, il controllo fisico delle repliche per one-shot è
+esposto dal provider container locale. Il provider Kubernetes eredita
+i valori predefiniti che negano il controllo fisico e per epoca.
+
+Sul target Linux x86-64, i grafi Cargo normali e di build coincidono con
+quelli di riferimento in tutti e tre i confronti: core ordinario (110
+pacchetti), Kubernetes (192) e anteprima one-shot (132). `xtask` valida
+le tre ricette convertite nel prototipo. I manifest dei due assemblaggi
+`dev` riportano le selezioni richieste e gli SHA-256 verificati:
+
+| Profilo | SHA-256 |
+| --- | --- |
+| `java-default` | `ba1254497066698e14294aeeeebf54e5be724d4f3b7e494fc75e40a9ddd9ab39` |
+| One-shot con sync queue | `c77a836782440c2587beb2066b9f559df08ac1bb1fc1db9b1a6f54f3aaa02a8c` |
+
+Le prove su loopback verificano inoltro ordinario nel binario
+`java-default` e assenza di stato e upload quando one-shot è disabilitato.
+Con one-shot attivo, lo stato restituisce 200 e un upload di profilo
+senza header obbligatori restituisce 400. La composizione pubblica resta
+soggetta all’accettazione V1 e alla correzione del riuso dell’incarnazione
+P2P. Il prototipo conserva l’OpenAPI ordinaria e lascia il frammento
+amministrativo one-shot nella fixture.
+
+```sh
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- \
+  build --preset java-default --profile dev --output artifacts/offload-prototype-java
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- \
+  build --modules offload,container-deployment-provider,forecasting,p2p-discovery,build-metadata,sync-queue \
+  --profile dev --output artifacts/offload-prototype-one-shot
+```
+
+La verifica architetturale del prototipo ha coperto 2.501 profili Cargo
+su Linux x86-64, con dipendenze normali e di build. Il controllo sorgente
+ha passato le sue 10 regole e ha riportato 8.599 riferimenti che
+l’estrattore non ha risolto, fuori dalla copertura verificata.
+
+### Identità della sessione nelle informazioni P2P e offload
+
+L’owner della membership pubblica l’endpoint dell’applicazione dopo il
+bind e a ogni rientro riuscito. L’annuncio P2P e lo stato offload leggono
+la stessa pubblicazione. L’isolamento, la partenza e lo shutdown la
+svuotano. La preparazione manuale acquisisce l’incarnazione corrente
+prima di inviare il comando al proprietario dell’epoca.
+
+La prova di processo verifica lo stato vuoto durante `ISOLATED` e `LEFT`,
+il rinnovo dell’incarnazione e la stabilità durante un `ACTIVE` idempotente.
+Occupa poi la porta durante `LEFT` e verifica il `409` e lo stato vuoto
+prima del rientro riuscito. Restano da collegare alla stessa identità gli
+invii schedulati, i piani già pubblicati e l’origine del fallback cloud.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --test offload_runtime_process
+```
