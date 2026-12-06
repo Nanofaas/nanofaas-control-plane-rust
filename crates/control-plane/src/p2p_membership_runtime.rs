@@ -30,7 +30,7 @@ use crate::{
     p2p_remote_information::{
         LatencySchedule, PING_TOPIC, PeerSelection, RemoteNodeInformation, RemotePublication, TOPIC,
     },
-    p2p_settings::Sharing,
+    p2p_settings::{P2pSettings, Sharing},
     p2p_state_file::P2pStateFile,
     p2p_vivaldi::Vivaldi,
 };
@@ -45,7 +45,7 @@ pub(crate) struct MembershipRuntime {
     remote_information: RemoteNodeInformation,
     #[cfg(feature = "offload-runtime-preview")]
     local_endpoint: Option<Endpoint>,
-    admin_enabled: bool,
+    admin_settings: Option<Arc<P2pSettings>>,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -126,6 +126,7 @@ impl MembershipRuntime {
             namespace: "default".into(),
         };
         let (limits, sharing) = resolved.settings.effective();
+        let admin_settings = settings.admin_enabled.then(|| Arc::new(resolved.settings));
         let capacity = PREVIEW_CAPACITY
             .max(file.config.peers.len())
             .max(file.state.peer_modes.len());
@@ -229,16 +230,24 @@ impl MembershipRuntime {
             remote_information,
             #[cfg(feature = "offload-runtime-preview")]
             local_endpoint,
-            admin_enabled: settings.admin_enabled,
+            admin_settings,
             writer,
         }))
     }
 
     pub(crate) fn admin_routes(&self) -> Option<axum::Router> {
-        self.admin_enabled.then(|| {
+        self.admin_settings.as_ref().map(|settings| {
+            let settings = Arc::clone(settings);
             self.information
                 .route()
                 .merge(self.remote_information.route())
+                .route(
+                    "/v1/admin/p2p/config",
+                    axum::routing::get(move || {
+                        let settings = Arc::clone(&settings);
+                        async move { axum::Json(settings.config_view()) }
+                    }),
+                )
         })
     }
 

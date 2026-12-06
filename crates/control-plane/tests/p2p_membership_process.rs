@@ -69,3 +69,62 @@ async fn zero_configured_neighbors_keeps_the_seed_inactive_in_the_live_roster() 
     assert!(edge.wait(Duration::from_secs(5)).await.status.success());
     assert!(seed.wait(Duration::from_secs(5)).await.status.success());
 }
+
+#[tokio::test]
+async fn admin_config_reports_effective_policy_and_explicit_null_overrides() {
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let route = "/v1/admin/p2p/config";
+    let (api, management) = free_addr_pair();
+    let mut args = membership_args(api, management, free_addr(), "edge");
+    let mut disabled = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    assert_eq!(request(api, "GET", route, &[], &[]).await.status, 404);
+    disabled.sigterm();
+    assert!(disabled.wait(Duration::from_secs(5)).await.status.success());
+
+    let path = std::env::temp_dir().join(format!(
+        "nanofaas-p2p-config-{}-{}",
+        std::process::id(),
+        api.port()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let dir = TestDirectory(path);
+    let path = dir.0.join("p2p.yaml");
+    std::fs::write(
+        &path,
+        "config: {maxNeighbors: 2, shareFunctions: true}\nstate: {overrides: {maxLatencyMs: null, shareImages: true}}\n",
+    )
+    .unwrap();
+    args.extend([
+        "--nanofaas.p2p.admin.enabled=true".into(),
+        "--nanofaas.p2p.max-neighbors=3".into(),
+        "--nanofaas.p2p.max-latency-ms=80".into(),
+        format!("--nanofaas.p2p.state-file={}", path.display()),
+    ]);
+    let mut enabled = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    let config = request(api, "GET", route, &[], &[]).await;
+    assert_eq!(config.status, 200, "{}", config.text());
+    assert_eq!(
+        config.json(),
+        serde_json::json!({
+            "effective": {
+                "maxNeighbors": 2,
+                "maxLatencyMs": null,
+                "shareFunctions": true,
+                "shareImages": true,
+                "shareResources": false
+            },
+            "overrides": {"maxLatencyMs": null, "shareImages": true}
+        })
+    );
+    enabled.sigterm();
+    assert!(enabled.wait(Duration::from_secs(5)).await.status.success());
+}

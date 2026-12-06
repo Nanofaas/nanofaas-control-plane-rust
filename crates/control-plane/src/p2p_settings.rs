@@ -27,6 +27,24 @@ struct Overrides {
     share_resources: Option<bool>,
 }
 
+#[cfg(feature = "p2p-membership-preview")]
+#[derive(Serialize)]
+pub(crate) struct ConfigView {
+    effective: EffectiveConfig,
+    overrides: Overrides,
+}
+
+#[cfg(feature = "p2p-membership-preview")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EffectiveConfig {
+    max_neighbors: Option<usize>,
+    max_latency_ms: Option<f64>,
+    share_functions: bool,
+    share_images: bool,
+    share_resources: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SettingsError {
     MaxNeighbors,
@@ -73,6 +91,21 @@ impl P2pSettings {
             },
             self.overrides.apply_sharing(self.sharing),
         )
+    }
+
+    #[cfg(feature = "p2p-membership-preview")]
+    pub(crate) fn config_view(&self) -> ConfigView {
+        let (limits, sharing) = self.effective();
+        ConfigView {
+            effective: EffectiveConfig {
+                max_neighbors: limits.max_neighbors,
+                max_latency_ms: limits.max_latency_ms,
+                share_functions: sharing.functions,
+                share_images: sharing.images,
+                share_resources: sharing.resources,
+            },
+            overrides: self.overrides,
+        }
     }
 
     #[cfg(test)]

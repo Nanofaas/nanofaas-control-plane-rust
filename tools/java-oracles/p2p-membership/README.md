@@ -519,6 +519,17 @@ cargo test --locked --offline --no-default-features \
   --test p2p_membership_process
 ```
 
+### Read the effective configuration
+
+With P2P administration enabled, `GET /v1/admin/p2p/config` reports the
+effective neighbor limits and sharing flags in `effective`, alongside the
+loaded `overrides`. An explicit null in the persisted overrides stays
+visible and clears the corresponding effective limit. The process test
+checks the 404 with administration disabled, the precedence of the
+operator file over startup values, and the explicit null in both fields.
+The handler uses the validated startup settings and holds them only when
+the administrative routes are enabled.
+
 ## Membership state and restart
 
 Set `nanofaas.p2p.state-file` to persist membership identity and peer hints
