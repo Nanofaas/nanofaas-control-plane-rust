@@ -111,6 +111,8 @@ impl RemoteResponse {
     }
 }
 
+pub(crate) type PeerSelection = Arc<dyn Fn(&Arc<Member>) -> bool + Send + Sync>;
+
 pub(crate) struct RemotePublication {
     publisher: watch::Sender<Arc<Peers>>,
     observations: watch::Receiver<Arc<Peers>>,
@@ -132,14 +134,14 @@ impl RemotePublication {
         move || ping.borrow().to_vec()
     }
 
-    pub(crate) fn selection(&self) -> impl Fn(&Arc<Member>) -> bool + use<> {
+    pub(crate) fn selection(&self) -> PeerSelection {
         let observations = self.observations.clone();
-        move |member| {
+        Arc::new(move |member| {
             observations
                 .borrow()
                 .get(&member.id)
                 .is_some_and(|peer| Arc::ptr_eq(&peer.member, member) && peer.activation.is_some())
-        }
+        })
     }
 }
 
@@ -204,9 +206,17 @@ impl RemoteNodeInformation {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn endpoints(&self) -> Vec<Arc<Endpoint>> {
-        let peers = self.observations.borrow().clone();
-        let members = self.members.borrow().clone();
-        selected_endpoints(&peers, &members, Instant::now())
+        self.endpoint_reader()()
+    }
+
+    pub(crate) fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + use<> {
+        let observations = self.observations.clone();
+        let members = self.members.clone();
+        move || {
+            let peers = observations.borrow().clone();
+            let members = members.borrow().clone();
+            selected_endpoints(&peers, &members, Instant::now())
+        }
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {

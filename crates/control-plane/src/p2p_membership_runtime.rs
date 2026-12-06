@@ -27,7 +27,9 @@ use crate::{
     p2p_node::P2pNode,
     p2p_node_cache::LocalNodeInformation,
     p2p_peer_mode::PeerMode,
-    p2p_remote_information::{PING_TOPIC, RemoteNodeInformation, RemotePublication, TOPIC},
+    p2p_remote_information::{
+        PING_TOPIC, PeerSelection, RemoteNodeInformation, RemotePublication, TOPIC,
+    },
     p2p_settings::Sharing,
     p2p_state_file::P2pStateFile,
     p2p_vivaldi::Vivaldi,
@@ -41,12 +43,21 @@ pub(crate) struct MembershipRuntime {
     service: MembershipService,
     information: LocalNodeInformation,
     remote_information: RemoteNodeInformation,
+    #[cfg(feature = "offload-runtime-preview")]
+    local_endpoint: Option<Endpoint>,
     admin_enabled: bool,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl MembershipRuntime {
     pub(crate) async fn start(state: &AppState) -> io::Result<Option<Self>> {
+        Self::start_with_routes(state, |_| Vec::new()).await
+    }
+
+    pub(crate) async fn start_with_routes(
+        state: &AppState,
+        extra_routes: impl FnOnce(PeerSelection) -> Vec<ApplicationRoute>,
+    ) -> io::Result<Option<Self>> {
         let settings = &state.config().p2p_membership;
         if !settings.enabled {
             return Ok(None);
@@ -147,21 +158,25 @@ impl MembershipRuntime {
         let publication = RemotePublication::new(node.ping_payload());
         let ping_response = publication.ping_response();
         let selected = publication.selection();
+        let selects_information = Arc::clone(&selected);
         let mut routes = vec![
             ApplicationRoute::new(TOPIC, Some(0), move |member| {
-                selected(member).then(|| reader.encode().ok()).flatten()
+                selects_information(member)
+                    .then(|| reader.encode().ok())
+                    .flatten()
             }),
             ApplicationRoute::new(PING_TOPIC, None, move |_| Some(ping_response())),
         ];
-        if let Some(endpoint) = local_endpoint {
+        if let Some(endpoint) = &local_endpoint {
             let wire = endpoint.encode();
-            let selected = publication.selection();
+            let selects_endpoint = Arc::clone(&selected);
             routes.push(ApplicationRoute::new(
                 p2p_endpoint::TOPIC,
                 Some(0),
-                move |member| selected(member).then(|| wire.clone()),
+                move |member| selects_endpoint(member).then(|| wire.clone()),
             ));
         }
+        routes.extend(extra_routes(selected));
         let service = MembershipService::start_with_host(
             SocketAddr::new(bind_ip, settings.port),
             local,
@@ -208,6 +223,8 @@ impl MembershipRuntime {
             service,
             information,
             remote_information,
+            #[cfg(feature = "offload-runtime-preview")]
+            local_endpoint,
             admin_enabled: settings.admin_enabled,
             writer,
         }))
@@ -224,6 +241,21 @@ impl MembershipRuntime {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn endpoints(&self) -> Vec<Arc<Endpoint>> {
         self.remote_information.endpoints()
+    }
+
+    #[cfg(feature = "offload-runtime-preview")]
+    pub(crate) fn local_endpoint(&self) -> Option<&Endpoint> {
+        self.local_endpoint.as_ref()
+    }
+
+    #[cfg(feature = "offload-runtime-preview")]
+    pub(crate) fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + use<> {
+        self.remote_information.endpoint_reader()
+    }
+
+    #[cfg(feature = "offload-runtime-preview")]
+    pub(crate) fn application_client(&self) -> crate::p2p_application_requests::ApplicationClient {
+        self.service.application_client()
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {
@@ -381,6 +413,8 @@ mod tests {
             p2p_membership: P2pMembershipConfig {
                 enabled: true,
                 external_host: Some("127.0.0.1".into()),
+                node_id: Some("edge".into()),
+                invocation_uri: Some("http://127.0.0.1:8080".into()),
                 seeds: vec![peer.address().to_string()],
                 ..P2pMembershipConfig::default()
             },
@@ -388,7 +422,19 @@ mod tests {
         })
         .await
         .unwrap();
+        #[cfg(not(feature = "offload-runtime-preview"))]
         let runtime = MembershipRuntime::start(&state).await.unwrap().unwrap();
+        #[cfg(feature = "offload-runtime-preview")]
+        let runtime = MembershipRuntime::start_with_routes(&state, |selected| {
+            vec![ApplicationRoute::new(
+                "fixture.selected",
+                Some(0),
+                move |member| selected(member).then(|| Vec::from(b"selected")),
+            )]
+        })
+        .await
+        .unwrap()
+        .unwrap();
         tokio::time::timeout(Duration::from_secs(8), polled.notified())
             .await
             .unwrap();
@@ -414,6 +460,27 @@ mod tests {
             "http://127.0.0.1:8843/invoke"
         );
 
+        #[cfg(feature = "offload-runtime-preview")]
+        let reader = {
+            let client = peer.application_client();
+            let timeout = Duration::from_secs(2);
+            let advertised = client
+                .request("edge", p2p_endpoint::TOPIC, vec![], timeout)
+                .await
+                .unwrap();
+            assert_eq!(advertised, runtime.local_endpoint().unwrap().encode());
+            assert_eq!(
+                client
+                    .request("edge", "fixture.selected", vec![], timeout)
+                    .await
+                    .unwrap(),
+                b"selected",
+            );
+            let reader = runtime.endpoint_reader();
+            assert_eq!(reader(), roster);
+            reader
+        };
+
         peer.close().await.unwrap();
         let _ = tokio::time::timeout(
             Duration::from_secs(8),
@@ -427,6 +494,8 @@ mod tests {
         .unwrap();
         assert!(runtime.endpoints().is_empty());
         runtime.close().await.unwrap();
+        #[cfg(feature = "offload-runtime-preview")]
+        assert!(reader().is_empty());
     }
 
     #[test]
