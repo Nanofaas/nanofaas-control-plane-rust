@@ -5563,6 +5563,7 @@ mod tests {
     fn ordinary_pressure_keeps_local_raw_input_until_redirect() {
         let input: Arc<RawValue> = Arc::from(RawValue::from_string("[ 12, 34 ]".into()).unwrap());
         let target = crate::offload_http::pressure_target(
+            &crate::config::OrdinaryOffloadConfig::default(),
             Some(&nanofaas_protocol::OffloadPolicy {
                 enabled: None,
                 target_url: Some("http://127.0.0.1:8080".into()),

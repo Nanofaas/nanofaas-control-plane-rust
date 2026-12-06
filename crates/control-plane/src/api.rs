@@ -824,25 +824,31 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             false
         }
     };
-    #[cfg(all(
-        feature = "ordinary-offload-preview",
-        any(feature = "async-queue", feature = "sync-queue")
-    ))]
-    let offload_managed = offload_managed
-        || crate::offload_http::eager_target(dispatch.offload.as_ref(), &headers).is_some();
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     if !offload_managed
         && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
         && state.queue().is_queue_full(&name)
     {
-        state.invocation().record_queue_metric(
-            &name,
-            crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Sync),
-        );
-        state
-            .invocation()
-            .record_application_metric(&name, crate::capacity::ApplicationMetric::QueueRejected);
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        #[cfg(feature = "ordinary-offload-preview")]
+        let offloads_eagerly = crate::offload_http::eager_target(
+            &config.ordinary_offload,
+            dispatch.offload.as_ref(),
+            &headers,
+        )
+        .is_some();
+        #[cfg(not(feature = "ordinary-offload-preview"))]
+        let offloads_eagerly = false;
+        if !offloads_eagerly {
+            state.invocation().record_queue_metric(
+                &name,
+                crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Sync),
+            );
+            state.invocation().record_application_metric(
+                &name,
+                crate::capacity::ApplicationMetric::QueueRejected,
+            );
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
     }
     let input_bytes = match validate_input(input, config) {
         Ok(bytes) => bytes,
@@ -1097,7 +1103,11 @@ fn fresh_sync_input(
     }
 
     #[cfg(feature = "ordinary-offload-preview")]
-    if let Some(target) = crate::offload_http::eager_target(dispatch.offload.as_ref(), headers) {
+    if let Some(target) = crate::offload_http::eager_target(
+        &state.config().ordinary_offload,
+        dispatch.offload.as_ref(),
+        headers,
+    ) {
         let forward = crate::offload_http::OrdinaryCloudForward::new(target, name, headers);
         let body = upstream_body(input, metadata, filtered_caller_headers(headers))
             .map_err(|_| Box::new(bad_request()))?;
@@ -1114,8 +1124,11 @@ fn fresh_sync_input(
     #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
     if state.config().admission_profile == crate::config::AdmissionProfile::SyncQueue
         && state.queue().sync_enabled()
-        && let Some(target) =
-            crate::offload_http::pressure_target(dispatch.offload.as_ref(), headers)
+        && let Some(target) = crate::offload_http::pressure_target(
+            &state.config().ordinary_offload,
+            dispatch.offload.as_ref(),
+            headers,
+        )
     {
         let forward = crate::offload_http::OrdinaryCloudForward::new(target, name, headers);
         let pressure_input = ordinary_pressure_input(dispatch, input, metadata, headers)

@@ -677,6 +677,26 @@ impl Default for OneShotRuntimeConfig {
     }
 }
 
+/// Startup policy for ordinary eager and pressure forwarding.
+#[cfg(feature = "ordinary-offload-preview")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OrdinaryOffloadConfig {
+    pub enabled: bool,
+    pub pressure_enabled: bool,
+    pub target_url: Option<String>,
+}
+
+#[cfg(feature = "ordinary-offload-preview")]
+impl Default for OrdinaryOffloadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pressure_enabled: true,
+            target_url: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(
     all(not(feature = "forecasting"), not(feature = "p2p-membership-preview")),
@@ -711,6 +731,10 @@ pub struct Config {
     pub p2p_membership: P2pMembershipConfig,
     #[cfg(feature = "offload-runtime-preview")]
     pub offload_one_shot: OneShotRuntimeConfig,
+    /// The global ordinary eager/pressure gates and fallback target. It does
+    /// not affect the private one-shot route or per-function wire types.
+    #[cfg(feature = "ordinary-offload-preview")]
+    pub ordinary_offload: OrdinaryOffloadConfig,
     #[cfg(feature = "forecasting")]
     pub forecasting: ForecastingConfig,
     /// `nanofaas.concurrency-control.poll-interval-ms`, normalized to a
@@ -876,6 +900,8 @@ impl Default for Config {
             p2p_membership: P2pMembershipConfig::default(),
             #[cfg(feature = "offload-runtime-preview")]
             offload_one_shot: OneShotRuntimeConfig::default(),
+            #[cfg(feature = "ordinary-offload-preview")]
+            ordinary_offload: OrdinaryOffloadConfig::default(),
             #[cfg(feature = "forecasting")]
             forecasting: ForecastingConfig::default(),
             #[cfg(feature = "concurrency-control")]

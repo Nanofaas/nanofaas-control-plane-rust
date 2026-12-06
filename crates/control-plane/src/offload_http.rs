@@ -80,35 +80,46 @@ impl OrdinaryCloudForward {
     }
 }
 
-/// A valid explicit ordinary target. `enabled: false` and any existing offload
-/// hop disqualify it. The canonical base is retained for the origin header.
+/// A valid ordinary target from the immutable global settings and the function
+/// policy. A nonblank function target wins over the configured global default.
+/// The master `enabled` gate, an explicit `enabled: false`, or any existing
+/// offload hop disqualifies forwarding.
 #[cfg(feature = "ordinary-offload-preview")]
 fn ordinary_target(
+    settings: &crate::config::OrdinaryOffloadConfig,
     policy: Option<&nanofaas_protocol::OffloadPolicy>,
     headers: &HeaderMap,
 ) -> Option<OrdinaryTarget> {
-    let policy = policy?;
-    if policy.enabled == Some(false) || headers.contains_key("x-nanofaas-offload-hop") {
+    if !settings.enabled || headers.contains_key("x-nanofaas-offload-hop") {
+        return None;
+    }
+    if policy.is_some_and(|policy| policy.enabled == Some(false)) {
         return None;
     }
     let target = policy
-        .target_url
-        .as_deref()?
-        .trim_matches(crate::java_text::java_is_whitespace)
-        .trim_end_matches('/');
+        .and_then(|policy| policy.target_url.as_deref())
+        .filter(|value| !crate::java_text::java_is_blank(value))
+        .or(settings.target_url.as_deref())
+        .map(|value| {
+            value
+                .trim_matches(crate::java_text::java_is_whitespace)
+                .trim_end_matches('/')
+        })?;
     let endpoint = url::Url::parse(target).ok()?;
-    (matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some()).then_some(
+    (matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some()).then(|| {
         OrdinaryTarget {
             endpoint,
-            target: target.to_string(),
-        },
-    )
+            target: target.to_owned(),
+        }
+    })
 }
 
 /// Select the ordinary eager target from the same policy as the dispatch
-/// snapshot. `ALWAYS` keeps its verified direct-forward behavior.
+/// snapshot. `ALWAYS` keeps its verified direct-forward behavior; the global
+/// master and fallback target apply, but `pressure_enabled` does not.
 #[cfg(feature = "ordinary-offload-preview")]
 pub(crate) fn eager_target(
+    settings: &crate::config::OrdinaryOffloadConfig,
     policy: Option<&nanofaas_protocol::OffloadPolicy>,
     headers: &HeaderMap,
 ) -> Option<OrdinaryTarget> {
@@ -120,18 +131,23 @@ pub(crate) fn eager_target(
     {
         return None;
     }
-    ordinary_target(Some(policy), headers)
+    ordinary_target(settings, Some(policy), headers)
 }
 
 /// Select the ordinary target used only after a fresh sync-gateway refusal for
 /// `DEPTH` or `EST_WAIT`. The mode is not consulted: pressure forwarding is a
-/// property of the ordinary gateway policy, not of the eager `ALWAYS` mode.
+/// property of the ordinary gateway policy, not of the eager `ALWAYS` mode. A
+/// function policy is optional, so the global target can apply on its own.
 #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
 pub(crate) fn pressure_target(
+    settings: &crate::config::OrdinaryOffloadConfig,
     policy: Option<&nanofaas_protocol::OffloadPolicy>,
     headers: &HeaderMap,
 ) -> Option<OrdinaryTarget> {
-    ordinary_target(policy, headers)
+    if !settings.pressure_enabled {
+        return None;
+    }
+    ordinary_target(settings, policy, headers)
 }
 
 #[derive(serde::Deserialize)]
@@ -249,4 +265,73 @@ pub(crate) fn cloud_response(
     }
     result.headers = Some(result_headers);
     result
+}
+
+#[cfg(all(test, feature = "ordinary-offload-preview", feature = "sync-queue"))]
+mod tests {
+    use super::*;
+    use crate::config::OrdinaryOffloadConfig;
+    use nanofaas_protocol::OffloadPolicy;
+
+    #[test]
+    fn global_target_is_fallback_for_pressure_and_eager_policy() {
+        let settings = OrdinaryOffloadConfig {
+            target_url: Some("http://cloud.example:8080//".into()),
+            ..OrdinaryOffloadConfig::default()
+        };
+        let headers = HeaderMap::new();
+        let fallback = "http://cloud.example:8080";
+        assert_eq!(
+            pressure_target(&settings, None, &headers).unwrap().target,
+            fallback
+        );
+        assert!(eager_target(&settings, None, &headers).is_none());
+
+        let mut policy = OffloadPolicy {
+            enabled: None,
+            mode: Some("always".into()),
+            target_url: Some("http://preferred.example:8080".into()),
+        };
+        assert_eq!(
+            eager_target(&settings, Some(&policy), &headers)
+                .unwrap()
+                .target,
+            "http://preferred.example:8080"
+        );
+        policy.target_url = Some("  ".into());
+        assert_eq!(
+            eager_target(&settings, Some(&policy), &headers)
+                .unwrap()
+                .target,
+            fallback
+        );
+        policy.target_url = Some("ftp://incorrect.example".into());
+        assert!(eager_target(&settings, Some(&policy), &headers).is_none());
+        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+        policy.target_url = None;
+        policy.enabled = Some(false);
+        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+        assert!(eager_target(&settings, Some(&policy), &headers).is_none());
+    }
+
+    #[test]
+    fn pressure_switch_does_not_disable_eager_but_master_switch_disables_both() {
+        let mut settings = OrdinaryOffloadConfig {
+            target_url: Some("http://cloud.example:8080".into()),
+            pressure_enabled: false,
+            ..OrdinaryOffloadConfig::default()
+        };
+        let policy = OffloadPolicy {
+            enabled: None,
+            mode: Some("ALWAYS".into()),
+            target_url: None,
+        };
+        let headers = HeaderMap::new();
+        assert!(eager_target(&settings, Some(&policy), &headers).is_some());
+        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+        settings.pressure_enabled = true;
+        settings.enabled = false;
+        assert!(eager_target(&settings, Some(&policy), &headers).is_none());
+        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+    }
 }

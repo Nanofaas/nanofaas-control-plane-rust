@@ -622,8 +622,15 @@ divieto del secondo hop e il replay con la stessa chiave senza ripetere
 l’inoltro. Il grafo normale e di build della feature isolata coincide
 con quello del core. La risposta fresca espone
 `X-NanoFaaS-Offloaded` come header HTTP, senza aggiungerlo all’envelope SDK
-o all’esito archiviato. Restano aperti i default globali. La feature resta
-fuori dalle ricette pubbliche.
+o all’esito archiviato. La feature resta fuori dalle ricette pubbliche.
+
+Per l’offload ordinario, `nanofaas.offload.enabled` abilita i due percorsi
+e `nanofaas.offload.pressure-enabled` regola solo l’inoltro per pressione.
+Entrambi valgono `true` per default. `nanofaas.offload.target-url` fornisce
+il target di riserva. Un target non vuoto della funzione ha precedenza.
+L’anteprima inoltra verso URL HTTP o HTTPS validi. La prova a processo
+verifica il target globale, la precedenza della CLI sull’ambiente e
+l’effetto dei due interruttori sull’eager.
 
 Sul commit `789a85d`, a parità di target e profilo release, il core pesa
 7.587.464 byte. Con la sola anteprima eager pesa 7.683.480 byte, circa

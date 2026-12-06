@@ -176,7 +176,8 @@ Il controllo di selezione rifiuta l’accoppiata Docker e Kubernetes.
 L’[anteprima privata `ALWAYS`](testing/one-shot-offload-actuation.md#offload-ordinario)
 passa l’inoltro su due binari, il replay della chiave e il divieto del
 secondo hop. La stessa anteprima verifica `DEPTH` e `EST_WAIT` con una
-replica locale occupata. Restano i default globali di configurazione. Per il P2P,
+replica locale occupata. I parametri globali ordinari sono verificati
+sul binario con una destinazione di riserva e due interruttori distinti. Per il P2P,
 la [prova locale a due processi](../tools/java-oracles/p2p-membership/README.md#neighbor-limits-from-startup-configuration)
 verifica il limite massimo di vicini impostato all’avvio nel roster. La composizione pubblica dei due moduli richiede ancora la verifica
 dei rispettivi percorsi di prodotto.

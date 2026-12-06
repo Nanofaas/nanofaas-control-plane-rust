@@ -34,7 +34,8 @@ use crate::config::{
     feature = "p2p-membership-preview",
     feature = "async-queue",
     feature = "sync-queue",
-    feature = "container-deployment-provider"
+    feature = "container-deployment-provider",
+    feature = "ordinary-offload-preview"
 ))]
 use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
@@ -80,6 +81,15 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.p2p.ping-interval", "NANOFAAS_P2P_PINGINTERVAL"),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.ping-timeout", "NANOFAAS_P2P_PINGTIMEOUT"),
+    #[cfg(feature = "ordinary-offload-preview")]
+    ("nanofaas.offload.enabled", "NANOFAAS_OFFLOAD_ENABLED"),
+    #[cfg(feature = "ordinary-offload-preview")]
+    (
+        "nanofaas.offload.pressure-enabled",
+        "NANOFAAS_OFFLOAD_PRESSUREENABLED",
+    ),
+    #[cfg(feature = "ordinary-offload-preview")]
+    ("nanofaas.offload.target-url", "NANOFAAS_OFFLOAD_TARGETURL"),
     #[cfg(feature = "offload-runtime-preview")]
     (
         "nanofaas.offload.one-shot.enabled",
@@ -718,6 +728,24 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_P2P_SHARERESOURCES",
         area: "the p2p-discovery module (not built in the core-only binary)",
     },
+    #[cfg(not(feature = "ordinary-offload-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.offload.enabled",
+        env: "NANOFAAS_OFFLOAD_ENABLED",
+        area: "the private ordinary-offload-preview feature",
+    },
+    #[cfg(not(feature = "ordinary-offload-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.offload.pressure-enabled",
+        env: "NANOFAAS_OFFLOAD_PRESSUREENABLED",
+        area: "the private ordinary-offload-preview feature",
+    },
+    #[cfg(not(feature = "ordinary-offload-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.offload.target-url",
+        env: "NANOFAAS_OFFLOAD_TARGETURL",
+        area: "the private ordinary-offload-preview feature",
+    },
     UnsupportedInput {
         property: "nanofaas.k8s.namespace",
         env: "NANOFAAS_K8S_NAMESPACE",
@@ -1250,6 +1278,24 @@ fn apply_canonical_value(
         property if property.starts_with("nanofaas.forecasting.") => {
             apply_forecasting(property, value, source, &mut state.config.forecasting)?;
         }
+        #[cfg(feature = "ordinary-offload-preview")]
+        "nanofaas.offload.enabled" | "nanofaas.offload.pressure-enabled" => {
+            // A blank Spring Boolean binds null and uses the Java default.
+            let enabled = value
+                .trim_matches(|character: char| character <= '\u{0020}')
+                .is_empty()
+                || parse_spring_bool(source, value)?;
+            if property == "nanofaas.offload.enabled" {
+                state.config.ordinary_offload.enabled = enabled;
+            } else {
+                state.config.ordinary_offload.pressure_enabled = enabled;
+            }
+        }
+        #[cfg(feature = "ordinary-offload-preview")]
+        "nanofaas.offload.target-url" => {
+            state.config.ordinary_offload.target_url =
+                (!java_is_blank(value)).then(|| value.to_owned());
+        }
         #[cfg(feature = "offload-runtime-preview")]
         property if property.starts_with("nanofaas.offload.one-shot.") => {
             let settings = &mut state.config.offload_one_shot;
@@ -1664,6 +1710,7 @@ fn apply_forecasting(
     feature = "p2p-membership-preview",
     feature = "sync-queue",
     feature = "container-deployment-provider",
+    feature = "ordinary-offload-preview",
     all(feature = "containerd-backend", target_os = "linux")
 ))]
 fn parse_spring_bool(source: &str, value: &str) -> Result<bool, String> {
@@ -2549,6 +2596,46 @@ mod tests {
         assert_eq!(config.function_defaults.concurrency, 7);
         assert_eq!(config.function_defaults.queue_size, 9);
         assert_eq!(config.function_defaults.max_retries, 2);
+    }
+
+    #[cfg(feature = "ordinary-offload-preview")]
+    #[test]
+    fn ordinary_offload_startup_binds_global_values_and_nullable_switch_defaults() {
+        let defaults = parse_ok(&[], &[]).ordinary_offload;
+        assert!(defaults.enabled && defaults.pressure_enabled);
+        assert!(defaults.target_url.is_none());
+
+        let configured = parse_ok(
+            &[
+                "--nanofaas.offload.enabled=",
+                "--nanofaas.offload.pressure-enabled=no",
+            ],
+            &[
+                ("NANOFAAS_OFFLOAD_ENABLED", "false"),
+                ("NANOFAAS_OFFLOAD_TARGETURL", "http://cloud.example:8080/"),
+            ],
+        )
+        .ordinary_offload;
+        assert!(configured.enabled);
+        assert!(!configured.pressure_enabled);
+        assert_eq!(
+            configured.target_url.as_deref(),
+            Some("http://cloud.example:8080/")
+        );
+        let error = parse_err(&["--nanofaas.offload.enabled=maybe"], &[]);
+        assert!(error.contains("not a valid boolean value"), "{error}");
+    }
+
+    #[cfg(not(feature = "ordinary-offload-preview"))]
+    #[test]
+    fn ordinary_offload_global_values_require_the_preview() {
+        let error = parse_err(&["--nanofaas.offload.enabled=false"], &[]);
+        assert!(error.contains("not implemented"), "{error}");
+        let error = parse_err(
+            &[],
+            &[("NANOFAAS_OFFLOAD_TARGETURL", "http://cloud.example:8080")],
+        );
+        assert!(error.contains("unsupported environment input"), "{error}");
     }
 
     #[cfg(feature = "p2p-membership-preview")]

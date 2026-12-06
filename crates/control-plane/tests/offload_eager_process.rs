@@ -122,3 +122,84 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     assert!(remote.wait(Duration::from_secs(5)).await.status.success());
     upstream.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires an explicitly assembled ordinary-offload binary"]
+async fn global_target_respects_master_switch_with_pressure_disabled() {
+    let binary = PathBuf::from(std::env::var_os("NANOFAAS_TEST_OFFLOAD_BINARY").unwrap());
+    let (remote_api, remote_management) = free_addr_pair();
+    let target = format!("http://{remote_api}");
+    let mut remote =
+        ServerProcess::spawn_binary(&binary, &volatile_args(remote_api, remote_management), &[]);
+    wait_until_ready(remote_management).await;
+    let headers = [("Content-Type".into(), "application/json".into())];
+    let register = |addr, spec: serde_json::Value| {
+        let headers = headers.clone();
+        async move {
+            let response = request(
+                addr,
+                "POST",
+                "/v1/functions",
+                &headers,
+                &serde_json::to_vec(&spec).unwrap(),
+            )
+            .await;
+            assert_eq!(response.status, 201, "{}", response.text());
+        }
+    };
+    register(
+        remote_api,
+        json!({"name":"echo", "image":"unused", "executionMode":"LOCAL", "maxRetries":0}),
+    )
+    .await;
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: headers.to_vec(),
+        body: br#""local""#.to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+
+    for (enabled, expected) in [(true, "remote"), (false, "local")] {
+        let (api, management) = free_addr_pair();
+        let mut args = volatile_args(api, management);
+        args.extend([
+            format!("--nanofaas.offload.enabled={enabled}"),
+            format!("--nanofaas.offload.target-url={target}"),
+            "--nanofaas.offload.pressure-enabled=false".into(),
+        ]);
+        let mut origin = ServerProcess::spawn_binary(
+            &binary,
+            &args,
+            &[("NANOFAAS_OFFLOAD_TARGETURL", "http://127.0.0.1:1")],
+        );
+        wait_until_ready(management).await;
+        register(
+            api,
+            json!({
+                "name":"echo", "image":"unused", "executionMode":"EXTERNAL",
+                "endpointUrl":upstream.url(), "maxRetries":0, "offload":{"mode":"ALWAYS"}
+            }),
+        )
+        .await;
+        let invoked = request(
+            api,
+            "POST",
+            "/v1/functions/echo:invoke",
+            &headers,
+            br#"{"input":"remote"}"#,
+        )
+        .await;
+        assert_eq!(invoked.status, 200, "{}", invoked.text());
+        assert_eq!(invoked.json()["output"], expected);
+        assert_eq!(
+            invoked.header("x-nanofaas-offloaded"),
+            enabled.then_some(target.as_str())
+        );
+        origin.sigterm();
+        assert!(origin.wait(Duration::from_secs(5)).await.status.success());
+    }
+    assert_eq!(upstream.request_count(), 1);
+    remote.sigterm();
+    assert!(remote.wait(Duration::from_secs(5)).await.status.success());
+    upstream.shutdown().await;
+}
