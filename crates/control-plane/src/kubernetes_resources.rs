@@ -347,7 +347,11 @@ fn metric_specs(scaling: &ScalingConfig, spec: &FunctionSpec) -> Vec<MetricSpec>
 }
 
 fn metric_spec(metric: &ScalingMetric, function_name: &str) -> Option<MetricSpec> {
-    let target = parse_java_int(metric.target.as_deref());
+    let target = metric
+        .target
+        .as_deref()
+        .and_then(nanofaas_protocol::java_integer::parse_i32)
+        .unwrap_or(50);
     match metric.r#type.as_deref() {
         Some("cpu") => Some(resource_metric("cpu", target)),
         Some("memory") => Some(resource_metric("memory", target)),
@@ -408,77 +412,5 @@ fn external_metric(name: String, function_name: &str, target: i32) -> MetricSpec
             },
         }),
         ..Default::default()
-    }
-}
-
-/// BMP code points of decimal digit zero, from JDK 25
-/// `Character.digit((char) c, 10)`. Each entry is a contiguous zero..zero+9
-/// range; together they are all 370 BMP decimal digit characters.
-const BMP_DECIMAL_ZEROES: [u32; 37] = [
-    48, 1632, 1776, 1984, 2406, 2534, 2662, 2790, 2918, 3046, 3174, 3302, 3430, 3558, 3664, 3792,
-    3872, 4160, 4240, 6112, 6160, 6470, 6608, 6784, 6800, 6992, 7088, 7232, 7248, 42528, 43216,
-    43264, 43472, 43504, 43600, 44016, 65296,
-];
-
-/// Java `Character.digit(character, 10)` for BMP decimal digits. Java's
-/// `Integer.parseInt` iterates UTF-16 chars, so supplementary code points
-/// (surrogate pairs) are not digits and must be rejected.
-fn java_decimal_digit(character: char) -> Option<u32> {
-    if character.is_ascii_digit() {
-        return Some(character as u32 - u32::from(b'0'));
-    }
-    let code = character as u32;
-    if code > 0xFFFF {
-        return None;
-    }
-    let index = BMP_DECIMAL_ZEROES.partition_point(|&zero| zero <= code);
-    let zero = *BMP_DECIMAL_ZEROES.get(index.checked_sub(1)?)?;
-    (code < zero + 10).then_some(code - zero)
-}
-
-/// Java `Integer.parseInt`: optional ASCII sign, Unicode BMP decimal digits,
-/// no whitespace or hex, i32 overflow falls back to 50.
-fn parse_java_int(value: Option<&str>) -> i32 {
-    let Some(value) = value else {
-        return 50;
-    };
-    let mut characters = value.chars().peekable();
-    let negative = match characters.peek() {
-        Some('+') => {
-            characters.next();
-            false
-        }
-        Some('-') => {
-            characters.next();
-            true
-        }
-        _ => false,
-    };
-    let mut magnitude: i64 = 0;
-    let mut any_digit = false;
-    for character in characters {
-        let Some(digit) = java_decimal_digit(character) else {
-            return 50;
-        };
-        any_digit = true;
-        magnitude = match magnitude
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(i64::from(digit)))
-        {
-            Some(value) => value,
-            None => return 50,
-        };
-        if magnitude > i64::from(i32::MAX) + 1 {
-            return 50;
-        }
-    }
-    if !any_digit {
-        return 50;
-    }
-    let signed = if negative { -magnitude } else { magnitude };
-    if signed < i64::from(i32::MIN) || signed > i64::from(i32::MAX) {
-        50
-    } else {
-        signed as i32
     }
 }

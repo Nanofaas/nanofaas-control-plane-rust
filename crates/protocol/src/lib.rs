@@ -4,6 +4,7 @@
 //! Shared scalar decoding lives here. Callers own domain validation and storage.
 
 pub mod java_duration;
+pub mod java_integer;
 
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};

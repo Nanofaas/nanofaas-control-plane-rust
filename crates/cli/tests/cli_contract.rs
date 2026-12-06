@@ -2544,7 +2544,7 @@ fn invoke_sends_the_java_invocation_request_and_headers() {
             "-d",
             "{\"message\":\"hi\"}",
             "--timeout-ms",
-            "1500",
+            "١٥٠٠",
             "--trace-id",
             "trace-1",
             "--idempotency-key",
@@ -2571,6 +2571,32 @@ fn invoke_sends_the_java_invocation_request_and_headers() {
         requests[0].json(),
         invocation_request(json!({"message": "hi"}))
     );
+}
+
+#[test]
+fn cli_rejects_timeout_outside_java_int_range_before_http() {
+    let home = TempDir::new();
+    let server = FakeServer::start(Vec::new());
+    for (command, value) in [
+        (vec!["invoke", "echo", "-d", "{}"], "2147483648"),
+        (
+            vec!["fn", "test", "echo", "--payloads", "unused.json"],
+            "-2147483649",
+        ),
+    ] {
+        let mut args = command;
+        let endpoint = server.url();
+        args.extend(["--endpoint", &endpoint, "--timeout-ms", value]);
+        let run = run_cli(&args, &[], None, home.path());
+        assert_exit(&run, 2);
+        assert!(
+            run.stderr
+                .contains("Invalid value for option '--timeout-ms'"),
+            "{}",
+            run.stderr
+        );
+    }
+    assert!(server.requests().is_empty());
 }
 
 #[test]

@@ -944,11 +944,13 @@ fn take_value(args: &[String], index: &mut usize, option: &str) -> Result<String
 }
 
 fn parse_timeout(value: &str) -> Result<i64, CliError> {
-    value.parse::<i64>().map_err(|_| {
-        CliError::Usage(format!(
-            "Invalid value for option '--timeout-ms': '{value}'"
-        ))
-    })
+    nanofaas_protocol::java_integer::parse_i32(value)
+        .map(i64::from)
+        .ok_or_else(|| {
+            CliError::Usage(format!(
+                "Invalid value for option '--timeout-ms': '{value}'"
+            ))
+        })
 }
 
 fn unknown_option(argument: &str) -> CliError {

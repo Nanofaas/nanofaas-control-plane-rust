@@ -319,3 +319,31 @@ cargo test --locked --offline -p nanofaas-cli
 cargo build --locked --offline -p nanofaas-control-plane
 cargo test --locked --offline -p nanofaas-cli --test cli_contract real_ -- --ignored
 ```
+
+## Compatibilità dei file e dei timeout CLI
+
+`fn apply` e `deploy` condividono la decodifica dei file. Il lettore Java
+`YamlIO.read` ignora le proprietà sconosciute anche negli oggetti
+annidati. Il binario Rust di partenza rifiutava il file con l’aggiunta di
+un solo campo a `resources.requests` prima di inviare la richiesta HTTP.
+Il filtro lavora sul documento già decodificato. Conserva valori e
+forme dei campi conosciuti, compresa la rappresentazione decimale della
+CPU e la mappa libera `env`. La fixture verifica i campi sconosciuti
+in risorse, quantità, scaling, metriche, controllo della concorrenza e
+offload. I tipi HTTP condivisi mantengono la validazione stretta.
+
+`invoke` e `fn test` usano `Integer` per `--timeout-ms` nella CLI Java.
+Il binario Rust precedente arrivava a un tentativo HTTP per
+`2147483648`. Il parser condiviso applica i limiti `i32` e conserva le
+cifre decimali BMP accettate da Java. Il provider Kubernetes riusa lo
+stesso parser e mantiene il valore 50 quando il target HPA è assente o
+invalido. Il convertitore del riferimento usa `Integer.valueOf`.
+[Picocli 4.7.7](https://raw.githubusercontent.com/remkop/picocli/v4.7.7/src/main/java/picocli/CommandLine.java#L14311-L14313)
+
+```sh
+cargo test --locked --offline -p nanofaas-cli
+NANOFAAS_CONTROL_PLANE_BIN="$core_artifact/nanofaas-control-plane" \
+  cargo test --locked --offline -p nanofaas-cli --test cli_contract real_ -- --ignored
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features k8s-deployment-provider --lib kubernetes_resources_tests
+```
