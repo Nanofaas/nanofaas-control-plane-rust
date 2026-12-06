@@ -1008,3 +1008,28 @@ sorgente configurate riportano zero violazioni e il checker ha
 lasciato 8.773 riferimenti fuori dalla propria risoluzione. Il
 [contratto architetturale](../architecture/README.md) descrive i limiti
 per dev-dependencies, macro, codice generato e codice compilato nei test.
+
+### Bundle locale Docker one-shot
+
+Il [report del bundle `8a1b67f`](docker-one-shot-bundle-8a1b67f.json)
+identifica l’archivio del control plane e quello della funzione originale
+`one-shot-workload`, costruita dal riferimento Java `283e01a` con il
+suo SDK Rust. La directory include inoltre `artifact-manifest.json`,
+`package-report.json`, l’OpenAPI restituito realmente via HTTP e
+`SHA256SUMS`. La verifica rilegge gli ID immutabili dalle immagini
+negli archivi e confronta i digest con il report del packager.
+
+Il bundle è stato caricato in un nuovo daemon Docker rootless locale.
+L’inoltro V2 ha restituito 42 sul venditore. Il buyer ha registrato
+tasso locale e cloud zero. I due control plane sono usciti con codice
+0 e il daemon non aveva repliche gestite residue.
+
+```sh
+(cd "$bundle" && sha256sum -c SHA256SUMS)
+nsenter -t "$docker_rootless_child_pid" -U -n \
+  sh scripts/test-offload-preview-native.sh "$test_docker_socket" \
+    "$bundle" "$bundle/one-shot-workload-image.tar" mesh-forward
+```
+
+Il report usa il formato bundle locale. Per NanoLab resta aperta la
+[compatibilità del consumer fissato](#nanolab-inputs-for-the-m6-distribution-milestone).

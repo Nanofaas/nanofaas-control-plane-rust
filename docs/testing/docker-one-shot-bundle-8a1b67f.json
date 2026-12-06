@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "recipe": "docker-one-shot",
+  "recipeSourceCommit": "8a1b67fb74f1ba044709dd683398d5f9d4994b98",
+  "controlPlane": {
+    "imageId": "sha256:f64445370c75f6df28c71b5f151a69a081942b198ac1a8f94ee918c4dd037ce8",
+    "archive": {
+      "file": "nanofaas-control-plane-image.tar",
+      "format": "docker-save",
+      "bytes": 18933248,
+      "sha256": "90d03e8575128af7b74ac8259e9cec9b8009257f950423a3e3879f98f18402f9"
+    },
+    "artifact": {
+      "sourceCommit": "8a1b67fb74f1ba044709dd683398d5f9d4994b98",
+      "profile": "release",
+      "effectiveModules": [
+        "build-metadata",
+        "container-deployment-provider",
+        "forecasting",
+        "offload",
+        "p2p-discovery",
+        "sync-queue"
+      ],
+      "binarySha256": "ca8bb6cd10ca84c7ffe4076c56339a3f215a2e2b5f32b2338bb9667a87ba1a56",
+      "target": "x86_64-unknown-linux-gnu"
+    }
+  },
+  "functions": [
+    {
+      "name": "one-shot-workload",
+      "sdk": "rust",
+      "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+      "imageId": "sha256:4d52f01564267a904aadf86eb31a5548cef49f784f7cbe0c157c3100785de7cb",
+      "archive": {
+        "file": "one-shot-workload-image.tar",
+        "format": "docker-save",
+        "bytes": 6396928,
+        "sha256": "dba91a848c5f4095241adef24bdba6768557bb78926ef6e448da043049f8e997"
+      }
+    }
+  ]
+}
