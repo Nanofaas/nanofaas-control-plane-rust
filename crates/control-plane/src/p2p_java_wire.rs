@@ -190,6 +190,15 @@ impl<'a> Reader<'a> {
         Ok(self.read_block_u32()? as i32)
     }
 
+    pub(crate) fn read_block_bytes(&mut self, length: usize) -> io::Result<Vec<u8>> {
+        if length > self.remaining() {
+            return Err(invalid("Java block data length exceeds remaining input"));
+        }
+        let mut bytes = vec![0; length];
+        self.read_block_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
     pub(crate) fn read_block_bool(&mut self) -> io::Result<bool> {
         match self.read_block_u8()? {
             0 => Ok(false),

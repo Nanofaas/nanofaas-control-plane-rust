@@ -129,3 +129,36 @@ decodificato la riscrittura preservando identità condivise, alias,
 indirizzo, stati e incarnazioni. Questa verifica riguarda i payload
 del codec. Il join di nodi misti richiede ancora l’integrazione dello
 scambio metadata e dei messaggi di controllo.
+
+## ScalaCube metadata wire codec
+
+The Rust test `captured_java_metadata_round_trips_exactly` asserts that
+the captured request targets the same member identified by the response,
+uses the same correlation ID, and preserves the five-byte serialized
+null. The second capture, [metadata-multiblock.hex](metadata-multiblock.hex),
+contains a JDK-generated response with a Unicode member alias and a
+synthetic opaque payload spanning three Java block-data records.
+`captured_java_multiblock_metadata_round_trips_exactly` verifies the
+fields, payload bytes and exact encoding. Both tests run with:
+
+```sh
+cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync
+```
+
+With the same pinned jars and compiled classes as above, this probe
+regenerates the synthetic fixture and accepts a hexadecimal frame to
+check its contents with the original Java codec. It needs no sockets.
+
+```sh
+main=it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerMetadataWireProbe
+java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/metadata-multiblock.hex"
+cmp "$scratch/metadata-multiblock.hex" "$fixture/metadata-multiblock.hex"
+java -cp "$scratch/classes:$JARS/*" "$main" "$(cat "$scratch/metadata-multiblock.hex")"
+```
+
+The pinned Java codec also accepted the frame decoded and re-encoded
+by Rust. Rust carries the embedded bytes opaquely and caps reads at
+the remaining input inside the ScalaCube frame limit. The codec tests
+cover wire format. The Java correlation probe above covers admission
+behavior in Java. Rust transport still needs its own correlated exchange
+and mixed-node lifecycle test.

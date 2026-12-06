@@ -1218,11 +1218,16 @@ Il codec Rust tipizzato legge e riscrive `sc/membership/sync` e
 controprova con il codec del commit Java fissato passa in entrambe
 le direzioni, inclusi riferimenti condivisi e alias Unicode. Il
 codec resta nella composizione dei test. Restano il trasporto di
-membership, lo scambio metadata e il join misto tra nodi.
+membership e il join misto tra nodi.
 Il [test sullo scambio metadata](../tools/java-oracles/p2p-membership/README.md#metadata-correlation-gates-admission)
 verifica che Java pubblichi il peer solo dopo la risposta correlata. Il
 payload di default è il valore nullo serializzato da ScalaCube. Le
 informazioni NanoFaaS viaggiano sul topic applicativo separato.
+Il codec Rust tipizzato legge e riscrive byte per byte richiesta e risposta
+del join Java. Una prova con il codec Java originale verifica anche una
+risposta con dati opachi suddivisi in tre blocchi. Il codec resta nei test.
+La correlazione della risposta con il tentativo corrente e l’ammissione
+del peer vanno collegate al trasporto.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.

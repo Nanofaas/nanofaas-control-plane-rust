@@ -1,5 +1,4 @@
-//! Typed ScalaCube membership sync and ack frames. Only the pinned membership
-//! classes and their Externalizable fields can be decoded here.
+//! Typed ScalaCube membership sync, ack and metadata control frames.
 
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -8,6 +7,9 @@ use crate::p2p_java_wire::{
     BASE_WIRE_HANDLE, CLASS_DESCRIPTOR, END_BLOCK_DATA, ENUM, NULL, OBJECT, REFERENCE, Reader,
     STREAM_HEADER, STRING, invalid, write_block, write_modified_utf,
 };
+
+#[path = "p2p_metadata_wire.rs"]
+pub(crate) mod metadata;
 
 // SyncData.readExternal allocates from a signed count. The original
 // PeerClusterCodec bounds it before ScalaCube can allocate its list.
@@ -87,6 +89,8 @@ enum Class {
     Member,
     Status,
     Enum,
+    MetadataRequest,
+    MetadataResponse,
 }
 
 impl Class {
@@ -97,6 +101,10 @@ impl Class {
             Self::Member => ("io.scalecube.cluster.Member", 1, 0x0c),
             Self::Status => ("io.scalecube.cluster.membership.MemberStatus", 0, 0x12),
             Self::Enum => ("java.lang.Enum", 0, 0x12),
+            Self::MetadataRequest => ("io.scalecube.cluster.metadata.GetMetadataRequest", 1, 0x0c),
+            Self::MetadataResponse => {
+                ("io.scalecube.cluster.metadata.GetMetadataResponse", 1, 0x0c)
+            }
         }
     }
 }
@@ -257,9 +265,15 @@ impl Decoder<'_> {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
+struct ControlHeaders {
+    qualifier: String,
+    sender: String,
+    correlation: String,
+}
+
+fn decode_control(bytes: &[u8]) -> io::Result<(Decoder<'_>, ControlHeaders)> {
     if bytes.len() > MAX_PAYLOAD_BYTES as usize {
-        return Err(invalid("membership envelope exceeds the frame limit"));
+        return Err(invalid("ScalaCube envelope exceeds the frame limit"));
     }
     let mut decoder = Decoder {
         reader: Reader::new(bytes),
@@ -268,7 +282,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
     if decoder.reader.read_slice(STREAM_HEADER.len())? != STREAM_HEADER.as_slice()
         || decoder.reader.read_block_u32()? != 3
     {
-        return Err(invalid("invalid membership envelope header"));
+        return Err(invalid("invalid ScalaCube control header"));
     }
     let mut headers = BTreeMap::new();
     for _ in 0..3 {
@@ -277,23 +291,38 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
         if !matches!(key.as_str(), "q" | "sender" | "cid")
             || headers.insert(key, decoder.string()?).is_some()
         {
-            return Err(invalid("unexpected membership header"));
+            return Err(invalid("unexpected ScalaCube control header"));
         }
     }
-    let kind = match headers.remove("q").as_deref() {
-        Some("sc/membership/sync") => SyncKind::Sync,
-        Some("sc/membership/syncAck") => SyncKind::Ack,
-        _ => return Err(invalid("unsupported membership qualifier")),
-    };
+    let qualifier = headers
+        .remove("q")
+        .ok_or_else(|| invalid("missing control qualifier"))?;
     let sender = headers
         .remove("sender")
-        .ok_or_else(|| invalid("missing membership sender"))?;
+        .ok_or_else(|| invalid("missing control sender"))?;
     let correlation = headers
         .remove("cid")
-        .ok_or_else(|| invalid("missing membership correlation"))?;
+        .ok_or_else(|| invalid("missing control correlation"))?;
     if sender.is_empty() || correlation.is_empty() {
-        return Err(invalid("empty membership sender or correlation"));
+        return Err(invalid("empty control sender or correlation"));
     }
+    Ok((
+        decoder,
+        ControlHeaders {
+            qualifier,
+            sender,
+            correlation,
+        },
+    ))
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
+    let (mut decoder, headers) = decode_control(bytes)?;
+    let kind = match headers.qualifier.as_str() {
+        "sc/membership/sync" => SyncKind::Sync,
+        "sc/membership/syncAck" => SyncKind::Ack,
+        _ => return Err(invalid("unsupported membership qualifier")),
+    };
     if decoder.reader.read_u8()? != OBJECT {
         return Err(invalid("expected ScalaCube SyncData"));
     }
@@ -313,8 +342,8 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
     }
     Ok(MembershipSync {
         kind,
-        sender,
-        correlation,
+        sender: headers.sender,
+        correlation: headers.correlation,
         records,
     })
 }
@@ -322,7 +351,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
 struct Encoder {
     bytes: Vec<u8>,
     next_handle: u32,
-    classes: [Option<u32>; 5],
+    classes: [Option<u32>; Class::MetadataResponse as usize + 1],
     statuses: [Option<u32>; 4],
     records: BTreeMap<*const MembershipRecord, u32>,
     members: BTreeMap<*const Member, u32>,
@@ -415,32 +444,37 @@ impl Encoder {
     }
 }
 
-pub(crate) fn encode(message: &MembershipSync) -> io::Result<Vec<u8>> {
-    if message.records.len() > MAX_RECORDS
-        || message.sender.is_empty()
-        || message.correlation.is_empty()
-    {
-        return Err(invalid("invalid membership sync size or headers"));
+fn encode_control(qualifier: &str, sender: &str, correlation: &str) -> io::Result<Encoder> {
+    if sender.is_empty() || correlation.is_empty() {
+        return Err(invalid("empty control sender or correlation"));
     }
     let mut encoder = Encoder {
         bytes: STREAM_HEADER.to_vec(),
         next_handle: BASE_WIRE_HANDLE,
-        classes: [None; 5],
+        classes: [None; Class::MetadataResponse as usize + 1],
         statuses: [None; 4],
         records: BTreeMap::new(),
         members: BTreeMap::new(),
     };
     let mut block = 3u32.to_be_bytes().to_vec();
-    for (name, value) in [
-        ("q", message.kind.qualifier()),
-        ("sender", &message.sender),
-        ("cid", &message.correlation),
-    ] {
+    for (name, value) in [("q", qualifier), ("sender", sender), ("cid", correlation)] {
         write_modified_utf(&mut block, name)?;
         write_block(&mut encoder.bytes, &block)?;
         block.clear();
         encoder.string(value)?;
     }
+    Ok(encoder)
+}
+
+pub(crate) fn encode(message: &MembershipSync) -> io::Result<Vec<u8>> {
+    if message.records.len() > MAX_RECORDS {
+        return Err(invalid("membership record count exceeds its limit"));
+    }
+    let mut encoder = encode_control(
+        message.kind.qualifier(),
+        &message.sender,
+        &message.correlation,
+    )?;
     encoder.object(OBJECT, Class::Sync)?;
     write_block(
         &mut encoder.bytes,
