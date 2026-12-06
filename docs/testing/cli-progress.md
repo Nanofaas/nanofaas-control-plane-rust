@@ -347,3 +347,23 @@ NANOFAAS_CONTROL_PLANE_BIN="$core_artifact/nanofaas-control-plane" \
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features k8s-deployment-provider --lib kubernetes_resources_tests
 ```
+
+### Verifica della CLI in release
+
+La suite debug ha completato 90 test e le due prove di processo
+separate. Con la CLI compilata in release passano tutti i 92 test,
+comprese entrambe le prove contro il core release `4ed6997`. Il provider
+Kubernetes ha superato i nove test mirati al builder di risorse. I test
+architetturali e le dieci regole statiche configurate sono passati
+nell’ambito dichiarato dal checker.
+
+L’eseguibile Linux x86_64 GNU della CLI occupa 7.230.560 byte e riporta
+`nanofaas 0.1.0`. L'hash SHA-256 è
+`87629d43a6d17f65aa5c07b518027a0412cd09e2b94c672e8b27954d5f7e4f00`.
+
+```sh
+cargo build --release --locked --offline -p nanofaas-cli
+NANOFAAS_CONTROL_PLANE_BIN="$core_artifact/nanofaas-control-plane" \
+  cargo test --release --locked --offline -p nanofaas-cli \
+    --test cli_contract -- --include-ignored
+```

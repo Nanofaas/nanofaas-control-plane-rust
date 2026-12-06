@@ -818,3 +818,34 @@ una funzione EXTERNAL con retry zero ha restituito un corpo JSON da
 1.048.576 B con HTTP 200. Un corpo da 1.048.577 B ha prodotto HTTP 502
 `EXTERNAL_ERROR`. L’upstream ha ricevuto due richieste, il listener
 management ha risposto 200 e il processo è uscito con codice 0.
+
+### Stress locale del core release
+
+Le prove usano il binario `4ed6997` con i limiti di compatibilità,
+salvo i valori espliciti del singolo scenario. Sono diagnostici di
+ownership e footprint con scenari isolati.
+
+| Scenario | Risultato osservato |
+| --- | --- |
+| SDK Python originale, 8 client e TTL 2 s | 480 chiavi, 480 replay, 960 tentativi e 480 callback riconosciuti. Drain 2,24 s. RSS iniziale 5.636.096 B e finale 6.561.792 B |
+| 12 errori distinti da 8 MiB in attesa di retry | RSS 124.452.864 B dopo due secondi e 32.993.280 B dopo i callback. Nessun retry partito prima del callback |
+| 12 lettori della stessa risposta da 8 MiB | Una chiamata upstream. RSS con le risposte trattenute 31.141.888 B |
+| 12 lettori GET dello stesso esito da 8 MiB | Una chiamata upstream. RSS con le risposte trattenute 31.338.496 B |
+| 32 corpi in ingresso incompleti da 1.048.575 B | RSS da 5.283.840 B a 56.479.744 B con i socket aperti e 6.189.056 B dopo la chiusura. Health 200 in tutte le fasi |
+
+Nei tre scenari di retry e consegna, i gauge di esecuzioni in corso,
+prenotazioni, byte input canonico e waiter arrivano a zero. Lo store
+conserva gli esiti durante la TTL. Nello scenario ingress gli stessi
+quattro gauge restano a zero anche con i corpi HTTP ancora aperti. Il
+budget dell’input canonico copre dati ammessi alla pipeline. Le letture
+incomplete e le risposte distinte possono dominare la memoria prima o
+fuori da quella contabilità. Il profilo edge esplicito limita le
+dimensioni per richiesta e risposta.
+
+Il probe di retry leggeva solo 65.536 byte della scrape. La riproduzione
+locale mostra il gauge dei waiter al byte 80.161 di un corpo da 80.190 B.
+Il probe per lettori lenti cercava di convertire come intero anche il
+valore frazionario di un timer. Entrambi riusano ora la lettura limitata
+e la selezione dei cinque gauge del benchmark. Una metrica mancante non
+viene trattata come zero. Le tre ripetizioni sul binario release sono
+passate.
