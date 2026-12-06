@@ -113,3 +113,18 @@ python3 scripts/check_ingress_memory_local.py --binary PATH_TO_FROZEN_CORE \
   --report FRESH_REPORT.json --source-ref SOURCE_COMMIT
 # Ripetere con --body-bytes 600000 per il secondo caso.
 ```
+
+### Ripetizione sul core release `16f5105`
+
+Lo stesso diagnostico, con 32 richieste incomplete da 1.048.575 byte ciascuna,
+ha misurato RSS di 5.267.456 byte prima delle richieste, 56.594.432 byte
+con tutti i socket aperti e 6.352.896 byte dopo la chiusura. Health ha
+restituito 200 in tutte e tre le fasi. I contatori di esecuzioni,
+prenotazioni, input canonico e waiter sono rimasti a zero. Il processo è
+terminato con codice 0.
+
+Il binario release Linux x86-64, assemblato con `recipes/core.yaml`, pesa
+7.592.328 byte e ha SHA-256
+`3b9c5d056c3c96c28cf534b5eaa05a46f83a8efa45264a28096f09e092aa91d9`.
+La prova misura il costo dei corpi incompleti con questi parametri. Il
+limite aggregato sotto altri carichi resta da valutare.
