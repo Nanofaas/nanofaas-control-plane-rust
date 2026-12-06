@@ -1,4 +1,4 @@
-//! Publish one logical route view without sharing the mutable epoch lifecycle.
+//! Publish route decisions without sharing the mutable epoch lifecycle.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -20,16 +20,44 @@ pub(super) enum RoutePublication {
         configuration: Option<Arc<Snapshot>>,
     },
     Active(Arc<PlanRouter>, Option<Arc<Snapshot>>),
+    Legacy(Arc<PlanRouter>, Option<Arc<Snapshot>>, LegacyRouteClock),
 }
 
 #[derive(Clone)]
 pub(crate) struct RouteView(pub(super) watch::Receiver<RoutePublication>);
 
 type LocalIdentity<'a> = (&'a str, &'a str);
+/// UTC sampled only when the membership owner's clock observation is healthy.
+pub(super) type LegacyRouteClock = Arc<dyn Fn() -> Option<jiff::Timestamp> + Send + Sync>;
 
-fn routable(router: &PlanRouter, local: Option<LocalIdentity<'_>>) -> bool {
-    let plan = &router.plan().local;
-    !router.logical_expired() && belongs_to((&plan.sender, &plan.incarnation), local)
+struct RoutablePlan<'a> {
+    router: &'a Arc<PlanRouter>,
+    configuration: &'a Option<Arc<Snapshot>>,
+    utc_nanos: i128,
+}
+
+impl RoutePublication {
+    fn routable(&self, local: Option<LocalIdentity<'_>>) -> Option<RoutablePlan<'_>> {
+        let (router, configuration, utc_nanos) = match self {
+            Self::Active(router, configuration) if !router.logical_expired() => {
+                (router, configuration, 0)
+            }
+            Self::Legacy(router, configuration, clock) => {
+                let utc_nanos = clock()?.as_nanosecond();
+                if !router.plan().valid_at(utc_nanos) {
+                    return None;
+                }
+                (router, configuration, utc_nanos)
+            }
+            _ => return None,
+        };
+        let plan = &router.plan().local;
+        belongs_to((&plan.sender, &plan.incarnation), local).then_some(RoutablePlan {
+            router,
+            configuration,
+            utc_nanos,
+        })
+    }
 }
 
 fn belongs_to(published: LocalIdentity<'_>, current: Option<LocalIdentity<'_>>) -> bool {
@@ -59,22 +87,28 @@ impl RouteView {
         let local = scope.map(|(_, local)| local);
         let owner_open = self.0.has_changed().is_ok();
         let published = self.0.borrow();
-        match &*published {
-            RoutePublication::Active(router, _) if owner_open && routable(router, local) => {
-                if scope.is_some_and(|(revision, _)| router.plan().local.revision != revision) {
-                    return Err(RouteError::NoActivePlan);
-                }
-                let epoch = router.plan().local.epoch;
-                // Logical plans use the monotonic expiry, independent of UTC.
-                let choice =
-                    match router.route(function, generation, 0, origin, draw, peer_is_active)? {
-                        Route::Local => InvocationRoute::Local(epoch),
-                        Route::LocalThenCloud => InvocationRoute::LocalThenCloud(epoch),
-                        Route::Cloud => InvocationRoute::Cloud(epoch),
-                        Route::Peer(grant) => InvocationRoute::Peer(Box::new(grant.clone())),
-                    };
-                Ok(Some(choice))
+        if owner_open && let Some(plan) = published.routable(local) {
+            let router = plan.router;
+            if scope.is_some_and(|(revision, _)| router.plan().local.revision != revision) {
+                return Err(RouteError::NoActivePlan);
             }
+            let epoch = router.plan().local.epoch;
+            let choice = match router.route(
+                function,
+                generation,
+                plan.utc_nanos,
+                origin,
+                draw,
+                peer_is_active,
+            )? {
+                Route::Local => InvocationRoute::Local(epoch),
+                Route::LocalThenCloud => InvocationRoute::LocalThenCloud(epoch),
+                Route::Cloud => InvocationRoute::Cloud(epoch),
+                Route::Peer(grant) => InvocationRoute::Peer(Box::new(grant.clone())),
+            };
+            return Ok(Some(choice));
+        }
+        match &*published {
             RoutePublication::Transition {
                 epoch,
                 revision: transition_revision,
@@ -114,16 +148,14 @@ impl RouteView {
     }
 
     pub(crate) fn configuration(&self, local: Option<LocalIdentity<'_>>) -> Option<Arc<Snapshot>> {
-        match &*self.0.borrow() {
-            RoutePublication::Active(router, configuration) if routable(router, local) => {
-                configuration.clone()
-            }
+        let published = self.0.borrow();
+        match &*published {
             RoutePublication::Transition {
                 local: (node, incarnation),
                 configuration,
                 ..
             } if belongs_to((node, incarnation), local) => configuration.clone(),
-            _ => None,
+            _ => published.routable(local)?.configuration.clone(),
         }
     }
 
@@ -132,13 +164,10 @@ impl RouteView {
         if self.0.has_changed().is_err() {
             return None;
         }
-        let publication = self.0.borrow();
-        match &*publication {
-            RoutePublication::Active(router, _) if routable(router, Some(local)) => {
-                Some(Arc::clone(router))
-            }
-            _ => None,
-        }
+        self.0
+            .borrow()
+            .routable(Some(local))
+            .map(|plan| Arc::clone(plan.router))
     }
 
     #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -153,7 +182,9 @@ impl RouteView {
         let publication = self.0.borrow();
         let idle = match &*publication {
             RoutePublication::Idle => true,
-            RoutePublication::Active(router, _) => !routable(router, local),
+            RoutePublication::Active(..) | RoutePublication::Legacy(..) => {
+                publication.routable(local).is_none()
+            }
             RoutePublication::Transition {
                 local: (node, incarnation),
                 ..
@@ -177,12 +208,8 @@ impl RouteView {
             return None;
         }
         let published = self.0.borrow();
-        let RoutePublication::Active(router, _) = &*published else {
-            return None;
-        };
-        let plan = router.plan();
-        (routable(router, Some(local))
-            && plan.local.epoch == epoch
+        let plan = published.routable(Some(local))?.router.plan();
+        (plan.local.epoch == epoch
             && plan.local.revision == revision
             && plan
                 .functions

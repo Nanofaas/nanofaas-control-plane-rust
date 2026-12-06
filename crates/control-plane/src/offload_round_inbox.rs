@@ -19,7 +19,37 @@ impl Receipt {
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EpochTopic {
+    LegacyAuction,
+    LegacyReadiness,
+    Auction,
+    Readiness,
+}
+
+#[cfg(unix)]
+impl EpochTopic {
+    pub(crate) const fn wire(self) -> &'static str {
+        match self {
+            Self::LegacyAuction => "nanofaas.oneshot.v1",
+            Self::LegacyReadiness => "nanofaas.oneshot.ready.v1",
+            Self::Auction => "nanofaas.oneshot.v2",
+            Self::Readiness => "nanofaas.oneshot.ready.v2",
+        }
+    }
+
+    pub(crate) const fn auction(logical: bool) -> Self {
+        if logical {
+            Self::Auction
+        } else {
+            Self::LegacyAuction
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(crate) struct InboundPeer {
+    pub(crate) topic: EpochTopic,
     pub(crate) sender: String,
     pub(crate) bytes: Arc<[u8]>,
     pub(crate) reply: tokio::sync::oneshot::Sender<Receipt>,

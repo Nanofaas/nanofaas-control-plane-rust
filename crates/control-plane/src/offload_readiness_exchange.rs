@@ -11,9 +11,9 @@ use super::LogicalEpochs;
 use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
-use crate::offload_coordinator::LogicalEpochTiming;
+use crate::offload_coordinator::epoch_tick;
 use crate::offload_readiness::{AckFailure, Readiness};
-use crate::offload_round_inbox::{InboundPeer, Receipt};
+use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
 
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 
@@ -57,7 +57,7 @@ impl LogicalEpochs {
             readiness,
             inbound,
             deadline,
-            timing,
+            origin: timing.origin,
             peers_current,
             generation: |name: &str, generation| generation_is_current(state, name, generation),
         };
@@ -79,6 +79,10 @@ impl LogicalEpochs {
         incoming: InboundPeer,
         peers_current: bool,
     ) {
+        if incoming.topic != EpochTopic::Readiness {
+            let _ = incoming.reply.send(Receipt::Rejected);
+            return;
+        }
         let receipt = self
             .active_for(session, epoch)
             .and_then(|actuation| {
@@ -103,7 +107,7 @@ struct Exchange<'a, P, G> {
     readiness: &'a mut Readiness,
     inbound: &'a mut mpsc::Receiver<InboundPeer>,
     deadline: Instant,
-    timing: LogicalEpochTiming,
+    origin: Instant,
     peers_current: P,
     generation: G,
 }
@@ -154,7 +158,7 @@ where
                             peer,
                             &bytes,
                             &[1],
-                            self.timing.tick(Instant::now()),
+                            epoch_tick(self.origin, Instant::now()),
                             (self.peers_current)(),
                             &self.generation,
                         ));
@@ -224,10 +228,19 @@ where
     }
 
     fn deliver(&mut self, incoming: InboundPeer) {
+        let expected = if self.readiness.is_logical() {
+            EpochTopic::Readiness
+        } else {
+            EpochTopic::LegacyReadiness
+        };
+        if incoming.topic != expected {
+            let _ = incoming.reply.send(Receipt::Rejected);
+            return;
+        }
         let receipt = self.readiness.receive(
             &incoming.sender,
             &incoming.bytes,
-            self.timing.tick(Instant::now()),
+            epoch_tick(self.origin, Instant::now()),
             (self.peers_current)(),
             &self.generation,
         );
@@ -250,7 +263,7 @@ where
 async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
     use crate::offload_auction_codec::LogicalBatch;
     use crate::offload_auction_state::{Assignment, RoundEnvelope};
-    use crate::offload_coordinator::LogicalEpochStart;
+    use crate::offload_coordinator::{LogicalEpochStart, LogicalEpochTiming};
     use crate::offload_round_inbox::RoundEpoch;
     use std::{cell::RefCell, collections::BTreeMap};
     use tokio::sync::oneshot;
@@ -331,6 +344,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             let (reply, result) = oneshot::channel();
             to_seller
                 .send(InboundPeer {
+                    topic: EpochTopic::Readiness,
                     sender: "buyer".into(),
                     bytes,
                     reply,
@@ -345,6 +359,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             let (reply, result) = oneshot::channel();
             to_buyer
                 .send(InboundPeer {
+                    topic: EpochTopic::Readiness,
                     sender: "seller".into(),
                     bytes,
                     reply,
@@ -361,7 +376,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
                 let mut exchange = Exchange {
                     readiness: &mut buyer,
                     inbound: &mut buyer_inbox,
-                    timing,
+                    origin: timing.origin,
                     deadline,
                     peers_current: || true,
                     generation: |_: &str, generation| generation == 2,
@@ -377,7 +392,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
                 let mut exchange = Exchange {
                     readiness: &mut seller,
                     inbound: &mut seller_inbox,
-                    timing,
+                    origin: timing.origin,
                     deadline,
                     peers_current: || true,
                     generation: |_: &str, generation| generation == 1,

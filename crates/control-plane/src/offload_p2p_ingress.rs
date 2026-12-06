@@ -1,4 +1,4 @@
-//! Connect a selected peer's application request to the active one-shot V2 owner.
+//! Connect a selected peer's application request to the one-shot owner.
 
 use std::{future::ready, sync::Arc, time::Duration};
 
@@ -6,13 +6,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     offload_auction_codec::MAX_BYTES,
-    offload_round_inbox::{InboundPeer, Receipt},
+    offload_round_inbox::{EpochTopic, InboundPeer, Receipt},
     p2p_membership_service::{ApplicationRoute, ReplyFuture},
     p2p_membership_sync::Member,
 };
 
-pub(crate) const TOPIC: &str = "nanofaas.oneshot.v2";
-pub(crate) const READY_TOPIC: &str = "nanofaas.oneshot.ready.v2";
+#[cfg(test)]
+pub(crate) const TOPIC: &str = EpochTopic::Auction.wire();
+#[cfg(test)]
+pub(crate) const READY_TOPIC: &str = EpochTopic::Readiness.wire();
 
 pub(crate) struct AuctionIngress {
     active: watch::Sender<Option<mpsc::Sender<InboundPeer>>>,
@@ -30,34 +32,36 @@ impl AuctionIngress {
         self.active.send_replace(inbox);
     }
 
+    #[cfg(test)]
     pub(crate) fn route(
         &self,
         selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
         wait: Duration,
     ) -> ApplicationRoute {
-        self.route_for(TOPIC, selected, wait)
+        self.route_for(EpochTopic::Auction, selected, wait)
     }
 
+    #[cfg(test)]
     pub(crate) fn readiness_route(
         &self,
         selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
         wait: Duration,
     ) -> ApplicationRoute {
-        self.route_for(READY_TOPIC, selected, wait)
+        self.route_for(EpochTopic::Readiness, selected, wait)
     }
 
-    fn route_for(
+    pub(crate) fn route_for(
         &self,
-        topic: &'static str,
+        topic: EpochTopic,
         selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
         wait: Duration,
     ) -> ApplicationRoute {
         let active = self.active.subscribe();
-        ApplicationRoute::deferred(topic, wait, move |member, payload| {
+        ApplicationRoute::deferred(topic.wire(), wait, move |member, payload| {
             if !selected(member) {
                 return None;
             }
-            Some(prepare_reply(&active, member, payload))
+            Some(prepare_reply(&active, topic, member, payload))
         })
     }
 }
@@ -68,6 +72,7 @@ fn rejected() -> ReplyFuture {
 
 fn prepare_reply(
     active: &watch::Receiver<Option<mpsc::Sender<InboundPeer>>>,
+    topic: EpochTopic,
     member: &Member,
     payload: &[u8],
 ) -> ReplyFuture {
@@ -92,6 +97,7 @@ fn prepare_reply(
         return rejected();
     }
     permit.send(InboundPeer {
+        topic,
         sender: member.id.clone(),
         bytes,
         reply,

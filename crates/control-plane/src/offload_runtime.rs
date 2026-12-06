@@ -11,7 +11,7 @@ use crate::{
         ClockHealth, EpochTopic, LogicalEpochService, LogicalEpochs, PeerContact, ScheduleTransport,
     },
     offload_invocation::OffloadIngress,
-    offload_p2p_ingress::{AuctionIngress, INITIATION_TOPIC, READY_TOPIC, ScheduleIngress, TOPIC},
+    offload_p2p_ingress::{AuctionIngress, INITIATION_TOPIC, ScheduleIngress},
     p2p_membership_runtime::MembershipRuntime,
     p2p_membership_service::ApplicationRoute,
     p2p_remote_information::PeerSelection,
@@ -61,13 +61,20 @@ impl OffloadRuntime {
         selected: PeerSelection,
         wait: Duration,
     ) -> Vec<ApplicationRoute> {
-        let selects_auction = Arc::clone(&selected);
-        let selects_readiness = Arc::clone(&selected);
-        vec![
-            ingress.route(move |member| selects_auction(member), wait),
-            ingress.readiness_route(move |member| selects_readiness(member), wait),
-            scheduled_ingress.route(move |member| selected(member), wait),
+        let mut routes = [
+            EpochTopic::LegacyAuction,
+            EpochTopic::LegacyReadiness,
+            EpochTopic::Auction,
+            EpochTopic::Readiness,
         ]
+        .into_iter()
+        .map(|topic| {
+            let selected = Arc::clone(&selected);
+            ingress.route_for(topic, move |member| selected(member), wait)
+        })
+        .collect::<Vec<_>>();
+        routes.push(scheduled_ingress.route(move |member| selected(member), wait));
+        routes
     }
 
     fn start(
@@ -136,12 +143,8 @@ impl OffloadRuntime {
             move |topic, peer, bytes| {
                 let client = client.clone();
                 async move {
-                    let wire_topic = match topic {
-                        EpochTopic::Auction => TOPIC,
-                        EpochTopic::Readiness => READY_TOPIC,
-                    };
                     client
-                        .request(&peer, wire_topic, bytes.to_vec(), peer_timeout)
+                        .request(&peer, topic.wire(), bytes.to_vec(), peer_timeout)
                         .await
                         .ok()
                 }

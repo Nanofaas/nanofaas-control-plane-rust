@@ -932,16 +932,66 @@ budget abbreviato quando l’anticipo è minore del budget dell’asta.
 Il rifiuto delle finestre oltre l’orizzonte e il limite di un giorno
 sulla durata si verificano separatamente.
 
-La preparazione fisica delle repliche V1 ha una seconda scadenza
-prima di `startsAt`. Lo scambio READY deve concludersi entro il
-budget residuo con clock sano e incarnazione corrente. Il piano
-completo diventa instradabile solo in `[startsAt, endsAt)` e
-rispetta le finestre già riservate. Questi passaggi richiedono una
-prova di runtime separata dal test del costruttore.
+Il costruttore Rust V1 usa gli estremi già congelati con il forecast e
+calcola la scadenza monotona prima di avviare il coordinatore.
+Il test con orologio fermo prova un anticipo maggiore del lead, un
+budget ridotto a 10 ns e il rifiuto all’inizio esatto. Una prova
+separata usa una finestra manuale fuori griglia e verifica che gli
+estremi attraversino il coordinatore. V2 continua a richiedere
+la griglia. Il collegamento HTTP e lo scheduler V1 devono ancora
+fornire al costruttore l’osservazione UTC e la verifica di
+validità durante l’asta.
 
-Il test del prototipo di DeepSeek sulla finestra monotona è passato
-nella copia di revisione. L’integrazione richiede ancora il passaggio
-del piano preparato da pending a active, la verifica UTC con clock
-sano e l’esclusione di finestre sovrapposte o protocolli mescolati.
-Il test del solo oggetto di attuazione copre gli estremi temporali
-senza creare o rilasciare repliche.
+### Handoff V1 e confini della finestra
+
+V1 e V2 usano lo stesso proprietario dei piani e delle repliche.
+Per V1 il limite dell’asta resta ancorato all’avvio monotono.
+La finestra della preparazione fisica si calcola usando un campione
+monotono associato allo stesso campione UTC dopo il congelamento
+degli input. In questo modo il tempo speso a congelare gli input
+non anticipa la finestra riservata.
+
+Il lifecycle conserva il piano preparato fino al passaggio ad active
+e rifiuta una finestra in conflitto con il piano o con le assegnazioni
+già riservate. Dopo una preparazione V1, il fencing del protocollo
+resta valido anche dopo il drain. La pubblicazione V1 offre una sola
+verifica di UTC sana e appartenenza a `[startsAt, endsAt)` a lookup,
+stato e presa in carico del dispatch.
+
+La fixture locale usa il catalogo Rust e un daemon Docker simulato.
+Completa negoziazione, preparazione e rilascio, e verifica i rifiuti
+prima della finestra, allo scadere, con clock non valido, con una
+finestra sovrapposta e dopo un tentativo di passaggio a V2. Il
+prossimo passo di integrazione è collegare lo scambio READY V1,
+il timer del proprietario, l’API manuale e lo scheduler.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,container-deployment-provider,forecasting,p2p-discovery,sync-queue \
+  --lib docker_one_shot_v1_handoff
+```
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,container-deployment-provider,forecasting,p2p-discovery,sync-queue \
+  --lib offload_configured_epoch
+```
+
+### Separazione dei topic P2P
+
+Il responder selezionato registra i topic di asta e di readiness per
+entrambi i protocolli. L’inbox conserva il topic ricevuto. L’asta e il
+replay confrontano il topic con il protocollo dell’epoca prima di
+accettare un pacchetto. Il percorso V1 rifiuta ancora READY e ACK
+finché il servizio di preparazione non collega lo scambio.
+
+La fixture P2P locale verifica che entrambi i topic V1 passino dalla
+membership selezionata e conservino la loro identità. Il test dell’asta
+V1 verifica anche lo scarto di pacchetti consegnati sui topic V2 o di
+readiness. Le prove esercitano i servizi P2P in-process.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,container-deployment-provider,forecasting,p2p-discovery,sync-queue \
+  --lib offload_
+```

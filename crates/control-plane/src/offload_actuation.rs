@@ -90,11 +90,33 @@ struct ActivationCompletion {
     diagnostics: Arc<ActivationDiagnostics>,
 }
 
+/// Monotonic projection of a sessionless V1 UTC window. `origin` is the
+/// auction's monotonic start, so readiness receipts can be ticked against
+/// the same clock as the coordinator.
+#[derive(Clone, Copy)]
+pub(crate) struct LegacyWindow {
+    pub(crate) origin: Instant,
+    pub(crate) starts_at: Instant,
+    pub(crate) ends_at: Instant,
+}
+
+impl LegacyWindow {
+    pub(crate) fn receive_until(self) -> Option<i64> {
+        i64::try_from(
+            self.starts_at
+                .checked_duration_since(self.origin)?
+                .as_nanos(),
+        )
+        .ok()
+    }
+}
+
 pub(crate) struct EpochActuation {
     readiness: Readiness,
     changes: BTreeMap<String, ReplicaChange>,
     draft: Option<PreparedRouting>,
     router: Option<Arc<PlanRouter>>,
+    route_from: Option<Instant>,
     local_fallback: bool,
     retiring: bool,
     window: OneShotWindow,
@@ -144,6 +166,7 @@ impl EpochActuation {
             changes: BTreeMap::new(),
             draft: None,
             router: None,
+            route_from: None,
             local_fallback: false,
             retiring: false,
             window,
@@ -158,12 +181,39 @@ impl EpochActuation {
         (!readiness.is_logical()).then(|| Self::new(readiness, expires_at.into(), None))
     }
 
+    /// Build a sessionless V1 actuation from its explicit window. Readiness
+    /// closes at `starts_at`, catalog admission lasts through `ends_at`, and
+    /// routing opens only at `starts_at`.
+    pub(crate) fn from_legacy_window(
+        readiness: Readiness,
+        window: LegacyWindow,
+        drain_grace: Duration,
+    ) -> Option<Self> {
+        if readiness.is_logical() || window.starts_at >= window.ends_at {
+            return None;
+        }
+        let hold_until = window.ends_at.checked_add(drain_grace)?;
+        let mut actuation = Self::new(
+            readiness,
+            OneShotWindow {
+                prepare_until: window.starts_at,
+                route_until: window.ends_at,
+                hold_until,
+            },
+            None,
+        );
+        actuation.route_from = Some(window.starts_at);
+        Some(actuation)
+    }
+
     pub(crate) fn router(&self) -> Option<&Arc<PlanRouter>> {
         self.router.as_ref().filter(|router| {
             if self.readiness.is_logical() {
                 !router.logical_expired()
             } else {
-                self.window.route_until > Instant::now()
+                let now = Instant::now();
+                self.route_from.is_none_or(|starts_at| now >= starts_at)
+                    && self.window.route_until > now
             }
         })
     }
@@ -181,6 +231,33 @@ impl EpochActuation {
             && self.draft.as_ref().is_some_and(PreparedRouting::advertised)
     }
 
+    pub(crate) fn prepared(&self) -> bool {
+        self.draft.as_ref().is_some_and(PreparedRouting::advertised)
+    }
+
+    pub(crate) fn finalized(&self) -> bool {
+        self.completion.is_some()
+    }
+
+    pub(crate) fn has_reserved_inbound(&self) -> bool {
+        self.draft
+            .as_ref()
+            .filter(|draft| draft.advertised())
+            .is_some_and(|draft| {
+                draft
+                    .local_plan()
+                    .functions
+                    .values()
+                    .any(|function| function.inbound.iter().any(|grant| grant.quantity > 0))
+            })
+    }
+
+    pub(crate) fn legacy_labels(&self) -> Option<(i128, i128)> {
+        self.route_from?;
+        let epoch = self.readiness.context().0;
+        Some((epoch.start, epoch.end))
+    }
+
     fn epoch_expiry(&self) -> Instant {
         self.timing
             .map_or(self.window.prepare_until, |timing| timing.expiry)
@@ -188,7 +265,12 @@ impl EpochActuation {
 
     #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn has_live_commitment(&self) -> bool {
-        self.router.is_some() && Instant::now() < self.epoch_expiry()
+        let expires_at = if self.route_from.is_some() && self.finalized() {
+            self.window.route_until
+        } else {
+            self.epoch_expiry()
+        };
+        self.router.is_some() && Instant::now() < expires_at
     }
 
     pub(crate) fn start_preparation(&mut self, budget: Duration) {
