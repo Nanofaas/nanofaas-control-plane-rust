@@ -365,7 +365,9 @@ fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
     source == target
         || matches!(
             (file_stem(source), file_stem(target)),
-            ("forecast_model", "holt") | ("offload_solver" | "scaling_decision", "java_text")
+            ("forecast_model", "holt")
+                | ("offload_solver" | "scaling_decision", "java_text")
+                | ("scaling_decision", "spring_number")
         )
 }
 
