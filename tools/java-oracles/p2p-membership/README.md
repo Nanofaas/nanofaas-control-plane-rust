@@ -611,10 +611,32 @@ cargo test --locked --offline -p nanofaas-control-plane \
   --features p2p-membership-preview --lib p2p_isolation_
 ```
 
-The public Java state route also supports `LEFT`. For the Rust route,
+When the Rust route exposes participation changes,
 participation must be reflected in the administrative roster, and local
 information must report the inactive state of enabled categories while
 isolated or left. These HTTP contracts are outside the internal tests above.
+
+### Voluntary departure
+
+The private membership owner sends a bounded departure announcement before
+closing the listener. Reactivation reuses the saved bind address. An address
+collision leaves the owner in `LEFT` and the operator can retry. Remote peers
+retain their departure record through the normal membership timeout before
+admitting the node again.
+
+A direct transition from isolation to `LEFT` drives a fresh join in the same
+membership loop before sending `LEAVING`. Likewise the transition from
+`LEFT` to isolation passes through the join first. The listener and its
+channels have a single lifetime.
+
+The loopback tests verify notification ahead of failure detection, recovery
+after an occupied port, client and handler reuse, and the order of `SYNC`
+and `LEAVING` on the wire.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane \
+  --features p2p-membership-preview --lib p2p_left_
+```
 
 ## Membership state and restart
 

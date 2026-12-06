@@ -38,6 +38,7 @@ use crate::{
 };
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
+const REJOIN_TIMEOUT: Duration = Duration::from_secs(15);
 
 const APPLICATION_REPLY_LIMIT: usize = 4;
 type ApplicationResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
@@ -164,11 +165,12 @@ impl ApplicationResponder {
 pub(crate) enum ParticipationState {
     Active,
     Isolated,
+    Left,
 }
 
 struct ParticipationCommand {
     state: ParticipationState,
-    applied: oneshot::Sender<()>,
+    applied: oneshot::Sender<io::Result<()>>,
 }
 
 pub(crate) struct MembershipService {
@@ -247,7 +249,7 @@ impl MembershipService {
             application,
             requests,
             participation: participation_commands,
-            isolated: false,
+            state: ParticipationState::Active,
             capacity,
         };
         let task = tokio::spawn(owner.run(seeds, stop));
@@ -288,7 +290,7 @@ impl MembershipService {
             })?;
         confirmation
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "P2P membership owner closed"))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "P2P membership owner closed"))?
     }
 
     pub(crate) async fn close(mut self) -> io::Result<()> {
@@ -317,7 +319,7 @@ struct Owner {
     application: Option<ApplicationResponder>,
     requests: ApplicationRequests,
     participation: mpsc::Receiver<ParticipationCommand>,
-    isolated: bool,
+    state: ParticipationState,
     capacity: usize,
 }
 
@@ -348,11 +350,18 @@ impl Owner {
         let mut outgoing = VecDeque::new();
         let mut initial_seeds = seeds.as_slice();
         let mut next_sync = Instant::now() + SYNC_INTERVAL;
+        let mut rejoining: Option<(ParticipationCommand, Instant)> = None;
 
         let graceful = loop {
+            if let Some((command, _)) = rejoining.take_if(|(_, deadline)| {
+                seeds.is_empty() || !self.confirmed.is_empty() || Instant::now() >= *deadline
+            }) {
+                self.apply_participation(command, &mut outgoing, &mut sends, &seeds)
+                    .await;
+            }
             self.expire_suspicions(Instant::now());
             self.requests.expire();
-            while !self.isolated && sends.len() < self.capacity {
+            while self.state == ParticipationState::Active && sends.len() < self.capacity {
                 let now = Instant::now();
                 let next = outgoing.pop_front().or_else(|| {
                     self.next_control_message(&seeds, &mut initial_seeds, &mut next_sync, now)
@@ -441,7 +450,7 @@ impl Owner {
                 });
             }
 
-            let deadline = if self.isolated {
+            let deadline = if self.state != ParticipationState::Active {
                 None
             } else {
                 self.bootstrap
@@ -456,7 +465,7 @@ impl Owner {
                     )
                     .min()
             };
-            let suspicion_deadline = if self.isolated {
+            let suspicion_deadline = if self.state != ParticipationState::Active {
                 None
             } else {
                 self.suspicions.values().copied().min()
@@ -464,12 +473,34 @@ impl Owner {
             tokio::select! {
                 biased;
                 signal = &mut stop => break signal.is_ok(),
-                Some(command) = self.participation.recv() => {
-                    if self.apply_participation(command, &mut outgoing, &mut sends).await? {
+                Some(command) = self.participation.recv(), if rejoining.is_none() => {
+                    let must_rejoin = matches!(
+                        (self.state, command.state),
+                        (ParticipationState::Isolated, ParticipationState::Left)
+                            | (ParticipationState::Left, ParticipationState::Isolated)
+                    );
+                    if must_rejoin {
+                        // Drive a real join through the same bounded protocol loop.
+                        // Keep the command until confirmation or the join deadline.
+                        match self.rejoin(&mut outgoing, &mut sends).await {
+                            Ok(()) => {
+                                initial_seeds = &seeds;
+                                next_sync = Instant::now() + SYNC_INTERVAL;
+                                rejoining = Some((command, Instant::now() + REJOIN_TIMEOUT));
+                            }
+                            Err(error) => {
+                                let _ = command.applied.send(Err(error));
+                            }
+                        }
+                    } else if self
+                        .apply_participation(command, &mut outgoing, &mut sends, &seeds)
+                        .await
+                    {
                         initial_seeds = &seeds;
                         next_sync = Instant::now() + SYNC_INTERVAL;
                     }
                 }
+                _ = wait_for_deadline(rejoining.as_ref().map(|(_, deadline)| *deadline)) => {}
                 joined = sends.join_next(), if !sends.is_empty() => {
                     match joined {
                         Some(Ok(Some(SendFailure::Probe(correlation)))) => {
@@ -486,7 +517,7 @@ impl Owner {
                 _ = wait_for_deadline(suspicion_deadline) => {}
                 _ = wait_for_deadline(deadline), if sends.len() < self.capacity => {}
                 Some(command) = self.requests.commands.recv(), if outgoing.is_empty() && sends.len() < self.capacity => {
-                    if self.isolated {
+                    if self.state != ParticipationState::Active || rejoining.is_some() {
                         command.unavailable();
                     } else {
                         let member = self.confirmed.get(&command.peer)
@@ -502,9 +533,9 @@ impl Owner {
                         }
                     }
                 }
-                frame = self.transport.receive(), if outgoing.is_empty() => {
+                frame = self.transport.receive(), if self.transport.is_bound() && outgoing.is_empty() => {
                     let Some(frame) = frame else { break false; };
-                    if !self.isolated {
+                    if self.state == ParticipationState::Active {
                         outgoing = self.receive(&frame, Instant::now());
                     }
                 }
@@ -513,7 +544,7 @@ impl Owner {
 
         sends.shutdown().await;
         self.requests.close();
-        let departure = if graceful && !self.isolated {
+        let departure = if graceful && self.state == ParticipationState::Active {
             let attempted_seeds = &seeds[..seeds.len() - initial_seeds.len()];
             self.announce_departure(attempted_seeds).await
         } else {
@@ -528,37 +559,105 @@ impl Owner {
         command: ParticipationCommand,
         outgoing: &mut VecDeque<Outbound>,
         sends: &mut JoinSet<Option<SendFailure>>,
-    ) -> io::Result<bool> {
-        let resumed = match command.state {
-            ParticipationState::Active if self.isolated => {
-                self.transport.set_isolated(false).await?;
-                self.isolated = false;
-                true
-            }
-            ParticipationState::Isolated if !self.isolated => {
-                self.transport.set_isolated(true).await?;
-                self.isolated = true;
-                outgoing.clear();
-                sends.shutdown().await;
-                self.requests.suspend();
+        seeds: &[String],
+    ) -> bool {
+        let result = self.transition(command.state, outgoing, sends, seeds).await;
+        let resumed = matches!(&result, Ok(true));
+        let _ = command.applied.send(result.map(|_| ()));
+        resumed
+    }
 
-                // Rejoin with a fresh incarnation and admit peers again. Old
-                // observations cannot come back if watch readers skip a value.
-                let mut local = (**self.bootstrap.local_record()).clone();
-                local.incarnation = local.incarnation.wrapping_add(1);
-                self.bootstrap = MembershipBootstrap::new(Arc::new(local), self.capacity);
-                self.relay = FailureRelay::new(self.capacity);
-                self.probes = FailureProbe::new(Instant::now());
-                self.gossip.clear();
-                self.confirmed.clear();
-                self.suspicions.clear();
-                self.publish_members();
-                false
+    async fn transition(
+        &mut self,
+        target: ParticipationState,
+        outgoing: &mut VecDeque<Outbound>,
+        sends: &mut JoinSet<Option<SendFailure>>,
+        seeds: &[String],
+    ) -> io::Result<bool> {
+        if target == self.state {
+            return Ok(false);
+        }
+        match target {
+            ParticipationState::Active => {
+                self.rejoin(outgoing, sends).await?;
+                Ok(true)
             }
-            _ => false,
-        };
-        let _ = command.applied.send(());
-        Ok(resumed)
+            ParticipationState::Isolated => {
+                self.enter_isolated(outgoing, sends).await?;
+                Ok(false)
+            }
+            ParticipationState::Left => {
+                self.enter_left(outgoing, sends, seeds).await?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Rebind or un-isolate, then renew the incarnation and admit peers again.
+    /// Old observations cannot come back if watch readers skip a value.
+    async fn rejoin(
+        &mut self,
+        outgoing: &mut VecDeque<Outbound>,
+        sends: &mut JoinSet<Option<SendFailure>>,
+    ) -> io::Result<()> {
+        match self.state {
+            ParticipationState::Isolated => self.transport.set_isolated(false).await?,
+            ParticipationState::Left => self.transport.rebind().await?,
+            ParticipationState::Active => unreachable!("same-state transitions return early"),
+        }
+        self.state = ParticipationState::Active;
+        outgoing.clear();
+        sends.shutdown().await;
+        self.requests.suspend();
+        self.reset_membership(self.bootstrap.local_record().incarnation.wrapping_add(1));
+        self.publish_members();
+        Ok(())
+    }
+
+    async fn enter_isolated(
+        &mut self,
+        outgoing: &mut VecDeque<Outbound>,
+        sends: &mut JoinSet<Option<SendFailure>>,
+    ) -> io::Result<()> {
+        self.transport.set_isolated(true).await?;
+        self.state = ParticipationState::Isolated;
+        outgoing.clear();
+        sends.shutdown().await;
+        self.requests.suspend();
+        self.reset_membership(self.bootstrap.local_record().incarnation.wrapping_add(1));
+        self.publish_members();
+        Ok(())
+    }
+
+    /// Announce a voluntary departure and release the listener.
+    async fn enter_left(
+        &mut self,
+        outgoing: &mut VecDeque<Outbound>,
+        sends: &mut JoinSet<Option<SendFailure>>,
+        seeds: &[String],
+    ) -> io::Result<()> {
+        outgoing.clear();
+        sends.shutdown().await;
+        self.requests.suspend();
+        let departure_incarnation = self.bootstrap.local_record().incarnation.wrapping_add(1);
+        let departure = self.announce_departure(seeds).await;
+        // A later rejoin must supersede the announced departure incarnation.
+        self.state = ParticipationState::Left;
+        self.reset_membership(departure_incarnation);
+        self.publish_members();
+        let listener = self.transport.close_listener().await;
+        departure.and(listener)
+    }
+
+    fn reset_membership(&mut self, incarnation: i32) {
+        let mut local = (**self.bootstrap.local_record()).clone();
+        local.incarnation = incarnation;
+        self.bootstrap = MembershipBootstrap::new(Arc::new(local), self.capacity);
+        self.relay = FailureRelay::new(self.capacity);
+        self.probes = FailureProbe::new(Instant::now());
+        self.gossip.clear();
+        self.confirmed.clear();
+        self.suspicions.clear();
     }
 
     async fn announce_departure(&mut self, attempted_seeds: &[String]) -> io::Result<()> {
@@ -1005,7 +1104,7 @@ impl Owner {
         if self.publisher.receiver_count() == 0 {
             return;
         }
-        let members: Arc<[Arc<Member>]> = if self.isolated {
+        let members: Arc<[Arc<Member>]> = if self.state != ParticipationState::Active {
             Arc::from([])
         } else {
             self.confirmed
@@ -1083,7 +1182,7 @@ mod tests {
             )])),
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
-            isolated: false,
+            state: ParticipationState::Active,
             capacity,
         };
         let address = "127.0.0.1:7201";
@@ -1141,7 +1240,7 @@ mod tests {
             application: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
-            isolated: false,
+            state: ParticipationState::Active,
             capacity: 4,
         };
         let remote = Arc::new(Member {
@@ -1270,7 +1369,7 @@ mod tests {
             application: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
-            isolated: false,
+            state: ParticipationState::Active,
             capacity: 1,
         };
         let seeds = ["127.0.0.1:7733".to_owned()];
@@ -1927,7 +2026,7 @@ mod tests {
             application: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
-            isolated: false,
+            state: ParticipationState::Active,
             capacity: 4,
         };
         observer.publish(Arc::clone(&remote));
@@ -2186,5 +2285,228 @@ mod tests {
             "closing an isolated member must not announce LEAVING"
         );
         seed.close().await.unwrap();
+    }
+    #[tokio::test]
+    async fn p2p_left_rebind_failure_keeps_the_membership_owner_alive() {
+        use tokio::net::TcpListener;
+
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start_with_host(
+            bind,
+            local("seed"),
+            Vec::new(),
+            4,
+            None,
+            Some(ApplicationResponder::new(vec![ApplicationRoute::new(
+                "left-review",
+                Some(0),
+                |_| Some(b"seed".to_vec()),
+            )])),
+        )
+        .await
+        .unwrap();
+        let edge = MembershipService::start_with_host(
+            bind,
+            local("edge"),
+            vec![seed.address().to_string()],
+            4,
+            None,
+            Some(ApplicationResponder::new(vec![ApplicationRoute::new(
+                "left-review",
+                Some(0),
+                |_| Some(b"edge".to_vec()),
+            )])),
+        )
+        .await
+        .unwrap();
+        let addr = edge.address();
+        let mut seed_members = seed.subscribe();
+        let mut edge_members = edge.subscribe();
+        timeout(Duration::from_secs(8), async {
+            seed_members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "edge"))
+                .await
+                .unwrap();
+            edge_members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "seed"))
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let client = edge.application_client();
+        let seed_client = seed.application_client();
+        assert_eq!(
+            client
+                .request("seed", "left-review", Vec::new(), Duration::from_secs(2))
+                .await
+                .unwrap(),
+            b"seed",
+        );
+        edge.set_participation(ParticipationState::Left)
+            .await
+            .unwrap();
+        timeout(
+            Duration::from_secs(2),
+            seed_members.wait_for(|peers| peers.iter().all(|peer| peer.id != "edge")),
+        )
+        .await
+        .expect("voluntary leave must be seen before failure detection")
+        .unwrap();
+        let occupied = TcpListener::bind(addr)
+            .await
+            .expect("LEFT must release the listener");
+        let failure = edge
+            .set_participation(ParticipationState::Active)
+            .await
+            .expect_err("the port is occupied");
+        assert_eq!(failure.kind(), io::ErrorKind::AddrInUse);
+        assert!(edge_members.borrow().is_empty());
+        assert!(
+            client
+                .request("seed", "left-review", Vec::new(), Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+        edge.set_participation(ParticipationState::Left)
+            .await
+            .unwrap();
+
+        drop(occupied);
+        edge.set_participation(ParticipationState::Active)
+            .await
+            .unwrap();
+        assert_eq!(edge.address(), addr);
+        // The seed retains a LEAVING record until its suspicion deadline.
+        timeout(Duration::from_secs(16), async {
+            seed_members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "edge"))
+                .await
+                .unwrap();
+            edge_members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "seed"))
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            client
+                .request("seed", "left-review", Vec::new(), Duration::from_secs(2))
+                .await
+                .unwrap(),
+            b"seed",
+        );
+        edge.set_participation(ParticipationState::Active)
+            .await
+            .unwrap();
+        assert_eq!(
+            seed_client
+                .request("edge", "left-review", Vec::new(), Duration::from_secs(2))
+                .await
+                .unwrap(),
+            b"edge",
+        );
+        edge.close().await.unwrap();
+        seed.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_left_from_isolation_rejoins_before_sending_the_departure() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let mut witness = PeerTransport::bind(bind, 4).await.unwrap();
+        let witness_member = Arc::new(Member {
+            address: witness.address().to_string(),
+            ..local("witness")
+        });
+        let edge =
+            MembershipService::start(bind, local("edge"), vec![witness_member.address.clone()], 4)
+                .await
+                .unwrap();
+        let address = edge.address().to_string();
+        let mut members = edge.subscribe();
+        let first = timeout(Duration::from_secs(2), witness.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let first = membership::decode(&first).unwrap();
+        assert_eq!(first.kind, SyncKind::Sync);
+        let initial_incarnation = first
+            .records
+            .iter()
+            .find(|r| r.member.id == "edge")
+            .unwrap()
+            .incarnation;
+
+        edge.set_participation(ParticipationState::Isolated)
+            .await
+            .unwrap();
+        assert!(members.borrow_and_update().is_empty());
+        let left = async {
+            edge.set_participation(ParticipationState::Left)
+                .await
+                .unwrap()
+        };
+        let observed = async {
+            let mut joined_incarnation = None;
+            while let Some(frame) = witness.receive().await {
+                if let Ok(ref sync) = membership::decode(&frame) {
+                    if sync.kind == SyncKind::Sync
+                        && let Some(local) = sync.records.iter().find(|r| r.member.id == "edge")
+                        && local.incarnation > initial_incarnation
+                    {
+                        joined_incarnation = Some(local.incarnation);
+                        let ack = MembershipSync {
+                            kind: SyncKind::Ack,
+                            sender: witness_member.address.clone(),
+                            correlation: sync.correlation.clone(),
+                            records: vec![Arc::new(MembershipRecord {
+                                member: Arc::clone(&witness_member),
+                                status: MemberStatus::Alive,
+                                incarnation: 0,
+                            })],
+                        };
+                        p2p_transport::send(&address, &membership::encode(&ack).unwrap())
+                            .await
+                            .unwrap();
+                    }
+                } else if let Ok(message) = metadata::decode(&frame) {
+                    if let Payload::Request(target) = message.payload {
+                        assert_eq!(target.id, "witness");
+                        let response = MetadataEnvelope {
+                            sender: witness_member.address.clone(),
+                            correlation: message.correlation,
+                            payload: Payload::Response {
+                                member: Arc::clone(&witness_member),
+                                bytes: Vec::new(),
+                            },
+                        };
+                        p2p_transport::send(&address, &metadata::encode(&response).unwrap())
+                            .await
+                            .unwrap();
+                    }
+                } else if let Ok(batch) = gossip::decode(&frame)
+                    && let Some(leaving) = batch.entries.iter().find(|g| {
+                        g.record.member.id == "edge" && g.record.status == MemberStatus::Leaving
+                    })
+                {
+                    assert!(
+                        leaving.record.incarnation
+                            > joined_incarnation.expect("LEAVING must follow a fresh SYNC")
+                    );
+                    return;
+                }
+            }
+            panic!("witness closed before receiving LEAVING");
+        };
+        timeout(Duration::from_secs(15), async {
+            tokio::join!(left, observed);
+        })
+        .await
+        .expect("the isolated node should rejoin and announce departure");
+        assert!(members.borrow().is_empty());
+        assert!(tokio::net::TcpStream::connect(&address).await.is_err());
+        edge.close().await.unwrap();
+        witness.close().await.unwrap();
     }
 }

@@ -1404,6 +1404,12 @@ conserva l’indirizzo ma scarta i frame della sessione precedente. Le
 prove locali coprono la cancellazione di una richiesta in corso, il
 rientro dopo la rilevazione del guasto e la chiusura senza annuncio.
 
+La [transizione interna `LEFT`](../tools/java-oracles/p2p-membership/README.md#voluntary-departure)
+annuncia la partenza e chiude il listener. Un tentativo di rientro con la
+porta occupata lascia il nodo in `LEFT`. Il rientro successivo conserva
+indirizzo, client e handler. La prova del passaggio da `ISOLATED` a
+`LEFT` osserva il nuovo `SYNC` prima dell’annuncio `LEAVING`.
+
 Restano da collegare gli endpoint amministrativi di partecipazione e da verificare la completa composizione pubblica del modulo P2P.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 

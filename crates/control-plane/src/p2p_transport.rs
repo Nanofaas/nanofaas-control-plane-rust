@@ -19,12 +19,17 @@ struct IsolationCommand {
     applied: oneshot::Sender<()>,
 }
 
-pub(crate) struct PeerTransport {
-    address: SocketAddr,
+struct BoundListener {
     inbox: mpsc::Receiver<Vec<u8>>,
     isolation: mpsc::Sender<IsolationCommand>,
-    stop: Option<oneshot::Sender<()>>,
-    listener: JoinHandle<io::Result<()>>,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<io::Result<()>>,
+}
+
+pub(crate) struct PeerTransport {
+    address: SocketAddr,
+    capacity: usize,
+    listener: Option<BoundListener>,
 }
 
 impl PeerTransport {
@@ -36,19 +41,10 @@ impl PeerTransport {
             ));
         }
         let listener = TcpListener::bind(address).await?;
-        let address = listener.local_addr()?;
-        let (sender, inbox) = mpsc::channel(capacity);
-        let (stop, shutdown) = oneshot::channel();
-        let (isolation, controls) = mpsc::channel(1);
-        let listener = tokio::spawn(accept_frames(
-            listener, sender, controls, shutdown, capacity,
-        ));
         Ok(Self {
-            address,
-            inbox,
-            isolation,
-            stop: Some(stop),
-            listener,
+            address: listener.local_addr()?,
+            capacity,
+            listener: Some(start_listener(listener, capacity)),
         })
     }
 
@@ -56,36 +52,77 @@ impl PeerTransport {
         self.address
     }
 
+    pub(crate) fn is_bound(&self) -> bool {
+        self.listener.is_some()
+    }
+
     pub(crate) async fn receive(&mut self) -> Option<Vec<u8>> {
-        self.inbox.recv().await
+        self.listener.as_mut()?.inbox.recv().await
     }
 
     /// Keep the socket bound and close the old readers before discarding their
     /// queued frames. Once isolation is acknowledged no reader can publish.
     pub(crate) async fn set_isolated(&mut self, isolated: bool) -> io::Result<()> {
+        let listener = self.listener.as_mut().ok_or_else(listener_stopped)?;
         let (applied, confirmation) = oneshot::channel();
-        self.isolation
+        listener
+            .isolation
             .send(IsolationCommand { isolated, applied })
             .await
             .map_err(|_| listener_stopped())?;
         confirmation.await.map_err(|_| listener_stopped())?;
         if isolated {
-            while self.inbox.try_recv().is_ok() {}
+            while listener.inbox.try_recv().is_ok() {}
         }
         Ok(())
     }
 
-    pub(crate) async fn close(mut self) -> io::Result<()> {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+    /// Release the socket but keep the transport's original address.
+    pub(crate) async fn close_listener(&mut self) -> io::Result<()> {
+        let Some(BoundListener { stop, task, .. }) = self.listener.take() else {
+            return Ok(());
+        };
+        let _ = stop.send(());
+        task.await.map_err(io::Error::other)?
+    }
+
+    pub(crate) async fn rebind(&mut self) -> io::Result<()> {
+        if self.is_bound() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "P2P listener is already bound",
+            ));
         }
-        (&mut self.listener).await.map_err(io::Error::other)?
+        let listener = TcpListener::bind(self.address).await?;
+        self.listener = Some(start_listener(listener, self.capacity));
+        Ok(())
+    }
+
+    pub(crate) async fn close(mut self) -> io::Result<()> {
+        self.close_listener().await
     }
 }
 
 impl Drop for PeerTransport {
     fn drop(&mut self) {
-        self.listener.abort();
+        if let Some(listener) = &self.listener {
+            listener.task.abort();
+        }
+    }
+}
+
+fn start_listener(listener: TcpListener, capacity: usize) -> BoundListener {
+    let (sender, inbox) = mpsc::channel(capacity);
+    let (stop, shutdown) = oneshot::channel();
+    let (isolation, controls) = mpsc::channel(1);
+    let task = tokio::spawn(accept_frames(
+        listener, sender, controls, shutdown, capacity,
+    ));
+    BoundListener {
+        inbox,
+        isolation,
+        stop,
+        task,
     }
 }
 
