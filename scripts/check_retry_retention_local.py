@@ -1,7 +1,6 @@
 """Bounded local retry-error retention diagnostic; not nominal footprint acceptance."""
 import argparse
 import hashlib
-import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -10,6 +9,7 @@ import threading
 import time
 
 from check_sdk_rust_local import child, request
+from measure_local import fetch_gauges
 
 BODY = b'x' * (8 * 1024 * 1024)
 
@@ -17,18 +17,6 @@ BODY = b'x' * (8 * 1024 * 1024)
 def memory(pid):
     fields = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines())
     return {name: int(fields[name].split()[0]) * 1024 for name in ('VmRSS', 'VmHWM')}
-
-
-def metrics(port):
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-    try:
-        connection.request('GET', '/actuator/prometheus')
-        response = connection.getresponse()
-        assert response.status == 200
-        return {parts[0]: int(parts[1]) for line in response.read(65536).decode().splitlines()
-                if line and not line.startswith('#') and len(parts := line.split()) == 2}
-    finally:
-        connection.close()
 
 
 def two_ports():
@@ -97,16 +85,16 @@ def trial(binary, count):
                 return all(request(api, 'GET', f'/v1/executions/{eid}')[1]['status'] == 'queued'
                            for eid in list(ids))
             wait_until(queued)
-            wait_until(lambda: metrics(management)['execution_waiters_retained'] == 0)
+            wait_until(lambda: fetch_gauges(management, timeout=5)['execution_waiters_retained'] == 0)
             time.sleep(.1)
-            result['queued'] = {'memory': memory(process.pid), 'metrics': metrics(management),
+            result['queued'] = {'memory': memory(process.pid), 'metrics': fetch_gauges(management, timeout=5),
                                 'elapsedSeconds': time.monotonic() - started,
                                 'allStatusQueued': queued(), 'upstreamDispatches': len(ids)}
             assert result['queued']['metrics']['execution_in_flight_records'] == count
             assert result['queued']['elapsedSeconds'] < 30, 'retry window no longer controlled'
             time.sleep(2)
             result['queuedAfterTwoSeconds'] = {
-                'memory': memory(process.pid), 'metrics': metrics(management),
+                'memory': memory(process.pid), 'metrics': fetch_gauges(management, timeout=5),
                 'allStatusQueued': queued(), 'upstreamDispatches': len(ids)}
             assert result['queuedAfterTwoSeconds']['allStatusQueued']
             assert len(ids) == count
@@ -115,13 +103,13 @@ def trial(binary, count):
                                            {'success': True, 'output': 'done'}, {'X-Dispatch-Attempt': '2'})
                 assert status == 204, (status, response)
             def drained():
-                snapshot = metrics(management)
+                snapshot = fetch_gauges(management, timeout=5)
                 return all(snapshot[name] == 0 for name in ('execution_in_flight_records',
                     'invocation_execution_reservations', 'invocation_canonical_input_bytes', 'execution_waiters_retained'))
             wait_until(drained)
             assert all(request(api, 'GET', f'/v1/executions/{eid}')[1]['status'] == 'success' for eid in ids)
             time.sleep(.25)
-            result['afterCallbacks'] = {'memory': memory(process.pid), 'metrics': metrics(management),
+            result['afterCallbacks'] = {'memory': memory(process.pid), 'metrics': fetch_gauges(management, timeout=5),
                                         'upstreamDispatches': len(ids)}
             assert len(ids) == count, 'no second physical dispatch should occur before the 60s hint'
         result['exitCode'] = process.returncode

@@ -11,6 +11,8 @@ import tempfile
 import threading
 import time
 
+from measure_local import fetch_gauges
+
 
 class Upstream(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -48,12 +50,6 @@ def http_request(port_number, method, path, body=None):
 def memory(pid):
     status = Path(f'/proc/{pid}/status').read_text()
     return {key: int(next(line.split()[1] for line in status.splitlines() if line.startswith(key + ':'))) * 1024 for key in ['VmRSS', 'VmHWM']}
-
-
-def metrics(management):
-    status, body = http_request(management, 'GET', '/actuator/prometheus')
-    assert status == 200
-    return {parts[0]: int(parts[1]) for line in body.decode().splitlines() if line and not line.startswith('#') and len(parts := line.split()) == 2}
 
 
 def main():
@@ -141,7 +137,7 @@ def main():
                 report['responses'].append({'status': 200, 'contentLength': length, 'bodyReadBytes': 0})
             deadline = time.monotonic() + 10
             while True:
-                snapshot = metrics(management)
+                snapshot = fetch_gauges(management, timeout=5)
                 keys = ['execution_in_flight_records', 'invocation_execution_reservations', 'invocation_canonical_input_bytes', 'execution_waiters_retained']
                 if all(snapshot[key] == 0 for key in keys):
                     break
@@ -152,7 +148,7 @@ def main():
                 sock.close()
             clients.clear()
             time.sleep(.25)
-            report['afterClientClose'] = {'memory': memory(child.pid), 'metrics': metrics(management)}
+            report['afterClientClose'] = {'memory': memory(child.pid), 'metrics': fetch_gauges(management, timeout=5)}
             report['upstreamRequests'] = Upstream.requests
             assert Upstream.requests == (args.clients if args.distinct else 1), 'unexpected upstream dispatch count'
             assert all(report['afterClientClose']['metrics'][key] == 0 for key in keys)
