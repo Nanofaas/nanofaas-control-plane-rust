@@ -9,15 +9,15 @@ in locale con lo SDK Rust originale. Le prove coprono V1 manuale e
 schedulato e l’inoltro tra due nodi in V1 e V2. La composizione, i limiti
 e il lavoro ancora aperto sono nella [roadmap](docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo).
 
-**Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente. Provider DEPLOYMENT e route repliche restano da completare. Gli SDK restano invariati.
+**Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.
 
 L’incremento [async-queue HTTP/ownership](docs/testing/m3-async-queue-progress.md)
 e le [metriche per funzione e percorso](docs/testing/m3-queue-admission-metrics-progress.md)
 sono accettati dopo revisione indipendente e prove locali. Anche la
 [coda sincrona integrata](docs/testing/m3-sync-queue-release-diagnostic.md) è ora
 accettata, da sola e insieme alla coda asincrona. Il [controller di concorrenza](docs/testing/m3-concurrency-governor-progress.md)
-è accettato nelle tre composizioni con code; autoscaler e le altre consegne
-M3–M6 restano aperti.
+è accettato nelle tre composizioni con code. Le verifiche successive sono registrate
+nella [roadmap](docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo).
 
 La [misura intermedia M2](docs/testing/m2-core-checkpoint-footprint.md) sul commit `8e63f8c` rileva **7,60 MiB di eseguibile** e **6,70 MiB di picco RSS** in una prova breve: 40 richieste di carico completate senza errori e due drain dei contatori monitorati a zero. Il protocollo è abbreviato e non certifica il port completo.
 
@@ -280,15 +280,18 @@ cargo run -p xtask --locked -- recipe validate --recipe local-demo-rust.yaml
 
 La conversione controlla i campi importati e segnala su stderr le sezioni da
 migrare, incluse configurazione Spring, funzioni, servizi e registry. La
-validazione Rust indica se tutti i moduli sono già costruibili. Immagini e
-pubblicazione appartengono al lavoro di distribuzione. Le ricette Java
-originali continuano a usare `io.github.nanofaas.build`.
+validazione Rust indica se tutti i moduli sono costruibili. Il [bundle locale
+`local-demo`](docs/testing/composition-progress.md#bundle-locale-local-demo)
+unisce l’immagine Rust con quelle originali Java Lite e Python.
+L’[integrazione NanoLab](docs/testing/composition-progress.md#nanolab-inputs-for-the-m6-distribution-milestone)
+resta aperta. Le ricette Java originali continuano a usare
+`io.github.nanofaas.build`.
 
 Gradle resta negli SDK e negli altri componenti Java originali. Le prove
 EXTERNAL con [Rust, Python, Go, JavaScript, Java Lite e Java Spring invariati](docs/testing/sdk-compatibility-progress.md)
 coprono invocazioni HTTP, retry, callback e replay con chiave di idempotenza.
 
-I [timer e profili metrici](docs/reviews/2026-12-03-function-timer-root-review.md) sono accettati: snapshot coerenti, somma D20 a 128 bit e nessuno storico dei campioni. BASIC evita lo stato dettagliato; gli SDK restano invariati. Governor e controller SLO/SOJOURN non sono ancora integrati.
+I [timer e profili metrici](docs/reviews/2026-12-03-function-timer-root-review.md) sono accettati: snapshot coerenti, somma D20 a 128 bit e nessuno storico dei campioni. BASIC evita lo stato dettagliato; gli SDK restano invariati.
 
 Il [checkpoint release dei timer](docs/testing/m3-function-timer-release-diagnostic.md) misura **7,17 MiB** per il core e **7,57 MiB** con entrambe le code. Con 64 funzioni inattive, il core BASIC registra una mediana di **5,51 MiB RSS** dopo la registrazione. Sono prove locali di registrazione/scrape, non un limite di memoria sotto carico del port completo.
 
@@ -303,4 +306,4 @@ occupa **7,63 MiB** (core **7,17 MiB**). Nel diagnostico locale a 64 funzioni e
 cinque cicli di registrazione/rimozione, RSS mediano finale circa **6,2 MiB BASIC**
 e **11,3 MiB con istogrammi**. Non è una misura del port completo sotto carico.
 
-Il [checkpoint release `46c82bc`](docs/testing/m4-core-release-checkpoint.md) aggiorna le misure: core **7,18 MiB**, code e controller **7,64 MiB**. Il core BASIC osserva **5,58 MiB RSS mediana** dopo 64 registrazioni inattive e uno scrape; la composizione con controller osserva fino a **11,29 MiB** durante gli scrape del protocollo ripetuto. Sono diagnostici locali senza carico di invocazioni; Kubernetes non è ancora incluso negli artefatti.
+Il [checkpoint release `46c82bc`](docs/testing/m4-core-release-checkpoint.md) aggiorna le misure: core **7,18 MiB**, code e controller **7,64 MiB**. Il core BASIC osserva **5,58 MiB RSS mediana** dopo 64 registrazioni inattive e uno scrape; la composizione con controller osserva fino a **11,29 MiB** durante gli scrape del protocollo ripetuto. Sono diagnostici locali senza carico di invocazioni. Il [checkpoint `java-default` successivo](docs/testing/composition-progress.md#release-core-e-java-default) include il provider Kubernetes e prova invocazioni su API simulata.
