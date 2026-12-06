@@ -647,6 +647,13 @@ occupato durante l’inoltro. La prova unitaria del percorso LOCAL verifica
 che l’input mantenga la stessa rappresentazione finché la coda lo accetta.
 Il caso di inoltro serializza l’envelope una sola volta.
 
+Sul commit `66ffeca`, con target e profilo release identici, il binario con
+le due code pesa 8.037.464 byte. Con l’anteprima ordinaria abilitata pesa
+8.104.920 byte, circa 66 KiB in più. Il confronto include `ALWAYS` e
+l’inoltro per pressione. Per riprodurlo, compila il binario qui sotto anche
+con `--release`, poi ripeti la build release omettendo
+`ordinary-offload-preview`.
+
 ```sh
 cargo build --locked --offline --no-default-features \
   --features ordinary-offload-preview,async-queue,sync-queue -p nanofaas-control-plane
