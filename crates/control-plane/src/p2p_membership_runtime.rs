@@ -28,7 +28,9 @@ use crate::{
     p2p_bootstrap_policy::{StartupInput, resolve},
     p2p_endpoint::{self, Endpoint},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
-    p2p_membership_service::{ApplicationResponder, ApplicationRoute, MembershipService},
+    p2p_membership_service::{
+        ApplicationResponder, ApplicationRoute, MembershipService, ParticipationState,
+    },
     p2p_membership_sync::Member,
     p2p_neighbors::{NeighborSettings, PeerTable},
     p2p_node::P2pNode,
@@ -208,6 +210,7 @@ impl MembershipRuntime {
         let remote_information = RemoteNodeInformation::start(
             service.application_client(),
             service.subscribe(),
+            service.participation(),
             node,
             publication,
             LatencySchedule {
@@ -245,6 +248,7 @@ impl MembershipRuntime {
                     resolved.settings,
                     information,
                     remote_information.settings_source(),
+                    service.participation_handle(),
                     writer.is_some(),
                 )),
             )
@@ -267,6 +271,8 @@ impl MembershipRuntime {
         let admin = self.admin.as_ref()?.handle();
         let get_admin = admin.clone();
         let patch_admin = admin.clone();
+        let get_state = admin.clone();
+        let put_state = admin.clone();
         Some(
             self.local_information
                 .route()
@@ -295,6 +301,24 @@ impl MembershipRuntime {
                         let admin = admin.clone();
                         async move { clear_overrides(admin).await }
                     }),
+                )
+                .route(
+                    "/v1/admin/p2p/state",
+                    axum::routing::get(move || {
+                        let admin = get_state.clone();
+                        async move {
+                            match admin.state().await {
+                                Some(state) => state_response(state),
+                                None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            }
+                        }
+                    })
+                    .put(
+                        move |body: Result<axum::Json<Value>, JsonRejection>| {
+                            let admin = put_state.clone();
+                            async move { set_participation(admin, body).await }
+                        },
+                    ),
                 ),
         )
     }
@@ -379,6 +403,57 @@ async fn clear_overrides(admin: AdminSettingsHandle) -> Response {
         Some(Err(PatchFailure::Unavailable)) | None => {
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
+    }
+}
+
+fn state_response(state: ParticipationState) -> Response {
+    axum::Json(serde_json::json!({"state": state})).into_response()
+}
+
+fn invalid_state_body() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({"error": "state must be ACTIVE, ISOLATED or LEFT"})),
+    )
+        .into_response()
+}
+
+/// The pinned Java contract accepts exactly one string field named `state`
+/// with an uppercase lifecycle value.
+fn parse_participation(
+    body: Result<axum::Json<Value>, JsonRejection>,
+) -> Result<ParticipationState, Response> {
+    let body = body.map_err(|error| {
+        if matches!(
+            error.status(),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            invalid_state_body()
+        } else {
+            error.into_response()
+        }
+    })?;
+    let axum::Json(Value::Object(mut fields)) = body else {
+        return Err(invalid_state_body());
+    };
+    if fields.len() != 1 {
+        return Err(invalid_state_body());
+    }
+    let state = fields.remove("state").ok_or_else(invalid_state_body)?;
+    serde_json::from_value(state).map_err(|_| invalid_state_body())
+}
+
+async fn set_participation(
+    admin: AdminSettingsHandle,
+    body: Result<axum::Json<Value>, JsonRejection>,
+) -> Response {
+    let state = match parse_participation(body) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
+    match admin.set_state(state).await {
+        Some(state) => state_response(state),
+        None => StatusCode::CONFLICT.into_response(),
     }
 }
 

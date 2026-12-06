@@ -44,6 +44,64 @@ async fn wait_for_peer(api: SocketAddr, id: &str) -> serde_json::Value {
     .expect("peer appears in the live membership roster")
 }
 
+async fn wait_for_active_peer(api: SocketAddr, id: &str) -> serde_json::Value {
+    tokio::time::timeout(Duration::from_secs(16), async {
+        loop {
+            let peers = request(api, "GET", "/v1/admin/p2p/peers", &[], &[]).await;
+            assert_eq!(peers.status, 200, "{}", peers.text());
+            if let Some(peer) = peers
+                .json()
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|peer| peer["id"] == id && peer["active"] == true)
+            {
+                break peer.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("peer becomes selectable in the live membership roster")
+}
+
+async fn wait_for_absent_peer(api: SocketAddr, id: &str) {
+    tokio::time::timeout(Duration::from_secs(16), async {
+        loop {
+            let peers = request(api, "GET", "/v1/admin/p2p/peers", &[], &[]).await;
+            assert_eq!(peers.status, 200, "{}", peers.text());
+            if peers
+                .json()
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|peer| peer["id"] != id)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("departed peer disappears from the live membership roster");
+}
+
+async fn wait_for_local_information(api: SocketAddr) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let information = request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await;
+            assert_eq!(information.status, 200, "{}", information.text());
+            let functions = &information.json()["functions"];
+            if functions["status"] != "DISABLED" && functions["reasonCode"] != "INACTIVE" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("local information refreshes after reactivation");
+}
+
 struct TestDirectory(std::path::PathBuf);
 
 impl TestDirectory {
@@ -463,6 +521,129 @@ async fn admin_overrides_delete_restores_operator_config_and_survives_restart() 
             .status
             .success()
     );
+    assert!(seed.wait(Duration::from_secs(5)).await.status.success());
+}
+
+#[tokio::test]
+async fn participation_state_route_orders_projections_departure_and_rejoin() {
+    let route = "/v1/admin/p2p/state";
+    let content_type = [("Content-Type".into(), "application/json".into())];
+
+    // The state route shares the existing administration gate.
+    let (api, management) = free_addr_pair();
+    let mut args = membership_args(api, management, free_addr(), "edge");
+    args.push("--nanofaas.p2p.share-functions=true".into());
+    let mut disabled = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    assert_eq!(request(api, "GET", route, &[], &[]).await.status, 404);
+    assert_eq!(
+        request(api, "PUT", route, &content_type, br#"{"state":"ISOLATED"}"#,)
+            .await
+            .status,
+        404
+    );
+    disabled.sigterm();
+    assert!(disabled.wait(Duration::from_secs(5)).await.status.success());
+
+    let (seed_api, seed_management) = free_addr_pair();
+    let seed_addr = free_addr();
+    let mut seed_args = membership_args(seed_api, seed_management, seed_addr, "seed");
+    seed_args.push("--nanofaas.p2p.admin.enabled=true".into());
+    let mut seed = ServerProcess::spawn(&seed_args, &[]);
+    wait_until_ready(seed_management).await;
+
+    args.extend([
+        "--nanofaas.p2p.admin.enabled=true".into(),
+        format!("--nanofaas.p2p.seeds={seed_addr}"),
+    ]);
+    let mut edge = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    wait_for_active_peer(api, "seed").await;
+    wait_for_active_peer(seed_api, "edge").await;
+
+    let get_state = || async { request(api, "GET", route, &[], &[]).await };
+    let put_state = |body: &'static [u8]| {
+        let headers = content_type.clone();
+        async move { request(api, "PUT", route, &headers, body).await }
+    };
+
+    let initial = get_state().await;
+    assert_eq!(initial.status, 200, "{}", initial.text());
+    assert_eq!(initial.json(), serde_json::json!({"state": "ACTIVE"}));
+
+    for body in [
+        &b""[..],
+        &b"{"[..],
+        &b"[]"[..],
+        &b"\"ISOLATED\""[..],
+        &b"{\"state\":\"isolated\"}"[..],
+        &b"{\"state\":\"ACTIVE\",\"extra\":true}"[..],
+        &b"{\"state\":1}"[..],
+        &b"{}"[..],
+    ] {
+        let response = put_state(body).await;
+        assert_eq!(response.status, 400, "body={body:?}: {}", response.text());
+    }
+    assert_eq!(
+        get_state().await.json(),
+        serde_json::json!({"state": "ACTIVE"})
+    );
+
+    let isolated = put_state(br#"{"state":"ISOLATED"}"#).await;
+    assert_eq!(isolated.status, 200, "{}", isolated.text());
+    assert_eq!(isolated.json(), serde_json::json!({"state": "ISOLATED"}));
+    assert_eq!(
+        get_state().await.json(),
+        serde_json::json!({"state": "ISOLATED"})
+    );
+    // Known rows stay visible but no selection or application path uses them.
+    let peer = wait_for_peer(api, "seed").await;
+    assert_eq!(peer["active"], false);
+    assert_eq!(peer["reason"], "unavailable");
+    let remote = request(api, "GET", "/v1/admin/p2p/peers/seed/information", &[], &[]).await;
+    assert_eq!(remote.status, 200, "{}", remote.text());
+    assert_eq!(remote.json()["state"], "INACTIVE");
+    let local = request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await;
+    assert_eq!(local.status, 200, "{}", local.text());
+    assert_eq!(local.json()["functions"]["status"], "UNAVAILABLE");
+    assert_eq!(local.json()["functions"]["reasonCode"], "INACTIVE");
+    assert_eq!(local.json()["functions"]["data"], serde_json::Value::Null);
+    assert_eq!(local.json()["images"]["status"], "DISABLED");
+    assert_eq!(local.json()["resources"]["status"], "DISABLED");
+
+    let active = put_state(br#"{"state":"ACTIVE"}"#).await;
+    assert_eq!(active.status, 200, "{}", active.text());
+    assert_eq!(active.json(), serde_json::json!({"state": "ACTIVE"}));
+    wait_for_active_peer(api, "seed").await;
+    wait_for_local_information(api).await;
+
+    let left = put_state(br#"{"state":"LEFT"}"#).await;
+    assert_eq!(left.status, 200, "{}", left.text());
+    assert_eq!(left.json(), serde_json::json!({"state": "LEFT"}));
+    assert_eq!(
+        get_state().await.json(),
+        serde_json::json!({"state": "LEFT"})
+    );
+    let peers = request(api, "GET", "/v1/admin/p2p/peers", &[], &[]).await;
+    assert_eq!(peers.status, 200, "{}", peers.text());
+    assert_eq!(peers.json(), serde_json::json!([]));
+    wait_for_absent_peer(seed_api, "edge").await;
+    let local = request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await;
+    assert_eq!(local.json()["functions"]["reasonCode"], "INACTIVE");
+
+    let rejoined = put_state(br#"{"state":"ACTIVE"}"#).await;
+    assert_eq!(rejoined.status, 200, "{}", rejoined.text());
+    assert_eq!(
+        get_state().await.json(),
+        serde_json::json!({"state": "ACTIVE"})
+    );
+    wait_for_active_peer(api, "seed").await;
+    wait_for_active_peer(seed_api, "edge").await;
+    wait_for_local_information(api).await;
+
+    edge.sigterm();
+    seed.sigterm();
+    assert!(edge.wait(Duration::from_secs(5)).await.status.success());
     assert!(seed.wait(Duration::from_secs(5)).await.status.success());
 }
 

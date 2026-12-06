@@ -701,3 +701,15 @@ cancellation, timeout, membership replacement and shutdown.
 With the outbound request support compiled, the private x86-64 Linux
 release weighed 10,101,320 bytes (SHA-256
 `eee9f0ba0f6831f2d7fa9c121dd973c02fd1966d8ccb6fcf8a065d31bcc5d4ac`).
+
+## Administrative participation state
+
+The process test starts two Rust peers on loopback. It checks access gating,
+request validation, inactive roster and information projections during
+isolation, voluntary departure and rejoin.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-membership-preview --test p2p_membership_process \
+  participation_state_route_orders_projections_departure_and_rejoin
+```

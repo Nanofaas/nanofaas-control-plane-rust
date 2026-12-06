@@ -35,11 +35,13 @@ struct Sample<T> {
 }
 
 impl<T> Sample<T> {
-    fn pending(enabled: bool, started: Instant, epoch: u64) -> Self {
-        let category = if enabled {
+    fn pending(enabled: bool, active: bool, started: Instant, epoch: u64) -> Self {
+        let category = if !enabled {
+            Category::disabled()
+        } else if active {
             Category::unavailable("NOT_COLLECTED")
         } else {
-            Category::disabled()
+            Category::unavailable("INACTIVE")
         };
         Self {
             category: Arc::new(category),
@@ -59,9 +61,23 @@ impl<T: Clone> Sample<T> {
 
 #[derive(Clone)]
 struct Samples {
+    active: bool,
     functions: Sample<Vec<FunctionInfo>>,
     images: Sample<ImageInventory>,
     resources: Sample<ResourceInfo>,
+}
+
+impl Samples {
+    fn set_active(&mut self, active: bool, now: Instant) -> bool {
+        if self.active == active {
+            return false;
+        }
+        self.active = active;
+        reset_sample(&mut self.functions, active, now);
+        reset_sample(&mut self.images, active, now);
+        reset_sample(&mut self.resources, active, now);
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -112,9 +128,10 @@ impl LocalNodeInformation {
     pub(crate) fn start(state: AppState, node_id: String, sharing: Sharing) -> Self {
         let now = Instant::now();
         let (updates, samples) = watch::channel(Samples {
-            functions: Sample::pending(sharing.functions, now, 0),
-            images: Sample::pending(sharing.images, now, 0),
-            resources: Sample::pending(sharing.resources, now, 0),
+            active: true,
+            functions: Sample::pending(sharing.functions, true, now, 0),
+            images: Sample::pending(sharing.images, true, now, 0),
+            resources: Sample::pending(sharing.resources, true, now, 0),
         });
         let (stop, _) = watch::channel(());
         let mut information = Self {
@@ -130,15 +147,36 @@ impl LocalNodeInformation {
 
     /// Apply live Sharing flags to the existing sample authority. A category
     /// whose flag changes starts a new epoch; unchanged categories retain
-    /// their current published sample.
+    /// their current published sample. A category enabled while participation
+    /// is inactive publishes `UNAVAILABLE`/`INACTIVE` and starts no collection.
     pub(crate) fn apply_sharing(&mut self, sharing: Sharing) {
         let now = Instant::now();
         self.updates.send_modify(|samples| {
-            apply(&mut samples.functions, sharing.functions, now);
-            apply(&mut samples.images, sharing.images, now);
-            apply(&mut samples.resources, sharing.resources, now);
+            apply(
+                &mut samples.functions,
+                sharing.functions,
+                samples.active,
+                now,
+            );
+            apply(&mut samples.images, sharing.images, samples.active, now);
+            apply(
+                &mut samples.resources,
+                sharing.resources,
+                samples.active,
+                now,
+            );
         });
         self.ensure_worker(sharing);
+    }
+
+    /// Publish the participation projection for every category. Enabled
+    /// categories become `UNAVAILABLE`/`INACTIVE` and discard their samples
+    /// while the node is isolated or left; disabled categories stay disabled.
+    /// Reactivation starts a fresh collection epoch.
+    pub(crate) fn apply_participation(&mut self, active: bool) {
+        let now = Instant::now();
+        self.updates
+            .send_if_modified(|samples| samples.set_active(active, now));
     }
 
     fn ensure_worker(&mut self, sharing: Sharing) {
@@ -197,10 +235,14 @@ impl LocalNodeInformation {
 
 /// Replace a category's published sample when its enable flag changes. The
 /// epoch fences collectors started under an older flag value.
-fn apply<T>(sample: &mut Sample<T>, enabled: bool, now: Instant) {
+fn apply<T>(sample: &mut Sample<T>, enabled: bool, active: bool, now: Instant) {
     if sample.enabled != enabled {
-        *sample = Sample::pending(enabled, now, sample.epoch.wrapping_add(1));
+        *sample = Sample::pending(enabled, active, now, sample.epoch.wrapping_add(1));
     }
+}
+
+fn reset_sample<T>(sample: &mut Sample<T>, active: bool, now: Instant) {
+    *sample = Sample::pending(sample.enabled, active, now, sample.epoch.wrapping_add(1));
 }
 
 async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category<T>>>(
@@ -212,12 +254,12 @@ async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category
     collect: impl Fn() -> F,
 ) {
     loop {
-        // Wait for this category's current enable epoch.
+        // Wait for this category's current enable and participation epoch.
         let epoch = loop {
             let enabled = {
                 let current = samples.borrow();
                 let sample = slot(&current);
-                sample.enabled.then_some(sample.epoch)
+                (sample.enabled && current.active).then_some(sample.epoch)
             };
             if let Some(epoch) = enabled {
                 break epoch;
@@ -245,7 +287,7 @@ async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category
                     let restart = {
                         let current = samples.borrow();
                         let sample = slot(&current);
-                        !sample.enabled || sample.epoch != epoch
+                        !sample.enabled || !current.active || sample.epoch != epoch
                     };
                     if restart {
                         break;
@@ -255,15 +297,16 @@ async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category
                     {
                         let current = samples.borrow();
                         let sample = slot(&current);
-                        if !sample.enabled || sample.epoch != epoch {
+                        if !sample.enabled || !current.active || sample.epoch != epoch {
                             break;
                         }
                     }
                     let started = Instant::now();
                     let category = Arc::new(p2p_node_information::bounded_category(collect().await));
                     updates.send_if_modified(|current| {
+                        let active = current.active;
                         let sample = slot_mut(current);
-                        if sample.enabled && sample.epoch == epoch {
+                        if sample.enabled && active && sample.epoch == epoch {
                             *sample = Sample {
                                 category,
                                 started,
@@ -294,9 +337,10 @@ mod tests {
         let (stop, stopping) = watch::channel(());
         let now = Instant::now();
         let (updates, _samples) = watch::channel(Samples {
-            functions: Sample::pending(true, now, 0),
-            images: Sample::pending(false, now, 0),
-            resources: Sample::pending(false, now, 0),
+            active: true,
+            functions: Sample::pending(true, true, now, 0),
+            images: Sample::pending(false, true, now, 0),
+            resources: Sample::pending(false, true, now, 0),
         });
         let attempts = AtomicUsize::new(0);
         let started = Notify::new();
@@ -333,9 +377,10 @@ mod tests {
         let (stop, stopping) = watch::channel(());
         let now = Instant::now();
         let (updates, mut observed) = watch::channel(Samples {
-            functions: Sample::pending(true, now, 0),
-            images: Sample::pending(false, now, 0),
-            resources: Sample::pending(false, now, 0),
+            active: true,
+            functions: Sample::pending(true, true, now, 0),
+            images: Sample::pending(false, true, now, 0),
+            resources: Sample::pending(false, true, now, 0),
         });
         let attempts = AtomicUsize::new(0);
         let started = Notify::new();
@@ -359,12 +404,21 @@ mod tests {
         );
         let scenario = async {
             started.notified().await;
-            updates.send_modify(|current| apply(&mut current.functions, false, Instant::now()));
+            updates.send_modify(|current| {
+                apply(
+                    &mut current.functions,
+                    false,
+                    current.active,
+                    Instant::now(),
+                )
+            });
             assert_eq!(
                 observed.borrow().functions.category.status,
                 CategoryStatus::Disabled
             );
-            updates.send_modify(|current| apply(&mut current.functions, true, Instant::now()));
+            updates.send_modify(|current| {
+                apply(&mut current.functions, true, current.active, Instant::now())
+            });
             finish.notify_one();
             started.notified().await;
             assert_eq!(
@@ -390,10 +444,10 @@ mod tests {
     fn only_observations_age_using_the_monotonic_clock() {
         let start = Instant::now();
         let now = start + Duration::from_secs(31);
-        let pending = Sample::<Vec<FunctionInfo>>::pending(true, start, 0).aged(now);
+        let pending = Sample::<Vec<FunctionInfo>>::pending(true, true, start, 0).aged(now);
         assert_eq!(pending.reason_code.as_deref(), Some("NOT_COLLECTED"));
         assert_eq!(pending.age_millis, 0);
-        let disabled = Sample::<Vec<FunctionInfo>>::pending(false, start, 0).aged(now);
+        let disabled = Sample::<Vec<FunctionInfo>>::pending(false, true, start, 0).aged(now);
         assert_eq!(disabled.status, CategoryStatus::Disabled);
         assert_eq!(disabled.age_millis, 0);
 
@@ -419,5 +473,43 @@ mod tests {
         assert_eq!(stale.status, CategoryStatus::Unavailable);
         assert_eq!(stale.reason_code.as_deref(), Some("STALE"));
         assert!(stale.data.is_none());
+    }
+
+    #[test]
+    fn participation_deactivation_discards_enabled_samples_and_keeps_disabled() {
+        let now = Instant::now();
+        let mut enabled = Sample::<Vec<FunctionInfo>>::pending(true, true, now, 3);
+        enabled.category = Arc::new(Category {
+            status: CategoryStatus::Available,
+            collected_at: Some(Timestamp::now()),
+            source: Some("fixture".into()),
+            scope: Some("local-node".into()),
+            reason_code: None,
+            data: Some(Vec::new()),
+            age_millis: 0,
+        });
+        let mut samples = Samples {
+            active: true,
+            functions: enabled,
+            images: Sample::pending(false, true, now, 0),
+            resources: Sample::pending(false, true, now, 0),
+        };
+        assert!(samples.set_active(false, now));
+        let enabled = &samples.functions;
+        assert_eq!(enabled.epoch, 4);
+        assert_eq!(enabled.category.status, CategoryStatus::Unavailable);
+        assert_eq!(enabled.category.reason_code.as_deref(), Some("INACTIVE"));
+        assert!(enabled.category.data.is_none());
+        assert_eq!(samples.images.category.status, CategoryStatus::Disabled);
+        assert!(samples.images.category.data.is_none());
+        assert!(!samples.set_active(false, now));
+
+        assert!(samples.set_active(true, now));
+        let enabled = &samples.functions;
+        assert_eq!(enabled.category.status, CategoryStatus::Unavailable);
+        assert_eq!(
+            enabled.category.reason_code.as_deref(),
+            Some("NOT_COLLECTED")
+        );
     }
 }

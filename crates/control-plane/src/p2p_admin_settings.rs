@@ -9,6 +9,7 @@ use tokio::{
 };
 
 use crate::{
+    p2p_membership_service::{ParticipationHandle, ParticipationState},
     p2p_node_cache::LocalNodeInformation,
     p2p_remote_information::NeighborSettingsSource,
     p2p_settings::{ConfigView, P2pSettings, SettingsError},
@@ -29,6 +30,11 @@ enum AdminRequest {
     },
     Clear {
         reply: oneshot::Sender<Result<ConfigView, PatchFailure>>,
+    },
+    State(oneshot::Sender<Option<ParticipationState>>),
+    SetState {
+        state: ParticipationState,
+        reply: oneshot::Sender<Option<ParticipationState>>,
     },
 }
 
@@ -66,6 +72,23 @@ impl AdminSettingsHandle {
             .ok()?;
         result.await.ok()
     }
+
+    /// Read the lifecycle state from the membership owner through the same
+    /// mailbox that orders configuration and participation changes.
+    pub(crate) async fn state(&self) -> Option<ParticipationState> {
+        let (reply, result) = oneshot::channel();
+        self.requests.send(AdminRequest::State(reply)).await.ok()?;
+        result.await.ok().flatten()
+    }
+
+    pub(crate) async fn set_state(&self, state: ParticipationState) -> Option<ParticipationState> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(AdminRequest::SetState { state, reply })
+            .await
+            .ok()?;
+        result.await.ok().flatten()
+    }
 }
 
 /// The runtime owns this handle so the worker and local-information lifecycle
@@ -81,6 +104,7 @@ impl AdminSettingsRuntime {
         settings: P2pSettings,
         information: LocalNodeInformation,
         neighbors: NeighborSettingsSource,
+        participation: ParticipationHandle,
         persist: bool,
     ) -> Self {
         let (requests, receiver) = mpsc::channel(1);
@@ -90,6 +114,7 @@ impl AdminSettingsRuntime {
                 settings,
                 information,
                 neighbors,
+                participation,
                 persist,
             },
             receiver,
@@ -116,6 +141,7 @@ struct AdminSettings {
     settings: P2pSettings,
     information: LocalNodeInformation,
     neighbors: NeighborSettingsSource,
+    participation: ParticipationHandle,
     persist: bool,
 }
 
@@ -141,6 +167,12 @@ async fn run(
                     }
                     AdminRequest::Clear { reply } => {
                         let _ = reply.send(owner.clear().await);
+                    }
+                    AdminRequest::State(reply) => {
+                        let _ = reply.send(owner.participation.get().await.ok());
+                    }
+                    AdminRequest::SetState { state, reply } => {
+                        let _ = reply.send(owner.set_state(state).await);
                     }
                 }
             }
@@ -182,5 +214,20 @@ impl AdminSettings {
         self.settings = candidate;
         self.information.apply_sharing(sharing);
         Ok(self.settings.config_view())
+    }
+
+    /// Apply the membership owner's state to both observations before
+    /// acknowledging a transition, including when a rebind failed.
+    async fn set_state(&mut self, target: ParticipationState) -> Option<ParticipationState> {
+        let applied = self.participation.set(target).await.is_ok();
+        let state = if applied {
+            target
+        } else {
+            self.participation.get().await.ok()?
+        };
+        self.information
+            .apply_participation(state == ParticipationState::Active);
+        self.neighbors.sync_projection().await.ok()?;
+        applied.then_some(state)
     }
 }

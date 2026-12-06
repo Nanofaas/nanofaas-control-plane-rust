@@ -327,7 +327,8 @@ impl PeerTable {
         true
     }
 
-    #[cfg(test)]
+    /// Participation isolation closes every selection and measurement path
+    /// while keeping the table's known peers available for the roster view.
     pub(crate) fn set_available(&mut self, available: bool) {
         if self.available == available {
             return;

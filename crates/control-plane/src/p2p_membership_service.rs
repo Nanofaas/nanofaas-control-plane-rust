@@ -157,11 +157,11 @@ impl ApplicationResponder {
     }
 }
 
-/// Internal participation transition for the membership owner. The public
-/// state API (including LEFT) is not exposed yet; only the owner and its
-/// tests use this seam.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
+/// Participation transition applied by the membership owner. The admin state
+/// route serializes requests with configuration changes and reads the same
+/// owner, so this value has no separate lifecycle authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum ParticipationState {
     Active,
     Isolated,
@@ -173,12 +173,53 @@ struct ParticipationCommand {
     applied: oneshot::Sender<io::Result<()>>,
 }
 
+enum ParticipationRequest {
+    Set(ParticipationCommand),
+    Get(oneshot::Sender<ParticipationState>),
+}
+
+/// Cloneable seam into the membership owner's participation mailbox. The
+/// membership runtime hands it to the admin owner so transitions and reads
+/// share the owner's serialization order.
+#[derive(Clone)]
+pub(crate) struct ParticipationHandle {
+    requests: mpsc::Sender<ParticipationRequest>,
+}
+
+impl ParticipationHandle {
+    pub(crate) async fn set(&self, state: ParticipationState) -> io::Result<()> {
+        let (applied, confirmation) = oneshot::channel();
+        self.requests
+            .send(ParticipationRequest::Set(ParticipationCommand {
+                state,
+                applied,
+            }))
+            .await
+            .map_err(|_| owner_closed())?;
+        confirmation.await.map_err(|_| owner_closed())?
+    }
+
+    pub(crate) async fn get(&self) -> io::Result<ParticipationState> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(ParticipationRequest::Get(reply))
+            .await
+            .map_err(|_| owner_closed())?;
+        result.await.map_err(|_| owner_closed())
+    }
+}
+
+fn owner_closed() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "P2P membership owner closed")
+}
+
 pub(crate) struct MembershipService {
     #[cfg(test)]
     address: SocketAddr,
     members: watch::Receiver<Arc<[Arc<Member>]>>,
+    participation_states: watch::Receiver<ParticipationState>,
     client: ApplicationClient,
-    participation: mpsc::Sender<ParticipationCommand>,
+    participation: ParticipationHandle,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -237,6 +278,7 @@ impl MembershipService {
         let (publisher, members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
         let (client, requests) = ApplicationRequests::new();
         let (participation, participation_commands) = mpsc::channel(1);
+        let (participation_states, participation_view) = watch::channel(ParticipationState::Active);
         let owner = Owner {
             transport,
             bootstrap: MembershipBootstrap::new(local, capacity),
@@ -246,6 +288,7 @@ impl MembershipService {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
+            participation_states,
             application,
             requests,
             participation: participation_commands,
@@ -257,8 +300,11 @@ impl MembershipService {
             #[cfg(test)]
             address,
             members,
+            participation_states: participation_view,
             client,
-            participation,
+            participation: ParticipationHandle {
+                requests: participation,
+            },
             shutdown: Some(shutdown),
             task,
         })
@@ -273,24 +319,25 @@ impl MembershipService {
         self.members.clone()
     }
 
+    /// Latest lifecycle state published by the membership owner after a
+    /// transition. The admin owner serializes the commands that produce it.
+    pub(crate) fn participation(&self) -> watch::Receiver<ParticipationState> {
+        self.participation_states.clone()
+    }
+
+    pub(crate) fn participation_handle(&self) -> ParticipationHandle {
+        self.participation.clone()
+    }
+
     pub(crate) fn application_client(&self) -> ApplicationClient {
         self.client.clone()
     }
 
     /// Apply a participation transition in the owning membership task. The
     /// acknowledgement makes isolation/reentry observable to the caller.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) async fn set_participation(&self, state: ParticipationState) -> io::Result<()> {
-        let (applied, confirmation) = oneshot::channel();
-        self.participation
-            .send(ParticipationCommand { state, applied })
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "P2P membership owner closed")
-            })?;
-        confirmation
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "P2P membership owner closed"))?
+        self.participation.set(state).await
     }
 
     pub(crate) async fn close(mut self) -> io::Result<()> {
@@ -316,9 +363,10 @@ struct Owner {
     confirmed: BTreeMap<String, Arc<MembershipRecord>>,
     suspicions: BTreeMap<String, Instant>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
+    participation_states: watch::Sender<ParticipationState>,
     application: Option<ApplicationResponder>,
     requests: ApplicationRequests,
-    participation: mpsc::Receiver<ParticipationCommand>,
+    participation: mpsc::Receiver<ParticipationRequest>,
     state: ParticipationState,
     capacity: usize,
 }
@@ -473,31 +521,39 @@ impl Owner {
             tokio::select! {
                 biased;
                 signal = &mut stop => break signal.is_ok(),
-                Some(command) = self.participation.recv(), if rejoining.is_none() => {
-                    let must_rejoin = matches!(
-                        (self.state, command.state),
-                        (ParticipationState::Isolated, ParticipationState::Left)
-                            | (ParticipationState::Left, ParticipationState::Isolated)
-                    );
-                    if must_rejoin {
-                        // Drive a real join through the same bounded protocol loop.
-                        // Keep the command until confirmation or the join deadline.
-                        match self.rejoin(&mut outgoing, &mut sends).await {
-                            Ok(()) => {
+                Some(request) = self.participation.recv(), if rejoining.is_none() => {
+                    match request {
+                        ParticipationRequest::Get(reply) => {
+                            let _ = reply.send(self.state);
+                        }
+                        ParticipationRequest::Set(command) => {
+                            let must_rejoin = matches!(
+                                (self.state, command.state),
+                                (ParticipationState::Isolated, ParticipationState::Left)
+                                    | (ParticipationState::Left, ParticipationState::Isolated)
+                            );
+                            if must_rejoin {
+                                // Drive a real join through the same bounded protocol loop.
+                                // Keep the command until confirmation or the join deadline.
+                                match self.rejoin(&mut outgoing, &mut sends).await {
+                                    Ok(()) => {
+                                        initial_seeds = &seeds;
+                                        next_sync = Instant::now() + SYNC_INTERVAL;
+                                        rejoining =
+                                            Some((command, Instant::now() + REJOIN_TIMEOUT));
+                                    }
+                                    Err(error) => {
+                                        let _ = command.applied.send(Err(error));
+                                    }
+                                }
+                            } else if self
+                                .apply_participation(command, &mut outgoing, &mut sends, &seeds)
+                                .await
+                            {
                                 initial_seeds = &seeds;
                                 next_sync = Instant::now() + SYNC_INTERVAL;
-                                rejoining = Some((command, Instant::now() + REJOIN_TIMEOUT));
-                            }
-                            Err(error) => {
-                                let _ = command.applied.send(Err(error));
                             }
                         }
-                    } else if self
-                        .apply_participation(command, &mut outgoing, &mut sends, &seeds)
-                        .await
-                    {
-                        initial_seeds = &seeds;
-                        next_sync = Instant::now() + SYNC_INTERVAL;
                     }
                 }
                 _ = wait_for_deadline(rejoining.as_ref().map(|(_, deadline)| *deadline)) => {}
@@ -605,12 +661,15 @@ impl Owner {
             ParticipationState::Left => self.transport.rebind().await?,
             ParticipationState::Active => unreachable!("same-state transitions return early"),
         }
-        self.state = ParticipationState::Active;
         outgoing.clear();
         sends.shutdown().await;
         self.requests.suspend();
         self.reset_membership(self.bootstrap.local_record().incarnation.wrapping_add(1));
+        // Clear the previous roster before the owner becomes visible as ACTIVE;
+        // the projection must never reactivate a peer from the old session.
         self.publish_members();
+        self.state = ParticipationState::Active;
+        self.publish_participation();
         Ok(())
     }
 
@@ -620,11 +679,14 @@ impl Owner {
         sends: &mut JoinSet<Option<SendFailure>>,
     ) -> io::Result<()> {
         self.transport.set_isolated(true).await?;
-        self.state = ParticipationState::Isolated;
         outgoing.clear();
         sends.shutdown().await;
         self.requests.suspend();
         self.reset_membership(self.bootstrap.local_record().incarnation.wrapping_add(1));
+        self.state = ParticipationState::Isolated;
+        // Publish the lifecycle state before the empty membership snapshot so
+        // the roster projection keeps the last known rows inactive.
+        self.publish_participation();
         self.publish_members();
         Ok(())
     }
@@ -644,6 +706,8 @@ impl Owner {
         // A later rejoin must supersede the announced departure incarnation.
         self.state = ParticipationState::Left;
         self.reset_membership(departure_incarnation);
+        // LEFT removes the known roster rows in the projection.
+        self.publish_participation();
         self.publish_members();
         let listener = self.transport.close_listener().await;
         departure.and(listener)
@@ -1100,6 +1164,10 @@ impl Owner {
         true
     }
 
+    fn publish_participation(&self) {
+        self.participation_states.send_replace(self.state);
+    }
+
     fn publish_members(&self) {
         if self.publisher.receiver_count() == 0 {
             return;
@@ -1146,8 +1214,12 @@ mod tests {
         }
     }
 
-    fn participation_receiver() -> mpsc::Receiver<ParticipationCommand> {
+    fn participation_receiver() -> mpsc::Receiver<ParticipationRequest> {
         mpsc::channel(1).1
+    }
+
+    fn participation_publisher() -> watch::Sender<ParticipationState> {
+        watch::channel(ParticipationState::Active).0
     }
 
     #[tokio::test]
@@ -1175,6 +1247,7 @@ mod tests {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
+            participation_states: participation_publisher(),
             application: Some(ApplicationResponder::new(vec![ApplicationRoute::new(
                 "fixture",
                 Some(0),
@@ -1237,6 +1310,7 @@ mod tests {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
+            participation_states: participation_publisher(),
             application: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
@@ -1366,6 +1440,7 @@ mod tests {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
+            participation_states: participation_publisher(),
             application: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),
@@ -2023,6 +2098,7 @@ mod tests {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
+            participation_states: participation_publisher(),
             application: None,
             requests: ApplicationRequests::new().1,
             participation: participation_receiver(),

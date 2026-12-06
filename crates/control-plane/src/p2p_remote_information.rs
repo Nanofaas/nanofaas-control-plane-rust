@@ -25,6 +25,7 @@ use tokio::{
 use crate::{
     p2p_application_requests::ApplicationClient,
     p2p_endpoint::{self, Endpoint},
+    p2p_membership_service::ParticipationState,
     p2p_membership_sync::Member,
     p2p_neighbors::{Decision, NeighborSettings, PeerSnapshot, PeerTable, PingTarget},
     p2p_node::P2pNode,
@@ -215,6 +216,9 @@ enum RosterRequest {
         reply: oneshot::Sender<Result<(), StatusCode>>,
     },
     Overrides(oneshot::Sender<Option<OverrideSnapshot>>),
+    /// Barrier for the admin owner: apply the membership owner's latest
+    /// lifecycle and roster publications before acknowledging a transition.
+    SyncProjection(oneshot::Sender<()>),
 }
 
 /// Applies validated neighbor limits through the owner that serializes
@@ -242,6 +246,17 @@ impl NeighborSettingsSource {
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         result.await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    }
+
+    /// Wait until the roster has projected the membership owner's latest
+    /// lifecycle state and visible peers.
+    pub(crate) async fn sync_projection(&self) -> Result<(), StatusCode> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(RosterRequest::SyncProjection(reply))
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        result.await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
 }
 
@@ -289,6 +304,7 @@ pub(crate) struct LatencySchedule {
 
 pub(crate) struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
+    participation: watch::Receiver<ParticipationState>,
     roster: mpsc::Sender<RosterRequest>,
     observations: watch::Receiver<Arc<Peers>>,
     overrides: watch::Receiver<OverrideUpdate>,
@@ -300,6 +316,7 @@ impl RemoteNodeInformation {
     pub(crate) fn start(
         client: ApplicationClient,
         members: watch::Receiver<Members>,
+        participation: watch::Receiver<ParticipationState>,
         node: P2pNode,
         publication: RemotePublication,
         latency: LatencySchedule,
@@ -311,6 +328,7 @@ impl RemoteNodeInformation {
         let task = tokio::spawn(poll(
             client,
             members.clone(),
+            participation.clone(),
             node,
             publication,
             stopping,
@@ -320,6 +338,7 @@ impl RemoteNodeInformation {
         ));
         Self {
             members,
+            participation,
             roster,
             observations,
             overrides: override_updates,
@@ -347,6 +366,7 @@ impl RemoteNodeInformation {
 
     pub(crate) fn route(&self) -> Router {
         let members = self.members.clone();
+        let participation = self.participation.clone();
         let observations = self.observations.clone();
         let roster = self.roster.clone();
         let mode_roster = self.roster.clone();
@@ -398,6 +418,22 @@ impl RemoteNodeInformation {
             .route(
                 "/v1/admin/p2p/peers/{id}/information",
                 get(move |Path(id): Path<String>| async move {
+                    let phase = *participation.borrow();
+                    let views = observations.borrow().clone();
+                    match phase {
+                        ParticipationState::Left => return StatusCode::NOT_FOUND.into_response(),
+                        ParticipationState::Isolated => {
+                            if !views.contains_key(&id) {
+                                return StatusCode::NOT_FOUND.into_response();
+                            }
+                            return Json(RemoteResponse {
+                                node_id: id,
+                                state: State::Inactive,
+                                information: None,
+                            }).into_response();
+                        }
+                        ParticipationState::Active => {}
+                    }
                     let member = members
                         .borrow()
                         .iter()
@@ -406,7 +442,6 @@ impl RemoteNodeInformation {
                     let Some(member) = member else {
                         return StatusCode::NOT_FOUND.into_response();
                     };
-                    let views = observations.borrow().clone();
                     let current = views
                         .get(&id)
                         .filter(|peer| Arc::ptr_eq(&peer.member, &member));
@@ -544,6 +579,7 @@ fn selected(peers: &Peers) -> impl Iterator<Item = Ticket> + '_ {
 async fn poll(
     client: ApplicationClient,
     mut members: watch::Receiver<Members>,
+    mut participation: watch::Receiver<ParticipationState>,
     mut node: P2pNode,
     publication: RemotePublication,
     mut stop: watch::Receiver<()>,
@@ -557,9 +593,11 @@ async fn poll(
     let mut modes_dirty = false;
     let mut pending_config = None;
     let mut peers = Peers::new();
-    reconcile(
+    let state = *participation.borrow_and_update();
+    project(
         &mut peers,
         node.peers_mut(),
+        state,
         &members.borrow_and_update().clone(),
     );
     publisher.send_replace(Arc::new(peers.clone()));
@@ -623,7 +661,26 @@ async fn poll(
             _ = stop.changed() => break,
             changed = members.changed() => {
                 if changed.is_err() { break; }
-                reconcile(&mut peers, node.peers_mut(), &members.borrow_and_update().clone());
+                // Read the lifecycle state even when the notification arrived
+                // first, so an ISOLATED snapshot never reactivates old rows.
+                let state = *participation.borrow_and_update();
+                project(
+                    &mut peers,
+                    node.peers_mut(),
+                    state,
+                    &members.borrow_and_update().clone(),
+                );
+                publisher.send_replace(Arc::new(peers.clone()));
+            }
+            changed = participation.changed() => {
+                if changed.is_err() { break; }
+                let state = *participation.borrow_and_update();
+                project(
+                    &mut peers,
+                    node.peers_mut(),
+                    state,
+                    &members.borrow_and_update().clone(),
+                );
                 publisher.send_replace(Arc::new(peers.clone()));
             }
             result = active.join_next(), if !active.is_empty() => {
@@ -729,6 +786,17 @@ async fn poll(
                             modes_dirty = false;
                         }
                     }
+                    RosterRequest::SyncProjection(reply) => {
+                        let state = *participation.borrow_and_update();
+                        project(
+                            &mut peers,
+                            node.peers_mut(),
+                            state,
+                            &members.borrow_and_update().clone(),
+                        );
+                        publisher.send_replace(Arc::new(peers.clone()));
+                        let _ = reply.send(());
+                    }
                 }
             }
         }
@@ -748,6 +816,30 @@ fn override_snapshot(
         config: config.clone(),
         modes: modes_dirty.then(|| table.api_modes().clone()),
     })
+}
+
+/// Project the membership owner's lifecycle onto the roster. ISOLATED keeps
+/// the last known rows but removes every activation; LEFT drops the rows;
+/// ACTIVE reconciles the current membership and re-enables selection.
+fn project(peers: &mut Peers, table: &mut PeerTable, state: ParticipationState, members: &Members) {
+    match state {
+        ParticipationState::Active => {
+            table.set_available(true);
+            reconcile(peers, table, members);
+        }
+        ParticipationState::Isolated => {
+            table.set_available(false);
+            sync_activation(peers, table);
+        }
+        ParticipationState::Left => {
+            table.set_available(false);
+            let ids: Vec<_> = peers.keys().cloned().collect();
+            peers.clear();
+            for id in ids {
+                table.remove(&id);
+            }
+        }
+    }
 }
 
 fn reconcile(peers: &mut Peers, table: &mut PeerTable, members: &Members) {

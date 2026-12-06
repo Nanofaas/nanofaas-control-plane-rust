@@ -1410,7 +1410,11 @@ porta occupata lascia il nodo in `LEFT`. Il rientro successivo conserva
 indirizzo, client e handler. La prova del passaggio da `ISOLATED` a
 `LEFT` osserva il nuovo `SYNC` prima dell’annuncio `LEAVING`.
 
-Restano da collegare gli endpoint amministrativi di partecipazione e da verificare la completa composizione pubblica del modulo P2P.
+Gli endpoint amministrativi `GET` e `PUT /v1/admin/p2p/state` espongono
+lo stato di partecipazione. In `ISOLATED`, il roster conserva i peer
+conosciuti e li presenta come inattivi anche nelle informazioni remote.
+In `LEFT`, il roster si svuota e un errore di riapertura restituisce
+HTTP 409. Resta da verificare la composizione pubblica del modulo P2P.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 
 Il codec delle misure P2P, per ora nei test, conserva i 32 byte
