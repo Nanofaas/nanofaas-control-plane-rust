@@ -961,3 +961,41 @@ loopback durante la registrazione. Il processo è uscito con codice 0.
 Sostituendo la credenziale con un `auth-provider` OIDC sintetico,
 l’avvio è fallito con l’errore esplicito sul tipo di credenziale,
 codice 1 e zero richieste ulteriori all’API simulata.
+
+### OpenAPI della release one-shot corretta
+
+Nel pacchetto `ce20c31` le chiamate amministrative one-shot riuscivano
+nel runtime e mancavano dall’OpenAPI incorporato. Il commit `8a1b67f`
+usa la stessa selezione per compilare il runtime e scegliere il frammento
+OpenAPI. Il frammento one-shot conserva il contratto forwarding, incluso
+lo schema JSON della risposta 504, ed espone le dieci operazioni V1/V2.
+La composizione ordinaria mantiene il frammento precedente.
+
+I test del compositore sono passati nelle tre build `core`,
+`java-default` e `docker-one-shot` con 17 test per build. Il documento
+incorporato nella nuova release coincide byte per byte con quello
+restituito da `GET /openapi.yaml` nel container rootless. Sono presenti
+esattamente le dieci operazioni one-shot della fixture. La stessa
+immagine ha superato l’inoltro V1 con il workload SDK originale,
+output 42 sul venditore e rimozione di tutte le repliche gestite.
+
+| Artefatto `8a1b67f` | Byte | SHA-256 |
+| --- | ---: | --- |
+| Binario Docker one-shot | 15.632.648 | `ca8bb6cd10ca84c7ffe4076c56339a3f215a2e2b5f32b2338bb9667a87ba1a56` |
+| Archivio Docker | 18.933.248 | `90d03e8575128af7b74ac8259e9cec9b8009257f950423a3e3879f98f18402f9` |
+| OpenAPI restituito via HTTP | 125.540 | `f4ec77adcff398202c9725af26fd882db37a30b75a76446a242dde020e726201` |
+
+### Controlli finali del workspace
+
+`cargo test --workspace --locked --offline` ha completato 1.749 test
+e ne ha lasciati 19 ignorati. L’esecuzione usa un namespace loopback
+con le capability DAC rimosse prima dei test. La prova della CA
+illeggibile richiede che il processo rispetti i permessi del file.
+Il primo avvio nel namespace con capability DAC attive aveva aggirato
+i permessi della fixture e fallito quella prova.
+
+`cargo fmt --all -- --check` e Clippy con `-D warnings` passano sui
+target normali del workspace. Passa anche Clippy su tutti i target di
+CLI e protocollo. Il controllo stretto del workspace con
+`--all-targets` rileva ancora 23 avvisi nei target di test del control
+plane, registrati nel [registro dei rilievi](../architecture/debt.md).
