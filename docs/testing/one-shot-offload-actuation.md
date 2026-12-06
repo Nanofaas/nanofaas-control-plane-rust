@@ -188,8 +188,21 @@ replica e genera una sola richiesta backend. Il test ritira poi
 il venditore dal roster e verifica il rifiuto del tentativo già
 selezionato e il fallback cloud alla selezione successiva. La prova
 usa il router reale con un piano già pubblicato e un backend
-simulato. La ricetta con Docker e negoziazione resta il collaudo di
-sistema.
+simulato. La modalità `mesh-forward` esercita anche la ricetta
+pianificata su Docker rootless con il workload originale. Un
+forecast Oracle asimmetrico fa negoziare al compratore due unità
+dal venditore. Il test richiede che entrambe le metà dell’assegnazione
+siano READY e che le quote locale e cloud del compratore siano zero.
+Verifica poi l’output 42 nella risposta del compratore e lo stato
+dell’esecuzione terminale sul venditore. Con `3bdc7ad` entrambi i
+nodi hanno riportato PREPARED e sono usciti con codice zero. Docker
+ha confermato la rimozione di tutte le repliche gestite.
+
+Una configurazione esplorativa con capacità sia locale sia remota
+ha restituito una volta HTTP 503 `RUNTIME_HANDLER_SATURATED` al
+compratore. La prova deterministica isola il percorso fra peer.
+Resta da ripetere il caso misto e identificare il nodo che rifiuta
+la chiamata.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -199,11 +212,21 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
 ```sh
 sh scripts/test-offload-preview-native.sh \
   "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" mesh
+sh scripts/test-offload-preview-native.sh \
+  "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" mesh-forward
 ```
 
 Il package usa l’eseguibile release della feature privata e lo stesso
 packager locale del control plane. Il workload è l’archivio Docker
 prodotto dal Dockerfile della ricetta originale.
+
+La release Linux x86-64 della composizione `3bdc7ad` misura
+15 405 288 byte per il binario. Il pacchetto Docker locale, comprensivo
+dei file runtime, misura 18 707 968 byte nel formato `docker save`.
+Dieci campioni a distanza di 100 ms dopo la readiness danno una
+mediana VmRSS di 10 384 KiB con one-shot spento e 11 276 KiB con
+one-shot acceso. Sono processi a riposo, con catalogo volatile
+e senza repliche registrate.
 
 La release locale Linux x86-64 del checkpoint 9051079 misura
 14 473 832 byte. Dieci campioni di VmRSS a intervalli di 100 ms
@@ -915,3 +938,10 @@ budget residuo con clock sano e incarnazione corrente. Il piano
 completo diventa instradabile solo in `[startsAt, endsAt)` e
 rispetta le finestre già riservate. Questi passaggi richiedono una
 prova di runtime separata dal test del costruttore.
+
+Il test del prototipo di DeepSeek sulla finestra monotona è passato
+nella copia di revisione. L’integrazione richiede ancora il passaggio
+del piano preparato da pending a active, la verifica UTC con clock
+sano e l’esclusione di finestre sovrapposte o protocolli mescolati.
+Il test del solo oggetto di attuazione copre gli estremi temporali
+senza creare o rilasciare repliche.

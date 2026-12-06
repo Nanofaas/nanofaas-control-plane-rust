@@ -66,7 +66,7 @@ def register(host, image):
     })
 
 
-def configure(host, image, mode, now):
+def configure(name, host, image, mode, now):
     status = request(host, "GET", BASE + "/status")
     generation = status["catalogGenerations"][FUNCTION]
     assert request(host, "PUT", BASE + "/clock-health", obj={
@@ -90,6 +90,27 @@ def configure(host, image, mode, now):
     settings["negotiation"].update(auctionBudget="PT1S", maxAuctionFraction=0.25, maxRounds=2)
     calibration = settings["functions"].pop("f")
     calibration.update(generation=generation, imageDigest=image, inputHash=fingerprint)
+    if mode == "mesh-forward":
+        buyer = name == "edge-a"
+        # At a one-request grid resolution, the buyer's only replica can
+        # carry zero complete units. The seller can carry both forecast units.
+        settings.update(memoryCapacityMiB=32 if buyer else 64, flowQuantum=1.0)
+        calibration.update(utilization=0.5 if buyer else 1.0)
+        request(host, "PUT", "/v1/admin/forecasting/trace", obj={
+            "schemaVersion": 1,
+            "nodeId": name,
+            "revision": 1,
+            "provider": "oracle",
+            "producedAt": stamp(now),
+            "entries": [{
+                "function": FUNCTION,
+                "generation": generation,
+                "start": stamp(now),
+                "end": stamp(now + timedelta(seconds=30)),
+                "rate": 2.0 if buyer else 0.0,
+                "unit": "requests/s",
+            }],
+        }, headers={"If-Match": "0"})
     settings["functions"][FUNCTION] = calibration
     request(host, "PUT", BASE + "/config", obj=settings, headers={"If-Match": "0"})
 
@@ -113,25 +134,52 @@ def arm(host):
     assert status == {"armed": True, "firstEpoch": 0, "schemaVersion": 2, "sessionId": SESSION}, status
 
 
-def prepared(host):
+def prepared(host, accept_degraded=False):
     status = request(host, "GET", BASE + "/status")
     assert status["state"] != "FAILED", status
-    return status if status["state"] == "PREPARED" else None
+    ready = status["state"] == "PREPARED" or (
+        accept_degraded and status["state"] == "DEGRADED"
+    )
+    return status if ready and status.get("activePlan") else None
+
+
+def confirm_forwarding(nodes):
+    buyer, seller = nodes["edge-a"], nodes["edge-b"]
+    buyer_status = prepared(buyer, True)
+    seller_status = prepared(seller, True)
+    buyer_plan = buyer_status["activePlan"]["functions"][FUNCTION]
+    seller_plan = seller_status["activePlan"]["functions"][FUNCTION]
+    assert buyer_plan["localRate"] == buyer_plan["cloudRate"] == 0, buyer_plan
+    grant, = buyer_plan["outbound"]
+    assert grant["sellerId"] == "edge-b" and grant["readyConfirmed"], grant
+    assert any(inbound["id"] == grant["id"] and inbound["readyConfirmed"]
+               for inbound in seller_plan["inbound"]), seller_plan
+    response = request(buyer, "POST", f"/v1/functions/{FUNCTION}:invoke",
+                       obj={"input": PAYLOAD})
+    assert response["output"] == 42, response
+    terminal = response["headers"]["x-nanofaas-terminal-execution-id"]
+    assert terminal != response["executionId"], response
+    stored = request(seller, "GET", f"/v1/executions/{terminal}")
+    assert stored["executionId"] == terminal and stored["status"] == "success", stored
+    print(f"mesh-forward buyer=edge-a seller=edge-b readyAssignment=true "
+          f"buyerState={buyer_status['state']} sellerState={seller_status['state']} "
+          "buyerLocalRate=0 buyerCloudRate=0 terminalOutput=42", flush=True)
 
 
 def main():
     image, mode, *hosts = sys.argv[1:]
-    names = ("edge-a", "edge-b") if mode == "mesh" else ("edge",)
+    mesh = mode in ("mesh", "mesh-forward")
+    names = ("edge-a", "edge-b") if mesh else ("edge",)
     nodes = dict(zip(names, hosts, strict=True))
     for host in hosts:
         wait_for_health(host)
-        if mode == "mesh":
+        if mesh:
             wait(lambda: any(peer["active"] for peer in request(host, "GET", "/v1/admin/p2p/peers")), 10)
             wait(lambda: request(host, "GET", BASE + "/status")["peerEndpoints"], 10)
         register(host, image)
     now = datetime.now(timezone.utc)
-    for host in hosts:
-        configure(host, image, mode, now)
+    for name, host in nodes.items():
+        configure(name, host, image, mode, now)
 
     if mode == "manual":
         activate_manually(hosts[0], now)
@@ -139,8 +187,12 @@ def main():
         with ThreadPoolExecutor(max_workers=len(hosts)) as workers:
             list(workers.map(arm, hosts))
         for host in hosts:
-            status = wait(lambda: prepared(host), 18)
+            status = wait(lambda: prepared(host, mode == "mesh-forward"), 18)
             assert status["activePlan"]["epoch"] == 0, status
+
+    if mode == "mesh-forward":
+        confirm_forwarding(nodes)
+        return
 
     for name, host in nodes.items():
         keyed = {"Idempotency-Key": "one-shot-replay"}

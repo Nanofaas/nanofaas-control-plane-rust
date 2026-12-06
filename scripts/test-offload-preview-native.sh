@@ -3,13 +3,13 @@
 set -eu
 
 if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled|mesh]\n' "$0" >&2
+    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled|mesh|mesh-forward]\n' "$0" >&2
     exit 2
 fi
 mode=${4:-manual}
 case "$mode" in
-    manual|scheduled|mesh) ;;
-    *) printf 'error: expected manual, scheduled or mesh\n' >&2; exit 2 ;;
+    manual|scheduled|mesh|mesh-forward) ;;
+    *) printf 'error: expected manual, scheduled, mesh or mesh-forward\n' >&2; exit 2 ;;
 esac
 
 socket=$(realpath "$1")
@@ -33,11 +33,17 @@ cleanup() {
         if [ -n "$container" ]; then
             if [ "$result" -ne 0 ]; then
                 runtime logs "$container" >&2 || true
+                runtime stop --time 5 "$container" >/dev/null 2>&1 || true
             fi
             runtime rm -f "$container" >/dev/null 2>&1 || true
         fi
     done
     if [ -n "${network_owned:-}" ]; then
+        if [ "$result" -ne 0 ]; then
+            for replica in $(runtime ps -aq --filter network="$network" --filter label=io.nanofaas.managed=true); do
+                runtime rm -f "$replica" >/dev/null 2>&1 || true
+            done
+        fi
         runtime network rm "$network" >/dev/null 2>&1 || true
     fi
     rmdir "$sandbox"
@@ -66,6 +72,10 @@ start() {
     id=$1
     seed=$2
     name="$id-$network"
+    set --
+    if [ "$mode" = mesh-forward ]; then
+        set -- --nanofaas.forecasting.provider=oracle
+    fi
     runtime run -d --name "$name" --network "$network" --read-only \
         --mount "type=bind,source=$socket,target=/daemon.sock" \
         --env DOCKER_HOST=unix:///daemon.sock "$control" --experimental-in-memory \
@@ -82,7 +92,8 @@ start() {
         --nanofaas.forecasting.window=1s --nanofaas.forecasting.max-age=5m \
         --nanofaas.offload.one-shot.enabled=true --nanofaas.offload.one-shot.peer-timeout=500ms \
         --nanofaas.offload.one-shot.preparation-budget=5s --nanofaas.offload.one-shot.drain-grace=0s \
-        --nanofaas.offload.one-shot.clock-threshold=100ms --nanofaas.offload.one-shot.clock-max-age=5m
+        --nanofaas.offload.one-shot.clock-threshold=100ms --nanofaas.offload.one-shot.clock-max-age=5m \
+        "$@"
 }
 
 address() {
@@ -90,7 +101,7 @@ address() {
 }
 
 probe="$root/tools/java-oracles/recipe-producer/check_managed_one_shot_v2.py"
-if [ "$mode" = mesh ]; then
+if [ "$mode" = mesh ] || [ "$mode" = mesh-forward ]; then
     plane=$(start edge-a "")
     peer=$(start edge-b "edge-a-$network:7946")
     python3 -B "$probe" "$function" "$mode" "$(address "$plane")" "$(address "$peer")"
