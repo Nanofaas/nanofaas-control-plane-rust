@@ -92,14 +92,23 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 #[derive(Debug)]
 pub(crate) enum DockerEngineError {
     Transport(reqwest::Error),
-    Status { status: u16, body: String },
+    Status {
+        status: u16,
+        body: String,
+    },
     /// Create succeeded and returned an ID before start failed.
-    StartFailed { id: String, source: Box<DockerEngineError> },
+    StartFailed {
+        id: String,
+        source: Box<DockerEngineError>,
+    },
     Conflict,
     NotFound,
     ResponseTooLarge,
     Json(serde_json::Error),
-    ImageMismatch { requested: String, actual: String },
+    ImageMismatch {
+        requested: String,
+        actual: String,
+    },
     InvalidImageReference(String),
     InvalidContainerName(String),
     InvalidSpec(String),
@@ -118,7 +127,10 @@ impl fmt::Display for DockerEngineError {
                 write!(formatter, "Docker Engine returned status {status}: {body}")
             }
             Self::StartFailed { id, source } => {
-                write!(formatter, "Docker Engine could not start container {id}: {source}")
+                write!(
+                    formatter,
+                    "Docker Engine could not start container {id}: {source}"
+                )
             }
             Self::Conflict => formatter.write_str("container name conflict"),
             Self::NotFound => formatter.write_str("Docker Engine resource not found"),

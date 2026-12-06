@@ -17,9 +17,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
+use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_client::{ManagementAttemptError, SharedTokenClient, management_fail_safe};
 use crate::kubernetes_http_fixture::{Fixture, Reply};
-use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_resource_manager::KubernetesResourceManager;
 use crate::kubernetes_retry::{
     backoff, is_retryable_transport, parse_retry_after_date, retry_after_duration, retry_delay,

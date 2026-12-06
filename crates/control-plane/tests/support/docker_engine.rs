@@ -762,7 +762,13 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
     let identity = ContainerIdentity::for_saved("echo", Some("lab"), "lab-nanofaas-echo")
         .expect("legacy identity in the current namespace");
     let mut tracked = Vec::new();
-    let failures = cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut tracked).await;
+    let failures = cleanup_owned(
+        &client.clone().into(),
+        &identity,
+        &host_context(),
+        &mut tracked,
+    )
+    .await;
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].resource, "lab-nanofaas-echo-r2");
     assert_eq!(tracked.len(), 1);
@@ -772,9 +778,14 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
     let client = connect(&server).await;
     let mut restarted = Vec::new();
     assert!(
-        cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut restarted)
-            .await
-            .is_empty()
+        cleanup_owned(
+            &client.clone().into(),
+            &identity,
+            &host_context(),
+            &mut restarted
+        )
+        .await
+        .is_empty()
     );
     assert!(restarted.is_empty());
 
@@ -839,16 +850,19 @@ async fn runtime_environment_defaults_and_reserved_values_reach_the_engine() {
     client.run_container(&spec).await.expect("start");
     let requests = server.requests();
     let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
-    assert_eq!(body["Env"], json!([
-        "CALLBACK_URL=http://control-plane:8080",
-        "EXECUTION_MODE=STDIO",
-        "FUNCTION_NAME=echo",
-        "NANOFAAS_HANDLER_TIMEOUT=3900",
-        "NANOFAAS_ONE_SHOT_PROFILE=true",
-        "TIMEOUT_MS=4100",
-        "WARM=true",
-        "WATCHDOG_CMD=./handler"
-    ]));
+    assert_eq!(
+        body["Env"],
+        json!([
+            "CALLBACK_URL=http://control-plane:8080",
+            "EXECUTION_MODE=STDIO",
+            "FUNCTION_NAME=echo",
+            "NANOFAAS_HANDLER_TIMEOUT=3900",
+            "NANOFAAS_ONE_SHOT_PROFILE=true",
+            "TIMEOUT_MS=4100",
+            "WARM=true",
+            "WATCHDOG_CMD=./handler"
+        ])
+    );
 }
 
 #[tokio::test]
@@ -868,7 +882,13 @@ async fn lifecycle_cleanup_keeps_discovery_failure_even_after_tracked_removal() 
         running: true,
         base_url: None,
     }];
-    let failures = cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut tracked).await;
+    let failures = cleanup_owned(
+        &client.clone().into(),
+        &identity,
+        &host_context(),
+        &mut tracked,
+    )
+    .await;
     assert_eq!(failures.len(), 1);
     assert_eq!(
         failures[0].resource,
@@ -897,7 +917,13 @@ async fn lifecycle_cleanup_refuses_ambiguous_inventory_before_mutation() {
     assert!(ContainerIdentity::for_saved("echo", Some("lab"), "nanofaas-echo").is_err());
     let identity = ContainerIdentity::for_saved("echo", None, "nanofaas-echo").unwrap();
     let mut tracked = Vec::new();
-    let failures = cleanup_owned(&client.clone().into(), &identity, &host_context(), &mut tracked).await;
+    let failures = cleanup_owned(
+        &client.clone().into(),
+        &identity,
+        &host_context(),
+        &mut tracked,
+    )
+    .await;
     assert_eq!(failures.len(), 1);
     assert!(failures[0].cause.to_string().contains("duplicate replica"));
     assert_eq!(server.requests().len(), 2);
@@ -1402,9 +1428,11 @@ async fn redirect_response_is_an_error_and_is_not_followed() {
         requests[1].path,
         format!("{API_PREFIX}/containers/engine-original?force=1")
     );
-    assert!(!requests
-        .iter()
-        .any(|request| request.path == format!("{API_PREFIX}/containers/elsewhere")));
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.path == format!("{API_PREFIX}/containers/elsewhere"))
+    );
 }
 
 #[tokio::test]
@@ -1431,11 +1459,8 @@ async fn stalled_read_hits_the_idle_read_timeout() {
 
 #[tokio::test]
 async fn create_without_engine_id_fails_before_start() {
-    let server = FakeDocker::start(vec![
-        version_response(),
-        ResponseSpec::json(201, r#"{}"#),
-    ])
-    .await;
+    let server =
+        FakeDocker::start(vec![version_response(), ResponseSpec::json(201, r#"{}"#)]).await;
     let client = connect(&server).await;
 
     let error = client
@@ -1445,9 +1470,11 @@ async fn create_without_engine_id_fails_before_start() {
     assert!(matches!(error, DockerEngineError::InvalidEngineId(_)));
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    assert!(!requests
-        .iter()
-        .any(|request| request.path.contains("/start")));
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.path.contains("/start"))
+    );
 }
 
 #[tokio::test]

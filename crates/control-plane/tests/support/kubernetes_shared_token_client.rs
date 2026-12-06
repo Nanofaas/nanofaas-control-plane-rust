@@ -16,9 +16,9 @@ use k8s_openapi::api::core::v1::Service;
 use kube::{Api, Config};
 use serde_json::{Value, json};
 
+use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
-use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_resource_manager::KubernetesResourceManager;
 
 const NAMESPACE: &str = "probe";
