@@ -53,6 +53,20 @@ pub(crate) enum SettingsError {
     Unknown(String),
 }
 
+impl SettingsError {
+    /// Match the messages of the pinned Java validator; the API returns them
+    /// unchanged so callers see the same rejection contract.
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::MaxNeighbors => "maxNeighbors must be an integer >= 0 or null".into(),
+            Self::MaxLatency => "maxLatencyMs must be a number > 0 or null".into(),
+            Self::Sharing(key) => format!("{key} must be a boolean"),
+            Self::Unknown(key) => format!("unknown setting: {key}"),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct P2pSettings {
     base: NeighborSettings,
     sharing: Sharing,
@@ -108,7 +122,7 @@ impl P2pSettings {
         }
     }
 
-    #[cfg(test)]
+    /// Serialize the same validated overrides used by the configuration view.
     pub(crate) fn overrides(&self) -> Map<String, Value> {
         let Value::Object(overrides) =
             serde_json::to_value(self.overrides).expect("validated P2P overrides are serializable")
@@ -118,7 +132,8 @@ impl P2pSettings {
         overrides
     }
 
-    #[cfg(test)]
+    /// Validate and apply a whole patch atomically. The previous overrides are
+    /// preserved when any entry is rejected.
     pub(crate) fn patch(&mut self, patch: &Map<String, Value>) -> Result<(), SettingsError> {
         self.overrides = self.overrides.patched(patch)?;
         Ok(())

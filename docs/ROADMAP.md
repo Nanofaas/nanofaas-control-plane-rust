@@ -1370,15 +1370,14 @@ serializzano gli override. Una latenza positiva ma non finita viene
 rifiutata prima che la patch tocchi altri campi.
 [Riproduzione Java #334](../tools/java-oracles/p2p-finite-latency/README.md)
 
-L’[API di sola lettura](../tools/java-oracles/p2p-membership/README.md#read-the-effective-configuration)
-espone impostazioni effettive e override caricati. Per accettare il
-`PATCH /config`, il proprietario delle impostazioni deve validare e
-applicare l’intera patch prima di pubblicare le proiezioni per selezione,
-condivisione e persistenza. Una categoria disabilitata sparisce subito
-dalla cache servita. Un raccolto iniziato sotto una politica precedente
-deve essere scartato anche se nel frattempo la categoria viene
-riabilitata. La prova finale verifica anche il ripristino degli override
-dopo il riavvio del processo.
+L’[API di configurazione P2P](../tools/java-oracles/p2p-membership/README.md#change-the-effective-configuration)
+espone impostazioni effettive e override caricati. Il `PATCH /config`
+valida l’intera richiesta prima di pubblicare i limiti nel roster e le
+preferenze di condivisione nella cache. La disattivazione rimuove subito
+i dati serviti e scarta le raccolte precedenti anche dopo una riattivazione.
+La prova con due processi verifica il rifiuto atomico, la proiezione
+immediata, il valore `null` esplicito e il recupero con PATCH e PUT
+concorrenti seguiti da un arresto ordinato.
 
 Per `PUT /v1/admin/p2p/peers/{id}` la decisione è conservare la semantica
 Java. Gli override possono essere impostati anche per peer non ancora

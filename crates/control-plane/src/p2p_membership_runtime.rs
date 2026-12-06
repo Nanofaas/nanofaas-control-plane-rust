@@ -8,6 +8,12 @@ use std::{
     time::Duration,
 };
 
+use axum::{
+    extract::rejection::JsonRejection,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde_json::{Map, Value};
 use tokio::{
     sync::watch,
     task::{JoinHandle, spawn_blocking},
@@ -18,6 +24,7 @@ use crate::{
     AppState,
     atomic_file::ReplaceError,
     generation::format_uuid_v4,
+    p2p_admin_settings::{AdminSettingsHandle, AdminSettingsRuntime, PatchFailure},
     p2p_bootstrap_policy::{StartupInput, resolve},
     p2p_endpoint::{self, Endpoint},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
@@ -25,13 +32,13 @@ use crate::{
     p2p_membership_sync::Member,
     p2p_neighbors::{NeighborSettings, PeerTable},
     p2p_node::P2pNode,
-    p2p_node_cache::LocalNodeInformation,
+    p2p_node_cache::{LocalInformationReader, LocalNodeInformation},
     p2p_peer_mode::PeerMode,
     p2p_remote_information::{
         LatencySchedule, ModeOverrideSource, ModeSnapshot, PING_TOPIC, PeerSelection,
         RemoteNodeInformation, RemotePublication, TOPIC,
     },
-    p2p_settings::{P2pSettings, Sharing},
+    p2p_settings::Sharing,
     p2p_state_file::P2pStateFile,
     p2p_vivaldi::Vivaldi,
 };
@@ -42,11 +49,14 @@ const HINT_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) struct MembershipRuntime {
     service: MembershipService,
-    information: LocalNodeInformation,
+    /// Present only when the admin API is disabled: the settings owner then
+    /// closes the local-information worker itself.
+    information: Option<LocalNodeInformation>,
+    local_information: LocalInformationReader,
     remote_information: RemoteNodeInformation,
     #[cfg(feature = "offload-runtime-preview")]
     local_endpoint: Option<Endpoint>,
-    admin_settings: Option<Arc<P2pSettings>>,
+    admin: Option<AdminSettingsRuntime>,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -127,7 +137,6 @@ impl MembershipRuntime {
             namespace: "default".into(),
         };
         let (limits, sharing) = resolved.settings.effective();
-        let admin_settings = settings.admin_enabled.then(|| Arc::new(resolved.settings));
         // Saved API overrides may exceed the physical capacity and must not
         // enlarge it on restart; only membership and operator entries count.
         let capacity = PREVIEW_CAPACITY.max(file.config.peers.len());
@@ -154,6 +163,7 @@ impl MembershipRuntime {
             .transpose()?;
         let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
         let reader = information.reader();
+        let local_information = reader.clone();
         let mut vivaldi = Vivaldi::default();
         vivaldi.restore(file.state.coord.as_deref(), file.state.coord_error);
         let node = P2pNode::new(neighbors, vivaldi);
@@ -205,7 +215,7 @@ impl MembershipRuntime {
                 timeout: settings.ping_timeout,
             },
         );
-        let writer = if let Some(store) = store {
+        let (writer, overrides) = if let Some(store) = store {
             let mut state = file.state;
             let changed_id = state.node_id.as_deref() != Some(&id);
             state.node_id = Some(id);
@@ -217,42 +227,71 @@ impl MembershipRuntime {
                 }
             }
             let (mode_source, mode_snapshot) = remote_information.mode_overrides();
-            Some(tokio::spawn(persist_members(
+            let (overrides_tx, overrides_rx) = watch::channel(None::<Map<String, Value>>);
+            let writer = tokio::spawn(persist_members(
                 store,
                 state,
                 service.subscribe(),
                 settings.admin_enabled.then_some(mode_source),
                 mode_snapshot,
+                overrides_rx,
                 dirty,
-            )))
+            ));
+            (Some(writer), Some(overrides_tx))
         } else {
-            None
+            (None, None)
+        };
+        let (information, admin) = if settings.admin_enabled {
+            (
+                None,
+                Some(AdminSettingsRuntime::start(
+                    resolved.settings,
+                    information,
+                    remote_information.settings_source(),
+                    overrides,
+                )),
+            )
+        } else {
+            (Some(information), None)
         };
         Ok(Some(Self {
             service,
             information,
+            local_information,
             remote_information,
             #[cfg(feature = "offload-runtime-preview")]
             local_endpoint,
-            admin_settings,
+            admin,
             writer,
         }))
     }
 
     pub(crate) fn admin_routes(&self) -> Option<axum::Router> {
-        self.admin_settings.as_ref().map(|settings| {
-            let settings = Arc::clone(settings);
-            self.information
+        let admin = self.admin.as_ref()?.handle();
+        let get_admin = admin.clone();
+        Some(
+            self.local_information
                 .route()
                 .merge(self.remote_information.route())
                 .route(
                     "/v1/admin/p2p/config",
                     axum::routing::get(move || {
-                        let settings = Arc::clone(&settings);
-                        async move { axum::Json(settings.config_view()) }
-                    }),
-                )
-        })
+                        let admin = get_admin.clone();
+                        async move {
+                            match admin.view().await {
+                                Some(view) => axum::Json(view).into_response(),
+                                None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            }
+                        }
+                    })
+                    .patch(
+                        move |body: Result<axum::Json<Map<String, Value>>, JsonRejection>| {
+                            let admin = admin.clone();
+                            async move { patch_config(admin, body).await }
+                        },
+                    ),
+                ),
+        )
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -276,11 +315,18 @@ impl MembershipRuntime {
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {
-        let (closed, collected, remote) = tokio::join!(
-            self.service.close(),
-            self.information.close(),
-            self.remote_information.close()
-        );
+        // Stop the settings owner first so an in-flight patch finishes while
+        // its projection owners are still alive and the final overrides reach
+        // the existing writer before the writer stops.
+        let admin = match self.admin {
+            Some(admin) => admin.close().await,
+            None => Ok(()),
+        };
+        let information = match self.information {
+            Some(information) => information.close().await,
+            None => Ok(()),
+        };
+        let (closed, remote) = tokio::join!(self.service.close(), self.remote_information.close());
         let persisted = match self.writer {
             Some(writer) => writer
                 .await
@@ -288,7 +334,44 @@ impl MembershipRuntime {
                 .and_then(|result| result),
             None => Ok(()),
         };
-        closed.and(collected).and(remote).and(persisted)
+        admin
+            .and(information)
+            .and(closed)
+            .and(remote)
+            .and(persisted)
+    }
+}
+
+async fn patch_config(
+    admin: AdminSettingsHandle,
+    body: Result<axum::Json<Map<String, Value>>, JsonRejection>,
+) -> Response {
+    let axum::Json(values) = match body {
+        Ok(values) => values,
+        Err(error) => return invalid_config_body(error),
+    };
+    match admin.patch(values).await {
+        Some(Ok(view)) => axum::Json(view).into_response(),
+        Some(Err(PatchFailure::Invalid(error))) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": error.message()})),
+        )
+            .into_response(),
+        Some(Err(PatchFailure::Unavailable)) | None => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+fn invalid_config_body(error: JsonRejection) -> Response {
+    if error.status() == StatusCode::UNPROCESSABLE_ENTITY {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": "invalid p2p config body"})),
+        )
+            .into_response()
+    } else {
+        error.into_response()
     }
 }
 
@@ -298,6 +381,7 @@ async fn persist_members(
     mut membership: watch::Receiver<Arc<[Arc<Member>]>>,
     mode_source: Option<ModeOverrideSource>,
     mut final_snapshot: watch::Receiver<Option<ModeSnapshot>>,
+    mut overrides: watch::Receiver<Option<Map<String, Value>>>,
     mut dirty: bool,
 ) -> io::Result<()> {
     let now = Instant::now();
@@ -311,7 +395,8 @@ async fn persist_members(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failing = dirty;
     let mut membership_closed = false;
-    let mut overrides_closed = false;
+    let mut peer_modes_closed = false;
+    let mut config_closed = false;
 
     loop {
         tokio::select! {
@@ -322,14 +407,24 @@ async fn persist_members(
                 }
                 membership_closed = true;
             }
-            result = final_snapshot.changed(), if !overrides_closed => {
+            result = final_snapshot.changed(), if !peer_modes_closed => {
                 if result.is_ok() {
                     if let Some(snapshot) = (*final_snapshot.borrow_and_update()).clone() {
                         state.peer_modes = snapshot;
                         dirty = true;
                     }
                 } else {
-                    overrides_closed = true;
+                    peer_modes_closed = true;
+                }
+            }
+            result = overrides.changed(), if !config_closed => {
+                if result.is_ok() {
+                    if let Some(snapshot) = (*overrides.borrow_and_update()).clone() {
+                        state.overrides = snapshot;
+                        dirty = true;
+                    }
+                } else {
+                    config_closed = true;
                 }
             }
             _ = ticks.tick() => {
@@ -345,7 +440,7 @@ async fn persist_members(
             hints.clear();
             dirty = true;
         }
-        let stopping = membership_closed && overrides_closed;
+        let stopping = membership_closed && peer_modes_closed && config_closed;
         if dirty {
             let members = membership.borrow_and_update().clone();
             merge_peer_snapshot(&mut state, &mut hints, &members);

@@ -527,8 +527,36 @@ loaded `overrides`. An explicit null in the persisted overrides stays
 visible and clears the corresponding effective limit. The process test
 checks the 404 with administration disabled, the precedence of the
 operator file over startup values, and the explicit null in both fields.
-The handler uses the validated startup settings and holds them only when
-the administrative routes are enabled.
+The handler reads the same validated settings that the PATCH updates.
+
+### Change the effective configuration
+
+`PATCH /v1/admin/p2p/config` validates the complete JSON object before
+applying it. An explicit `null` removes a limit. Sharing flags require
+booleans. A rejected patch leaves the active roster, served node information
+and configuration unchanged. A successful response contains the same view as
+GET, after the new limits and sharing policy are observable. The membership
+writer saves settings together with peer modes in the existing YAML layout.
+
+The process test starts two nodes on loopback. It verifies invalid rejection,
+immediate roster and cache changes, and restoration after orderly shutdown
+with two PATCH requests and a peer PUT issued concurrently. A separate cache
+unit test fences samples collected before a disable and re-enable sequence.
+
+The local review also passed 629 resolved dependency profiles and nine
+source-visible rules with the intentional violation fixtures. The existing
+[extraction limits](../../../docs/architecture/source-rules.md#scope) apply
+to the source report. Task ownership and shutdown ordering were reviewed
+against the code and the process test.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane \
+  --features p2p-membership-preview --test p2p_membership_process \
+  admin_config_patch_updates_projections_and_survives_restart
+cargo test --locked --offline -p nanofaas-control-plane \
+  --features p2p-membership-preview --lib \
+  p2p_node_cache::tests::reenable_discards_a_sample_started_before_disable
+```
 
 ### Change a peer mode
 

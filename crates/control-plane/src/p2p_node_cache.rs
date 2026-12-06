@@ -83,6 +83,21 @@ impl LocalInformationReader {
             resources: samples.resources.aged(now),
         })
     }
+
+    pub(crate) fn route(&self) -> Router {
+        let reader = self.clone();
+        Router::new().route(
+            "/v1/admin/p2p/information",
+            get(move || async move {
+                match reader.encode() {
+                    Ok(bytes) => {
+                        ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+                    }
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }),
+        )
+    }
 }
 
 pub(crate) struct LocalNodeInformation {
@@ -116,7 +131,6 @@ impl LocalNodeInformation {
     /// Apply live Sharing flags to the existing sample authority. A category
     /// whose flag changes starts a new epoch; unchanged categories retain
     /// their current published sample.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_sharing(&mut self, sharing: Sharing) {
         let now = Instant::now();
         self.updates.send_modify(|samples| {
@@ -170,21 +184,6 @@ impl LocalNodeInformation {
 
     pub(crate) fn reader(&self) -> LocalInformationReader {
         self.reader.clone()
-    }
-
-    pub(crate) fn route(&self) -> Router {
-        let reader = self.reader();
-        Router::new().route(
-            "/v1/admin/p2p/information",
-            get(move || async move {
-                match reader.encode() {
-                    Ok(bytes) => {
-                        ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-                    }
-                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                }
-            }),
-        )
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {

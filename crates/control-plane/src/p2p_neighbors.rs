@@ -315,7 +315,6 @@ impl PeerTable {
         &self.api_modes
     }
 
-    #[cfg(test)]
     pub(crate) fn set_settings(&mut self, settings: NeighborSettings) -> bool {
         if !valid_policy(settings) {
             return false;

@@ -26,7 +26,7 @@ use crate::{
     p2p_application_requests::ApplicationClient,
     p2p_endpoint::{self, Endpoint},
     p2p_membership_sync::Member,
-    p2p_neighbors::{Decision, PeerSnapshot, PeerTable, PingTarget},
+    p2p_neighbors::{Decision, NeighborSettings, PeerSnapshot, PeerTable, PingTarget},
     p2p_node::P2pNode,
     p2p_node_information::{self, NodeInformation},
     p2p_peer_mode::PeerMode,
@@ -195,7 +195,29 @@ enum RosterRequest {
         mode: PeerMode,
         reply: oneshot::Sender<Result<(), StatusCode>>,
     },
+    SetLimits {
+        settings: NeighborSettings,
+        reply: oneshot::Sender<Result<(), StatusCode>>,
+    },
     Overrides(oneshot::Sender<Option<ModeSnapshot>>),
+}
+
+/// Applies validated neighbor limits through the owner that serializes
+/// membership changes and selection publications.
+#[derive(Clone)]
+pub(crate) struct NeighborSettingsSource {
+    requests: mpsc::Sender<RosterRequest>,
+}
+
+impl NeighborSettingsSource {
+    pub(crate) async fn apply(&self, settings: NeighborSettings) -> Result<(), StatusCode> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(RosterRequest::SetLimits { settings, reply })
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        result.await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    }
 }
 
 /// Reads coalesced mode-override snapshots through the remote-information
@@ -292,6 +314,12 @@ impl RemoteNodeInformation {
             },
             self.overrides.clone(),
         )
+    }
+
+    pub(crate) fn settings_source(&self) -> NeighborSettingsSource {
+        NeighborSettingsSource {
+            requests: self.roster.clone(),
+        }
     }
 
     pub(crate) fn route(&self) -> Router {
@@ -647,6 +675,19 @@ async fn poll(
                             }
                             // Selection is republished before the request is
                             // acknowledged so stale activations cannot survive.
+                            if sync_activation(&mut peers, node.peers()) {
+                                publisher.send_replace(Arc::new(peers.clone()));
+                            }
+                            let _ = reply.send(Ok(()));
+                        } else {
+                            let _ = reply.send(Err(StatusCode::BAD_REQUEST));
+                        }
+                    }
+                    RosterRequest::SetLimits { settings, reply } => {
+                        if node.peers_mut().set_settings(settings) {
+                            // Selection is republished before the request is
+                            // acknowledged so the admin response observes the
+                            // new projections.
                             if sync_activation(&mut peers, node.peers()) {
                                 publisher.send_replace(Arc::new(peers.clone()));
                             }

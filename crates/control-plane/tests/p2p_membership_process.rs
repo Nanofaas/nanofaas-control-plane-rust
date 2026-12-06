@@ -137,6 +137,188 @@ async fn admin_config_reports_effective_policy_and_explicit_null_overrides() {
 }
 
 #[tokio::test]
+async fn admin_config_patch_updates_projections_and_survives_restart() {
+    let route = "/v1/admin/p2p/config";
+    let (seed_api, seed_management) = free_addr_pair();
+    let seed_addr = free_addr();
+    let mut seed = ServerProcess::spawn(
+        &membership_args(seed_api, seed_management, seed_addr, "seed"),
+        &[],
+    );
+    wait_until_ready(seed_management).await;
+
+    let (api, management) = free_addr_pair();
+    let dir = TestDirectory::new(api.port());
+    let path = dir.0.join("p2p.yaml");
+    std::fs::write(&path, "config: {maxNeighbors: 0, shareFunctions: false}\n").unwrap();
+    let mut args = membership_args(api, management, free_addr(), "edge");
+    args.extend([
+        "--nanofaas.p2p.admin.enabled=true".into(),
+        format!("--nanofaas.p2p.seeds={seed_addr}"),
+        format!("--nanofaas.p2p.state-file={}", path.display()),
+    ]);
+    let mut edge = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+
+    let peer = wait_for_peer(api, "seed").await;
+    assert_eq!(peer["active"], false);
+    assert_eq!(peer["reason"], "over-max-neighbors");
+
+    let content_type = [("Content-Type".into(), "application/json".into())];
+    let patch = |body: serde_json::Value| {
+        let headers = content_type.clone();
+        async move {
+            request(
+                api,
+                "PATCH",
+                route,
+                &headers,
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+        }
+    };
+    let config = || async { request(api, "GET", route, &[], &[]).await };
+    let get_information =
+        || async { request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await };
+
+    // An invalid patch rejects the whole body without touching any projection.
+    let invalid = patch(serde_json::json!({"maxNeighbors": -1, "shareFunctions": true})).await;
+    assert_eq!(invalid.status, 400, "{}", invalid.text());
+    assert_eq!(
+        invalid.json(),
+        serde_json::json!({"error": "maxNeighbors must be an integer >= 0 or null"})
+    );
+    let unchanged = config().await;
+    assert_eq!(unchanged.status, 200, "{}", unchanged.text());
+    assert_eq!(
+        unchanged.json(),
+        serde_json::json!({
+            "effective": {
+                "maxNeighbors": 0,
+                "maxLatencyMs": null,
+                "shareFunctions": false,
+                "shareImages": false,
+                "shareResources": false
+            },
+            "overrides": {}
+        })
+    );
+    let peer = wait_for_peer(api, "seed").await;
+    assert_eq!(peer["active"], false);
+    assert_eq!(peer["reason"], "over-max-neighbors");
+    let information = get_information().await;
+    assert_eq!(information.status, 200, "{}", information.text());
+    assert_eq!(information.json()["functions"]["status"], "DISABLED");
+
+    // A valid patch updates selection and the served local cache before the
+    // response is returned.
+    let applied = patch(serde_json::json!({
+        "maxNeighbors": 1,
+        "maxLatencyMs": null,
+        "shareFunctions": true
+    }))
+    .await;
+    assert_eq!(applied.status, 200, "{}", applied.text());
+    assert_eq!(
+        applied.json()["effective"],
+        serde_json::json!({
+            "maxNeighbors": 1,
+            "maxLatencyMs": null,
+            "shareFunctions": true,
+            "shareImages": false,
+            "shareResources": false
+        })
+    );
+    assert_eq!(
+        applied.json()["overrides"],
+        serde_json::json!({
+            "maxNeighbors": 1,
+            "maxLatencyMs": null,
+            "shareFunctions": true
+        })
+    );
+    let peer = wait_for_peer(api, "seed").await;
+    assert_eq!(peer["active"], true);
+    assert_eq!(peer["reason"], "selected");
+    let information = get_information().await;
+    assert_eq!(information.status, 200, "{}", information.text());
+    assert_ne!(information.json()["functions"]["status"], "DISABLED");
+
+    // An explicit null removes the limit, and a peer override in the same file
+    // must survive the next orderly shutdown.
+    let mode_body = serde_json::to_vec(&serde_json::json!({"mode": "EXCLUDED"})).unwrap();
+    let (reset, disabled, mode) = tokio::join!(
+        patch(serde_json::json!({"maxNeighbors": null})),
+        patch(serde_json::json!({"shareFunctions": false})),
+        request(
+            api,
+            "PUT",
+            "/v1/admin/p2p/peers/seed",
+            &content_type,
+            &mode_body,
+        ),
+    );
+    assert_eq!(reset.status, 200, "{}", reset.text());
+    assert_eq!(
+        reset.json()["effective"]["maxNeighbors"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        reset.json()["overrides"]["maxNeighbors"],
+        serde_json::Value::Null
+    );
+    assert_eq!(disabled.status, 200, "{}", disabled.text());
+    assert_eq!(mode.status, 200, "{}", mode.text());
+    let information = get_information().await;
+    assert_eq!(information.status, 200, "{}", information.text());
+    assert_eq!(information.json()["functions"]["status"], "DISABLED");
+    assert_eq!(
+        information.json()["functions"]["data"],
+        serde_json::Value::Null
+    );
+
+    edge.sigterm();
+    assert!(edge.wait(Duration::from_secs(5)).await.status.success());
+    let saved: serde_json::Value =
+        serde_saphyr::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["config"]["maxNeighbors"], 0);
+    assert_eq!(saved["config"]["shareFunctions"], false);
+    assert_eq!(
+        saved["state"]["overrides"]["maxNeighbors"],
+        serde_json::Value::Null
+    );
+    assert_eq!(saved["state"]["overrides"]["shareFunctions"], false);
+    assert_eq!(saved["state"]["peerModes"]["seed"], "EXCLUDED");
+
+    let mut restarted = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    let restored = config().await;
+    assert_eq!(restored.status, 200, "{}", restored.text());
+    assert_eq!(
+        restored.json()["effective"]["maxNeighbors"],
+        serde_json::Value::Null
+    );
+    assert_eq!(restored.json()["effective"]["shareFunctions"], false);
+    assert_eq!(
+        restored.json()["overrides"]["maxNeighbors"],
+        serde_json::Value::Null
+    );
+    assert_eq!(wait_for_peer(api, "seed").await["mode"], "EXCLUDED");
+
+    restarted.sigterm();
+    seed.sigterm();
+    assert!(
+        restarted
+            .wait(Duration::from_secs(5))
+            .await
+            .status
+            .success()
+    );
+    assert!(seed.wait(Duration::from_secs(5)).await.status.success());
+}
+
+#[tokio::test]
 async fn peer_modes_exceed_the_old_cap_and_last_update_survives_shutdown() {
     let (seed_api, seed_management) = free_addr_pair();
     let seed_addr = free_addr();
