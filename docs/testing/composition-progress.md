@@ -849,3 +849,38 @@ valore frazionario di un timer. Entrambi riusano ora la lettura limitata
 e la selezione dei cinque gauge del benchmark. Una metrica mancante non
 viene trattata come zero. Le tre ripetizioni sul binario release sono
 passate.
+
+Con il profilo edge per payload piccoli, tre ripetizioni del caso da
+12 retry con errori da **1 MiB** hanno osservato **20,33–21,22 MiB RSS**
+dopo due secondi di attesa. Dopo i callback il processo era a
+10,67–12,45 MiB e i quattro gauge di ownership erano a zero. Il caso con
+errori da 8 MiB usa il limite di compatibilità. La differenza mostra il
+costo di trattenere payload distinti alla concorrenza provata.
+
+```sh
+export PYTHONPATH="$PWD/scripts"
+unshare --user --map-root-user --net sh -eu -c '
+  ip link set lo up
+  exec python3 -B - "$1"
+' sh "$core_artifact/nanofaas-control-plane" <<'PY'
+from pathlib import Path
+import sys
+import check_retry_retention_local as retry
+
+start = retry.child
+flags = [
+    "--max-api-connections", "16",
+    "--nanofaas.invocation-capacity.ingress-body-bytes=65536",
+    "--nanofaas.http-client.max-in-memory-size-mb=1",
+]
+retry.BODY = b"x" * (1024 * 1024)
+
+def launch(command, *args):
+    return start([*command, *flags], *args)
+
+retry.child = launch
+for _ in range(3):
+    result = retry.trial(Path(sys.argv[1]), 12)
+    print(result["queuedAfterTwoSeconds"], result["afterCallbacks"])
+PY
+```
