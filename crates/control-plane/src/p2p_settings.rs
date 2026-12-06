@@ -148,7 +148,7 @@ impl P2pSettings {
         loaded.map(|_| ())
     }
 
-    #[cfg(test)]
+    /// Drop every runtime override, restoring the operator configuration.
     pub(crate) fn clear_overrides(&mut self) {
         self.overrides = Overrides::default();
     }

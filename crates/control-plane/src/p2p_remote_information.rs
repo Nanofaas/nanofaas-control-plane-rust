@@ -40,7 +40,20 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const TTL: Duration = Duration::from_secs(15);
 const MAX_IN_FLIGHT: usize = 4;
 type Members = Arc<[Arc<Member>]>;
-pub(crate) type ModeSnapshot = BTreeMap<String, PeerMode>;
+type ConfigOverrides = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Clone)]
+pub(crate) struct OverrideSnapshot {
+    pub(crate) config: Option<ConfigOverrides>,
+    pub(crate) modes: Option<BTreeMap<String, PeerMode>>,
+}
+
+#[derive(Clone)]
+pub(crate) enum OverrideUpdate {
+    Unchanged,
+    ConfigChanged,
+    Finished(Option<OverrideSnapshot>),
+}
 
 #[derive(Clone)]
 struct Observation {
@@ -197,9 +210,11 @@ enum RosterRequest {
     },
     SetLimits {
         settings: NeighborSettings,
+        clear_modes: bool,
+        config: Option<ConfigOverrides>,
         reply: oneshot::Sender<Result<(), StatusCode>>,
     },
-    Overrides(oneshot::Sender<Option<ModeSnapshot>>),
+    Overrides(oneshot::Sender<Option<OverrideSnapshot>>),
 }
 
 /// Applies validated neighbor limits through the owner that serializes
@@ -210,27 +225,37 @@ pub(crate) struct NeighborSettingsSource {
 }
 
 impl NeighborSettingsSource {
-    pub(crate) async fn apply(&self, settings: NeighborSettings) -> Result<(), StatusCode> {
+    pub(crate) async fn apply(
+        &self,
+        settings: NeighborSettings,
+        clear_modes: bool,
+        config: Option<ConfigOverrides>,
+    ) -> Result<(), StatusCode> {
         let (reply, result) = oneshot::channel();
         self.requests
-            .send(RosterRequest::SetLimits { settings, reply })
+            .send(RosterRequest::SetLimits {
+                settings,
+                clear_modes,
+                config,
+                reply,
+            })
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         result.await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     }
 }
 
-/// Reads coalesced mode-override snapshots through the remote-information
+/// Reads coalesced durable override snapshots through the remote-information
 /// owner, which serializes them with API updates and membership changes.
 #[derive(Clone)]
-pub(crate) struct ModeOverrideSource {
+pub(crate) struct OverrideSource {
     requests: mpsc::Sender<RosterRequest>,
 }
 
-impl ModeOverrideSource {
+impl OverrideSource {
     /// Returns the latest overrides only if they changed since the previous
     /// delivery; mutations since then coalesce into one snapshot.
-    pub(crate) async fn snapshot(&self) -> Option<ModeSnapshot> {
+    pub(crate) async fn snapshot(&self) -> Option<OverrideSnapshot> {
         let (reply, result) = oneshot::channel();
         self.requests
             .send(RosterRequest::Overrides(reply))
@@ -266,7 +291,7 @@ pub(crate) struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
     roster: mpsc::Sender<RosterRequest>,
     observations: watch::Receiver<Arc<Peers>>,
-    overrides: watch::Receiver<Option<ModeSnapshot>>,
+    overrides: watch::Receiver<OverrideUpdate>,
     stop: watch::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -282,7 +307,7 @@ impl RemoteNodeInformation {
         let (stop, stopping) = watch::channel(());
         let (roster, requests) = mpsc::channel(1);
         let observations = publication.observations.clone();
-        let (mode_publisher, mode_snapshot) = watch::channel(None);
+        let (override_publisher, override_updates) = watch::channel(OverrideUpdate::Unchanged);
         let task = tokio::spawn(poll(
             client,
             members.clone(),
@@ -290,14 +315,14 @@ impl RemoteNodeInformation {
             publication,
             stopping,
             requests,
-            mode_publisher,
+            override_publisher,
             latency,
         ));
         Self {
             members,
             roster,
             observations,
-            overrides: mode_snapshot,
+            overrides: override_updates,
             stop,
             task,
         }
@@ -305,11 +330,9 @@ impl RemoteNodeInformation {
 
     /// The writer reads coalesced overrides on demand and receives the final
     /// snapshot once when this owner stops.
-    pub(crate) fn mode_overrides(
-        &self,
-    ) -> (ModeOverrideSource, watch::Receiver<Option<ModeSnapshot>>) {
+    pub(crate) fn override_updates(&self) -> (OverrideSource, watch::Receiver<OverrideUpdate>) {
         (
-            ModeOverrideSource {
+            OverrideSource {
                 requests: self.roster.clone(),
             },
             self.overrides.clone(),
@@ -525,13 +548,14 @@ async fn poll(
     publication: RemotePublication,
     mut stop: watch::Receiver<()>,
     mut roster: mpsc::Receiver<RosterRequest>,
-    mode_snapshot: watch::Sender<Option<ModeSnapshot>>,
+    override_updates: watch::Sender<OverrideUpdate>,
     latency: LatencySchedule,
 ) {
     let RemotePublication {
         publisher, ping, ..
     } = publication;
-    let mut overrides_dirty = false;
+    let mut modes_dirty = false;
+    let mut pending_config = None;
     let mut peers = Peers::new();
     reconcile(
         &mut peers,
@@ -671,7 +695,7 @@ async fn poll(
                         };
                         if node.peers_mut().set_api_mode(&id, (mode != PeerMode::Auto).then_some(mode)) {
                             if changed {
-                                overrides_dirty = true;
+                                modes_dirty = true;
                             }
                             // Selection is republished before the request is
                             // acknowledged so stale activations cannot survive.
@@ -683,13 +707,15 @@ async fn poll(
                             let _ = reply.send(Err(StatusCode::BAD_REQUEST));
                         }
                     }
-                    RosterRequest::SetLimits { settings, reply } => {
-                        if node.peers_mut().set_settings(settings) {
-                            // Selection is republished before the request is
-                            // acknowledged so the admin response observes the
-                            // new projections.
+                    RosterRequest::SetLimits { settings, clear_modes, config, reply } => {
+                        if node.peers_mut().set_settings(settings, clear_modes) {
+                            modes_dirty |= clear_modes;
                             if sync_activation(&mut peers, node.peers()) {
                                 publisher.send_replace(Arc::new(peers.clone()));
+                            }
+                            if config.is_some() {
+                                pending_config = config;
+                                override_updates.send_replace(OverrideUpdate::ConfigChanged);
                             }
                             let _ = reply.send(Ok(()));
                         } else {
@@ -697,21 +723,31 @@ async fn poll(
                         }
                     }
                     RosterRequest::Overrides(reply) => {
-                        let snapshot = overrides_dirty
-                            .then(|| node.peers().api_modes().clone());
+                        let snapshot = override_snapshot(&pending_config, modes_dirty, node.peers());
                         if reply.send(snapshot).is_ok() {
-                            overrides_dirty = false;
+                            pending_config = None;
+                            modes_dirty = false;
                         }
                     }
                 }
             }
         }
     }
-    if overrides_dirty {
-        let snapshot = node.peers().api_modes().clone();
-        let _ = mode_snapshot.send_replace(Some(snapshot));
-    }
+    let final_snapshot = override_snapshot(&pending_config, modes_dirty, node.peers());
+    override_updates.send_replace(OverrideUpdate::Finished(final_snapshot));
     tokio::join!(active.shutdown(), pings.shutdown(), endpoints.shutdown());
+}
+
+/// Stage a config update and the modes from the same roster mailbox position.
+fn override_snapshot(
+    config: &Option<ConfigOverrides>,
+    modes_dirty: bool,
+    table: &PeerTable,
+) -> Option<OverrideSnapshot> {
+    (config.is_some() || modes_dirty).then(|| OverrideSnapshot {
+        config: config.clone(),
+        modes: modes_dirty.then(|| table.api_modes().clone()),
+    })
 }
 
 fn reconcile(peers: &mut Peers, table: &mut PeerTable, members: &Members) {

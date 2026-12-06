@@ -35,8 +35,8 @@ use crate::{
     p2p_node_cache::{LocalInformationReader, LocalNodeInformation},
     p2p_peer_mode::PeerMode,
     p2p_remote_information::{
-        LatencySchedule, ModeOverrideSource, ModeSnapshot, PING_TOPIC, PeerSelection,
-        RemoteNodeInformation, RemotePublication, TOPIC,
+        LatencySchedule, OverrideSnapshot, OverrideSource, OverrideUpdate, PING_TOPIC,
+        PeerSelection, RemoteNodeInformation, RemotePublication, TOPIC,
     },
     p2p_settings::Sharing,
     p2p_state_file::P2pStateFile,
@@ -215,7 +215,7 @@ impl MembershipRuntime {
                 timeout: settings.ping_timeout,
             },
         );
-        let (writer, overrides) = if let Some(store) = store {
+        let writer = if let Some(store) = store {
             let mut state = file.state;
             let changed_id = state.node_id.as_deref() != Some(&id);
             state.node_id = Some(id);
@@ -226,20 +226,17 @@ impl MembershipRuntime {
                     dirty = true;
                 }
             }
-            let (mode_source, mode_snapshot) = remote_information.mode_overrides();
-            let (overrides_tx, overrides_rx) = watch::channel(None::<Map<String, Value>>);
-            let writer = tokio::spawn(persist_members(
+            let (source, updates) = remote_information.override_updates();
+            Some(tokio::spawn(persist_members(
                 store,
                 state,
                 service.subscribe(),
-                settings.admin_enabled.then_some(mode_source),
-                mode_snapshot,
-                overrides_rx,
+                settings.admin_enabled.then_some(source),
+                updates,
                 dirty,
-            ));
-            (Some(writer), Some(overrides_tx))
+            )))
         } else {
-            (None, None)
+            None
         };
         let (information, admin) = if settings.admin_enabled {
             (
@@ -248,7 +245,7 @@ impl MembershipRuntime {
                     resolved.settings,
                     information,
                     remote_information.settings_source(),
-                    overrides,
+                    writer.is_some(),
                 )),
             )
         } else {
@@ -269,6 +266,7 @@ impl MembershipRuntime {
     pub(crate) fn admin_routes(&self) -> Option<axum::Router> {
         let admin = self.admin.as_ref()?.handle();
         let get_admin = admin.clone();
+        let patch_admin = admin.clone();
         Some(
             self.local_information
                 .route()
@@ -286,10 +284,17 @@ impl MembershipRuntime {
                     })
                     .patch(
                         move |body: Result<axum::Json<Map<String, Value>>, JsonRejection>| {
-                            let admin = admin.clone();
+                            let admin = patch_admin.clone();
                             async move { patch_config(admin, body).await }
                         },
                     ),
+                )
+                .route(
+                    "/v1/admin/p2p/overrides",
+                    axum::routing::delete(move || {
+                        let admin = admin.clone();
+                        async move { clear_overrides(admin).await }
+                    }),
                 ),
         )
     }
@@ -363,6 +368,20 @@ async fn patch_config(
     }
 }
 
+async fn clear_overrides(admin: AdminSettingsHandle) -> Response {
+    match admin.clear().await {
+        Some(Ok(view)) => axum::Json(view).into_response(),
+        Some(Err(PatchFailure::Invalid(error))) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": error.message()})),
+        )
+            .into_response(),
+        Some(Err(PatchFailure::Unavailable)) | None => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
 fn invalid_config_body(error: JsonRejection) -> Response {
     if error.status() == StatusCode::UNPROCESSABLE_ENTITY {
         (
@@ -379,9 +398,8 @@ async fn persist_members(
     store: Arc<P2pStateFile>,
     mut state: FileState,
     mut membership: watch::Receiver<Arc<[Arc<Member>]>>,
-    mode_source: Option<ModeOverrideSource>,
-    mut final_snapshot: watch::Receiver<Option<ModeSnapshot>>,
-    mut overrides: watch::Receiver<Option<Map<String, Value>>>,
+    override_source: Option<OverrideSource>,
+    mut override_updates: watch::Receiver<OverrideUpdate>,
     mut dirty: bool,
 ) -> io::Result<()> {
     let now = Instant::now();
@@ -395,52 +413,48 @@ async fn persist_members(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failing = dirty;
     let mut membership_closed = false;
-    let mut peer_modes_closed = false;
-    let mut config_closed = false;
+    let mut overrides_closed = false;
 
     loop {
-        tokio::select! {
+        let snapshot = tokio::select! {
             result = membership.changed(), if !membership_closed => {
                 if result.is_ok() {
                     dirty = true;
                     continue;
                 }
                 membership_closed = true;
+                None
             }
-            result = final_snapshot.changed(), if !peer_modes_closed => {
+            result = override_updates.changed(), if !overrides_closed => {
                 if result.is_ok() {
-                    if let Some(snapshot) = (*final_snapshot.borrow_and_update()).clone() {
-                        state.peer_modes = snapshot;
-                        dirty = true;
+                    let update = override_updates.borrow_and_update().clone();
+                    match update {
+                        OverrideUpdate::Unchanged => None,
+                        OverrideUpdate::ConfigChanged => read_overrides(&override_source).await,
+                        OverrideUpdate::Finished(snapshot) => snapshot,
                     }
                 } else {
-                    peer_modes_closed = true;
+                    overrides_closed = true;
+                    None
                 }
             }
-            result = overrides.changed(), if !config_closed => {
-                if result.is_ok() {
-                    if let Some(snapshot) = (*overrides.borrow_and_update()).clone() {
-                        state.overrides = snapshot;
-                        dirty = true;
-                    }
-                } else {
-                    config_closed = true;
-                }
+            _ = ticks.tick() => read_overrides(&override_source).await,
+        };
+        if let Some(OverrideSnapshot { config, modes }) = snapshot {
+            if let Some(config) = config {
+                state.overrides = config;
             }
-            _ = ticks.tick() => {
-                if let Some(source) = &mode_source
-                    && let Some(snapshot) = source.snapshot().await
-                {
-                    state.peer_modes = snapshot;
-                    dirty = true;
-                }
+            if let Some(modes) = modes {
+                state.peer_modes = modes;
             }
+            dirty = true;
         }
+
         if !hints.is_empty() && Instant::now() >= hints_deadline {
             hints.clear();
             dirty = true;
         }
-        let stopping = membership_closed && peer_modes_closed && config_closed;
+        let stopping = membership_closed && overrides_closed;
         if dirty {
             let members = membership.borrow_and_update().clone();
             merge_peer_snapshot(&mut state, &mut hints, &members);
@@ -460,6 +474,13 @@ async fn persist_members(
         if stopping {
             return Ok(());
         }
+    }
+}
+
+async fn read_overrides(source: &Option<OverrideSource>) -> Option<OverrideSnapshot> {
+    match source {
+        Some(source) => source.snapshot().await,
+        None => None,
     }
 }
 

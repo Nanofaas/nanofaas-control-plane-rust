@@ -315,11 +315,14 @@ impl PeerTable {
         &self.api_modes
     }
 
-    pub(crate) fn set_settings(&mut self, settings: NeighborSettings) -> bool {
+    pub(crate) fn set_settings(&mut self, settings: NeighborSettings, clear_modes: bool) -> bool {
         if !valid_policy(settings) {
             return false;
         }
         self.settings = settings;
+        if clear_modes {
+            self.api_modes.clear();
+        }
         self.recompute();
         true
     }
@@ -495,7 +498,7 @@ mod tests {
         assert_eq!(result(&table, "c").decision, Decision::Forced);
         assert!(table.set_operator_mode("a", PeerMode::Auto));
         assert!(table.set_operator_mode("c", PeerMode::Auto));
-        assert!(table.set_settings(settings(Some(1), None)));
+        assert!(table.set_settings(settings(Some(1), None), false));
         assert_eq!(result(&table, "a").decision, Decision::Selected);
     }
 

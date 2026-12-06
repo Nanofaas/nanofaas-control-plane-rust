@@ -572,6 +572,27 @@ snapshot on graceful shutdown. The process test creates 18 overrides,
 removes one with `AUTO`, rejects a lower-case mode, excludes a live seed
 and verifies the last update after restarting the control plane.
 
+### Clear runtime overrides
+
+`DELETE /v1/admin/p2p/overrides` clears runtime configuration and all API
+peer-mode overrides, including entries for peers that have never joined.
+Operator settings and operator peer modes remain in the YAML configuration.
+The response uses the GET config view after selection and local information
+have adopted the restored policy. The writer uses the roster mailbox order
+to save the config reset and corresponding peer modes together. A peer PUT
+ordered after the reset remains eligible for the next snapshot.
+
+The loopback process test sets both kinds of overrides, verifies the restored
+operator mode immediately, issues a later PUT and restarts the server. It
+asserts that the later PUT survives and the old unknown peer override is
+gone.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane \
+  --features p2p-membership-preview --test p2p_membership_process \
+  admin_overrides_delete_restores_operator_config_and_survives_restart
+```
+
 ## Membership state and restart
 
 Set `nanofaas.p2p.state-file` to persist membership identity and peer hints

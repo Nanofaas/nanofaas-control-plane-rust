@@ -27,6 +27,9 @@ enum AdminRequest {
         values: Map<String, serde_json::Value>,
         reply: oneshot::Sender<Result<ConfigView, PatchFailure>>,
     },
+    Clear {
+        reply: oneshot::Sender<Result<ConfigView, PatchFailure>>,
+    },
 }
 
 #[derive(Clone)]
@@ -52,6 +55,17 @@ impl AdminSettingsHandle {
             .ok()?;
         result.await.ok()
     }
+
+    /// Queued with PATCH in the same owner mailbox, so the reset observes the
+    /// same order as configuration updates.
+    pub(crate) async fn clear(&self) -> Option<Result<ConfigView, PatchFailure>> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(AdminRequest::Clear { reply })
+            .await
+            .ok()?;
+        result.await.ok()
+    }
 }
 
 /// The runtime owns this handle so the worker and local-information lifecycle
@@ -67,7 +81,7 @@ impl AdminSettingsRuntime {
         settings: P2pSettings,
         information: LocalNodeInformation,
         neighbors: NeighborSettingsSource,
-        overrides: Option<watch::Sender<Option<Map<String, serde_json::Value>>>>,
+        persist: bool,
     ) -> Self {
         let (requests, receiver) = mpsc::channel(1);
         let (stop, stopping) = watch::channel(false);
@@ -76,7 +90,7 @@ impl AdminSettingsRuntime {
                 settings,
                 information,
                 neighbors,
-                overrides,
+                persist,
             },
             receiver,
             stopping,
@@ -102,7 +116,7 @@ struct AdminSettings {
     settings: P2pSettings,
     information: LocalNodeInformation,
     neighbors: NeighborSettingsSource,
-    overrides: Option<watch::Sender<Option<Map<String, serde_json::Value>>>>,
+    persist: bool,
 }
 
 /// Serializes GET and PATCH so a response never observes a partially published
@@ -125,6 +139,9 @@ async fn run(
                     AdminRequest::Patch { values, reply } => {
                         let _ = reply.send(owner.patch(&values).await);
                     }
+                    AdminRequest::Clear { reply } => {
+                        let _ = reply.send(owner.clear().await);
+                    }
                 }
             }
         }
@@ -137,31 +154,33 @@ impl AdminSettings {
         &mut self,
         values: &Map<String, serde_json::Value>,
     ) -> Result<ConfigView, PatchFailure> {
-        // Validate the whole patch before touching any projection.
         let mut candidate = self.settings.clone();
         candidate.patch(values).map_err(PatchFailure::Invalid)?;
-        let (limits, sharing) = candidate.effective();
+        self.apply(candidate, false).await
+    }
 
-        // Publish selection first so a service failure leaves the settings
-        // authority unchanged. This owner processes requests serially, so no
-        // other patch can interleave between this update and the commit.
+    async fn clear(&mut self) -> Result<ConfigView, PatchFailure> {
+        let mut candidate = self.settings.clone();
+        candidate.clear_overrides();
+        self.apply(candidate, true).await
+    }
+
+    async fn apply(
+        &mut self,
+        candidate: P2pSettings,
+        clear_modes: bool,
+    ) -> Result<ConfigView, PatchFailure> {
+        let (limits, sharing) = candidate.effective();
+        let overrides = self.persist.then(|| candidate.overrides());
+
+        // The roster publishes the new selection and keeps the durable
+        // projection in its own mailbox order before acknowledging the change.
         self.neighbors
-            .apply(limits)
+            .apply(limits, clear_modes, overrides)
             .await
             .map_err(|_| PatchFailure::Unavailable)?;
         self.settings = candidate;
-
-        // The local cache updates its published samples synchronously; disabled
-        // categories become visible immediately and in-flight samples are
-        // fenced by the new generation.
         self.information.apply_sharing(sharing);
-
-        // Reuse the membership writer rather than adding a second one. The
-        // watch value coalesces and the writer always persists the latest
-        // validated overrides.
-        if let Some(overrides) = &self.overrides {
-            overrides.send_replace(Some(self.settings.overrides()));
-        }
         Ok(self.settings.config_view())
     }
 }

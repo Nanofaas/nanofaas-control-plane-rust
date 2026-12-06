@@ -319,6 +319,154 @@ async fn admin_config_patch_updates_projections_and_survives_restart() {
 }
 
 #[tokio::test]
+async fn admin_overrides_delete_restores_operator_config_and_survives_restart() {
+    let route = "/v1/admin/p2p/overrides";
+    let config_route = "/v1/admin/p2p/config";
+    let (seed_api, seed_management) = free_addr_pair();
+    let seed_addr = free_addr();
+    let mut seed = ServerProcess::spawn(
+        &membership_args(seed_api, seed_management, seed_addr, "seed"),
+        &[],
+    );
+    wait_until_ready(seed_management).await;
+
+    let (api, management) = free_addr_pair();
+    let dir = TestDirectory::new(api.port());
+    let path = dir.0.join("p2p.yaml");
+    std::fs::write(
+        &path,
+        "config: {maxNeighbors: 1, shareFunctions: true, peers: [{id: seed, mode: EXCLUDED}]}\n",
+    )
+    .unwrap();
+    let mut args = membership_args(api, management, free_addr(), "edge");
+    args.extend([
+        "--nanofaas.p2p.admin.enabled=true".into(),
+        format!("--nanofaas.p2p.seeds={seed_addr}"),
+        format!("--nanofaas.p2p.state-file={}", path.display()),
+    ]);
+    let mut edge = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    assert_eq!(wait_for_peer(api, "seed").await["mode"], "EXCLUDED");
+
+    let content_type = [("Content-Type".into(), "application/json".into())];
+    let patch = |body: serde_json::Value| {
+        let headers = content_type.clone();
+        async move {
+            request(
+                api,
+                "PATCH",
+                config_route,
+                &headers,
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+        }
+    };
+    let config = || async { request(api, "GET", config_route, &[], &[]).await };
+    let get_information =
+        || async { request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await };
+    let set_mode = |id: &'static str, mode: &'static str| {
+        let headers = content_type.clone();
+        async move {
+            request(
+                api,
+                "PUT",
+                &format!("/v1/admin/p2p/peers/{id}"),
+                &headers,
+                &serde_json::to_vec(&serde_json::json!({"mode": mode})).unwrap(),
+            )
+            .await
+        }
+    };
+
+    // Both runtime override sets are nonempty before the reset.
+    let applied = patch(serde_json::json!({"maxNeighbors": 0, "shareFunctions": false})).await;
+    assert_eq!(applied.status, 200, "{}", applied.text());
+    let update = set_mode("seed", "FORCE_ACTIVE").await;
+    assert_eq!(update.status, 200, "{}", update.text());
+    let old_mode = set_mode("old-only", "EXCLUDED").await;
+    assert_eq!(old_mode.status, 200, "{}", old_mode.text());
+    let overridden = config().await;
+    assert_eq!(overridden.status, 200, "{}", overridden.text());
+    assert_eq!(overridden.json()["effective"]["maxNeighbors"], 0);
+    assert_eq!(overridden.json()["effective"]["shareFunctions"], false);
+    assert_eq!(overridden.json()["overrides"]["maxNeighbors"], 0);
+    assert_eq!(overridden.json()["overrides"]["shareFunctions"], false);
+    let peer = wait_for_peer(api, "seed").await;
+    assert_eq!(peer["mode"], "FORCE_ACTIVE");
+    assert_eq!(peer["active"], true);
+    assert_eq!(peer["reason"], "forced");
+    assert_eq!(
+        get_information().await.json()["functions"]["status"],
+        "DISABLED"
+    );
+
+    // The reset is ordered with PATCH and PUT through the same owners and
+    // returns the same view as GET /config.
+    let cleared = request(api, "DELETE", route, &[], &[]).await;
+    assert_eq!(cleared.status, 200, "{}", cleared.text());
+    let expected = serde_json::json!({
+        "effective": {
+            "maxNeighbors": 1,
+            "maxLatencyMs": null,
+            "shareFunctions": true,
+            "shareImages": false,
+            "shareResources": false
+        },
+        "overrides": {}
+    });
+    assert_eq!(cleared.json(), expected);
+    let after = config().await;
+    assert_eq!(after.status, 200, "{}", after.text());
+    assert_eq!(after.json(), expected);
+    let peer = wait_for_peer(api, "seed").await;
+    assert_eq!(peer["mode"], "EXCLUDED");
+    assert_eq!(peer["active"], false);
+    assert_eq!(peer["reason"], "excluded");
+    let information = get_information().await;
+    assert_eq!(information.status, 200, "{}", information.text());
+    assert_ne!(information.json()["functions"]["status"], "DISABLED");
+
+    // Operator configuration and operator peer modes survive, while both
+    // runtime override sets are durably removed.
+    let later = set_mode("seed", "FORCE_ACTIVE").await;
+    assert_eq!(later.status, 200, "{}", later.text());
+    assert_eq!(wait_for_peer(api, "seed").await["mode"], "FORCE_ACTIVE");
+
+    edge.sigterm();
+    assert!(edge.wait(Duration::from_secs(5)).await.status.success());
+    let saved: serde_json::Value =
+        serde_saphyr::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["config"]["maxNeighbors"], 1);
+    assert_eq!(saved["config"]["shareFunctions"], true);
+    assert_eq!(saved["config"]["peers"][0]["id"], "seed");
+    assert_eq!(saved["config"]["peers"][0]["mode"], "EXCLUDED");
+    assert_eq!(saved["state"]["overrides"], serde_json::json!({}));
+    assert_eq!(
+        saved["state"]["peerModes"],
+        serde_json::json!({"seed": "FORCE_ACTIVE"})
+    );
+
+    let mut restarted = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    let restored = config().await;
+    assert_eq!(restored.status, 200, "{}", restored.text());
+    assert_eq!(restored.json(), expected);
+    assert_eq!(wait_for_peer(api, "seed").await["mode"], "FORCE_ACTIVE");
+
+    restarted.sigterm();
+    seed.sigterm();
+    assert!(
+        restarted
+            .wait(Duration::from_secs(5))
+            .await
+            .status
+            .success()
+    );
+    assert!(seed.wait(Duration::from_secs(5)).await.status.success());
+}
+
+#[tokio::test]
 async fn peer_modes_exceed_the_old_cap_and_last_update_survives_shutdown() {
     let (seed_api, seed_management) = free_addr_pair();
     let seed_addr = free_addr();

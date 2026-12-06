@@ -1387,11 +1387,19 @@ esistente continua a validare il file entro 4 MiB. La prova di
 accettazione esercita più di 16 override, `AUTO` come rimozione e il
 recupero dopo un arresto ordinato.
 
+La [DELETE degli override](../tools/java-oracles/p2p-membership/README.md#clear-runtime-overrides)
+ripristina i limiti, la condivisione e le modalità dei peer configurate
+dall’operatore. Il roster pubblica il risultato prima della risposta e
+fornisce al writer gli aggiornamenti di entrambe le mappe nell’ordine
+delle mutazioni. La prova locale conserva un PUT successivo alla DELETE
+e verifica che un vecchio override per un peer sconosciuto non riappaia
+dopo il riavvio.
+
 La persistenza P2P legge il formato YAML Java `config` e `state` con
 un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
 del catalogo e conserva una copia esatta del file corrotto prima
 di sostituirlo. All’avvio legge il solo percorso configurato.
-Restano da collegare gli altri endpoint amministrativi e le misure dei vicini al servizio P2P del binario.
+Restano da collegare gli endpoint amministrativi di partecipazione e da verificare la completa composizione pubblica del modulo P2P.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 
 Il codec delle misure P2P, per ora nei test, conserva i 32 byte
