@@ -147,7 +147,7 @@ def main():
         different_input = {"input": dict(PAYLOAD, seed=43)}
         rejected = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",
                            400, different_input, keyed)
-        assert rejected["error"]["code"] == "INVALID_ONE_SHOT_INPUT", rejected
+        assert rejected["error"] == "INVALID_ONE_SHOT_INPUT", rejected
         first = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",
                         obj={"input": PAYLOAD}, headers=keyed)
         replay = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",

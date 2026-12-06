@@ -142,6 +142,11 @@ La prova nativa con Docker rootless usa il workload originale
 carica profilo e configurazione, ottiene `NEGOTIATED` e `PREPARED`,
 invoca una replica reale e riceve il valore atteso 42. Dopo
 SIGTERM il control plane esce con codice 0 e la replica viene rimossa.
+La prova con chiave idempotente verifica anche il rifiuto HTTP 400 di un
+payload fuori calibrazione alla prima richiesta. Un invio valido con la
+stessa chiave può quindi procedere e il successivo replay restituisce lo
+stesso esito e ID di esecuzione. La release precedente eseguiva invece
+il payload fuori calibrazione e restituiva 43.
 Nel campione dopo l’invocazione il control plane occupava 13 052 KiB
 di RSS. Il collaudo usa un solo nodo e misura il percorso locale.
 
