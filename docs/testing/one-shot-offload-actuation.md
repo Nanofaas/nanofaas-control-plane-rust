@@ -819,11 +819,13 @@ prima del rientro riuscito.
 Il dispatch sincrono di un’invocazione originale acquisisce l’endpoint
 corrente alla selezione e lo ricontrolla alla presa in carico del
 tentativo locale o cloud. Il fallback cloud in assenza di piano usa
-l’incarnazione corrente. Se è ancora pubblicato un piano della vecchia
-incarnazione, il dispatch lo rifiuta. Restano da verificare la transizione
-verso il fallback in questo intervallo e i percorsi schedulati e nativi
-P2P. Il test di routing copre la revoca di un tentativo già selezionato,
-l’origine dopo il rientro e il rifiuto di un piano precedente.
+l’incarnazione corrente. Un piano attivo pubblicato da una vecchia
+incarnazione non è più instradabile né esposto come attivo dallo stato.
+Finché il vecchio piano resta pubblicato, una nuova invocazione originale
+usa la configurazione corrente e il fallback cloud con epoca 0. Il test
+verifica sia il nuovo invio sia il rifiuto dei tentativi già selezionati
+prima del rientro. Restano da verificare la fase di transizione e i
+percorsi schedulati e nativi P2P.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -834,3 +836,23 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview --lib offload_cloud_dispatch
 ```
+
+### Contratto temporale V1 da verificare
+
+Il riferimento Java è il commit `283e01a`. Per la modalità schedulata
+`OneShotOperations.nextWindow` sceglie una finestra futura sulla griglia.
+Il percorso manuale accetta i due estremi della richiesta e li passa
+alla preparazione. Il confronto con la griglia è esplicito solo nel
+percorso V2. In V1 `EpochCoordinator.begin` richiede che
+l’orologio UTC sia strettamente precedente a `startsAt`, ricontrolla
+l’anticipo dopo aver acquisito gli input e limita l’asta al minore tra
+il budget configurato e il tempo residuo fino a `startsAt`. Un
+orologio che raggiunge `startsAt` durante l’acquisizione produce
+`DEADLINE`. Soltanto il piano è utilizzabile nella finestra
+`[startsAt, endsAt)`.
+
+Per l’accettazione V1 servono casi locali con preparazione prima
+dell’inizio, allo scoccare dell’inizio e dopo. Va anche verificato il
+budget abbreviato quando l’anticipo è minore del budget dell’asta.
+Il rifiuto delle finestre oltre l’orizzonte e il limite di un giorno
+sulla durata si verificano separatamente.

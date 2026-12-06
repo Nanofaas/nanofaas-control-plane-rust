@@ -86,10 +86,14 @@ impl OffloadIngress {
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn manages(&self, name: &str) -> bool {
-        [self.routes.configuration(), self.configurations.snapshot()]
-            .into_iter()
-            .flatten()
-            .any(|snapshot| snapshot.settings.functions.contains_key(name))
+        let local = (self.active_endpoint)();
+        [
+            self.routes.configuration(local.as_deref().map(identity)),
+            self.configurations.snapshot(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|snapshot| snapshot.settings.functions.contains_key(name))
     }
 
     pub(crate) fn select(
@@ -99,9 +103,10 @@ impl OffloadIngress {
         input: &RawValue,
         headers: &HeaderMap,
     ) -> Result<Option<IngressRoute>, RouteRefusal> {
+        let local = (self.active_endpoint)();
         let Some(snapshot) = self
             .routes
-            .configuration()
+            .configuration(local.as_deref().map(identity))
             .or_else(|| self.configurations.snapshot())
         else {
             return Ok(None);
@@ -122,7 +127,7 @@ impl OffloadIngress {
         {
             return Err(RouteRefusal::Unavailable);
         }
-        let local = (self.active_endpoint)().ok_or(RouteRefusal::Unavailable)?;
+        let local = local.ok_or(RouteRefusal::Unavailable)?;
         let revision = snapshot.revision;
         let selected = self.routes.select(
             name,
@@ -130,7 +135,7 @@ impl OffloadIngress {
             Origin::Original,
             rand::random(),
             &BTreeMap::new(),
-            Some(revision),
+            Some((revision, identity(&local))),
         );
         let fence = |phase| RouteFence {
             routes: self.routes.clone(),
@@ -148,10 +153,8 @@ impl OffloadIngress {
             )) => {
                 if self
                     .routes
-                    .with_active(name, generation, revision, epoch, |plan| {
-                        plan.sender == local.node_id && plan.incarnation == local.incarnation
-                    })
-                    != Some(true)
+                    .with_active(name, generation, revision, epoch, identity(&local), || ())
+                    .is_none()
                 {
                     return Err(RouteRefusal::Unavailable);
                 }
@@ -162,7 +165,7 @@ impl OffloadIngress {
             }
             Ok(None) => {
                 self.routes
-                    .with_no_plan(|| ())
+                    .with_no_plan(Some(identity(&local)), || ())
                     .ok_or(RouteRefusal::Unavailable)?;
                 (FencePhase::Idle(Arc::clone(&self.configurations)), false)
             }
@@ -183,6 +186,10 @@ impl OffloadIngress {
             IngressRoute::Cloud(cloud)
         }))
     }
+}
+
+fn identity(endpoint: &Endpoint) -> (&str, &str) {
+    (&endpoint.node_id, &endpoint.incarnation)
 }
 
 impl CloudForward {
@@ -260,20 +267,20 @@ impl RouteFence {
         let epoch = match &self.phase {
             FencePhase::Epoch(epoch) => *epoch,
             FencePhase::Idle(configurations) => {
-                return self
-                    .routes
-                    .with_no_plan(|| configurations.with_revision(self.revision, mark))
-                    == Some(true);
+                return self.routes.with_no_plan(Some(identity(&self.local)), || {
+                    configurations.with_revision(self.revision, mark)
+                }) == Some(true);
             }
         };
         i64::try_from(target.id).is_ok_and(|generation| {
-            self.routes
-                .with_active(&target.function, generation, self.revision, epoch, |plan| {
-                    plan.sender == self.local.node_id
-                        && plan.incarnation == self.local.incarnation
-                        && mark()
-                })
-                == Some(true)
+            self.routes.with_active(
+                &target.function,
+                generation,
+                self.revision,
+                epoch,
+                identity(&self.local),
+                mark,
+            ) == Some(true)
         })
     }
 }

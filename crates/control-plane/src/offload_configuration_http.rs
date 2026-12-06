@@ -437,7 +437,11 @@ async fn status(State(admin): State<Admin>) -> Response {
     let administration = *admin.administration.borrow();
     // The pinned plan revision may be older than the current configuration.
     // Read it first so a concurrent install cannot report the reverse.
-    let router = admin.routes.active_router();
+    let local = (admin.active_endpoint)();
+    let node = &admin.state.config().forecasting.node_id;
+    let router = local
+        .as_ref()
+        .and_then(|contact| admin.routes.active_router((node, &contact.incarnation)));
     let configuration = admin.state.offload_inputs().snapshot();
     let revision = configuration
         .as_ref()
@@ -451,10 +455,9 @@ async fn status(State(admin): State<Admin>) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let members = (admin.membership)();
-    let local = (admin.active_endpoint)();
-    let local_endpoint = local.as_ref().and_then(|contact| {
-        Endpoint::advertised(&admin.state.config().forecasting.node_id, contact)
-    });
+    let local_endpoint = local
+        .as_ref()
+        .and_then(|contact| Endpoint::advertised(node, contact));
     Json(Status {
         schema_version: settings.map_or(1, |settings| settings.schema_version),
         session_id: settings.and_then(|settings| settings.session_id.as_deref()),

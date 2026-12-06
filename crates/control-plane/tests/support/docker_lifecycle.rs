@@ -1585,8 +1585,11 @@ async fn exercise_one_shot_http(
         schedule,
     );
     let peer_scope = Arc::clone(&scope);
-    let admin =
-        service.administrative_routes(local, move || Arc::clone(&peer_scope.read().unwrap()));
+    let (endpoint_owner, endpoint) = tokio::sync::watch::channel(Some(local.clone()));
+    let admin = service.administrative_routes_with_active_endpoint(
+        move || Arc::clone(&peer_scope.read().unwrap()),
+        move || endpoint.borrow().clone(),
+    );
     let mut settings: Value = serde_json::from_str(include_str!(
         "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
     ))
@@ -2061,7 +2064,7 @@ async fn exercise_one_shot_http(
                 crate::offload_router::Origin::Original,
                 0.0,
                 &BTreeMap::new(),
-                Some(first_revision),
+                Some((first_revision, ("edge", "edge-run"))),
             ),
             Ok(Some(
                 crate::offload_epoch_lifecycle::InvocationRoute::LocalThenCloud(0)
@@ -2072,6 +2075,15 @@ async fn exercise_one_shot_http(
     let live = data(get_status().await.unwrap()).await;
     assert_eq!(live["state"], "PREPARED");
     assert_eq!(live["activePlan"], activated["plan"]);
+    endpoint_owner.send_replace(Some(PeerContact {
+        incarnation: "edge-next".into(),
+        ..local.clone()
+    }));
+    assert_eq!(
+        data(get_status().await.unwrap()).await["activePlan"],
+        json!({})
+    );
+    endpoint_owner.send_replace(Some(local));
     let before_release = fake.requests().len();
     assert_eq!(data(release().await.unwrap()).await, false);
     assert_eq!(fake.requests().len(), before_release);
@@ -2147,10 +2159,10 @@ async fn exercise_one_shot_http(
     assert_eq!(expired["revision"], first_revision + 1);
     assert_eq!(data(release().await.unwrap()).await, false);
     assert_eq!(fake.requests().len(), before);
-    assert_eq!(service.route_view().with_no_plan(|| ()), None);
+    assert_eq!(service.route_view().with_no_plan(None, || ()), None);
     drop(occupied);
     assert_eq!(data(release().await.unwrap()).await, true);
-    assert_eq!(service.route_view().with_no_plan(|| ()), Some(()));
+    assert_eq!(service.route_view().with_no_plan(None, || ()), Some(()));
     let after_release = fake.requests().len();
     assert!(after_release > before);
     assert_eq!(data(release().await.unwrap()).await, true);

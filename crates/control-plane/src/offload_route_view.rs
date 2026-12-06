@@ -24,6 +24,16 @@ pub(super) enum RoutePublication {
 #[derive(Clone)]
 pub(crate) struct RouteView(pub(super) watch::Receiver<RoutePublication>);
 
+type LocalIdentity<'a> = (&'a str, &'a str);
+
+fn routable(router: &PlanRouter, local: Option<LocalIdentity<'_>>) -> bool {
+    !router.logical_expired()
+        && local.is_none_or(|(node, incarnation)| {
+            let plan = &router.plan().local;
+            plan.sender == node && plan.incarnation == incarnation
+        })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InvocationRoute {
     Local(i64),
@@ -42,16 +52,17 @@ impl RouteView {
         origin: Origin<'_>,
         draw: f64,
         peers: &BTreeMap<String, String>,
-        revision: Option<i64>,
+        scope: Option<(i64, LocalIdentity<'_>)>,
     ) -> Result<Option<InvocationRoute>, RouteError> {
         let peer_is_active = |node: &str, incarnation: &str| {
             peers.get(node).is_some_and(|active| active == incarnation)
         };
+        let local = scope.map(|(_, local)| local);
         let owner_open = self.0.has_changed().is_ok();
         let published = self.0.borrow();
         match &*published {
-            RoutePublication::Active(router, _) if owner_open && !router.logical_expired() => {
-                if revision.is_some_and(|expected| router.plan().local.revision != expected) {
+            RoutePublication::Active(router, _) if owner_open && routable(router, local) => {
+                if scope.is_some_and(|(revision, _)| router.plan().local.revision != revision) {
                     return Err(RouteError::NoActivePlan);
                 }
                 let epoch = router.plan().local.epoch;
@@ -72,7 +83,7 @@ impl RouteView {
                 generations,
                 ..
             } if owner_open && Instant::now() < *deadline => {
-                if revision.is_some_and(|expected| *transition_revision != expected) {
+                if scope.is_some_and(|(revision, _)| *transition_revision != revision) {
                     return Err(RouteError::NoActivePlan);
                 }
                 if generations.get(function).copied() != Some(generation) {
@@ -99,9 +110,9 @@ impl RouteView {
         }
     }
 
-    pub(crate) fn configuration(&self) -> Option<Arc<Snapshot>> {
+    pub(crate) fn configuration(&self, local: Option<LocalIdentity<'_>>) -> Option<Arc<Snapshot>> {
         match &*self.0.borrow() {
-            RoutePublication::Active(router, configuration) if !router.logical_expired() => {
+            RoutePublication::Active(router, configuration) if routable(router, local) => {
                 configuration.clone()
             }
             RoutePublication::Transition { configuration, .. } => configuration.clone(),
@@ -110,13 +121,13 @@ impl RouteView {
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    pub(crate) fn active_router(&self) -> Option<Arc<PlanRouter>> {
+    pub(crate) fn active_router(&self, local: LocalIdentity<'_>) -> Option<Arc<PlanRouter>> {
         if self.0.has_changed().is_err() {
             return None;
         }
         let publication = self.0.borrow();
         match &*publication {
-            RoutePublication::Active(router, _) if !router.logical_expired() => {
+            RoutePublication::Active(router, _) if routable(router, Some(local)) => {
                 Some(Arc::clone(router))
             }
             _ => None,
@@ -124,14 +135,18 @@ impl RouteView {
     }
 
     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    pub(crate) fn with_no_plan<T>(&self, access: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn with_no_plan<T>(
+        &self,
+        local: Option<LocalIdentity<'_>>,
+        access: impl FnOnce() -> T,
+    ) -> Option<T> {
         if self.0.has_changed().is_err() {
             return None;
         }
         let publication = self.0.borrow();
         let idle = match &*publication {
             RoutePublication::Idle => true,
-            RoutePublication::Active(router, _) => router.logical_expired(),
+            RoutePublication::Active(router, _) => !routable(router, local),
             RoutePublication::Draining | RoutePublication::Transition { .. } => false,
         };
         idle.then(access)
@@ -144,7 +159,8 @@ impl RouteView {
         generation: i64,
         revision: i64,
         epoch: i64,
-        access: impl FnOnce(&crate::offload_auction_state::RoundEnvelope) -> T,
+        local: LocalIdentity<'_>,
+        access: impl FnOnce() -> T,
     ) -> Option<T> {
         if self.0.has_changed().is_err() {
             return None;
@@ -154,14 +170,14 @@ impl RouteView {
             return None;
         };
         let plan = router.plan();
-        (!router.logical_expired()
+        (routable(router, Some(local))
             && plan.local.epoch == epoch
             && plan.local.revision == revision
             && plan
                 .functions
                 .get(function)
                 .is_some_and(|row| row.generation == generation))
-        .then(|| access(&plan.local))
+        .then(access)
     }
 }
 
@@ -175,7 +191,7 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
         configuration: None,
     });
     let view = RouteView(current);
-    assert!(view.configuration().is_none());
+    assert!(view.configuration(None).is_none());
     let select = || view.select("f", 1, Origin::Original, 0.0, &BTreeMap::new(), None);
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
     drop(owner);
@@ -414,7 +430,15 @@ async fn exercise_cloud_fallback(
     };
     assert!(active.fence.admit(&target, || true));
     session_owner.send_replace(Some(endpoint("edge-next")));
-    assert!(matches!(select(&ingress), Err(RouteRefusal::Unavailable)));
+    let Some(IngressRoute::Cloud(fallback)) = select(&ingress).unwrap() else {
+        panic!("expected idle cloud when the previous session still owns the published plan");
+    };
+    assert_eq!(fallback.headers["x-nanofaas-offload-epoch"], "0");
+    assert_eq!(
+        fallback.headers["x-nanofaas-offload-origin"],
+        "edge@edge-next"
+    );
+    assert!(fallback.fence.admit(&target, || true));
     assert!(
         !active
             .fence
