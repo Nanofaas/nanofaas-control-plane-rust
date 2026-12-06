@@ -1344,9 +1344,10 @@ a quattro richieste. Una risposta perde validità quando cambia
 l'attivazione del peer e risulta scaduta dopo 15 secondi. Il selettore
 usa i limiti e le modalità lette dal file. La preview misura i peer
 confermati, anche quando il filtro RTT li rende inattivi. Il monitor
-riusa Vivaldi e i valori iniziali del file. Restano da integrare la
-configurazione dei timer di misura, il salvataggio dei campioni e delle
-coordinate aggiornate, gli altri endpoint amministrativi e l'offload.
+riusa Vivaldi e i valori iniziali del file. Il binario usa intervallo
+e timeout dei ping configurati all’avvio. Restano da integrare il
+salvataggio dei campioni e delle coordinate aggiornate, le mutazioni
+amministrative e le prove pubbliche di offload tra peer.
 [Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
 
 Il servizio P2P scambia gli annunci `nanofaas.endpoint.v1` con i vicini
@@ -1368,6 +1369,16 @@ Il valore `null` rimuove un limite e viene conservato quando si
 serializzano gli override. Una latenza positiva ma non finita viene
 rifiutata prima che la patch tocchi altri campi.
 [Riproduzione Java #334](../tools/java-oracles/p2p-finite-latency/README.md)
+
+L’[API di sola lettura](../tools/java-oracles/p2p-membership/README.md#read-the-effective-configuration)
+espone impostazioni effettive e override caricati. Per accettare il
+`PATCH /config`, il proprietario delle impostazioni deve validare e
+applicare l’intera patch prima di pubblicare le proiezioni per selezione,
+condivisione e persistenza. Una categoria disabilitata sparisce subito
+dalla cache servita. Un raccolto iniziato sotto una politica precedente
+deve essere scartato anche se nel frattempo la categoria viene
+riabilitata. La prova finale verifica anche il ripristino degli override
+dopo il riavvio del processo.
 
 La persistenza P2P legge il formato YAML Java `config` e `state` con
 un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
