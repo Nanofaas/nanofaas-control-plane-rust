@@ -22,6 +22,8 @@ async fn containerd_dispatch_requires_selection_and_a_published_containerd_deplo
                 max_retries: 0,
                 queue_size: 1,
                 endpoint_url: Some("http://127.0.0.1:1/invoke".to_owned()),
+                #[cfg(feature = "ordinary-offload-preview")]
+                offload: None,
                 containerd_deployment: owned,
             },
             input: DispatchInput::External(Bytes::from_static(br#"{"input":0}"#)),
@@ -197,6 +199,8 @@ async fn aborting_coordinator_keeps_input_charged_until_transport_future_is_drop
             max_retries: 0,
             queue_size: 100,
             endpoint_url: Some(format!("http://{}/invoke", listener.local_addr().unwrap())),
+            #[cfg(feature = "ordinary-offload-preview")]
+            offload: None,
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
             containerd_deployment: false,
         },

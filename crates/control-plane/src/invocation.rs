@@ -608,23 +608,26 @@ fn java_strip(value: &str) -> &str {
 /// Lowercases every header name, keeps the first value, and strips hop-by-hop
 /// headers, connection nominations and every header the control plane binds.
 pub fn filtered_caller_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+    application_request_headers(headers)
+        .map(|(name, value)| (name.as_str().to_owned(), latin1_header_value(value)))
+        .collect()
+}
+
+pub(crate) fn application_request_headers(
+    headers: &HeaderMap,
+) -> impl Iterator<Item = (&axum::http::HeaderName, &HeaderValue)> {
     let nominated = connection_nominated_headers(headers);
-    let mut filtered = BTreeMap::new();
-    for name in headers.keys() {
-        let key = name.as_str().to_ascii_lowercase();
-        if key.starts_with("x-nanofaas-offload-") || key == "x-nanofaas-execution-node" {
-            continue;
+    headers.keys().filter_map(move |name| {
+        let key = name.as_str();
+        if key.starts_with("x-nanofaas-offload-")
+            || key == "x-nanofaas-execution-node"
+            || EXCLUDED_REQUEST_HEADERS.contains(&key)
+            || nominated.contains(key)
+        {
+            return None;
         }
-        if EXCLUDED_REQUEST_HEADERS.contains(&key.as_str()) || nominated.contains(&key) {
-            continue;
-        }
-        if let Some(value) = headers.get(name) {
-            filtered
-                .entry(key)
-                .or_insert_with(|| latin1_header_value(value));
-        }
-    }
-    filtered
+        headers.get(name).map(|value| (name, value))
+    })
 }
 
 /// The union of every `Connection` occurrence's nominations, lowercased. RFC
@@ -3479,6 +3482,10 @@ pub enum DispatchInput {
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     PlannedCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
+    /// A generation-checked ordinary hop. Unlike `PlannedCloud`, it carries no
+    /// one-shot epoch fence.
+    #[cfg(feature = "ordinary-offload-preview")]
+    PlannedOrdinaryCloud(Bytes, Box<crate::offload_http::OrdinaryCloudForward>),
     #[cfg(any(
         feature = "offload-runtime-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
@@ -3489,19 +3496,15 @@ pub enum DispatchInput {
 
 impl DispatchInput {
     pub(crate) fn bypasses_local_capacity(&self) -> bool {
-        #[cfg(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
-        ))]
-        {
-            matches!(self, Self::PlannedCloud(..))
-        }
-        #[cfg(not(any(
-            feature = "offload-runtime-preview",
-            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
-        )))]
-        {
-            false
+        match self {
+            #[cfg(any(
+                feature = "offload-runtime-preview",
+                all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+            ))]
+            Self::PlannedCloud(..) => true,
+            #[cfg(feature = "ordinary-offload-preview")]
+            Self::PlannedOrdinaryCloud(..) => true,
+            _ => false,
         }
     }
 
@@ -4050,6 +4053,7 @@ fn spawn_attempt(
     let shared = Arc::clone(shared);
     #[cfg(any(
         feature = "offload-runtime-preview",
+        feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     let generation = context.generation;
@@ -4094,6 +4098,7 @@ fn spawn_attempt(
                 } else {
                     #[cfg(any(
                         feature = "offload-runtime-preview",
+                        feature = "ordinary-offload-preview",
                         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
                     ))]
                     {
@@ -4103,6 +4108,7 @@ fn spawn_attempt(
                     }
                     #[cfg(not(any(
                         feature = "offload-runtime-preview",
+                        feature = "ordinary-offload-preview",
                         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
                     )))]
                     unreachable!("only a cloud attempt bypasses the local lease")
@@ -4672,6 +4678,7 @@ async fn dispatch_http(
 
 #[cfg(any(
     feature = "offload-runtime-preview",
+    feature = "ordinary-offload-preview",
     all(test, unix, feature = "forecasting", feature = "offload-profile-api")
 ))]
 async fn dispatch_cloud(
@@ -4679,19 +4686,40 @@ async fn dispatch_cloud(
     mut context: AttemptContext,
     target: &FunctionGeneration,
 ) -> TerminalAnswer {
-    let DispatchInput::PlannedCloud(_, cloud) = &context.input else {
-        unreachable!("only a cloud attempt bypasses the local lease");
+    context.spec.endpoint_url = Some(match &context.input {
+        #[cfg(any(
+            feature = "offload-runtime-preview",
+            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        ))]
+        DispatchInput::PlannedCloud(_, cloud) => cloud.endpoint.clone(),
+        #[cfg(feature = "ordinary-offload-preview")]
+        DispatchInput::PlannedOrdinaryCloud(_, cloud) => cloud.endpoint.clone(),
+        _ => unreachable!("only a cloud attempt bypasses the local lease"),
+    });
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
+    let fence = match &context.input {
+        DispatchInput::PlannedCloud(_, cloud) => Some(cloud.fence.clone()),
+        _ => None,
     };
-    let fence = cloud.fence.clone();
-    context.spec.endpoint_url = Some(cloud.endpoint.clone());
     // Match the Java offload gateway's 50 ms caller-side margin.
     let timeout_ms = context.spec.timeout_ms.saturating_sub(50).max(1);
     context.spec.timeout_ms = timeout_ms;
     let exchange = dispatch_attempt(shared, context, || {
-        fence
-            .admit(target, || {
-                shared.generation_is_current(&target.function, target.id)
-            })
+        let is_current = || shared.generation_is_current(&target.function, target.id);
+        #[cfg(any(
+            feature = "offload-runtime-preview",
+            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        ))]
+        if let Some(fence) = fence {
+            return fence
+                .admit(target, is_current)
+                .then_some(())
+                .ok_or(PoolError::AdmissionRefused);
+        }
+        is_current()
             .then_some(())
             .ok_or(PoolError::AdmissionRefused)
     });
@@ -4729,6 +4757,7 @@ async fn dispatch_attempt(
     } = context;
     #[cfg(any(
         feature = "offload-runtime-preview",
+        feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     let mut cloud_headers = None;
@@ -4744,6 +4773,11 @@ async fn dispatch_attempt(
             all(test, unix, feature = "forecasting", feature = "offload-profile-api")
         ))]
         DispatchInput::PlannedCloud(body, cloud) => {
+            cloud_headers = Some(cloud.headers);
+            body
+        }
+        #[cfg(feature = "ordinary-offload-preview")]
+        DispatchInput::PlannedOrdinaryCloud(body, cloud) => {
             cloud_headers = Some(cloud.headers);
             body
         }
@@ -4779,6 +4813,7 @@ async fn dispatch_attempt(
         Err(error) => {
             #[cfg(any(
                 feature = "offload-runtime-preview",
+                feature = "ordinary-offload-preview",
                 all(test, unix, feature = "forecasting", feature = "offload-profile-api")
             ))]
             if cloud_headers.is_some() {
@@ -4796,6 +4831,7 @@ async fn dispatch_attempt(
         .header("content-type", "application/json");
     #[cfg(any(
         feature = "offload-runtime-preview",
+        feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     let cloud = cloud_headers.is_some();
@@ -4803,11 +4839,13 @@ async fn dispatch_attempt(
     // with an independent remote execution ID.
     #[cfg(any(
         feature = "offload-runtime-preview",
+        feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     let idempotency_header = if cloud { None } else { idempotency_header };
     #[cfg(any(
         feature = "offload-runtime-preview",
+        feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     if let Some(headers) = cloud_headers {
@@ -4860,6 +4898,7 @@ async fn dispatch_attempt(
             let _ = lease.release();
             #[cfg(any(
                 feature = "offload-runtime-preview",
+                feature = "ordinary-offload-preview",
                 all(test, unix, feature = "forecasting", feature = "offload-profile-api")
             ))]
             if cloud {
@@ -4883,12 +4922,11 @@ async fn dispatch_attempt(
     } = response;
     #[cfg(any(
         feature = "offload-runtime-preview",
+        feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
     ))]
     if cloud {
-        return Ok(crate::offload_http::cloud_response(
-            status, &headers, &body,
-        ));
+        return Ok(crate::offload_http::cloud_response(status, &headers, &body));
     }
     let cold_start = header_first(&headers, "x-cold-start")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
@@ -4942,7 +4980,8 @@ fn pool_failure(
             test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider",
-            feature = "containerd-backend"
+            feature = "containerd-backend",
+            feature = "ordinary-offload-preview"
         ))]
         PoolError::AdmissionRefused => Ok(TerminalAnswer::error(
             "RUNTIME_HANDLER_SATURATED",

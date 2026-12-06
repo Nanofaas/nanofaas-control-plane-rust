@@ -173,9 +173,10 @@ Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
 Il controllo di selezione rifiuta l’accoppiata Docker e Kubernetes.
 
-L’accettazione dell’offload ordinario parte da `ALWAYS` sul binario, poi
-verifica `DEPTH` e `EST_WAIT` con una replica locale occupata. Va provato
-anche il replay della chiave e l’assenza di un secondo inoltro. Per il P2P,
+L’[anteprima privata `ALWAYS`](testing/one-shot-offload-actuation.md#offload-ordinario)
+passa l’inoltro su due binari, il replay della chiave e il divieto del
+secondo hop. Restano da verificare `DEPTH` e `EST_WAIT` con una replica
+locale occupata. Per il P2P,
 la [prova locale a due processi](../tools/java-oracles/p2p-membership/README.md#neighbor-limits-from-startup-configuration)
 verifica il limite massimo di vicini impostato all’avvio nel roster. La composizione pubblica dei due moduli richiede ancora la verifica
 dei rispettivi percorsi di prodotto.

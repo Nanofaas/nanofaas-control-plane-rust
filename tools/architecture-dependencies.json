@@ -19,7 +19,7 @@
     "runtime-config",
     "sync-queue"
   ],
-  "standalone_features": ["containerd-backend", "offload-profile-api", "offload-runtime-preview", "p2p-membership-preview"],
+  "standalone_features": ["containerd-backend", "offload-profile-api", "offload-runtime-preview", "ordinary-offload-preview", "p2p-membership-preview"],
   "requires_any": {
     "autoscaler": ["async-queue", "sync-queue"],
     "concurrency-control": ["async-queue", "sync-queue"]

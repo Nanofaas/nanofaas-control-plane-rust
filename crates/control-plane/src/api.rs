@@ -662,22 +662,8 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             );
                         }
                     };
-                    let dispatch_input = match dispatch_input(&dispatch, input, metadata, &headers)
-                    {
-                        Ok(input) => input,
-                        Err(_) => return bad_request(),
-                    };
-                    #[cfg(any(
-                        feature = "offload-runtime-preview",
-                        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
-                    ))]
-                    let dispatch_input = match planned_offload_input(
-                        &state,
-                        &name,
-                        generation,
-                        input,
-                        &headers,
-                        dispatch_input,
+                    let dispatch_input = match fresh_sync_input(
+                        &state, &name, generation, &dispatch, input, metadata, &headers,
                     ) {
                         Ok(input) => input,
                         Err(response) => return *response,
@@ -828,6 +814,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             false
         }
     };
+    #[cfg(all(
+        feature = "ordinary-offload-preview",
+        any(feature = "async-queue", feature = "sync-queue")
+    ))]
+    let offload_managed = offload_managed
+        || crate::offload_http::eager_target(dispatch.offload.as_ref(), &headers).is_some();
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     if !offload_managed
         && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
@@ -852,19 +844,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             );
         }
     };
-    let dispatch_input = match dispatch_input(&dispatch, input, metadata, &headers) {
+    let dispatch_input = match fresh_sync_input(
+        &state, &name, generation, &dispatch, input, metadata, &headers,
+    ) {
         Ok(input) => input,
-        Err(_) => return bad_request(),
+        Err(response) => return *response,
     };
-    #[cfg(any(
-        feature = "offload-runtime-preview",
-        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
-    ))]
-    let dispatch_input =
-        match planned_offload_input(&state, &name, generation, input, &headers, dispatch_input) {
-            Ok(input) => input,
-            Err(response) => return *response,
-        };
     // The canonical input owns its copy of the raw lexeme (LOCAL) or the
     // forwarded body (EXTERNAL). Release the parsed ingress view and the
     // original request buffer before the caller wait so both are not retained
@@ -1049,43 +1034,65 @@ fn dispatch_input(
     }
 }
 
-#[cfg(any(
-    feature = "offload-runtime-preview",
-    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
-))]
-fn planned_offload_input(
+fn fresh_sync_input(
     state: &AppState,
     name: &str,
     generation: u64,
+    dispatch: &DispatchSpec,
     input: &RawValue,
+    metadata: Option<BTreeMap<String, String>>,
     headers: &HeaderMap,
-    dispatch_input: DispatchInput,
 ) -> Result<DispatchInput, Box<Response>> {
-    use crate::offload_invocation::{IngressRoute, RouteRefusal};
-    let Some(ingress) = state.offload_ingress() else {
-        return Ok(dispatch_input);
-    };
-    match ingress.select(name, generation, input, headers) {
-        Ok(None) => Ok(dispatch_input),
-        Ok(Some(route)) => match (dispatch_input, route) {
-            (DispatchInput::External(body), IngressRoute::Local(fence)) => {
-                Ok(DispatchInput::PlannedLocal(body, fence))
+    let _ = (state, name, generation);
+
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
+    if let Some(ingress) = state.offload_ingress() {
+        use crate::offload_invocation::{IngressRoute, RouteRefusal};
+        match ingress.select(name, generation, input, headers) {
+            Ok(None) => {}
+            Ok(Some(route)) => {
+                if dispatch.execution_mode == ExecutionMode::Local {
+                    return Err(Box::new(service_unavailable()));
+                }
+                let body = upstream_body(input, metadata, filtered_caller_headers(headers))
+                    .map_err(|_| Box::new(bad_request()))?
+                    .into();
+                return Ok(match route {
+                    IngressRoute::Local(fence) => DispatchInput::PlannedLocal(body, fence),
+                    IngressRoute::Cloud(cloud) => {
+                        DispatchInput::PlannedCloud(body, Box::new(cloud))
+                    }
+                    IngressRoute::LocalThenCloud(cloud) => {
+                        DispatchInput::PlannedLocalThenCloud(body, Box::new(cloud))
+                    }
+                });
             }
-            (DispatchInput::External(body), IngressRoute::Cloud(cloud)) => {
-                Ok(DispatchInput::PlannedCloud(body, Box::new(cloud)))
+            Err(RouteRefusal::Calibration) => {
+                return Err(Box::new(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ONE_SHOT_INPUT",
+                    "Workload differs from calibration",
+                )));
             }
-            (DispatchInput::External(body), IngressRoute::LocalThenCloud(cloud)) => {
-                Ok(DispatchInput::PlannedLocalThenCloud(body, Box::new(cloud)))
-            }
-            _ => Err(Box::new(service_unavailable())),
-        },
-        Err(RouteRefusal::Calibration) => Err(Box::new(api_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ONE_SHOT_INPUT",
-            "Workload differs from calibration",
-        ))),
-        Err(RouteRefusal::Unavailable) => Err(Box::new(service_unavailable())),
+            Err(RouteRefusal::Unavailable) => return Err(Box::new(service_unavailable())),
+        }
     }
+
+    #[cfg(feature = "ordinary-offload-preview")]
+    if let Some(endpoint) = crate::offload_http::eager_target(dispatch.offload.as_ref(), headers) {
+        let forward = crate::offload_http::OrdinaryCloudForward::new(endpoint, name, headers);
+        let body = upstream_body(input, metadata, filtered_caller_headers(headers))
+            .map_err(|_| Box::new(bad_request()))?;
+        return Ok(DispatchInput::PlannedOrdinaryCloud(
+            body.into(),
+            Box::new(forward),
+        ));
+    }
+
+    dispatch_input(dispatch, input, metadata, headers).map_err(|_| Box::new(bad_request()))
 }
 
 async fn enqueue(state: AppState, name: String, request: Request) -> Response {

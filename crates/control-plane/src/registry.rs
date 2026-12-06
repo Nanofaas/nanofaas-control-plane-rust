@@ -373,6 +373,10 @@ pub struct DispatchSpec {
     /// Per-function pending-work cap; the engine applies `max(1, queue_size)`.
     pub queue_size: i32,
     pub endpoint_url: Option<String>,
+    /// The function-level offload policy captured from the same authoritative
+    /// dispatch snapshot as the rest of this spec.
+    #[cfg(feature = "ordinary-offload-preview")]
+    pub offload: Option<nanofaas_protocol::OffloadPolicy>,
     /// True for a published deployment owned by the private containerd provider.
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     pub(crate) containerd_deployment: bool,
@@ -1272,6 +1276,8 @@ impl Registry {
                         max_retries: function.response.max_retries,
                         queue_size: function.response.queue_size,
                         endpoint_url: function.response.endpoint_url.clone(),
+                        #[cfg(feature = "ordinary-offload-preview")]
+                        offload: function.response.offload.clone(),
                         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
                         containerd_deployment: function.response.deployment_backend.as_deref()
                             == Some(CONTAINERD_BACKEND_ID),

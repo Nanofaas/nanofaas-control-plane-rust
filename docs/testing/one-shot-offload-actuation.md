@@ -612,16 +612,22 @@ richieste già inoltrate l’esecuzione resta locale. Il ramo remoto non
 consuma uno slot di replica locale e completa attraverso il proprietario
 dell’esecuzione già ammessa.
 
-La fixture `offload_eager_process` avvia due control plane su loopback.
-Il primo ha una funzione LOCAL con `ALWAYS`, il secondo espone la stessa
-funzione tramite un upstream che risponde con un valore distinto. La
-prova controlla anche un header applicativo, il percorso locale con
-`enabled: false` e il rifiuto di un secondo inoltro. Sulla release Rust
-`2f9652d` la prima invocazione restituisce il valore locale. Questo
-percorso è indipendente dai peer e dal ciclo one-shot.
+L’anteprima privata `ordinary-offload-preview` implementa `ALWAYS` con
+destinazione HTTP o HTTPS impostata sulla funzione. La fixture
+`offload_eager_process` avvia due control plane su loopback. Il primo ha
+una funzione LOCAL con `ALWAYS`. Il secondo espone la stessa funzione
+tramite un upstream che restituisce un valore distinto. Passano l’inoltro
+dell’header applicativo, il percorso locale con `enabled: false`, il
+divieto del secondo hop e il replay con la stessa chiave senza ripetere
+l’inoltro. Il grafo normale e di build della feature isolata coincide
+con quello del core. Restano aperti i default globali, l’header di
+risposta `X-NanoFaaS-Offloaded` e l’inoltro per pressione. La feature
+resta fuori dalle ricette pubbliche.
 
 ```sh
-NANOFAAS_TEST_OFFLOAD_BINARY="$binary" \
+cargo build --locked --offline --no-default-features \
+  --features ordinary-offload-preview -p nanofaas-control-plane
+NANOFAAS_TEST_OFFLOAD_BINARY="$PWD/target/debug/nanofaas-control-plane" \
   cargo test --locked --offline --no-default-features \
     -p nanofaas-control-plane --test offload_eager_process -- --ignored
 ```

@@ -1,12 +1,91 @@
-//! HTTP response decoding shared by offload paths.
+//! HTTP forwarding and response decoding shared by offload paths.
+//!
+//! An ordinary forward reuses the owned HTTP pool and the shared cloud response
+//! decoder, but carries no one-shot epoch fence. It is only generation-checked
+//! at send time and never relays an incoming `X-NanoFaaS-Offload-Hop`.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use serde_json::value::RawValue;
 
 use crate::invocation::{TerminalAnswer, TerminalState};
 use nanofaas_protocol::{ErrorInfo, OutputValue};
+
+/// The ordinary hop target. It deliberately has no `RouteFence`: the caller
+/// reuses only the generation check that the one-shot fence performs.
+#[cfg(feature = "ordinary-offload-preview")]
+#[derive(Debug, Clone)]
+pub struct OrdinaryCloudForward {
+    pub(crate) endpoint: String,
+    pub(crate) headers: HeaderMap,
+}
+
+#[cfg(feature = "ordinary-offload-preview")]
+impl OrdinaryCloudForward {
+    pub(crate) fn new(mut endpoint: url::Url, name: &str, caller: &HeaderMap) -> Self {
+        endpoint
+            .path_segments_mut()
+            .expect("HTTP target has path segments")
+            .pop_if_empty()
+            .extend(["v1", "functions", &format!("{name}:invoke")]);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-nanofaas-offload-hop",
+            axum::http::HeaderValue::from_static("1"),
+        );
+        for header in ["traceparent", "tracestate"] {
+            if let Some(value) = caller.get(header) {
+                headers.insert(header, value.clone());
+            }
+        }
+        for (header, value) in crate::invocation::application_request_headers(caller) {
+            if header.as_str().starts_with("proxy-")
+                || matches!(
+                    header.as_str(),
+                    "x-nanofaas-terminal-execution-id"
+                        | "content-type"
+                        | "content-encoding"
+                        | "accept"
+                        | "accept-encoding"
+                        | "expect"
+                        | "user-agent"
+                        | "te"
+                        | "trailer"
+                        | "upgrade"
+                )
+            {
+                continue;
+            }
+            headers.insert(header.clone(), value.clone());
+        }
+        Self {
+            endpoint: endpoint.into(),
+            headers,
+        }
+    }
+}
+
+/// Select the ordinary eager target from the same policy as the dispatch snapshot.
+#[cfg(feature = "ordinary-offload-preview")]
+pub(crate) fn eager_target(
+    policy: Option<&nanofaas_protocol::OffloadPolicy>,
+    headers: &HeaderMap,
+) -> Option<url::Url> {
+    let policy = policy?;
+    if policy.enabled == Some(false)
+        || headers.contains_key("x-nanofaas-offload-hop")
+        || !policy
+            .mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("ALWAYS"))
+    {
+        return None;
+    }
+    let endpoint = url::Url::parse(policy.target_url.as_deref()?.trim()).ok()?;
+    (matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some()).then_some(endpoint)
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -235,6 +235,7 @@ mod offload_invocation;
 
 #[cfg(any(
     feature = "offload-runtime-preview",
+    feature = "ordinary-offload-preview",
     all(test, unix, feature = "forecasting", feature = "offload-profile-api")
 ))]
 mod offload_http;

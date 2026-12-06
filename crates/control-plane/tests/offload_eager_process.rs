@@ -83,6 +83,33 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     }
     assert_eq!(upstream.requests().len(), 1);
 
+    let mut keyed_headers = content_type.to_vec();
+    keyed_headers.push(("Idempotency-Key".into(), "keep-local".into()));
+    let keyed = request(
+        api,
+        "POST",
+        "/v1/functions/echo:invoke",
+        &keyed_headers,
+        input,
+    )
+    .await;
+    assert_eq!(keyed.status, 200, "{}", keyed.text());
+    assert_eq!(keyed.json()["output"], json!({"target":"remote"}));
+    let replay = request(
+        api,
+        "POST",
+        "/v1/functions/echo:invoke",
+        &keyed_headers,
+        br#"{"input":{"target":"changed"}}"#,
+    )
+    .await;
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    assert_eq!(replay.json()["executionId"], keyed.json()["executionId"]);
+    assert_eq!(replay.json()["output"], keyed.json()["output"]);
+    let captured = upstream.requests();
+    assert_eq!(captured.len(), 2);
+    assert!(captured[1].header("idempotency-key").is_none());
+
     origin.sigterm();
     remote.sigterm();
     assert!(origin.wait(Duration::from_secs(5)).await.status.success());
