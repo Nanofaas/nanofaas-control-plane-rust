@@ -41,6 +41,30 @@ pub(super) struct PreparedAuction {
 }
 
 impl PeerFence {
+    fn capture(
+        local: LocalContact,
+        incarnation: Arc<str>,
+        membership: Membership,
+        members: Option<Members>,
+    ) -> Self {
+        let members = members.unwrap_or_else(|| membership());
+        Self {
+            local,
+            incarnation,
+            membership,
+            members,
+        }
+    }
+
+    fn incarnations(&self) -> Arc<BTreeMap<String, String>> {
+        Arc::new(
+            self.members
+                .iter()
+                .map(|(node, contact)| (node.clone(), contact.incarnation.clone()))
+                .collect(),
+        )
+    }
+
     pub(super) fn current(&self) -> bool {
         same_session(&self.local, &self.incarnation) && (self.membership)() == self.members
     }
@@ -189,23 +213,12 @@ impl Owner {
             .get_or_insert_with(|| Arc::from(session.as_str()));
         self.lifecycle.grid = Some((settings.anchor, settings.period));
         self.administration.send_modify(|status| status.busy = true);
-        let contacts = members.unwrap_or_else(|| membership());
-        let members = Arc::new(
-            contacts
-                .iter()
-                .map(|(node, contact)| (node.clone(), contact.incarnation.clone()))
-                .collect(),
-        );
-        let peers = PeerFence {
-            local,
-            incarnation: Arc::clone(&incarnation),
-            membership,
-            members: contacts,
-        };
+        let peers = PeerFence::capture(local, Arc::clone(&incarnation), membership, members);
         let current = || peers_current() && peers.current();
         if !current() {
             return Err(PrepareError::Failed("PEER_CHANGED"));
         }
+        let members = peers.incarnations();
         let state = self.state.clone();
         let configured = tokio::task::spawn_blocking(move || {
             let node = &state.config().forecasting.node_id;
