@@ -791,12 +791,12 @@ mod tests {
     }
 
     #[test]
-    fn java_default_is_valid_but_not_buildable() {
+    fn java_default_and_independent_modules_are_buildable() {
         let modules = resolve_selection(Some("java-default"), None).unwrap();
         let (buildable, missing) = buildability(&modules);
-        assert!(!buildable);
-        assert_eq!(missing, ["offload"]);
-        assert!(describe_selection(&modules).contains("buildable now: no"));
+        assert!(buildable);
+        assert!(missing.is_empty());
+        assert!(describe_selection(&modules).contains("buildable now: yes"));
         let async_queue = resolve_selection(None, Some("async-queue")).unwrap();
         assert_eq!(async_queue, ["async-queue"]);
         assert!(buildability(&async_queue).0);
@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn unimplemented_build_is_refused_before_cargo() {
-        let modules = resolve_selection(Some("java-default"), None).unwrap();
+        let modules = vec!["fixture-unimplemented-module".to_owned()];
         let output = TempDir::new("refusal");
         let missing_output = output.path().join("artifact");
         let error = run_build(

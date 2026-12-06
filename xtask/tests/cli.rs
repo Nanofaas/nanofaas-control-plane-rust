@@ -30,13 +30,13 @@ fn core_validation_is_architecturally_valid_and_buildable() {
 }
 
 #[test]
-fn java_default_is_valid_but_reports_unimplemented_modules() {
+fn java_default_selects_the_buildable_offload_module() {
     let output = xtask(&["modules", "validate", "--preset", "java-default"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
     assert!(text.contains("async-queue"), "{text}");
-    assert!(text.contains("buildable now: no"), "{text}");
-    assert!(text.contains("unimplemented:"), "{text}");
+    assert!(text.contains("offload"), "{text}");
+    assert!(text.contains("buildable now: yes"), "{text}");
 }
 
 #[test]
@@ -177,8 +177,8 @@ fn invalid_recipe_never_creates_artifact_output() {
             "unknown",
         ),
         (
-            base.replace("modules: []", "modules: [offload]"),
-            "not implemented",
+            base.replace("modules: []", "modules: [forecasting-wasm]"),
+            "requires",
         ),
         (
             format!("{base}functions: []\n"),
@@ -247,24 +247,20 @@ fn selector_errors_exit_nonzero() {
 }
 
 #[test]
-fn unimplemented_build_is_refused_before_creating_output() {
-    let output_dir = temp_output("java-default-refusal");
+fn incompatible_provider_build_is_refused_before_creating_output() {
+    let output_dir = temp_output("conflicting-provider-refusal");
     let _ = std::fs::remove_dir_all(&output_dir);
     let output = xtask(&[
         "build",
-        "--preset",
-        "java-default",
+        "--modules",
+        "container-deployment-provider,k8s-deployment-provider",
         "--profile",
         "release",
         "--output",
         output_dir.to_str().expect("UTF-8 path"),
     ]);
     assert!(!output.status.success(), "{}", stdout(&output));
-    assert!(
-        stderr(&output).contains("not implemented"),
-        "{}",
-        stderr(&output)
-    );
+    assert!(stderr(&output).contains("conflict"), "{}", stderr(&output));
     assert!(
         !output_dir.exists(),
         "refusal must happen before Cargo or output creation"
