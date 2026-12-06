@@ -20,7 +20,7 @@ use crate::{
     generation::format_uuid_v4,
     p2p_bootstrap_policy::{file_sharing, identity_and_seeds},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
-    p2p_membership_service::MembershipService,
+    p2p_membership_service::{EmptyRequestHandler, MembershipService},
     p2p_membership_sync::Member,
     p2p_node_cache::LocalNodeInformation,
     p2p_settings::{Sharing, saved_sharing},
@@ -86,14 +86,6 @@ impl MembershipRuntime {
             address: String::new(),
             namespace: "default".into(),
         };
-        let service = MembershipService::start_with_host(
-            SocketAddr::new(bind_ip, settings.port),
-            local,
-            seeds,
-            PREVIEW_CAPACITY,
-            Some(host),
-        )
-        .await?;
         let base = file_sharing(
             &file.config,
             Sharing {
@@ -107,6 +99,26 @@ impl MembershipRuntime {
             base
         });
         let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
+        let reader = information.reader();
+        let service = MembershipService::start_with_host(
+            SocketAddr::new(bind_ip, settings.port),
+            local,
+            seeds,
+            PREVIEW_CAPACITY,
+            Some(host),
+            Some(EmptyRequestHandler::new(
+                "nanofaas.node-info.v1",
+                move || reader.encode().ok(),
+            )),
+        )
+        .await;
+        let service = match service {
+            Ok(service) => service,
+            Err(error) => {
+                let _ = information.close().await;
+                return Err(error);
+            }
+        };
         let writer = if let Some(store) = store {
             let mut state = file.state;
             let changed_id = state.node_id.as_deref() != Some(&id);

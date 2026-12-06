@@ -70,9 +70,29 @@ struct Samples {
     resources: Sample<ResourceInfo>,
 }
 
-pub(crate) struct LocalNodeInformation {
+#[derive(Clone)]
+pub(crate) struct LocalInformationReader {
     node_id: String,
     samples: watch::Receiver<Samples>,
+}
+
+impl LocalInformationReader {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, p2p_node_information::CodecError> {
+        let samples = self.samples.borrow().clone();
+        let now = Instant::now();
+        p2p_node_information::encode_bounded(&NodeInformation {
+            schema_version: 1,
+            node_id: self.node_id.clone(),
+            sampled_at: Timestamp::now(),
+            functions: samples.functions.aged(now),
+            images: samples.images.aged(now),
+            resources: samples.resources.aged(now),
+        })
+    }
+}
+
+pub(crate) struct LocalNodeInformation {
+    reader: LocalInformationReader,
     stop: watch::Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
@@ -114,32 +134,22 @@ impl LocalNodeInformation {
             })
         });
         Self {
-            node_id,
-            samples,
+            reader: LocalInformationReader { node_id, samples },
             stop,
             worker,
         }
     }
 
+    pub(crate) fn reader(&self) -> LocalInformationReader {
+        self.reader.clone()
+    }
+
     pub(crate) fn route(&self) -> Router {
-        let samples = self.samples.clone();
-        let node_id = self.node_id.clone();
+        let reader = self.reader();
         Router::new().route(
             "/v1/admin/p2p/information",
             get(move || async move {
-                let info = {
-                    let samples = samples.borrow().clone();
-                    let now = Instant::now();
-                    NodeInformation {
-                        schema_version: 1,
-                        node_id,
-                        sampled_at: Timestamp::now(),
-                        functions: samples.functions.aged(now),
-                        images: samples.images.aged(now),
-                        resources: samples.resources.aged(now),
-                    }
-                };
-                match p2p_node_information::encode_bounded(&info) {
+                match reader.encode() {
                     Ok(bytes) => {
                         ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
                     }

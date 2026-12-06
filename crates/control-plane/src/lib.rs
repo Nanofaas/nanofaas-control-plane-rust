@@ -144,7 +144,7 @@ mod offload_actuation;
 #[cfg(all(test, unix))]
 mod offload_epoch_lifecycle;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_application_envelope;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_bootstrap_policy;

@@ -1300,8 +1300,10 @@ La proiezione delle funzioni include nome, modalità effettiva, immagine
 e backend. Le categorie disabilitate non interrogano le rispettive fonti.
 La preview privata espone la cache locale con `GET /v1/admin/p2p/information`
 sul listener API quando partecipazione e amministrazione sono entrambe attive.
-Le categorie si aggiornano in background. Restano aperti lo scambio tra peer
-e gli altri endpoint amministrativi.
+Le categorie si aggiornano in background. Un peer ammesso può già leggere
+la stessa cache sul topic `nanofaas.node-info.v1`, come verificato con un
+membro Java. Restano aperti l'invio di richieste da Rust, le osservazioni
+remote e gli altri endpoint amministrativi.
 [Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
 
 L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.

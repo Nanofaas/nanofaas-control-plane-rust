@@ -100,8 +100,9 @@ the cache age. Missing inventory is reported as unavailable.
 
 Resource observations include function workload and finite cgroup v2 memory
 readings when available. CPU and JVM fields stay absent in this increment.
-The collector runs in the private preview. Application-message composition
-and remote peer observations are pending.
+The collector runs in the private preview and supplies local observations
+to HTTP and admitted peer requests. Outbound polling and remote peer
+observations are pending.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -161,3 +162,12 @@ Java waits for a normal membership event, then uses `PeerCluster.request` to
 send the application request. The fixture checks response correlation through
 the Java client and decodes the Rust snapshot with the original Java codec.
 The Rust application route serves this request with no HTTP admin flag.
+The fixture retries once on timeout because each member publishes admission
+independently. It also checks that the topic gives no reply to a nonempty
+request.
+
+With the peer responder enabled in the x86-64 Linux release, the binary
+weighed 10,043,944 bytes (SHA-256
+`50763d13c2e7c6b84002acd011d4449d9818b4d20eebeb615ba965766288f2ae`).
+The Rust process reported 6,284 KiB of `VmHWM` in the one-peer loopback
+fixture, with sharing disabled and no function workload.
