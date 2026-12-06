@@ -1213,6 +1213,12 @@ diretto. Una prova separata termina il peer senza shutdown e verifica che sparis
 dalla membership. Restano da riprodurre il ciclo e la rimozione per guasto
 fra un peer Java e un peer Rust.
 [Prova Java e tipi osservati](../tools/java-oracles/p2p-membership/README.md)
+Il codec Rust tipizzato legge e riscrive `sc/membership/sync` e
+`sc/membership/syncAck` byte per byte sulle catture Java. Una
+controprova con il codec del commit Java fissato passa in entrambe
+le direzioni, inclusi riferimenti condivisi e alias Unicode. Il
+codec resta nella composizione dei test. Restano il trasporto di
+membership, lo scambio metadata e il join misto tra nodi.
 Il [test sullo scambio metadata](../tools/java-oracles/p2p-membership/README.md#metadata-correlation-gates-admission)
 verifica che Java pubblichi il peer solo dopo la risposta correlata. Il
 payload di default è il valore nullo serializzato da ScalaCube. Le

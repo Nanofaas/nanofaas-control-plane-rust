@@ -1,0 +1,553 @@
+//! Typed ScalaCube membership sync and ack frames. Only the pinned membership
+//! classes and their Externalizable fields can be decoded here.
+
+use std::{collections::BTreeMap, io, sync::Arc};
+
+use crate::p2p_frame::MAX_PAYLOAD_BYTES;
+use crate::p2p_java_wire::{
+    BASE_WIRE_HANDLE, CLASS_DESCRIPTOR, END_BLOCK_DATA, ENUM, NULL, OBJECT, REFERENCE, Reader,
+    STREAM_HEADER, STRING, invalid, write_block, write_modified_utf,
+};
+
+// SyncData.readExternal allocates from a signed count. The original
+// PeerClusterCodec bounds it before ScalaCube can allocate its list.
+const MAX_RECORDS: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SyncKind {
+    Sync,
+    Ack,
+}
+
+impl SyncKind {
+    fn qualifier(self) -> &'static str {
+        match self {
+            Self::Sync => "sc/membership/sync",
+            Self::Ack => "sc/membership/syncAck",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MemberStatus {
+    Alive,
+    Suspect,
+    Leaving,
+    Dead,
+}
+
+impl MemberStatus {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Alive => "ALIVE",
+            Self::Suspect => "SUSPECT",
+            Self::Leaving => "LEAVING",
+            Self::Dead => "DEAD",
+        }
+    }
+
+    fn from_name(name: &str) -> io::Result<Self> {
+        match name {
+            "ALIVE" => Ok(Self::Alive),
+            "SUSPECT" => Ok(Self::Suspect),
+            "LEAVING" => Ok(Self::Leaving),
+            "DEAD" => Ok(Self::Dead),
+            _ => Err(invalid("unknown ScalaCube member status")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Member {
+    pub(crate) id: String,
+    pub(crate) alias: Option<String>,
+    pub(crate) address: String,
+    pub(crate) namespace: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MembershipRecord {
+    pub(crate) member: Arc<Member>,
+    pub(crate) status: MemberStatus,
+    pub(crate) incarnation: i32,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct MembershipSync {
+    pub(crate) kind: SyncKind,
+    pub(crate) sender: String,
+    pub(crate) correlation: String,
+    pub(crate) records: Vec<Arc<MembershipRecord>>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Class {
+    Sync,
+    Record,
+    Member,
+    Status,
+    Enum,
+}
+
+impl Class {
+    fn fields(self) -> (&'static str, u64, u8) {
+        match self {
+            Self::Sync => ("io.scalecube.cluster.membership.SyncData", 1, 0x0c),
+            Self::Record => ("io.scalecube.cluster.membership.MembershipRecord", 1, 0x0c),
+            Self::Member => ("io.scalecube.cluster.Member", 1, 0x0c),
+            Self::Status => ("io.scalecube.cluster.membership.MemberStatus", 0, 0x12),
+            Self::Enum => ("java.lang.Enum", 0, 0x12),
+        }
+    }
+}
+
+enum Handle {
+    Class(Class),
+    String(String),
+    Member(Arc<Member>),
+    Record(Arc<MembershipRecord>),
+    Status(MemberStatus),
+    Pending,
+}
+
+struct Decoder<'a> {
+    reader: Reader<'a>,
+    handles: Vec<Handle>,
+}
+
+impl Decoder<'_> {
+    fn reference(&mut self) -> io::Result<&Handle> {
+        let index = self
+            .reader
+            .read_u32()?
+            .checked_sub(BASE_WIRE_HANDLE)
+            .ok_or_else(|| invalid("invalid membership handle"))?;
+        self.handles
+            .get(index as usize)
+            .ok_or_else(|| invalid("unknown membership handle"))
+    }
+
+    fn string(&mut self) -> io::Result<String> {
+        match self.reader.read_u8()? {
+            STRING => {
+                let value = self.reader.read_raw_utf()?;
+                self.handles.push(Handle::String(value.clone()));
+                Ok(value)
+            }
+            REFERENCE => match self.reference()? {
+                Handle::String(value) => Ok(value.clone()),
+                _ => Err(invalid("membership handle is not a string")),
+            },
+            _ => Err(invalid("expected a membership string")),
+        }
+    }
+
+    fn class(&mut self, class: Class) -> io::Result<()> {
+        match self.reader.read_u8()? {
+            REFERENCE => {
+                if !matches!(self.reference()?, Handle::Class(actual) if *actual == class) {
+                    return Err(invalid("unexpected membership class reference"));
+                }
+            }
+            CLASS_DESCRIPTOR => {
+                let (name, uid, flags) = class.fields();
+                if self.reader.read_raw_class_name()? != name.as_bytes()
+                    || self.reader.read_u64()? != uid
+                    || self.reader.read_u8()? != flags
+                    || self.reader.read_u16()? != 0
+                    || self.reader.read_u8()? != END_BLOCK_DATA
+                {
+                    return Err(invalid("unexpected membership class descriptor"));
+                }
+                self.handles.push(Handle::Class(class));
+                if class == Class::Status {
+                    self.class(Class::Enum)?;
+                } else if self.reader.read_u8()? != NULL {
+                    return Err(invalid("unexpected membership superclass"));
+                }
+            }
+            _ => return Err(invalid("missing membership class descriptor")),
+        }
+        Ok(())
+    }
+
+    fn object(&mut self, class: Class) -> io::Result<usize> {
+        self.class(class)?;
+        let index = self.handles.len();
+        self.handles.push(Handle::Pending);
+        Ok(index)
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        self.reader.expect_block_consumed()?;
+        if self.reader.read_u8()? != END_BLOCK_DATA {
+            return Err(invalid("missing end of membership object"));
+        }
+        Ok(())
+    }
+
+    fn member(&mut self) -> io::Result<Arc<Member>> {
+        match self.reader.read_u8()? {
+            REFERENCE => match self.reference()? {
+                Handle::Member(member) => Ok(member.clone()),
+                _ => Err(invalid("membership handle is not a member")),
+            },
+            OBJECT => {
+                let handle = self.object(Class::Member)?;
+                let id = self.reader.read_block_utf()?;
+                let alias = self
+                    .reader
+                    .read_block_bool()?
+                    .then(|| self.reader.read_block_utf())
+                    .transpose()?;
+                let address = self.reader.read_block_utf()?;
+                let namespace = self.reader.read_block_utf()?;
+                self.end()?;
+                let member = Arc::new(Member {
+                    id,
+                    alias,
+                    address,
+                    namespace,
+                });
+                self.handles[handle] = Handle::Member(Arc::clone(&member));
+                Ok(member)
+            }
+            _ => Err(invalid("expected ScalaCube member")),
+        }
+    }
+
+    fn status(&mut self) -> io::Result<MemberStatus> {
+        match self.reader.read_u8()? {
+            REFERENCE => match self.reference()? {
+                Handle::Status(status) => Ok(*status),
+                _ => Err(invalid("membership handle is not a status")),
+            },
+            ENUM => {
+                let handle = self.object(Class::Status)?;
+                let status = MemberStatus::from_name(&self.string()?)?;
+                self.handles[handle] = Handle::Status(status);
+                Ok(status)
+            }
+            _ => Err(invalid("expected ScalaCube member status")),
+        }
+    }
+
+    fn record(&mut self) -> io::Result<Arc<MembershipRecord>> {
+        match self.reader.read_u8()? {
+            REFERENCE => match self.reference()? {
+                Handle::Record(record) => Ok(record.clone()),
+                _ => Err(invalid("membership handle is not a record")),
+            },
+            OBJECT => {
+                let handle = self.object(Class::Record)?;
+                let member = self.member()?;
+                let status = self.status()?;
+                let incarnation = self.reader.read_block_i32()?;
+                self.end()?;
+                let record = Arc::new(MembershipRecord {
+                    member,
+                    status,
+                    incarnation,
+                });
+                self.handles[handle] = Handle::Record(Arc::clone(&record));
+                Ok(record)
+            }
+            _ => Err(invalid("expected ScalaCube membership record")),
+        }
+    }
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
+    if bytes.len() > MAX_PAYLOAD_BYTES as usize {
+        return Err(invalid("membership envelope exceeds the frame limit"));
+    }
+    let mut decoder = Decoder {
+        reader: Reader::new(bytes),
+        handles: Vec::new(),
+    };
+    if decoder.reader.read_slice(STREAM_HEADER.len())? != STREAM_HEADER.as_slice()
+        || decoder.reader.read_block_u32()? != 3
+    {
+        return Err(invalid("invalid membership envelope header"));
+    }
+    let mut headers = BTreeMap::new();
+    for _ in 0..3 {
+        let key = decoder.reader.read_bounded_block_utf(6)?;
+        decoder.reader.expect_block_consumed()?;
+        if !matches!(key.as_str(), "q" | "sender" | "cid")
+            || headers.insert(key, decoder.string()?).is_some()
+        {
+            return Err(invalid("unexpected membership header"));
+        }
+    }
+    let kind = match headers.remove("q").as_deref() {
+        Some("sc/membership/sync") => SyncKind::Sync,
+        Some("sc/membership/syncAck") => SyncKind::Ack,
+        _ => return Err(invalid("unsupported membership qualifier")),
+    };
+    let sender = headers
+        .remove("sender")
+        .ok_or_else(|| invalid("missing membership sender"))?;
+    let correlation = headers
+        .remove("cid")
+        .ok_or_else(|| invalid("missing membership correlation"))?;
+    if sender.is_empty() || correlation.is_empty() {
+        return Err(invalid("empty membership sender or correlation"));
+    }
+    if decoder.reader.read_u8()? != OBJECT {
+        return Err(invalid("expected ScalaCube SyncData"));
+    }
+    decoder.object(Class::Sync)?;
+    let count = decoder.reader.read_block_u32()? as usize;
+    decoder.reader.expect_block_consumed()?;
+    if count > MAX_RECORDS || count > decoder.reader.remaining() {
+        return Err(invalid("membership record count exceeds its limit"));
+    }
+    let mut records = Vec::with_capacity(count);
+    for _ in 0..count {
+        records.push(decoder.record()?);
+    }
+    decoder.end()?;
+    if !decoder.reader.is_empty() {
+        return Err(invalid("trailing bytes in membership envelope"));
+    }
+    Ok(MembershipSync {
+        kind,
+        sender,
+        correlation,
+        records,
+    })
+}
+
+struct Encoder {
+    bytes: Vec<u8>,
+    next_handle: u32,
+    classes: [Option<u32>; 5],
+    statuses: [Option<u32>; 4],
+    records: BTreeMap<*const MembershipRecord, u32>,
+    members: BTreeMap<*const Member, u32>,
+}
+
+impl Encoder {
+    fn handle(&mut self) -> u32 {
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        handle
+    }
+
+    fn reference(&mut self, handle: u32) {
+        self.bytes.push(REFERENCE);
+        self.bytes.extend_from_slice(&handle.to_be_bytes());
+    }
+
+    fn class(&mut self, class: Class) -> io::Result<()> {
+        if let Some(handle) = self.classes[class as usize] {
+            self.reference(handle);
+            return Ok(());
+        }
+        self.classes[class as usize] = Some(self.handle());
+        let (name, uid, flags) = class.fields();
+        self.bytes.push(CLASS_DESCRIPTOR);
+        write_modified_utf(&mut self.bytes, name)?;
+        self.bytes.extend_from_slice(&uid.to_be_bytes());
+        self.bytes.extend_from_slice(&[flags, 0, 0, END_BLOCK_DATA]);
+        if class == Class::Status {
+            self.class(Class::Enum)?;
+        } else {
+            self.bytes.push(NULL);
+        }
+        Ok(())
+    }
+
+    fn object(&mut self, token: u8, class: Class) -> io::Result<u32> {
+        self.bytes.push(token);
+        self.class(class)?;
+        Ok(self.handle())
+    }
+
+    fn string(&mut self, value: &str) -> io::Result<()> {
+        self.bytes.push(STRING);
+        self.handle();
+        write_modified_utf(&mut self.bytes, value)
+    }
+
+    fn member(&mut self, member: &Arc<Member>) -> io::Result<()> {
+        let identity = Arc::as_ptr(member);
+        if let Some(handle) = self.members.get(&identity).copied() {
+            self.reference(handle);
+            return Ok(());
+        }
+        let handle = self.object(OBJECT, Class::Member)?;
+        self.members.insert(identity, handle);
+        let mut fields = Vec::new();
+        write_modified_utf(&mut fields, &member.id)?;
+        fields.push(u8::from(member.alias.is_some()));
+        if let Some(alias) = &member.alias {
+            write_modified_utf(&mut fields, alias)?;
+        }
+        write_modified_utf(&mut fields, &member.address)?;
+        write_modified_utf(&mut fields, &member.namespace)?;
+        write_block(&mut self.bytes, &fields)?;
+        self.bytes.push(END_BLOCK_DATA);
+        Ok(())
+    }
+
+    fn record(&mut self, record: &Arc<MembershipRecord>) -> io::Result<()> {
+        let identity = Arc::as_ptr(record);
+        if let Some(handle) = self.records.get(&identity).copied() {
+            self.reference(handle);
+            return Ok(());
+        }
+        let handle = self.object(OBJECT, Class::Record)?;
+        self.records.insert(identity, handle);
+        self.member(&record.member)?;
+
+        let status = record.status as usize;
+        if let Some(handle) = self.statuses[status] {
+            self.reference(handle);
+        } else {
+            self.statuses[status] = Some(self.object(ENUM, Class::Status)?);
+            self.string(record.status.name())?;
+        }
+        write_block(&mut self.bytes, &record.incarnation.to_be_bytes())?;
+        self.bytes.push(END_BLOCK_DATA);
+        Ok(())
+    }
+}
+
+pub(crate) fn encode(message: &MembershipSync) -> io::Result<Vec<u8>> {
+    if message.records.len() > MAX_RECORDS
+        || message.sender.is_empty()
+        || message.correlation.is_empty()
+    {
+        return Err(invalid("invalid membership sync size or headers"));
+    }
+    let mut encoder = Encoder {
+        bytes: STREAM_HEADER.to_vec(),
+        next_handle: BASE_WIRE_HANDLE,
+        classes: [None; 5],
+        statuses: [None; 4],
+        records: BTreeMap::new(),
+        members: BTreeMap::new(),
+    };
+    let mut block = 3u32.to_be_bytes().to_vec();
+    for (name, value) in [
+        ("q", message.kind.qualifier()),
+        ("sender", &message.sender),
+        ("cid", &message.correlation),
+    ] {
+        write_modified_utf(&mut block, name)?;
+        write_block(&mut encoder.bytes, &block)?;
+        block.clear();
+        encoder.string(value)?;
+    }
+    encoder.object(OBJECT, Class::Sync)?;
+    write_block(
+        &mut encoder.bytes,
+        &(message.records.len() as u32).to_be_bytes(),
+    )?;
+    for record in &message.records {
+        encoder.record(record)?;
+        if encoder.bytes.len() >= MAX_PAYLOAD_BYTES as usize {
+            return Err(invalid("membership envelope exceeds the frame limit"));
+        }
+    }
+    encoder.bytes.push(END_BLOCK_DATA);
+    Ok(encoder.bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn captured(kind: &str) -> Vec<u8> {
+        let table =
+            include_str!("../../../tools/java-oracles/p2p-membership/observed-control-wire.tsv");
+        let line = table
+            .lines()
+            .find(|line| line.split('\t').next() == Some(kind))
+            .unwrap();
+        let (_, wire) = line.rsplit_once('\t').unwrap();
+        (0..wire.len())
+            .step_by(2)
+            .map(|offset| u8::from_str_radix(&wire[offset..offset + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn captured_java_sync_and_ack_round_trip_exactly() {
+        for (kind, sender, members) in [
+            (SyncKind::Sync, "127.0.0.1:38047", &["joining"][..]),
+            (SyncKind::Ack, "127.0.0.1:39031", &["joining", "anchor"][..]),
+        ] {
+            let frame = captured(kind.qualifier());
+            let decoded = decode(&frame).unwrap();
+            assert_eq!(decoded.kind, kind);
+            assert_eq!(decoded.sender, sender);
+            assert_eq!(decoded.correlation, "0cfff14b-d7dc-47cf-9c51-42ca539672bd");
+            assert_eq!(decoded.records.len(), members.len());
+            for (record, expected) in decoded.records.iter().zip(members) {
+                assert_eq!(record.member.id, *expected);
+                assert_eq!(record.member.alias.as_deref(), Some(*expected));
+                assert_eq!(record.member.namespace, "default");
+                assert_eq!(record.status, MemberStatus::Alive);
+                assert_eq!(record.incarnation, 0);
+            }
+            assert_eq!(encode(&decoded).unwrap(), frame);
+        }
+    }
+
+    #[test]
+    fn references_preserve_shared_objects_and_java_utf() {
+        let member = Arc::new(Member {
+            id: "edge-one".to_owned(),
+            alias: Some("mélèze\0🙂".to_owned()),
+            address: "127.0.0.1:7733".to_owned(),
+            namespace: "default".to_owned(),
+        });
+        let first = Arc::new(MembershipRecord {
+            member: Arc::clone(&member),
+            status: MemberStatus::Suspect,
+            incarnation: 45,
+        });
+        let message = MembershipSync {
+            kind: SyncKind::Ack,
+            sender: "127.0.0.1:7733".to_owned(),
+            correlation: "roundtrip".to_owned(),
+            records: vec![
+                Arc::clone(&first),
+                Arc::new(MembershipRecord {
+                    member,
+                    status: MemberStatus::Leaving,
+                    incarnation: 46,
+                }),
+                first,
+            ],
+        };
+        let decoded = decode(&encode(&message).unwrap()).unwrap();
+        assert_eq!(decoded, message);
+        assert!(Arc::ptr_eq(&decoded.records[0], &decoded.records[2]));
+        assert!(Arc::ptr_eq(
+            &decoded.records[0].member,
+            &decoded.records[1].member
+        ));
+    }
+
+    #[test]
+    fn decoding_rejects_truncation_and_an_invalid_membership_class() {
+        let mut frame = captured(SyncKind::Ack.qualifier());
+        for length in 0..frame.len() {
+            assert!(
+                decode(&frame[..length]).is_err(),
+                "accepted prefix {length}"
+            );
+        }
+        let marker = b"io.scalecube.cluster.membership.MembershipRecord";
+        let offset = frame
+            .windows(marker.len())
+            .position(|slice| slice == marker)
+            .unwrap();
+        frame[offset] = b'x';
+        assert!(decode(&frame).is_err());
+    }
+}

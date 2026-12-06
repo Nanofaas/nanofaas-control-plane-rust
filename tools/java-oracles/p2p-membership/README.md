@@ -111,3 +111,21 @@ publishes its application-level node information on the separate
 [`nanofaas.node-info.v1` exchange](../p2p-node-information/README.md).
 The Rust join needs the correlated control exchange and the default
 response. Application data stays on its existing typed topic.
+
+
+## Codec Rust per sync e syncAck
+
+Il test Rust `captured_java_sync_and_ack_round_trip_exactly` decodifica
+entrambi i frame Java del join e li riscrive byte per byte. Un altro
+test verifica gli alias Unicode, i riferimenti condivisi del membro
+e del record e gli stati `SUSPECT` e `LEAVING`. Il codec Rust applica
+il limite di frame ScalaCube e il massimo di 10.000 record del codec
+Java. Riconosce solo i descrittori e i tipi previsti per sync e
+syncAck.
+
+Una prova locale con JDK 25 e `PeerClusterCodec` del commit fissato
+ha letto un ack sintetico generato da Rust e l’ha riscritto. Rust ha
+decodificato la riscrittura preservando identità condivise, alias,
+indirizzo, stati e incarnazioni. Questa verifica riguarda i payload
+del codec. Il join di nodi misti richiede ancora l’integrazione dello
+scambio metadata e dei messaggi di controllo.

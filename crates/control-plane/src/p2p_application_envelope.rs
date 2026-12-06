@@ -16,17 +16,11 @@
 use std::io;
 
 use crate::p2p_frame::MAX_PAYLOAD_BYTES;
+use crate::p2p_java_wire::{
+    ARRAY, BASE_WIRE_HANDLE, CLASS_DESCRIPTOR, END_BLOCK_DATA, NULL, REFERENCE, Reader,
+    STREAM_HEADER, STRING, invalid, truncated, write_block, write_modified_utf,
+};
 
-const STREAM_HEADER: [u8; 4] = [0xac, 0xed, 0, 5];
-const BLOCK_DATA: u8 = 0x77;
-const STRING: u8 = 0x74;
-const REFERENCE: u8 = 0x71;
-const NULL: u8 = 0x70;
-const ARRAY: u8 = 0x75;
-const CLASS_DESCRIPTOR: u8 = 0x72;
-const END_BLOCK_DATA: u8 = 0x78;
-const BLOCK_DATA_LONG: u8 = 0x7a;
-const BASE_WIRE_HANDLE: u32 = 0x7e0000;
 const MAX_HEADERS: u32 = 16;
 const BYTE_ARRAY_UID: [u8; 8] = [0xac, 0xf3, 0x17, 0xf8, 0x06, 0x08, 0x54, 0xe0];
 const BYTE_ARRAY_FLAGS: u8 = 0x02;
@@ -74,8 +68,8 @@ pub(crate) fn encode(
         let Some(value) = value else { continue };
         block.extend_from_slice(&(name.len() as u16).to_be_bytes());
         block.extend_from_slice(name.as_bytes());
-        envelope.extend_from_slice(&[BLOCK_DATA, block.len() as u8]);
-        envelope.append(&mut block);
+        write_block(&mut envelope, &block)?;
+        block.clear();
         envelope.push(STRING);
         write_modified_utf(&mut envelope, value)?;
     }
@@ -92,34 +86,6 @@ pub(crate) fn encode(
     envelope.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     envelope.extend_from_slice(payload);
     Ok(envelope)
-}
-
-fn write_modified_utf(output: &mut Vec<u8>, value: &str) -> io::Result<()> {
-    let offset = output.len();
-    output.extend_from_slice(&[0, 0]);
-    let start = output.len();
-    for unit in value.encode_utf16() {
-        match unit {
-            1..=0x7f => output.push(unit as u8),
-            0..=0x7ff => {
-                output.extend_from_slice(&[0xc0 | (unit >> 6) as u8, 0x80 | (unit & 0x3f) as u8])
-            }
-            _ => output.extend_from_slice(&[
-                0xe0 | (unit >> 12) as u8,
-                0x80 | ((unit >> 6) & 0x3f) as u8,
-                0x80 | (unit & 0x3f) as u8,
-            ]),
-        }
-        if output.len() - start > usize::from(u16::MAX) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "P2P header too long",
-            ));
-        }
-    }
-    let length = (output.len() - start) as u16;
-    output[offset..start].copy_from_slice(&length.to_be_bytes());
-    Ok(())
 }
 
 /// A decoded inbound application message. Header order is not retained; each
@@ -164,15 +130,11 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<InboundApplication<'_>> {
     let mut strings = Vec::new();
     for _ in 0..header_count {
         let name = reader.read_block_utf()?;
-        if reader.block_remaining != 0 {
-            return Err(invalid("unexpected primitive data after a P2P header name"));
-        }
+        reader.expect_block_consumed()?;
         let value = read_header_value(&mut reader, &mut strings)?;
         headers.set(&name, value)?;
     }
-    if reader.block_remaining != 0 {
-        return Err(invalid("unexpected primitive data after P2P headers"));
-    }
+    reader.expect_block_consumed()?;
     let payload = read_payload(&mut reader)?;
     if !reader.is_empty() {
         return Err(invalid("trailing bytes after P2P application envelope"));
@@ -306,172 +268,10 @@ impl Headers {
     }
 }
 
-struct Reader<'a> {
-    input: &'a [u8],
-    position: usize,
-    block_remaining: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(input: &'a [u8]) -> Self {
-        Self {
-            input,
-            position: 0,
-            block_remaining: 0,
-        }
-    }
-
-    fn remaining(&self) -> usize {
-        self.input.len() - self.position
-    }
-
-    fn is_empty(&self) -> bool {
-        self.position == self.input.len()
-    }
-
-    fn read_u8(&mut self) -> io::Result<u8> {
-        let byte = self
-            .input
-            .get(self.position)
-            .copied()
-            .ok_or_else(truncated)?;
-        self.position += 1;
-        Ok(byte)
-    }
-
-    fn read_u16(&mut self) -> io::Result<u16> {
-        let mut bytes = [0; 2];
-        bytes.copy_from_slice(self.read_slice(2)?);
-        Ok(u16::from_be_bytes(bytes))
-    }
-
-    fn read_u32(&mut self) -> io::Result<u32> {
-        let mut bytes = [0; 4];
-        bytes.copy_from_slice(self.read_slice(4)?);
-        Ok(u32::from_be_bytes(bytes))
-    }
-
-    fn read_slice(&mut self, length: usize) -> io::Result<&'a [u8]> {
-        let end = self.position.checked_add(length).ok_or_else(truncated)?;
-        let bytes = self.input.get(self.position..end).ok_or_else(truncated)?;
-        self.position = end;
-        Ok(bytes)
-    }
-
-    fn read_block_u32(&mut self) -> io::Result<u32> {
-        let mut bytes = [0; 4];
-        self.read_block_exact(&mut bytes)?;
-        Ok(u32::from_be_bytes(bytes))
-    }
-
-    fn read_block_utf(&mut self) -> io::Result<String> {
-        let mut length = [0; 2];
-        self.read_block_exact(&mut length)?;
-        let length = usize::from(u16::from_be_bytes(length));
-        let mut bytes = vec![0; length];
-        self.read_block_exact(&mut bytes)?;
-        decode_modified_utf(&bytes)
-    }
-
-    fn read_raw_utf(&mut self) -> io::Result<String> {
-        let length = usize::from(self.read_u16()?);
-        decode_modified_utf(self.read_slice(length)?)
-    }
-
-    fn read_raw_class_name(&mut self) -> io::Result<&'a [u8]> {
-        let length = usize::from(self.read_u16()?);
-        self.read_slice(length)
-    }
-
-    /// Read primitive bytes from Java block-data tokens. A primitive may span
-    /// consecutive blocks; an object token is only valid once a primitive has
-    /// been fully consumed.
-    fn read_block_exact(&mut self, output: &mut [u8]) -> io::Result<()> {
-        let mut filled = 0;
-        while filled < output.len() {
-            if self.block_remaining == 0 {
-                let length = match self.read_u8()? {
-                    BLOCK_DATA => usize::from(self.read_u8()?),
-                    BLOCK_DATA_LONG => {
-                        usize::try_from(self.read_u32()?).map_err(|_| truncated())?
-                    }
-                    _ => return Err(invalid("expected Java block data")),
-                };
-                if length > self.remaining() {
-                    return Err(truncated());
-                }
-                self.block_remaining = length;
-            }
-            let take = (output.len() - filled).min(self.block_remaining);
-            output[filled..filled + take].copy_from_slice(self.read_slice(take)?);
-            filled += take;
-            self.block_remaining -= take;
-        }
-        Ok(())
-    }
-}
-
-fn decode_modified_utf(bytes: &[u8]) -> io::Result<String> {
-    let mut units = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let first = bytes[index];
-        index += 1;
-        match first {
-            0x01..=0x7f => units.push(u16::from(first)),
-            0xc0..=0xdf => {
-                let second = *bytes
-                    .get(index)
-                    .ok_or_else(|| invalid("malformed modified UTF-8"))?;
-                if second & 0xc0 != 0x80 {
-                    return Err(invalid("malformed modified UTF-8"));
-                }
-                index += 1;
-                let unit = (u16::from(first & 0x1f) << 6) | u16::from(second & 0x3f);
-                if unit < 0x80 && unit != 0 {
-                    return Err(invalid("overlong modified UTF-8"));
-                }
-                units.push(unit);
-            }
-            0xe0..=0xef => {
-                let second = *bytes
-                    .get(index)
-                    .ok_or_else(|| invalid("malformed modified UTF-8"))?;
-                let third = *bytes
-                    .get(index + 1)
-                    .ok_or_else(|| invalid("malformed modified UTF-8"))?;
-                if second & 0xc0 != 0x80 || third & 0xc0 != 0x80 {
-                    return Err(invalid("malformed modified UTF-8"));
-                }
-                index += 2;
-                let unit = (u16::from(first & 0x0f) << 12)
-                    | (u16::from(second & 0x3f) << 6)
-                    | u16::from(third & 0x3f);
-                if unit < 0x800 {
-                    return Err(invalid("overlong modified UTF-8"));
-                }
-                units.push(unit);
-            }
-            _ => return Err(invalid("malformed modified UTF-8")),
-        }
-    }
-    String::from_utf16(&units).map_err(|_| invalid("unpaired surrogate in modified UTF-8"))
-}
-
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn truncated() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::UnexpectedEof,
-        "truncated P2P application envelope",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::p2p_java_wire::{BLOCK_DATA, BLOCK_DATA_LONG};
 
     #[test]
     fn modified_utf_uses_java_code_units() {
