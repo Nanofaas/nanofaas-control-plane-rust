@@ -499,7 +499,7 @@ impl Owner {
                 if let Some(preparation) = &slot.preparation {
                     self.record_event(
                         epoch,
-                        &preparation.incarnation,
+                        &preparation.peers.incarnation,
                         status,
                         status != "PREPARED",
                         preparation.elapsed + started.elapsed(),

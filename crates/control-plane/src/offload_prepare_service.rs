@@ -21,22 +21,28 @@ pub(crate) struct PeerContact {
 pub(super) type Members = Arc<BTreeMap<String, PeerContact>>;
 // The transport supplies a bounded, detached membership snapshot without network I/O.
 pub(super) type Membership = Arc<dyn Fn() -> Members + Send + Sync>;
+pub(super) type LocalContact = Arc<dyn Fn() -> Option<PeerContact> + Send + Sync>;
+
+pub(super) fn same_session(local: &LocalContact, incarnation: &str) -> bool {
+    local().is_some_and(|endpoint| endpoint.incarnation == incarnation)
+}
 
 #[derive(Clone)]
 pub(super) struct PeerFence {
+    local: LocalContact,
+    pub(super) incarnation: Arc<str>,
     membership: Membership,
     members: Members,
 }
 
 pub(super) struct PreparedAuction {
     pub(super) peers: PeerFence,
-    pub(super) incarnation: Arc<str>,
     pub(super) elapsed: Duration,
 }
 
 impl PeerFence {
     pub(super) fn current(&self) -> bool {
-        (self.membership)() == self.members
+        same_session(&self.local, &self.incarnation) && (self.membership)() == self.members
     }
 }
 
@@ -51,7 +57,8 @@ pub(super) struct Preparation {
     pub(super) epoch: i64,
     pub(super) window: LogicalWindow,
     pub(super) scheduled_at: Option<Instant>,
-    pub(super) incarnation: String,
+    pub(super) incarnation: Arc<str>,
+    pub(super) local: LocalContact,
     pub(super) membership: Membership,
     pub(super) members: Option<Members>,
 }
@@ -99,18 +106,14 @@ impl Owner {
             ..
         } = work;
         let started = scheduled_at.unwrap_or_else(Instant::now);
-        let incarnation: Arc<str> = Arc::from(incarnation.as_str());
+        let incarnation = Arc::clone(incarnation);
         let result = self.prepare_epoch(work, send, peers_current).await;
         let elapsed = started.elapsed();
         let result = result.map(|(desired, peers)| {
             self.slot
                 .as_mut()
                 .expect("installed activation slot")
-                .preparation = Some(PreparedAuction {
-                peers,
-                incarnation: Arc::clone(&incarnation),
-                elapsed,
-            });
+                .preparation = Some(PreparedAuction { peers, elapsed });
             desired
         });
         if self.administration.borrow().busy {
@@ -144,6 +147,7 @@ impl Owner {
             window,
             scheduled_at,
             incarnation,
+            local,
             membership,
             members,
         } = work;
@@ -193,6 +197,8 @@ impl Owner {
                 .collect(),
         );
         let peers = PeerFence {
+            local,
+            incarnation: Arc::clone(&incarnation),
             membership,
             members: contacts,
         };
@@ -212,7 +218,7 @@ impl Owner {
                 input,
                 &snapshot,
                 epoch,
-                incarnation,
+                incarnation.to_string(),
                 members,
                 started,
                 delay,

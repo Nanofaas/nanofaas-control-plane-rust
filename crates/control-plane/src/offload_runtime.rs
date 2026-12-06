@@ -77,7 +77,7 @@ impl OffloadRuntime {
         scheduled_ingress: ScheduleIngress,
     ) -> io::Result<Self> {
         let settings = &state.config().offload_one_shot;
-        let endpoint = membership
+        membership
             .local_endpoint()
             .filter(|endpoint| endpoint.node_id == state.config().forecasting.node_id)
             .ok_or_else(|| {
@@ -108,8 +108,11 @@ impl OffloadRuntime {
         };
         let peer_timeout = settings.peer_timeout;
         let schedule_client = client.clone();
+        let active_endpoint = membership.active_endpoint_reader();
+        let contact_endpoint = active_endpoint.clone();
+        let active_contact = move || contact_endpoint().map(|endpoint| contact(endpoint.as_ref()));
         let schedule = ScheduleTransport::new(
-            contact(endpoint.as_ref()),
+            active_contact.clone(),
             roster.clone(),
             move |peer, bytes| {
                 let client = schedule_client.clone();
@@ -148,9 +151,6 @@ impl OffloadRuntime {
             clock,
             Some(schedule),
         );
-        let active_endpoint = membership.active_endpoint_reader();
-        let contact_endpoint = active_endpoint.clone();
-        let active_contact = move || contact_endpoint().map(|endpoint| contact(endpoint.as_ref()));
         let admin = owner.administrative_routes_with_active_endpoint(roster, active_contact);
         state.attach_offload_ingress(OffloadIngress::new(
             Arc::clone(state.offload_inputs()),

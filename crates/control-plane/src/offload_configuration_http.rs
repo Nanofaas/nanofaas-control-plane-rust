@@ -20,7 +20,7 @@ use self::diagnostics_http::{AssignmentDiagnostic, diagnostics};
 use super::clock_health::ClockSample;
 use super::epoch_events::{Entry, EventLog};
 use super::prepare_service::{
-    Members, Membership, PeerContact, Preparation, Prepare, PrepareError,
+    LocalContact, Members, Membership, PeerContact, Preparation, Prepare, PrepareError,
 };
 use super::scheduled_service::{Start, StartBody};
 use super::{
@@ -35,13 +35,11 @@ use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
 use crate::offload_settings::{LogicalWindow, MAX_BYTES, OneShotSettings};
 use crate::service_profiles::content_hash;
 
-type ActiveEndpointReader = Arc<dyn Fn() -> Option<PeerContact> + Send + Sync>;
-
 #[derive(Clone)]
 struct Admin {
     commands: mpsc::Sender<Command>,
     activation: watch::Receiver<Option<ActivationTicket>>,
-    active_endpoint: ActiveEndpointReader,
+    active_endpoint: LocalContact,
     membership: Membership,
     preparation: Arc<Semaphore>,
     administration: watch::Receiver<Administration>,
@@ -346,7 +344,8 @@ async fn prepare(
                 epoch,
                 window,
                 scheduled_at: None,
-                incarnation: local.incarnation,
+                incarnation: local.incarnation.into(),
+                local: admin.active_endpoint,
                 membership: admin.membership,
                 members: None,
             },

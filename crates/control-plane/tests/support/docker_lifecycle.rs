@@ -1542,14 +1542,16 @@ async fn exercise_one_shot_http(
         incarnation: "edge-run".into(),
         invocation_uri: Some("http://edge:8080".parse().unwrap()),
     };
+    let (endpoint_owner, endpoint) = tokio::sync::watch::channel(Some(local.clone()));
     let status_requested = Arc::new(tokio::sync::Notify::new());
     let release_status = Arc::new(tokio::sync::Notify::new());
     let schedule = scheduled.then(|| {
         let scope = Arc::clone(&scope);
         let status_requested = Arc::clone(&status_requested);
         let release_status = Arc::clone(&release_status);
+        let scheduled_endpoint = endpoint.clone();
         ScheduleTransport::new(
-            local.clone(),
+            move || scheduled_endpoint.borrow().clone(),
             move || Arc::clone(&scope.read().unwrap()),
             move |peer, request| {
                 let status_requested = Arc::clone(&status_requested);
@@ -1585,7 +1587,6 @@ async fn exercise_one_shot_http(
         schedule,
     );
     let peer_scope = Arc::clone(&scope);
-    let (endpoint_owner, endpoint) = tokio::sync::watch::channel(Some(local.clone()));
     let admin = service.administrative_routes_with_active_endpoint(
         move || Arc::clone(&peer_scope.read().unwrap()),
         move || endpoint.borrow().clone(),
@@ -1905,6 +1906,14 @@ async fn exercise_one_shot_http(
                 invocation_uri: None,
             },
         )]));
+        endpoint_owner.send_replace(None);
+        assert_eq!(
+            service
+                .receive_initiation("neighbor".into(), packet("PROPOSE", 3))
+                .await,
+            [0],
+        );
+        endpoint_owner.send_replace(Some(local.clone()));
         assert_eq!(
             service
                 .receive_initiation("neighbor".into(), packet("PROPOSE", 3))
@@ -1918,7 +1927,33 @@ async fn exercise_one_shot_http(
             data(get_events("3/events").await.unwrap()).await["entries"],
             json!([])
         );
-        // The STATUS reply is held until the old commitment can drain.
+        // A STATUS response started by the old session must not claim epoch 3.
+        endpoint_owner.send_replace(Some(PeerContact {
+            incarnation: "edge-next".into(),
+            ..local.clone()
+        }));
+        release_status.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                assert_eq!(
+                    service
+                        .receive_initiation("neighbor".into(), packet("PROPOSE", 3))
+                        .await,
+                    [1],
+                );
+                tokio::select! {
+                    () = status_requested.notified() => break,
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            }
+        })
+        .await
+        .expect("the new session must request a fresh STATUS");
+        assert_eq!(
+            data(get_events("3/events").await.unwrap()).await["entries"],
+            json!([])
+        );
+        // The new reply is held until the old commitment can drain.
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(2)).await;
         release_status.notify_one();
@@ -2083,7 +2118,7 @@ async fn exercise_one_shot_http(
         data(get_status().await.unwrap()).await["activePlan"],
         json!({})
     );
-    endpoint_owner.send_replace(Some(local));
+    endpoint_owner.send_replace(Some(local.clone()));
     let before_release = fake.requests().len();
     assert_eq!(data(release().await.unwrap()).await, false);
     assert_eq!(fake.requests().len(), before_release);
@@ -2124,12 +2159,18 @@ async fn exercise_one_shot_http(
         })
         .await
         .unwrap();
-        *scope.write().unwrap() = Arc::default();
+        if local_fallback {
+            endpoint_owner.send_replace(None);
+        } else {
+            *scope.write().unwrap() = Arc::default();
+        }
     };
     let (interrupted, ()) = tokio::join!(post(1, "prepare", window(1)), observe_busy);
     let interrupted = data(interrupted.unwrap()).await;
     assert_eq!(interrupted["status"], "FAILED");
     assert_eq!(interrupted["reason"], "PEER_CHANGED");
+    endpoint_owner.send_replace(Some(local.clone()));
+    *scope.write().unwrap() = Arc::default();
     let failed = data(get_events("1/events").await.unwrap()).await;
     assert_eq!(failed["entries"][0]["cursor"], 3);
     assert_eq!(failed["entries"][0]["event"]["status"], "FAILED");
@@ -2137,11 +2178,26 @@ async fn exercise_one_shot_http(
 
     let staged = data(post(1, "prepare", window(1)).await.unwrap()).await;
     assert_eq!(staged["status"], "NEGOTIATED");
-    *scope.write().unwrap() = Arc::new(advertised_neighbor);
+    if local_fallback {
+        endpoint_owner.send_replace(Some(PeerContact {
+            incarnation: "edge-next".into(),
+            ..local.clone()
+        }));
+    } else {
+        *scope.write().unwrap() = Arc::new(advertised_neighbor.clone());
+    }
     let before = fake.requests().len();
     let refused = data(post(1, "activate", Value::Null).await.unwrap()).await;
     assert_eq!(refused["status"], "FAILED");
     assert_eq!(fake.requests().len(), before);
+    if local_fallback {
+        assert_eq!(
+            data(get_status().await.unwrap()).await["activePlan"],
+            json!({})
+        );
+        endpoint_owner.send_replace(Some(local));
+        *scope.write().unwrap() = Arc::new(advertised_neighbor);
+    }
     let after_refusal = data(get_status().await.unwrap()).await;
     assert_eq!(after_refusal["state"], "FAILED");
     assert_eq!(after_refusal["activePlan"]["epoch"], 0);
