@@ -216,8 +216,10 @@ settled or the three-second deadline passes. Overlapping syncs reuse a
 pending request for the same peer. The TCP caller retains current
 records, sends the messages and publishes confirmed peers. The probes
 below use the bootstrap both as a seed and as a joining peer.
-Both probes use the Rust TCP transport to own their listener, receive
-frames and send replies. The transport tests check reuse of a connection
+Both probes use the Rust membership service to own current records,
+publish confirmed peers and route frames through the TCP transport.
+The service keeps bounded sends and advances to the next seed when
+a startup sync expires. The transport tests check reuse of a connection
 between frames, the deadline for a partial frame and shutdown with an
 incomplete read. This transport runs in the test profile. The
 control-plane process still needs its lifecycle wiring.

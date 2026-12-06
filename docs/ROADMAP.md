@@ -1237,7 +1237,9 @@ entrambe le direzioni nelle prove TCP. Come seed, Rust attende i metadata
 prima di inviare syncAck con l'istantanea corrente. Sync concorrenti
 riusano la richiesta pendente per lo stesso peer. Nelle prove Java/Rust
 il trasporto TCP possiede il listener, le connessioni in ingresso e una
-coda limitata. La pubblicazione dei peer appartiene al chiamante.
+coda limitata. Un task di membership pubblica istantanee immutabili dei
+peer confermati e passa al seed successivo dopo una scadenza. Entrambe
+le prove Java/Rust avviano quel servizio.
 L’ammissione applica le relazioni fra namespace di ScalaCube prima di
 chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i

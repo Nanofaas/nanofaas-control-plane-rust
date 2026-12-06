@@ -159,6 +159,8 @@ mod p2p_membership_admission;
 #[cfg(test)]
 mod p2p_membership_bootstrap;
 #[cfg(test)]
+mod p2p_membership_service;
+#[cfg(test)]
 mod p2p_membership_sync;
 #[cfg(test)]
 mod p2p_latency;

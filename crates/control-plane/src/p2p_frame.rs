@@ -220,32 +220,31 @@ mod tests {
         crate::child_process::ChildProcess::spawn(command).unwrap()
     }
 
+    fn membership_probe_member(id: &str) -> crate::p2p_membership_sync::Member {
+        crate::p2p_membership_sync::Member {
+            id: id.into(),
+            alias: Some(id.into()),
+            address: String::new(),
+            namespace: "default".into(),
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerRustJoinProbe classpath"]
     async fn java_seed_admits_and_removes_a_rust_peer_over_tcp() {
-        use std::{
-            collections::BTreeMap,
-            sync::Arc,
-            time::{Duration, Instant},
-        };
+        use std::{sync::Arc, time::Duration};
 
         use tokio::io::{AsyncBufReadExt, BufReader};
 
-        use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
+        use crate::p2p_membership_service::MembershipService;
         use crate::p2p_membership_sync::{
-            self as membership, Member, MemberStatus, MembershipRecord,
+            Member, MemberStatus, MembershipRecord,
             gossip::{self, Gossip, MembershipGossip},
-            metadata,
         };
-        use crate::p2p_neighbors::{NeighborSettings, PeerTable};
-        use crate::p2p_transport::{self, PeerTransport};
+        use crate::p2p_transport;
 
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe";
-        let mut transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 4)
-            .await
-            .unwrap();
-        let address = transport.address().to_string();
-        let mut java = start_java_membership_probe(CLASS, &[&address, "localhost"]);
+        let mut java = start_java_membership_probe(CLASS, &["", "localhost"]);
         let mut lines = BufReader::new(java.child().stdout.take().unwrap()).lines();
 
         let exchange = tokio::time::timeout(Duration::from_secs(20), async {
@@ -255,64 +254,25 @@ mod tests {
                 .unwrap()
                 .expect("Java seed did not start");
             let anchor = ready.strip_prefix("READY ").expect("Java seed address");
-            let local = Arc::new(Member {
-                id: "rust-probe".into(),
-                alias: Some("rust-probe".into()),
-                address: address.clone(),
-                namespace: "default".into(),
-            });
-            let mut bootstrap = MembershipBootstrap::new(
-                Arc::new(MembershipRecord {
-                    member: Arc::clone(&local),
-                    status: MemberStatus::Alive,
-                    incarnation: 0,
-                }),
-                4,
-            );
-            let mut records = BTreeMap::new();
-            let sync = bootstrap.sync(Instant::now()).unwrap();
-            p2p_transport::send(anchor, &membership::encode(&sync).unwrap())
-                .await
-                .unwrap();
-
-            let mut peers = PeerTable::new(
-                NeighborSettings {
-                    max_neighbors: None,
-                    max_latency_ms: None,
-                },
+            let local = membership_probe_member("rust-probe");
+            let service = MembershipService::start(
+                "127.0.0.1:0".parse().unwrap(),
+                local.clone(),
+                vec![anchor.into()],
                 4,
             )
+            .await
             .unwrap();
-            let mut responded = false;
-            while !(responded && peers.ping_target("java-anchor").is_some()) {
-                let frame = transport.receive().await.expect("Rust transport stopped");
-                if let Ok(ack) = membership::decode(&frame) {
-                    for request in bootstrap.acknowledge(ack, &records, Instant::now()) {
-                        p2p_transport::send(anchor, &metadata::encode(&request).unwrap())
-                            .await
-                            .unwrap();
-                        assert!(peers.ping_target("java-anchor").is_none());
-                    }
-                } else if let Ok(message) = metadata::decode(&frame) {
-                    let sender = message.sender.clone();
-                    match bootstrap.metadata(message, &records, Instant::now()) {
-                        Some(MetadataOutcome::Reply(response)) => {
-                            p2p_transport::send(&sender, &metadata::encode(&response).unwrap())
-                                .await
-                                .unwrap();
-                            responded = true;
-                        }
-                        Some(MetadataOutcome::Admitted(peer)) => {
-                            assert_eq!(peer.member.id, "java-anchor");
-                            assert_eq!(peer.member.address, anchor);
-                            assert!(peers.upsert(&peer.member.id, &peer.member.address));
-                            records.insert(peer.member.id.clone(), peer);
-                        }
-                        None => {}
-                    }
-                }
-            }
+            let address = service.address().to_string();
 
+            let mut members = service.subscribe();
+            {
+                let peers = members
+                    .wait_for(|peers| peers.iter().any(|peer| peer.id == "java-anchor"))
+                    .await
+                    .unwrap();
+                assert_eq!(peers[0].address, anchor);
+            }
             let result = lines
                 .next_line()
                 .await
@@ -327,7 +287,10 @@ mod tests {
                     gossiper_id: local.id.clone(),
                     sequence: 0,
                     record: Arc::new(MembershipRecord {
-                        member: local,
+                        member: Arc::new(Member {
+                            address: address.clone(),
+                            ..local
+                        }),
                         status: MemberStatus::Leaving,
                         incarnation: 1,
                     }),
@@ -342,104 +305,47 @@ mod tests {
                 .expect("no Java removal event");
             assert_eq!(result, format!("REMOVED {address}"));
             assert!(java.wait().await.unwrap().success());
+            service.close().await.unwrap();
         })
         .await;
         if exchange.is_err() {
             let _ = java.child().start_kill();
             let _ = java.wait().await;
         }
-        transport.close().await.unwrap();
         exchange.expect("mixed membership probe timed out");
     }
 
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerJavaJoinProbe classpath"]
     async fn rust_seed_admits_a_joining_java_peer_over_tcp() {
-        use std::{
-            collections::BTreeMap,
-            sync::Arc,
-            time::{Duration, Instant},
-        };
+        use std::time::Duration;
 
         use tokio::io::{AsyncBufReadExt, BufReader};
 
-        use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
-        use crate::p2p_membership_sync::{
-            self as membership, Member, MemberStatus, MembershipRecord, SyncKind, metadata,
-        };
-        use crate::p2p_transport::{self, PeerTransport};
+        use crate::p2p_membership_service::MembershipService;
 
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerJavaJoinProbe";
-        let mut transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 4)
-            .await
-            .unwrap();
-        let address = transport.address().to_string();
+        let service = MembershipService::start(
+            "127.0.0.1:0".parse().unwrap(),
+            membership_probe_member("rust-seed"),
+            Vec::new(),
+            4,
+        )
+        .await
+        .unwrap();
+        let address = service.address().to_string();
         let mut java = start_java_membership_probe(CLASS, &[&address]);
         let mut output = BufReader::new(java.child().stdout.take().unwrap()).lines();
 
         let exchange = tokio::time::timeout(Duration::from_secs(22), async {
-            let local = Arc::new(Member {
-                id: "rust-seed".into(),
-                alias: Some("rust-seed".into()),
-                address: address.clone(),
-                namespace: "default".into(),
-            });
-            let mut bootstrap = MembershipBootstrap::new(
-                Arc::new(MembershipRecord {
-                    member: Arc::clone(&local),
-                    status: MemberStatus::Alive,
-                    incarnation: 0,
-                }),
-                4,
-            );
-            let mut records = BTreeMap::new();
-            let frame = transport.receive().await.expect("Java sync");
-            let sync = membership::decode(&frame).unwrap();
-            assert_eq!(sync.kind, SyncKind::Sync);
-            let joining_address = sync.sender.clone();
-            let correlation = sync.correlation.clone();
-            let requests = bootstrap.receive_sync(sync, &records, Instant::now());
-            let [request] = requests.as_slice() else {
-                panic!("expected metadata request");
-            };
-            assert!(bootstrap.take_sync_ack(&records, Instant::now()).is_none());
-            p2p_transport::send(&joining_address, &metadata::encode(request).unwrap())
-                .await
-                .unwrap();
-
-            let mut sent_ack = false;
-            let mut sent_metadata = false;
-            while !(sent_ack && sent_metadata) {
-                let frame = transport.receive().await.expect("Rust transport stopped");
-                if let Ok(message) = metadata::decode(&frame) {
-                    let sender = message.sender.clone();
-                    match bootstrap.metadata(message, &records, Instant::now()) {
-                        Some(MetadataOutcome::Reply(response)) => {
-                            p2p_transport::send(&sender, &metadata::encode(&response).unwrap())
-                                .await
-                                .unwrap();
-                            sent_metadata = true;
-                        }
-                        Some(MetadataOutcome::Admitted(peer)) => {
-                            assert_eq!(peer.member.id, "java-joining");
-                            assert_eq!(peer.member.address, joining_address);
-                            records.insert(peer.member.id.clone(), peer);
-                        }
-                        None => {}
-                    }
-                }
-                if let Some((destination, ack)) = bootstrap.take_sync_ack(&records, Instant::now())
-                {
-                    assert_eq!(destination, joining_address);
-                    assert_eq!(ack.correlation, correlation);
-                    assert!(records.contains_key("java-joining"));
-                    p2p_transport::send(&destination, &membership::encode(&ack).unwrap())
-                        .await
-                        .unwrap();
-                    sent_ack = true;
-                }
+            let mut members = service.subscribe();
+            {
+                let peers = members
+                    .wait_for(|peers| peers.iter().any(|peer| peer.id == "java-joining"))
+                    .await
+                    .unwrap();
+                assert!(peers[0].address.starts_with("localhost:"));
             }
-
             let result = output
                 .next_line()
                 .await
@@ -453,7 +359,7 @@ mod tests {
             let _ = java.child().start_kill();
             let _ = java.wait().await;
         }
-        transport.close().await.unwrap();
+        service.close().await.unwrap();
         exchange.expect("Java joining Rust seed timed out");
     }
 

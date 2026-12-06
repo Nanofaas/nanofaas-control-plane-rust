@@ -155,6 +155,21 @@ impl MembershipBootstrap {
         ))
     }
 
+    pub(crate) fn next_deadline(&self, more_seeds: bool) -> Option<Instant> {
+        let acknowledgement = self.incoming.iter().map(|sync| {
+            sync.pending_peers
+                .iter()
+                .filter_map(|id| self.admission.pending_deadline(id))
+                .max()
+                .unwrap_or(sync.deadline)
+                .min(sync.deadline)
+        });
+        let seed_slot = more_seeds
+            .then(|| self.syncs.values().copied().min())
+            .flatten();
+        acknowledgement.chain(seed_slot).min()
+    }
+
     pub(crate) fn metadata(
         &mut self,
         message: MetadataEnvelope,

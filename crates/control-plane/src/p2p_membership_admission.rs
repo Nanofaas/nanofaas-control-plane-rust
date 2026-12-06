@@ -90,10 +90,13 @@ impl MembershipAdmission {
             })
     }
 
+    pub(crate) fn pending_deadline(&self, id: &str) -> Option<Instant> {
+        self.pending.get(id).map(|pending| pending.deadline)
+    }
+
     pub(crate) fn is_pending(&self, id: &str, now: Instant) -> bool {
-        self.pending
-            .get(id)
-            .is_some_and(|pending| now < pending.deadline)
+        self.pending_deadline(id)
+            .is_some_and(|deadline| now < deadline)
     }
 
     pub(crate) fn confirm(

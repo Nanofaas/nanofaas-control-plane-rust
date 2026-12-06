@@ -15,7 +15,7 @@ pub(crate) mod metadata;
 
 // The original PeerClusterCodec bounds both SyncData and GossipRequest
 // entry counts before ScalaCube allocates their lists.
-const MAX_RECORDS: usize = 10_000;
+pub(crate) const MAX_RECORDS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SyncKind {

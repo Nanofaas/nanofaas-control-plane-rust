@@ -14,12 +14,13 @@ public final class PeerRustJoinProbe {
                 && item.id().equals("rust-probe")).next().toFuture();
             System.out.println("READY " + anchor.address());
             var added = event.get(10, TimeUnit.SECONDS);
-            if (!added.address().equals(args[0]) || !anchor.members().contains(added)) {
+            var address = args[0].isEmpty() ? added.address() : args[0];
+            if (!added.address().equals(address) || !anchor.members().contains(added)) {
                 throw new AssertionError("Java published a different peer " + added);
             }
             System.out.println("ADDED " + added.address());
             var removed = leaving.get(8, TimeUnit.SECONDS);
-            if (!removed.address().equals(args[0])
+            if (!removed.address().equals(address)
                 || anchor.members().stream().anyMatch(peer -> peer.id().equals("rust-probe"))) {
                 throw new AssertionError("Java still exposes the departed peer " + removed);
             }

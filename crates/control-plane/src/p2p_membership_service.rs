@@ -1,0 +1,377 @@
+//! Serialized startup membership on the owned ScalaCube TCP transport.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    future::pending,
+    io,
+    net::SocketAddr,
+    sync::Arc,
+    time::Instant,
+};
+
+use tokio::{
+    sync::{oneshot, watch},
+    task::{JoinHandle, JoinSet},
+    time::{Instant as TokioInstant, sleep_until},
+};
+
+use crate::{
+    java_text::java_is_blank,
+    p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome},
+    p2p_membership_sync::{
+        self as membership, MAX_RECORDS, Member, MemberStatus, MembershipRecord, MembershipSync,
+        SyncKind,
+        metadata::{self, MetadataEnvelope, Payload},
+    },
+    p2p_transport::{self, PeerTransport},
+};
+
+pub(crate) struct MembershipService {
+    address: SocketAddr,
+    members: watch::Receiver<Arc<[Arc<Member>]>>,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: JoinHandle<io::Result<()>>,
+}
+
+impl MembershipService {
+    pub(crate) async fn start(
+        bind: SocketAddr,
+        mut local: Member,
+        seeds: Vec<String>,
+        capacity: usize,
+    ) -> io::Result<Self> {
+        if capacity >= MAX_RECORDS || java_is_blank(&local.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid P2P identity or capacity",
+            ));
+        }
+        if local.address.is_empty() && bind.ip().is_unspecified() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing advertised P2P address",
+            ));
+        }
+        let transport = PeerTransport::bind(bind, capacity).await?;
+        let address = transport.address();
+        if local.address.is_empty() {
+            local.address = address.to_string();
+        }
+        let seeds = seeds
+            .into_iter()
+            .filter(|seed| seed != &local.address)
+            .collect();
+        let local = Arc::new(MembershipRecord {
+            member: Arc::new(local),
+            status: MemberStatus::Alive,
+            incarnation: 0,
+        });
+        let (shutdown, stop) = oneshot::channel();
+        let (publisher, members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
+        let owner = Owner {
+            transport,
+            bootstrap: MembershipBootstrap::new(local, capacity),
+            confirmed: BTreeMap::new(),
+            publisher,
+            capacity,
+        };
+        let task = tokio::spawn(owner.run(seeds, stop));
+        Ok(Self {
+            address,
+            members,
+            shutdown: Some(shutdown),
+            task,
+        })
+    }
+
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<[Arc<Member>]>> {
+        self.members.clone()
+    }
+
+    pub(crate) async fn close(mut self) -> io::Result<()> {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        (&mut self.task).await.map_err(io::Error::other)?
+    }
+}
+
+impl Drop for MembershipService {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct Owner {
+    transport: PeerTransport,
+    bootstrap: MembershipBootstrap,
+    confirmed: BTreeMap<String, Arc<MembershipRecord>>,
+    publisher: watch::Sender<Arc<[Arc<Member>]>>,
+    capacity: usize,
+}
+
+enum Message {
+    Sync(MembershipSync),
+    Metadata(MetadataEnvelope),
+}
+
+type Outbound = (String, Message);
+
+impl Owner {
+    async fn run(
+        mut self,
+        mut seeds: VecDeque<String>,
+        mut stop: oneshot::Receiver<()>,
+    ) -> io::Result<()> {
+        let mut sends = JoinSet::new();
+        let mut outgoing = VecDeque::new();
+
+        loop {
+            while sends.len() < self.capacity {
+                let Some((address, message)) = outgoing
+                    .pop_front()
+                    .or_else(|| self.next_control_message(&mut seeds, Instant::now()))
+                else {
+                    break;
+                };
+                sends.spawn(async move {
+                    let bytes = match message {
+                        Message::Sync(message) => membership::encode(&message)?,
+                        Message::Metadata(message) => metadata::encode(&message)?,
+                    };
+                    p2p_transport::send(&address, &bytes).await
+                });
+            }
+
+            let deadline = self.bootstrap.next_deadline(!seeds.is_empty());
+            tokio::select! {
+                biased;
+                _ = &mut stop => break,
+                _ = sends.join_next(), if !sends.is_empty() => {}
+                _ = wait_for_deadline(deadline), if sends.len() < self.capacity => {}
+                frame = self.transport.receive(), if outgoing.is_empty() => {
+                    let Some(frame) = frame else { break; };
+                    outgoing = self.receive(&frame, Instant::now());
+                }
+            }
+        }
+
+        sends.shutdown().await;
+        self.transport.close().await
+    }
+
+    fn next_control_message(
+        &mut self,
+        seeds: &mut VecDeque<String>,
+        now: Instant,
+    ) -> Option<Outbound> {
+        if let Some((address, ack)) = self.bootstrap.take_sync_ack(&self.confirmed, now) {
+            return Some((address, Message::Sync(ack)));
+        }
+        let address = seeds.front()?.clone();
+        let sync = self.bootstrap.sync(now)?;
+        seeds.pop_front();
+        Some((address, Message::Sync(sync)))
+    }
+
+    fn receive(&mut self, frame: &[u8], now: Instant) -> VecDeque<Outbound> {
+        if let Ok(sync) = membership::decode(frame) {
+            let requests = match sync.kind {
+                SyncKind::Sync => self.bootstrap.receive_sync(sync, &self.confirmed, now),
+                SyncKind::Ack => self.bootstrap.acknowledge(sync, &self.confirmed, now),
+            };
+            // Multiple records about one peer can supersede an earlier request in this batch.
+            let mut latest = BTreeMap::new();
+            for request in requests {
+                if let Payload::Request(target) = &request.payload {
+                    latest.insert(
+                        target.id.clone(),
+                        (target.address.clone(), Message::Metadata(request)),
+                    );
+                }
+            }
+            return latest.into_values().collect();
+        }
+
+        if let Ok(message) = metadata::decode(frame) {
+            let sender = message.sender.clone();
+            match self.bootstrap.metadata(message, &self.confirmed, now) {
+                Some(MetadataOutcome::Reply(reply)) => {
+                    return VecDeque::from([(sender, Message::Metadata(reply))]);
+                }
+                Some(MetadataOutcome::Admitted(record)) => self.publish(record),
+                None => {}
+            }
+        }
+        VecDeque::new()
+    }
+
+    fn publish(&mut self, record: Arc<MembershipRecord>) {
+        if self.confirmed.len() == self.capacity && !self.confirmed.contains_key(&record.member.id)
+        {
+            return;
+        }
+        self.confirmed.insert(record.member.id.clone(), record);
+        self.publisher.send_replace(
+            self.confirmed
+                .values()
+                .map(|record| Arc::clone(&record.member))
+                .collect(),
+        );
+    }
+}
+
+async fn wait_for_deadline(deadline: Option<Instant>) {
+    if let Some(deadline) = deadline {
+        sleep_until(TokioInstant::from_std(deadline)).await;
+    } else {
+        pending::<()>().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::{net::TcpStream, time::timeout};
+
+    use super::*;
+
+    fn local(id: &str) -> Member {
+        Member {
+            id: id.into(),
+            alias: None,
+            address: String::new(),
+            namespace: "default".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_services_admit_each_other_and_close_their_listeners() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 4)
+            .await
+            .unwrap();
+        let joining =
+            MembershipService::start(bind, local("joining"), vec![seed.address().to_string()], 4)
+                .await
+                .unwrap();
+
+        let mut seed_members = seed.subscribe();
+        let mut joining_members = joining.subscribe();
+        timeout(Duration::from_secs(8), async {
+            let from_seed = seed_members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "joining"))
+                .await
+                .unwrap();
+            assert_eq!(from_seed[0].address, joining.address().to_string());
+            let from_joining = joining_members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "seed"))
+                .await
+                .unwrap();
+            assert_eq!(from_joining[0].address, seed.address().to_string());
+        })
+        .await
+        .unwrap();
+
+        let seed_address = seed.address();
+        let joining_address = joining.address();
+        seed.close().await.unwrap();
+        joining.close().await.unwrap();
+        assert!(TcpStream::connect(seed_address).await.is_err());
+        assert!(TcpStream::connect(joining_address).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_service_tries_the_next_seed_after_timeout() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let silent = tokio::net::TcpListener::bind(bind).await.unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 1)
+            .await
+            .unwrap();
+        let joining = MembershipService::start(
+            bind,
+            local("joining"),
+            vec![
+                silent.local_addr().unwrap().to_string(),
+                seed.address().to_string(),
+            ],
+            1,
+        )
+        .await
+        .unwrap();
+
+        let (_connection, _) = timeout(Duration::from_secs(2), silent.accept())
+            .await
+            .expect("first seed was not tried")
+            .unwrap();
+        let mut members = joining.subscribe();
+        {
+            let peers = timeout(
+                Duration::from_secs(8),
+                members.wait_for(|peers| peers.iter().any(|peer| peer.id == "seed")),
+            )
+            .await
+            .expect("startup did not advance to the next seed")
+            .unwrap();
+            assert_eq!(peers[0].address, seed.address().to_string());
+        }
+        joining.close().await.unwrap();
+        seed.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_service_acknowledges_after_metadata_timeout_without_admitting() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 2)
+            .await
+            .unwrap();
+        let mut peer = PeerTransport::bind(bind, 2).await.unwrap();
+        let sender = peer.address().to_string();
+        let sync = MembershipSync {
+            kind: SyncKind::Sync,
+            sender: sender.clone(),
+            correlation: "waiting-sync".into(),
+            records: vec![Arc::new(MembershipRecord {
+                member: Arc::new(Member {
+                    address: sender,
+                    ..local("joining")
+                }),
+                status: MemberStatus::Alive,
+                incarnation: 0,
+            })],
+        };
+        p2p_transport::send(
+            &seed.address().to_string(),
+            &membership::encode(&sync).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let request = timeout(Duration::from_secs(2), peer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            metadata::decode(&request).unwrap().payload,
+            Payload::Request(_)
+        ));
+        let ack = timeout(Duration::from_secs(8), peer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let ack = membership::decode(&ack).unwrap();
+        assert_eq!(ack.kind, SyncKind::Ack);
+        assert_eq!(ack.correlation, "waiting-sync");
+        assert_eq!(ack.records.len(), 1);
+        assert_eq!(ack.records[0].member.id, "seed");
+        assert!(seed.subscribe().borrow().is_empty());
+
+        peer.close().await.unwrap();
+        seed.close().await.unwrap();
+    }
+}
