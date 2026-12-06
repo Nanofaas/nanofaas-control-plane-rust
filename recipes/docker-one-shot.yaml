@@ -1,0 +1,12 @@
+kind: nanofaas-rust
+schemaVersion: 1
+name: docker-one-shot
+controlPlane:
+  modules:
+    - build-metadata
+    - container-deployment-provider
+    - forecasting
+    - offload
+    - p2p-discovery
+    - sync-queue
+  profile: release

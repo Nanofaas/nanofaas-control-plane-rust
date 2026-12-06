@@ -968,7 +968,8 @@ Se il clock è indisponibile all’apertura, il timer riprova entro la
 finestra; il dispatch verifica a sua volta la validità UTC. La rimozione
 di un piano precedente rimane recuperabile dalla preparazione
 successiva o dal drain. L’API manuale collega lo scambio READY V1 al
-piano preparato. Lo scheduler V1 resta da integrare.
+piano preparato. Lo scheduler V1 usa la stessa preparazione con una
+finestra scelta sulla griglia e una qualificazione dei tempi.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -1101,3 +1102,35 @@ aveva osservato una richiesta in più nel test Kubernetes
 isolato e la suite completa a Docker fermo sono passati. La scansione
 sorgente ha passato le sue 10 regole e lascia 8.745 riferimenti fuori
 dalla sua risoluzione.
+
+### Scheduler V1 nella composizione pubblica
+
+La [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) fissa i
+sei moduli pubblici impiegati nella release `56a8196`. Docker rootless
+locale ha verificato che dopo 19 preparazioni complete il passaggio a
+schedulato restituisca HTTP 400. Dopo il ventesimo campione viene
+accettata la configurazione, il percorso manuale restituisce HTTP 409 e
+il proprietario prepara una sola volta l’epoca 20. Il workload SDK
+originale restituisce `42`. La stessa release passa l’inoltro tra due
+nodi sia in V1 sia in V2. Ogni prova elimina tutti i container gestiti e
+i control plane terminano con codice 0.
+
+Il binario pesa 15.595.784 byte e l’archivio Docker 18.892.288 byte.
+SHA-256 del binario
+`0142e0476a13548c283afc9047d8c02bb92d808357e7b2dd8a61e0ac90b842ab`.
+La suite pubblica ha passato 1.381 test di libreria e un test di
+processo, con 11 ignorati. I test offload mirati, ripetuti dopo la
+revisione di griglia e p99, sono 80. La scansione sorgente passa 10
+regole e lascia 8.768 riferimenti fuori dalla sua risoluzione.
+
+Il confronto indipendente con DeepSeek ha confermato il calcolo del
+rango intero e la finestra strettamente futura. Il codice usa la
+conversione delle etichette già disponibile. La prova della frazione
+operativa isola l’uguaglianza a quel limite anche con anticipo sufficiente.
+
+```sh
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/docker-one-shot.yaml --output "$artifact_directory"
+TMPDIR="$test_scratch" sh scripts/test-offload-preview-native.sh \
+  "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" legacy-scheduled
+```

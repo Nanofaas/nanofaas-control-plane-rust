@@ -153,8 +153,8 @@ configurazione, valutazione dei limiti edge e misura completa del core restano i
 ## Composizione pubblica e lavoro residuo
 
 L’inventario `xtask` contiene i tredici moduli della baseline Java.
-Su Linux, dodici sono disponibili nelle ricette Rust, rispettando i requisiti
-e l’esclusione reciproca dei provider. Questa tabella indica la possibilità
+Su Linux, tutti e tredici i moduli sono selezionabili nelle ricette Rust.
+La composizione rispetta i requisiti e l’esclusione reciproca dei provider. Questa tabella indica la possibilità
 di assemblare un artefatto e il limite delle prove associate.
 
 | Moduli | Disponibilità nelle ricette | Evidenza e limite |
@@ -166,12 +166,13 @@ di assemblare un artefatto e il limite delle prove associate.
 | `container-deployment-provider` | Sì, alternativo a Kubernetes | [Engine, Docker CLI e Podman reali](testing/m4-docker-release-preview.md) |
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
-| `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
+| `offload` | Sì. One-shot si compone con Docker, `forecasting` e `p2p-discovery` | [Prove V1 manuale e schedulato, inoltro V1/V2 e ricetta Docker](testing/one-shot-offload-actuation.md#scheduler-v1-nella-composizione-pubblica) |
 | `p2p-discovery` | Sì | [Ricetta P2P](../recipes/p2p-discovery.yaml), membership, persistenza e nove operazioni OpenAPI. Il [confronto con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview) usa il runtime condiviso dalla ricetta. |
 
-Il preset `core` resta assemblabile senza moduli opzionali. Il preset
-`java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
-Il controllo di selezione rifiuta l’accoppiata Docker e Kubernetes.
+Il preset `core` resta assemblabile senza moduli opzionali. La validazione
+ora indica come costruibile anche `java-default`, che seleziona l’offload
+ordinario con Kubernetes. Il controllo di selezione rifiuta l’accoppiata
+Docker e Kubernetes.
 
 L’[anteprima privata `ALWAYS`](testing/one-shot-offload-actuation.md#offload-ordinario)
 passa l’inoltro su due binari, il replay della chiave e il divieto del
@@ -180,8 +181,9 @@ replica locale occupata. I parametri globali ordinari sono verificati
 sul binario con una destinazione di riserva e due interruttori distinti. Per il P2P,
 la [prova locale a due processi](../tools/java-oracles/p2p-membership/README.md#neighbor-limits-from-startup-configuration)
 verifica il limite massimo di vicini impostato all’avvio nel roster.
-Resta da verificare la composizione pubblica di `offload` con i suoi
-percorsi di prodotto.
+Le prove native V1 e V2 includono il percorso one-shot della composizione
+pubblica. La distribuzione NanoLab e la verifica finale delle ricette
+restano in M6.
 
 ```sh
 cargo run --locked --offline -p xtask -- modules validate --preset core
