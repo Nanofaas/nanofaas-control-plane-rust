@@ -967,8 +967,8 @@ amministrativa e il proprietario leggono lo stesso campione di clock.
 Se il clock è indisponibile all’apertura, il timer riprova entro la
 finestra; il dispatch verifica a sua volta la validità UTC. La rimozione
 di un piano precedente rimane recuperabile dalla preparazione
-successiva o dal drain. Restano da collegare lo scambio READY V1,
-l’API manuale e lo scheduler.
+successiva o dal drain. L’API manuale collega lo scambio READY V1 al
+piano preparato. Lo scheduler V1 resta da integrare.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -987,8 +987,8 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
 Il responder selezionato registra i topic di asta e di readiness per
 entrambi i protocolli. L’inbox conserva il topic ricevuto. L’asta e il
 replay confrontano il topic con il protocollo dell’epoca prima di
-accettare un pacchetto. Il percorso V1 rifiuta ancora READY e ACK
-finché il servizio di preparazione non collega lo scambio.
+accettare un pacchetto. READY e ACK V1 usano lo stesso scambio di V2
+con l’origine monotona del proprio epoch.
 
 La fixture P2P locale verifica che entrambi i topic V1 passino dalla
 membership selezionata e conservino la loro identità. Il test dell’asta
@@ -1083,3 +1083,21 @@ L’acquirente ha registrato `PEER_REFUSED` e un residuo cloud di 2
 richieste al secondo. La prova verifica che l’ACK arrivi ancora al piano
 V1 preparato prima dell’inizio della finestra, che restino zero unità
 locali o cloud e che l’esecuzione terminale risulti sul venditore.
+
+La release `9c350ee` ha superato `legacy-mesh-forward`, `legacy` e
+`mesh-forward` con l’immagine SDK originale e Docker rootless locale.
+In V1 entrambi i peer sono arrivati a `PREPARED`. L’acquirente ha
+confermato l’assegnazione READY e ha inoltrato al venditore, che ha
+registrato l’esecuzione terminale con output `42`. Tutte e tre le prove
+confermano l’uscita con codice 0 e la rimozione delle repliche gestite.
+
+Il binario pesa 15.554.456 byte e l’archivio Docker 18.851.328 byte.
+SHA-256 del binario
+`518b2b40d5992342eaf11c8417933032c9904bd2eee6184f3aaa6a48e4c82117`.
+La suite pubblica ha passato 1.378 test di libreria e un test di
+processo, con 11 ignorati. Il primo giro, eseguito insieme a Docker,
+aveva osservato una richiesta in più nel test Kubernetes
+`managed_patch_precommit_failure_does_not_touch_provider`. Il test
+isolato e la suite completa a Docker fermo sono passati. La scansione
+sorgente ha passato le sue 10 regole e lascia 8.745 riferimenti fuori
+dalla sua risoluzione.
