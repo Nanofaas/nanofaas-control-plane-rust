@@ -560,3 +560,10 @@ mod removal_pending_root;
 #[cfg(test)]
 #[path = "../tests/support/p2p_application_requests.rs"]
 mod p2p_application_requests_tests;
+
+#[cfg(all(test, unix))]
+mod offload_p2p_ingress;
+
+#[cfg(all(test, unix))]
+#[path = "../tests/support/offload_p2p_ingress.rs"]
+mod offload_p2p_ingress_tests;

@@ -13,7 +13,7 @@ use crate::java_text::java_is_blank;
 use crate::offload_auction_state::{Assignment, AuctionState, ReceivedBid, RoundEnvelope};
 use crate::offload_bids::{Bid, MAX_EXACT_UNITS, Offer};
 
-const MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_BATCH_MESSAGES: usize = 1000;
 
 #[derive(Debug)]

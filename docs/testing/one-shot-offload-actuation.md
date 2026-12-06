@@ -70,8 +70,8 @@ compratore non apre la rotta peer. Il caso con risposta apre la rotta
 per le due unità. Il driver è compilato nei test locali.
 
 ```sh
-cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api --lib offload_
-cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api --lib docker_one_shot
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib offload_
+cargo test --locked --offline -p nanofaas-control-plane --features forecasting,offload-profile-api,sync-queue --lib docker_one_shot
 ```
 
 La prova `docker_one_shot_successor_retires_expired_candidate_after_cancelled_prepare`
@@ -90,6 +90,23 @@ configurazione installata, il conflitto di revisione, il limite di
 8 MiB e il rifiuto della modalità pianificata. La revisione
 pubblicata alimenta profilo, forecast e asta. La composizione
 del router nel binario resta da collegare.
+
+La negoziazione V2 usa due servizi di membership Rust su TCP locale.
+Il topic `nanofaas.oneshot.v2` porta i batch al coordinatore e restituisce
+la ricevuta al mittente. Il test scarta una ricevuta dopo l’accettazione
+e completa l’asta dopo il ritentativo degli stessi byte. Lo stub Docker
+e il roster di prova rendono il collaudo indipendente da un cluster.
+Gli scambi READY e READY_ACK restano simulati.
+
+Per riprodurre anche la prova con un inbox V2 a un solo posto:
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features   --lib v2_auction_receipts_cross_the_owned_p2p_services
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features   --features forecasting,offload-profile-api,sync-queue   --lib docker_one_shot_freezes_uploaded_profile_and_app_forecast
+```
+
+La prova mirata verifica `[0]` quando l’inbox è pieno o non è pubblicato
+e `[1]` per un batch Java V2 accettato dal RoundInbox.
 
 La stessa prova
 interrompe l’attivazione dopo l’apertura del percorso locale, mentre

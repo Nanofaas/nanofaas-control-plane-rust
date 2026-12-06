@@ -893,13 +893,16 @@ dell’ultima asta conclusa con successo. Fino alla scadenza di attivazione
 il peer corrente può ritentare gli stessi byte. La prova verifica il
 ritentativo dopo la pubblicazione, il rifiuto di byte alterati e la
 scadenza della ricevuta mentre il piano è ancora attivo. Restano aperti
-le API di preparazione e il trasporto di rete.
+il montaggio delle API di preparazione, la scoperta degli endpoint dei
+vicini e il trasporto degli scambi di attivazione.
 
 Il driver degli scambi V2 avanza le fasi servendo un canale in ingresso
-limitato e le richieste in uscita entro il parallelismo configurato. La
-prova con due partecipanti simulati perde una ricevuta dopo l’accettazione
-e completa l’asta ritrasmettendo gli stessi byte. Un test con tempo
-virtuale verifica il timeout di ogni tentativo e il limite dell’intera asta.
+limitato e le richieste in uscita entro il parallelismo configurato.
+L’adattatore collega `nanofaas.oneshot.v2` all’inbox del coordinatore.
+La prova usa due servizi P2P su TCP locale, scarta una ricevuta dopo
+l’accettazione e completa l’asta ritrasmettendo gli stessi byte. Un test
+con tempo virtuale verifica il timeout di ogni tentativo e il limite
+dell’intera asta. L’asta di prova usa uno stub Docker e un roster noto.
 
 L’attivazione locale e lo scambio READY e READY_ACK condividono il
 budget di preparazione, limitato anche dalla scadenza dell’epoca. Durante
@@ -908,8 +911,8 @@ risposta a READY_ACK va persa, il venditore conserva la capacità
 prenotata e il compratore lascia il traffico senza conferma al percorso
 cloud. Il piano locale già pubblicato può essere finalizzato dopo il
 budget di preparazione. Le ricevute restano valide fino alla scadenza
-dell’epoca. Lo scambio è ancora eseguito nei test, tramite un adattatore
-locale, senza il servizio P2P di produzione. Una nuova candidatura
+dell’epoca. READY e READY_ACK usano ancora un adattatore simulato nella
+prova locale. Una nuova candidatura
 fa ritirare una preparazione scaduta, anche dopo la cancellazione
 dell’attesa. Il catalogo conferma il rilascio prima che il successore
 possa essere registrato. La prova mantiene un’invocazione in corso

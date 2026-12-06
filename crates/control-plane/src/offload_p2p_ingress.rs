@@ -1,0 +1,82 @@
+//! Connect a selected peer's application request to the active one-shot V2 owner.
+
+use std::{future::ready, sync::Arc, time::Duration};
+
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::{
+    offload_auction_codec::MAX_BYTES,
+    offload_round_inbox::{InboundPeer, Receipt},
+    p2p_membership_service::{ApplicationRoute, ReplyFuture},
+    p2p_membership_sync::Member,
+};
+
+pub(crate) const TOPIC: &str = "nanofaas.oneshot.v2";
+
+pub(crate) struct AuctionIngress {
+    active: watch::Sender<Option<mpsc::Sender<InboundPeer>>>,
+}
+
+impl AuctionIngress {
+    pub(crate) fn new() -> Self {
+        Self {
+            active: watch::Sender::new(None),
+        }
+    }
+
+    /// The epoch owner publishes its inbox while it can process receipts.
+    pub(crate) fn publish(&self, inbox: Option<mpsc::Sender<InboundPeer>>) {
+        self.active.send_replace(inbox);
+    }
+
+    pub(crate) fn route(
+        &self,
+        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
+        wait: Duration,
+    ) -> ApplicationRoute {
+        let active = self.active.subscribe();
+        ApplicationRoute::deferred(TOPIC, wait, move |member, payload| {
+            if !selected(member) {
+                return None;
+            }
+            Some(prepare_reply(&active, member, payload))
+        })
+    }
+}
+
+fn rejected() -> ReplyFuture {
+    Box::pin(ready(Receipt::Rejected.wire().to_vec()))
+}
+
+fn prepare_reply(
+    active: &watch::Receiver<Option<mpsc::Sender<InboundPeer>>>,
+    member: &Member,
+    payload: &[u8],
+) -> ReplyFuture {
+    if payload.is_empty() || payload.len() > MAX_BYTES {
+        return rejected();
+    }
+    let Some(inbox) = active.borrow().clone() else {
+        return rejected();
+    };
+    let Ok(permit) = inbox.try_reserve() else {
+        return rejected();
+    };
+    let bytes = Arc::from(payload);
+    let (reply, receipt) = oneshot::channel();
+    // A replacement may happen during the payload copy. Recheck under the
+    // short publication guard before transferring the owned request.
+    let published = active.borrow();
+    if !published
+        .as_ref()
+        .is_some_and(|current| current.same_channel(&inbox))
+    {
+        return rejected();
+    }
+    permit.send(InboundPeer {
+        sender: member.id.clone(),
+        bytes,
+        reply,
+    });
+    Box::pin(async move { receipt.await.unwrap_or(Receipt::Rejected).wire().to_vec() })
+}

@@ -1,5 +1,8 @@
 //! Serialized membership on the owned ScalaCube TCP transport.
 
+#[cfg(all(test, unix))]
+use std::future::Future;
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::pending,
@@ -39,10 +42,51 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 const APPLICATION_REPLY_LIMIT: usize = 4;
 type ApplicationResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
 
+#[cfg(all(test, unix))]
+pub(crate) type ReplyFuture = std::pin::Pin<Box<dyn Future<Output = Vec<u8>> + Send>>;
+#[cfg(all(test, unix))]
+type PrepareReply = Box<dyn Fn(&Arc<Member>, &[u8]) -> Option<ReplyFuture> + Send + Sync>;
+
+enum ApplicationHandler {
+    Immediate {
+        payload_size: Option<usize>,
+        response: ApplicationResponse,
+    },
+    #[cfg(all(test, unix))]
+    Deferred {
+        prepare: PrepareReply,
+        timeout: Duration,
+    },
+}
+
+enum ApplicationReply {
+    Immediate {
+        member: Arc<Member>,
+        response: ApplicationResponse,
+    },
+    #[cfg(all(test, unix))]
+    Deferred {
+        reply: ReplyFuture,
+        timeout: Duration,
+    },
+}
+
+impl ApplicationReply {
+    async fn resolve(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Immediate { member, response } => response(&member),
+            #[cfg(all(test, unix))]
+            Self::Deferred {
+                reply,
+                timeout: budget,
+            } => timeout(budget, reply).await.ok(),
+        }
+    }
+}
+
 pub(crate) struct ApplicationRoute {
     topic: &'static str,
-    payload_size: Option<usize>,
-    response: ApplicationResponse,
+    handler: ApplicationHandler,
 }
 
 impl ApplicationRoute {
@@ -53,8 +97,47 @@ impl ApplicationRoute {
     ) -> Self {
         Self {
             topic,
-            payload_size,
-            response: Arc::new(response),
+            handler: ApplicationHandler::Immediate {
+                payload_size,
+                response: Arc::new(response),
+            },
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn deferred(
+        topic: &'static str,
+        timeout: Duration,
+        prepare: impl Fn(&Arc<Member>, &[u8]) -> Option<ReplyFuture> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            topic,
+            handler: ApplicationHandler::Deferred {
+                prepare: Box::new(prepare),
+                timeout,
+            },
+        }
+    }
+
+    fn prepare(&self, member: &Arc<Member>, payload: &[u8]) -> Option<ApplicationReply> {
+        match &self.handler {
+            ApplicationHandler::Immediate {
+                payload_size,
+                response,
+            } => {
+                if payload_size.is_some_and(|size| size != payload.len()) {
+                    return None;
+                }
+                Some(ApplicationReply::Immediate {
+                    member: Arc::clone(member),
+                    response: Arc::clone(response),
+                })
+            }
+            #[cfg(all(test, unix))]
+            ApplicationHandler::Deferred { prepare, timeout } => Some(ApplicationReply::Deferred {
+                reply: prepare(member, payload)?,
+                timeout: *timeout,
+            }),
         }
     }
 }
@@ -209,8 +292,7 @@ enum Message {
     ApplicationReply {
         sender: String,
         correlation: String,
-        member: Arc<Member>,
-        response: ApplicationResponse,
+        reply: ApplicationReply,
         permit: OwnedSemaphorePermit,
     },
 }
@@ -295,11 +377,10 @@ impl Owner {
                             Message::ApplicationReply {
                                 sender,
                                 correlation,
-                                member,
-                                response,
+                                reply,
                                 permit: _permit,
                             } => {
-                                let Some(reply) = response(&member) else {
+                                let Some(reply) = reply.resolve().await else {
                                     return Ok(());
                                 };
                                 let bytes = p2p_application_envelope::encode(
@@ -564,21 +645,20 @@ impl Owner {
         if correlation.is_empty() {
             return None;
         }
-        let route = handler.routes.iter().find(|route| {
-            topic == route.topic && route.payload_size.is_none_or(|size| size == payload.len())
-        })?;
+        let route = handler.routes.iter().find(|route| topic == route.topic)?;
         let peer = self
             .confirmed
             .values()
             .find(|peer| peer.status != MemberStatus::Leaving && peer.member.address == sender)?;
+        let permit = Arc::clone(&handler.permits).try_acquire_owned().ok()?;
+        let reply = route.prepare(&peer.member, payload)?;
         Some((
             peer.member.address.clone(),
             Message::ApplicationReply {
                 sender: self.bootstrap.local_member().address.clone(),
                 correlation,
-                member: Arc::clone(&peer.member),
-                response: Arc::clone(&route.response),
-                permit: Arc::clone(&handler.permits).try_acquire_owned().ok()?,
+                reply,
+                permit,
             },
         ))
     }

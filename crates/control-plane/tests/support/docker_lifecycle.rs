@@ -2140,10 +2140,13 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
+    use crate::offload_p2p_ingress::{AuctionIngress, TOPIC};
     use crate::offload_round_inbox::{InboundPeer, Receipt};
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
     use crate::offload_solver::SolveStatus;
+    use crate::p2p_membership_service::{ApplicationResponder, MembershipService};
+    use crate::p2p_membership_sync::Member;
     use crate::{AppState, Config};
     use aws_lc_rs::digest::{SHA256, digest};
     use axum::{
@@ -2418,6 +2421,56 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         begin(&limited, 0, Instant::now()),
         Err(StartError::Solver(SolveStatus::SizeLimit))
     ));
+    let member = |id: &str| Member {
+        id: id.into(),
+        alias: None,
+        address: String::new(),
+        namespace: "default".into(),
+    };
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let peer_timeout = Duration::from_nanos(
+        u64::try_from(selected.settings.negotiation.peer_timeout.as_nanos()).unwrap(),
+    );
+    let edge_ingress = AuctionIngress::new();
+    let edge = MembershipService::start_with_host(
+        bind,
+        member("edge"),
+        vec![],
+        8,
+        None,
+        Some(ApplicationResponder::new(vec![
+            edge_ingress.route(|p| p.id == "neighbor", peer_timeout),
+        ])),
+    )
+    .await
+    .unwrap();
+    let neighbor_ingress = AuctionIngress::new();
+    let neighbor_service = MembershipService::start_with_host(
+        bind,
+        member("neighbor"),
+        vec![edge.address().to_string()],
+        8,
+        None,
+        Some(ApplicationResponder::new(vec![
+            neighbor_ingress.route(|p| p.id == "edge", peer_timeout),
+        ])),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let _ = edge
+            .subscribe()
+            .wait_for(|peers| peers.iter().any(|p| p.id == "neighbor"))
+            .await
+            .unwrap();
+        let _ = neighbor_service
+            .subscribe()
+            .wait_for(|peers| peers.iter().any(|p| p.id == "edge"))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("auction peers joined each other");
     let started = Instant::now();
     let prepared = capture(&selected);
     assert_eq!(prepared.profile_revision, 2);
@@ -2452,10 +2505,14 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     .unwrap();
     let (to_edge, mut edge_inbox) = configured.inbound_channel();
     let (to_neighbor, mut neighbor_inbox) = neighbor.inbound_channel();
+    edge_ingress.publish(Some(to_edge));
+    neighbor_ingress.publish(Some(to_neighbor));
+    let edge_client = edge.application_client();
+    let neighbor_client = neighbor_service.application_client();
     let captured = std::sync::Mutex::new(Vec::new());
     let send_to_edge = |peer: String, bytes: Arc<[u8]>| {
         let captured = &captured;
-        let to_edge = &to_edge;
+        let client = &neighbor_client;
         async move {
             assert_eq!(peer, "edge");
             let drop_reply = {
@@ -2463,33 +2520,21 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
                 captured.push(Arc::clone(&bytes));
                 captured.len() == 2
             };
-            let (reply, result) = tokio::sync::oneshot::channel();
-            to_edge
-                .send(InboundPeer {
-                    sender: "neighbor".into(),
-                    bytes,
-                    reply,
-                })
+            let receipt = client
+                .request(&peer, TOPIC, bytes.to_vec(), peer_timeout)
                 .await
                 .ok()?;
-            let received = result.await.ok()?;
-            (!drop_reply).then(|| received.wire().to_vec())
+            (!drop_reply).then_some(receipt)
         }
     };
     let send_to_neighbor = |peer: String, bytes: Arc<[u8]>| {
-        let to_neighbor = &to_neighbor;
+        let client = &edge_client;
         async move {
             assert_eq!(peer, "neighbor");
-            let (reply, result) = tokio::sync::oneshot::channel();
-            to_neighbor
-                .send(InboundPeer {
-                    sender: "edge".into(),
-                    bytes,
-                    reply,
-                })
+            client
+                .request(&peer, TOPIC, bytes.to_vec(), peer_timeout)
                 .await
-                .ok()?;
-            Some(result.await.ok()?.wire().to_vec())
+                .ok()
         }
     };
     let reject = |incoming: InboundPeer| {
@@ -2501,6 +2546,10 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     );
     assert_eq!(edge_outcome, Progress::Completed);
     assert_eq!(neighbor_outcome, Progress::Completed);
+    edge_ingress.publish(None);
+    neighbor_ingress.publish(None);
+    edge.close().await.unwrap();
+    neighbor_service.close().await.unwrap();
     let captured = captured.into_inner().unwrap();
     assert_eq!(captured.len(), 10);
     assert!(Arc::ptr_eq(&captured[1], &captured[2]));
