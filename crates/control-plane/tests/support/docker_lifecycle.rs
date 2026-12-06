@@ -1572,8 +1572,7 @@ async fn exercise_one_shot_http(
     });
     let (_peer_sender, inbox) = tokio::sync::mpsc::channel(1);
     let mut service = LogicalEpochService::start(
-        LogicalEpochs::new(
-            "session".into(),
+        LogicalEpochs::unclaimed(
             Duration::from_secs(5),
             Duration::from_secs(5),
             Duration::from_secs(5),
@@ -1627,26 +1626,27 @@ async fn exercise_one_shot_http(
                 .unwrap(),
         )
     };
-    let put_config = |expected: &'static str, settings: &Value| {
+    let put_config = |expected: i64, settings: &Value| {
         admin.clone().oneshot(
             Request::put("/v1/admin/offload/one-shot/config")
                 .header("Content-Type", "application/json")
-                .header("If-Match", expected)
+                .header("If-Match", expected.to_string())
                 .body(Body::from(settings.to_string()))
                 .unwrap(),
         )
     };
 
-    let post = |epoch, operation, body: Value| {
+    let post_session = |session: &str, epoch, operation: &str, body: Value| {
         admin.clone().oneshot(
             Request::post(format!(
-                "/v1/admin/offload/one-shot/sessions/session/epochs/{epoch}/{operation}"
+                "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/{operation}"
             ))
             .header("Content-Type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap(),
         )
     };
+    let post = |epoch, operation, body| post_session("session", epoch, operation, body);
     let window = |epoch| {
         let (start, end) = labels(epoch);
         json!({
@@ -1715,15 +1715,37 @@ async fn exercise_one_shot_http(
         initial["localEndpoint"]["invocationUri"],
         "http://edge:8080/"
     );
-    assert_eq!(
-        put_config("0", &settings).await.unwrap().status(),
-        StatusCode::OK
-    );
+    let mut tentative = settings.clone();
+    tentative["sessionId"] = "tentative".into();
+    let first_revision = if scheduled {
+        assert_eq!(
+            put_config(0, &settings).await.unwrap().status(),
+            StatusCode::OK
+        );
+        1
+    } else {
+        assert_eq!(
+            put_config(0, &tentative).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            post_session("tentative", 0, "prepare", window(1))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put_config(1, &settings).await.unwrap().status(),
+            StatusCode::OK
+        );
+        2
+    };
     if scheduled {
         settings["scheduled"] = true.into();
         settings["negotiation"]["peerTimeout"] = "PT3S".into();
         assert_eq!(
-            put_config("1", &settings).await.unwrap().status(),
+            put_config(1, &settings).await.unwrap().status(),
             StatusCode::OK
         );
         let start = |session, epoch, delay| {
@@ -1779,7 +1801,7 @@ async fn exercise_one_shot_http(
         let mut changed = settings.clone();
         changed["leadTime"] = "PT0.9S".into();
         assert_eq!(
-            put_config("2", &changed).await.unwrap().status(),
+            put_config(2, &changed).await.unwrap().status(),
             StatusCode::CONFLICT
         );
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -1919,7 +1941,11 @@ async fn exercise_one_shot_http(
         );
         settings["scheduled"] = false.into();
         assert_eq!(
-            put_config("2", &settings).await.unwrap().status(),
+            put_config(2, &tentative).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            put_config(2, &settings).await.unwrap().status(),
             StatusCode::OK
         );
         assert_eq!(
@@ -1942,6 +1968,20 @@ async fn exercise_one_shot_http(
     let before = fake.requests().len();
     let staged = data(post(0, "prepare", window(0)).await.unwrap()).await;
     assert_eq!(staged["status"], "NEGOTIATED");
+    assert_eq!(
+        put_config(first_revision, &tentative)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post_session("tentative", 0, "activate", Value::Null)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
     assert_eq!(staged["desiredReplicas"]["f"], 1);
     assert!(staged["plan"].is_null());
     let negotiated = data(get_status().await.unwrap()).await;
@@ -1957,7 +1997,7 @@ async fn exercise_one_shot_http(
     );
     let activated = data(post(0, "activate", Value::Null).await.unwrap()).await;
     assert_eq!(activated["status"], "PREPARED");
-    assert_eq!(activated["plan"]["revision"], 1);
+    assert_eq!(activated["plan"]["revision"], first_revision);
     assert_eq!(activated["plan"]["localFallback"], local_fallback);
     assert_eq!(activated["readyReplicas"]["f"], 1);
     let page = get_events("0/events?limit=1").await.unwrap();
@@ -2021,7 +2061,7 @@ async fn exercise_one_shot_http(
                 crate::offload_router::Origin::Original,
                 0.0,
                 &BTreeMap::new(),
-                Some(1),
+                Some(first_revision),
             ),
             Ok(Some(
                 crate::offload_epoch_lifecycle::InvocationRoute::LocalThenCloud(0)
@@ -2040,12 +2080,15 @@ async fn exercise_one_shot_http(
         activated["plan"]
     );
     assert_eq!(
-        put_config("1", &settings).await.unwrap().status(),
+        put_config(first_revision, &settings)
+            .await
+            .unwrap()
+            .status(),
         StatusCode::OK
     );
     let revised = data(get_status().await.unwrap()).await;
-    assert_eq!(revised["revision"], 2);
-    assert_eq!(revised["activePlan"]["revision"], 1);
+    assert_eq!(revised["revision"], first_revision + 1);
+    assert_eq!(revised["activePlan"]["revision"], first_revision);
 
     let advertised_neighbor = BTreeMap::from([(
         "neighbor".into(),
@@ -2101,7 +2144,7 @@ async fn exercise_one_shot_http(
     tokio::time::resume();
     let expired = data(get_status().await.unwrap()).await;
     assert_eq!(expired["activePlan"], json!({}));
-    assert_eq!(expired["revision"], 2);
+    assert_eq!(expired["revision"], first_revision + 1);
     assert_eq!(data(release().await.unwrap()).await, false);
     assert_eq!(fake.requests().len(), before);
     assert_eq!(service.route_view().with_no_plan(|| ()), None);
@@ -2120,7 +2163,10 @@ async fn exercise_one_shot_http(
         post(1, "prepare", window(1)).await.unwrap().status(),
         StatusCode::CONFLICT
     );
-    assert_eq!(data(get_status().await.unwrap()).await["revision"], 2);
+    assert_eq!(
+        data(get_status().await.unwrap()).await["revision"],
+        first_revision + 1
+    );
     let released_events = data(get_events("1/events?after=4").await.unwrap()).await;
     assert_eq!(released_events["entries"][0]["cursor"], 5);
     assert_eq!(released_events["entries"][0]["event"]["status"], "FAILED");

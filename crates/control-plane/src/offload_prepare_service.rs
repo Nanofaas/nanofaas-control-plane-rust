@@ -180,6 +180,9 @@ impl Owner {
             .ok_or(PrepareError::Invalid("invalid activation delay"))?;
 
         let started = scheduled_at.unwrap_or_else(Instant::now);
+        self.lifecycle
+            .session
+            .get_or_insert_with(|| Arc::from(session.as_str()));
         self.lifecycle.grid = Some((settings.anchor, settings.period));
         self.administration.send_modify(|status| status.busy = true);
         let contacts = members.unwrap_or_else(|| membership());
@@ -235,7 +238,7 @@ impl Owner {
         let state = &self.state;
         let progress = configured
             .drive(&mut self.inbound, send, current, |incoming| {
-                receive_prior_epoch(lifecycle, state, &session, incoming, peers_current());
+                receive_prior_epoch(lifecycle, state, incoming, peers_current());
             })
             .await;
         match progress {

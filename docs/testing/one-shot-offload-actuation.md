@@ -91,6 +91,18 @@ configurazione installata, il conflitto di revisione, il limite di
 pubblicata alimenta profilo, forecast e asta. La composizione
 del router nel binario resta da collegare.
 
+La fixture HTTP parte senza una sessione assegnata. Una prima
+configurazione può essere sostituita dopo una preparazione con etichette
+invalide. La prima preparazione manuale valida o il primo avvio
+pianificato riuscito fissa sessione e griglia per la vita del servizio,
+come in Java. Dopo la preparazione, una richiesta di attivazione con
+l’identificativo della sessione precedente incontra un conflitto.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features forecasting,offload-profile-api,sync-queue --lib docker_one_shot
+```
+
 La negoziazione V2 usa due servizi di membership Rust su TCP locale.
 Il topic `nanofaas.oneshot.v2` porta i batch al coordinatore e restituisce
 la ricevuta al mittente. Il test scarta una ricevuta dopo l’accettazione

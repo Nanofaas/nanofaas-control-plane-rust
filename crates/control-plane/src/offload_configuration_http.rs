@@ -39,7 +39,6 @@ use crate::service_profiles::content_hash;
 struct Admin {
     commands: mpsc::Sender<Command>,
     activation: watch::Receiver<Option<ActivationTicket>>,
-    session: String,
     local: PeerContact,
     membership: Membership,
     preparation: Arc<Semaphore>,
@@ -83,7 +82,6 @@ impl LogicalEpochService {
             .with_state(Admin {
                 commands: self.commands.clone(),
                 activation: self.current.clone(),
-                session: self.session.clone(),
                 local,
                 membership: Arc::new(membership),
                 preparation: Arc::clone(&self.preparation),
@@ -525,7 +523,7 @@ async fn activate(
     let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match super::activate(&admin.activation, &admin.session, &session, epoch).await {
+    match super::activate(&admin.activation, &session, epoch).await {
         Ok(report) => activation_response(&report),
         Err(ActivationFailure::NotStaged) => conflict(),
         Err(ActivationFailure::Failed { at, .. }) => failed("ACTIVATION_FAILED", at),

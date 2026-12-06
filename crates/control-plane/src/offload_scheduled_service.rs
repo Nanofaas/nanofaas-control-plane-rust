@@ -284,7 +284,8 @@ impl Owner {
             .snapshot()
             .ok_or(ConfigureError::Conflict)?;
         let settings = &configuration.settings;
-        if session != self.session
+        if settings.session_id.as_deref() != Some(session)
+            || !self.lifecycle.accepts_session(session)
             || !settings.scheduled
             || !scheduled.armed() && !self.lifecycle.can_stage(session, body.first_epoch)
         {
@@ -307,6 +308,9 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
+        self.lifecycle
+            .session
+            .get_or_insert_with(|| Arc::from(session));
         self.lifecycle.grid = Some(grid);
         self.administration
             .send_modify(|status| status.automatic_armed = true);
@@ -377,7 +381,7 @@ impl Owner {
             Duration::try_from(settings.peer_timeout).expect("positive peer timeout"),
         );
         let work = Preparation {
-            session: self.session.clone(),
+            session: message.session_id,
             epoch: claim.epoch,
             window: LogicalWindow {
                 starts_at: message.starts_at,

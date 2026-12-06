@@ -100,6 +100,7 @@ impl std::fmt::Debug for ActivationFailure {
 
 #[derive(Clone)]
 struct ActivationTicket {
+    session: Arc<str>,
     epoch: i64,
     request: watch::Sender<bool>,
     outcome: watch::Receiver<Option<Outcome>>,
@@ -151,7 +152,6 @@ enum Command {
 }
 
 pub(crate) struct LogicalEpochService {
-    session: String,
     current: watch::Receiver<Option<ActivationTicket>>,
     routes: RouteView,
     commands: mpsc::Sender<Command>,
@@ -187,7 +187,6 @@ impl LogicalEpochService {
         F: Future<Output = Option<Vec<u8>>> + Send + 'static,
         P: Fn() -> bool + Send + Sync + 'static,
     {
-        let session = lifecycle.session.clone();
         let routes = lifecycle.route_view();
         let (commands, inbox) = mpsc::channel(1);
         let (published, current) = watch::channel(None);
@@ -204,7 +203,6 @@ impl LogicalEpochService {
         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
         let (scheduled, initiation_inbox) = scheduled.map(Scheduled::attach).unzip();
         let owner = Owner {
-            session: session.clone(),
             lifecycle,
             state,
             inbound,
@@ -223,7 +221,6 @@ impl LogicalEpochService {
             scheduled,
         };
         Self {
-            session,
             current,
             routes,
             commands,
@@ -292,7 +289,7 @@ impl LogicalEpochService {
 
     /// One start signal and one value serve all callers of the current epoch.
     pub(crate) async fn activate(&self, session: &str, epoch: i64) -> Outcome {
-        activate(&self.current, &self.session, session, epoch).await
+        activate(&self.current, session, epoch).await
     }
 
     /// Join the owner only after completing cleanup. Failed drains can be retried.
@@ -314,14 +311,13 @@ impl LogicalEpochService {
 
 async fn activate(
     current: &watch::Receiver<Option<ActivationTicket>>,
-    owner_session: &str,
     session: &str,
     epoch: i64,
 ) -> Outcome {
     let mut ticket = current
         .borrow()
         .as_ref()
-        .filter(|ticket| session == owner_session && ticket.epoch == epoch)
+        .filter(|ticket| session == ticket.session.as_ref() && ticket.epoch == epoch)
         .cloned()
         .ok_or(ActivationFailure::NotStaged)?;
     ticket.request.send_if_modified(|requested| {
@@ -338,7 +334,6 @@ async fn activate(
 }
 
 struct Owner {
-    session: String,
     lifecycle: LogicalEpochs,
     state: AppState,
     inbound: mpsc::Receiver<InboundPeer>,
@@ -419,7 +414,7 @@ impl Owner {
                     let () = work;
                 }
                 Some(incoming) = self.inbound.recv() => {
-                    receive_prior_epoch(&mut self.lifecycle, &self.state, &self.session, incoming, peers_current());
+                    receive_prior_epoch(&mut self.lifecycle, &self.state, incoming, peers_current());
                 }
             }
         }
@@ -577,7 +572,10 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
-        if settings.session_id.as_deref() != Some(self.session.as_str())
+        if !settings
+            .session_id
+            .as_deref()
+            .is_some_and(|session| lifecycle.accepts_session(session))
             || lifecycle
                 .grid
                 .is_some_and(|grid| grid != (settings.anchor, settings.period))
@@ -646,7 +644,13 @@ impl Owner {
                 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                 preparation: None,
             });
+            let session = self
+                .lifecycle
+                .session
+                .clone()
+                .expect("a staged epoch claims its session");
             self.published.send_replace(Some(ActivationTicket {
+                session,
                 epoch,
                 request,
                 outcome: outcome_rx,
@@ -686,10 +690,15 @@ impl Owner {
         if self.lifecycle.active.is_some() && self.lifecycle.previous.is_some() {
             self.lifecycle.retire_previous(&self.state).await?;
         }
+        let session = self
+            .lifecycle
+            .session
+            .clone()
+            .ok_or(ActuationError::Phase)?;
         self.lifecycle
             .activate(
                 &self.state,
-                &self.session,
+                &session,
                 epoch,
                 &mut self.inbound,
                 send,
@@ -702,7 +711,6 @@ impl Owner {
 fn receive_prior_epoch(
     lifecycle: &mut LogicalEpochs,
     state: &AppState,
-    session: &str,
     incoming: InboundPeer,
     peers_current: bool,
 ) {
@@ -710,8 +718,11 @@ fn receive_prior_epoch(
         lifecycle.replay_auction_receipt(&incoming.sender, &incoming.bytes, peers_current);
     if receipt != Receipt::Rejected {
         let _ = incoming.reply.send(receipt);
-    } else if let Some(epoch) = lifecycle.active.as_ref().map(|active| active.epoch) {
-        lifecycle.receive_readiness(state, session, epoch, incoming, peers_current);
+    } else if let (Some(session), Some(epoch)) = (
+        lifecycle.session.clone(),
+        lifecycle.active.as_ref().map(|active| active.epoch),
+    ) {
+        lifecycle.receive_readiness(state, &session, epoch, incoming, peers_current);
     } else {
         let _ = incoming.reply.send(Receipt::Rejected);
     }

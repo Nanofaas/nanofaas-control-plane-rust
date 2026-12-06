@@ -922,6 +922,13 @@ durante il primo tentativo, cancella il secondo attendente a salvataggio
 avviato e verifica il rilascio e l’attivazione successiva.
 [Lifecycle e comandi di verifica](testing/one-shot-offload-actuation.md)
 
+Il lifecycle one-shot parte senza una sessione operativa. La prima
+preparazione manuale valida o il primo avvio pianificato riuscito
+fissa sessione e griglia. Il router di prova rifiuta l’attivazione
+di un’altra sessione e permette di sostituire la configurazione prima
+che una richiesta valida la impegni.
+[Prove HTTP e comando locale](testing/one-shot-offload-actuation.md)
+
 Il comando interno di attivazione V2 restituisce il piano immutabile
 installato, le repliche richieste e pronte e l’esito `PREPARED` oppure
 `DEGRADED`. Una richiesta ripetuta per l’ultima epoca conclusa con un

@@ -45,7 +45,7 @@ struct Active {
 }
 
 pub(crate) struct LogicalEpochs {
-    session: String,
+    session: Option<Arc<str>>,
     drain_grace: Duration,
     preparation_budget: Duration,
     peer_timeout: Duration,
@@ -62,6 +62,29 @@ pub(crate) struct LogicalEpochs {
 impl LogicalEpochs {
     pub(crate) fn new(
         session: String,
+        drain_grace: Duration,
+        preparation_budget: Duration,
+        peer_timeout: Duration,
+    ) -> Self {
+        Self::with_session(
+            Some(session.into()),
+            drain_grace,
+            preparation_budget,
+            peer_timeout,
+        )
+    }
+
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    pub(crate) fn unclaimed(
+        drain_grace: Duration,
+        preparation_budget: Duration,
+        peer_timeout: Duration,
+    ) -> Self {
+        Self::with_session(None, drain_grace, preparation_budget, peer_timeout)
+    }
+
+    fn with_session(
+        session: Option<Arc<str>>,
         drain_grace: Duration,
         preparation_budget: Duration,
         peer_timeout: Duration,
@@ -98,6 +121,7 @@ impl LogicalEpochs {
         if !self.can_stage(session, epoch) {
             return Err(ActuationError::Phase);
         }
+        let session = self.session.clone().unwrap_or_else(|| Arc::from(session));
         let activation_deadline = coordinator
             .logical_timing()
             .ok_or(ActuationError::Phase)?
@@ -109,7 +133,7 @@ impl LogicalEpochs {
             .ok_or(ActuationError::Phase)?;
         if configuration.as_ref().is_some_and(|configuration| {
             configuration.revision != auction.envelope("", "").revision
-                || configuration.settings.session_id.as_deref() != Some(self.session.as_str())
+                || configuration.settings.session_id.as_deref() != Some(session.as_ref())
                 || self.grid.is_some_and(|grid| {
                     grid != (configuration.settings.anchor, configuration.settings.period)
                 })
@@ -144,12 +168,21 @@ impl LogicalEpochs {
         });
         self.last_closed = Some(receipts);
         self.latest = Some(epoch);
+        self.session = Some(session);
         Ok(())
+    }
+
+    fn accepts_session(&self, session: &str) -> bool {
+        !crate::java_text::java_is_blank(session)
+            && self
+                .session
+                .as_deref()
+                .is_none_or(|claimed| claimed == session)
     }
 
     fn can_stage(&self, session: &str, epoch: i64) -> bool {
         !self.draining
-            && session == self.session
+            && self.accepts_session(session)
             && self.latest.is_none_or(|latest| epoch > latest)
             && self
                 .active
@@ -218,7 +251,7 @@ impl LogicalEpochs {
         session: &str,
         epoch: i64,
     ) -> Result<(), ActuationError> {
-        if self.draining || session != self.session || self.latest != Some(epoch) {
+        if self.draining || self.session.as_deref() != Some(session) || self.latest != Some(epoch) {
             return Err(ActuationError::Phase);
         }
         if self
@@ -303,7 +336,9 @@ impl LogicalEpochs {
     fn active_for(&mut self, session: &str, epoch: i64) -> Option<&mut EpochActuation> {
         self.active
             .as_mut()
-            .filter(|active| !self.draining && session == self.session && active.epoch == epoch)
+            .filter(|active| {
+                !self.draining && self.session.as_deref() == Some(session) && active.epoch == epoch
+            })
             .map(|active| &mut active.actuation)
     }
 
