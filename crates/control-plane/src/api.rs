@@ -698,8 +698,8 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         )
                         .await;
                         drop(claim);
-                        let execution_id = match result {
-                            Ok(execution_id) => execution_id,
+                        let (execution_id, offloaded_to) = match result {
+                            Ok(admission) => admission,
                             Err(error) => {
                                 drop(waiter_guard);
                                 return admission_response(error);
@@ -712,7 +712,12 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         .await;
                         drop(waiter_guard);
                         return match waited {
-                            Ok(Ok(answer)) => sync_waiter_response(&state, &execution_id, &answer),
+                            Ok(Ok(answer)) => fresh_sync_waiter_response(
+                                &state,
+                                &execution_id,
+                                &answer,
+                                offloaded_to,
+                            ),
                             Ok(Err(_)) => api_error(
                                 StatusCode::BAD_GATEWAY,
                                 "EXTERNAL_ERROR",
@@ -750,6 +755,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     );
 
                     let (sender, mut receiver) = oneshot::channel();
+                    let offloaded_to = dispatch_input
+                        .ordinary_offloaded_target()
+                        .and_then(header_value);
                     let context = crate::invocation::ExecutionContext {
                         execution_id: execution_id.clone(),
                         dispatch,
@@ -777,7 +785,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                             .await;
                     drop(waiter_guard);
                     return match waited {
-                        Ok(Ok(answer)) => sync_waiter_response(&state, &execution_id, &answer),
+                        Ok(Ok(answer)) => {
+                            fresh_sync_waiter_response(&state, &execution_id, &answer, offloaded_to)
+                        }
                         Ok(Err(_)) => api_error(
                             StatusCode::BAD_GATEWAY,
                             "EXTERNAL_ERROR",
@@ -885,8 +895,8 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             crate::invocation::InvocationKind::Sync,
         )
         .await;
-        let execution_id = match result {
-            Ok(execution_id) => execution_id,
+        let (execution_id, offloaded_to) = match result {
+            Ok(admission) => admission,
             Err(error) => {
                 drop(waiter_guard);
                 return admission_response(error);
@@ -896,7 +906,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver).await;
         drop(waiter_guard);
         return match waited {
-            Ok(Ok(answer)) => sync_waiter_response(&state, &execution_id, &answer),
+            Ok(Ok(answer)) => {
+                fresh_sync_waiter_response(&state, &execution_id, &answer, offloaded_to)
+            }
             Ok(Err(_)) => api_error(
                 StatusCode::BAD_GATEWAY,
                 "EXTERNAL_ERROR",
@@ -928,6 +940,9 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     );
 
     let (sender, mut receiver) = oneshot::channel();
+    let offloaded_to = dispatch_input
+        .ordinary_offloaded_target()
+        .and_then(header_value);
     let context = crate::invocation::ExecutionContext {
         execution_id: execution_id.clone(),
         dispatch,
@@ -950,7 +965,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let waited = tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver).await;
     drop(waiter_guard);
     match waited {
-        Ok(Ok(answer)) => sync_waiter_response(&state, &execution_id, &answer),
+        Ok(Ok(answer)) => fresh_sync_waiter_response(&state, &execution_id, &answer, offloaded_to),
         Ok(Err(_)) => api_error(
             StatusCode::BAD_GATEWAY,
             "EXTERNAL_ERROR",
@@ -1082,8 +1097,8 @@ fn fresh_sync_input(
     }
 
     #[cfg(feature = "ordinary-offload-preview")]
-    if let Some(endpoint) = crate::offload_http::eager_target(dispatch.offload.as_ref(), headers) {
-        let forward = crate::offload_http::OrdinaryCloudForward::new(endpoint, name, headers);
+    if let Some(target) = crate::offload_http::eager_target(dispatch.offload.as_ref(), headers) {
+        let forward = crate::offload_http::OrdinaryCloudForward::new(target, name, headers);
         let body = upstream_body(input, metadata, filtered_caller_headers(headers))
             .map_err(|_| Box::new(bad_request()))?;
         return Ok(DispatchInput::PlannedOrdinaryCloud(
@@ -1092,7 +1107,58 @@ fn fresh_sync_input(
         ));
     }
 
+    // A fresh sync admission is local-first until the gateway actually refuses
+    // for pressure. Only the mutable gateway flag and the immutable profile
+    // select this route; disabled functions, DIRECT/FUNCTION_QUEUE saturation
+    // and TIMEOUT refusals keep their existing behavior.
+    #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+    if state.config().admission_profile == crate::config::AdmissionProfile::SyncQueue
+        && state.queue().sync_enabled()
+        && let Some(target) =
+            crate::offload_http::pressure_target(dispatch.offload.as_ref(), headers)
+    {
+        let forward = crate::offload_http::OrdinaryCloudForward::new(target, name, headers);
+        let pressure_input = ordinary_pressure_input(dispatch, input, metadata, headers)
+            .map_err(|_| Box::new(bad_request()))?;
+        return Ok(DispatchInput::PlannedOrdinaryPressure(Box::new(
+            crate::invocation::OrdinaryPressure {
+                input: pressure_input,
+                forward,
+            },
+        )));
+    }
+
     dispatch_input(dispatch, input, metadata, headers).map_err(|_| Box::new(bad_request()))
+}
+
+/// Builds the local-first payload for an ordinary pressure admission.
+///
+/// EXTERNAL/DEPLOYMENT serialize the upstream body once and reuse those exact
+/// bytes for either path. LOCAL retains only the raw lexeme plus the deferred
+/// envelope parts; the serialized body is built only on an actual pressure
+/// redirect, so live admission never stores two payload representations.
+#[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+fn ordinary_pressure_input(
+    dispatch: &DispatchSpec,
+    input: &RawValue,
+    metadata: Option<BTreeMap<String, String>>,
+    headers: &HeaderMap,
+) -> Result<crate::invocation::OrdinaryPressureInput, ()> {
+    match dispatch.execution_mode {
+        ExecutionMode::Local => {
+            let owned = RawValue::from_string(input.get().to_string()).map_err(|_| ())?;
+            Ok(crate::invocation::OrdinaryPressureInput::Local {
+                input: Arc::from(owned),
+                metadata,
+                headers: filtered_caller_headers(headers),
+            })
+        }
+        ExecutionMode::External | ExecutionMode::Deployment => {
+            upstream_body(input, metadata, filtered_caller_headers(headers))
+                .map(|body| crate::invocation::OrdinaryPressureInput::Forwarded(body.into()))
+                .map_err(|_| ())
+        }
+    }
 }
 
 async fn enqueue(state: AppState, name: String, request: Request) -> Response {
@@ -1293,7 +1359,7 @@ async fn enqueue_async(
                 .await;
                 drop(claim);
                 return match result {
-                    Ok(execution_id) => enqueue_response(&execution_id, None),
+                    Ok((execution_id, _)) => enqueue_response(&execution_id, None),
                     Err(error) => admission_response(error),
                 };
             }
@@ -1334,7 +1400,7 @@ async fn enqueue_async(
     )
     .await;
     match result {
-        Ok(execution_id) => enqueue_response(&execution_id, None),
+        Ok((execution_id, _)) => enqueue_response(&execution_id, None),
         Err(error) => admission_response(error),
     }
 }
@@ -1417,7 +1483,7 @@ async fn admit_queued(
     claim: Option<&mut crate::invocation::KeyedClaimGuard>,
     trace: Option<String>,
     kind: crate::invocation::InvocationKind,
-) -> Result<String, AdmissionError> {
+) -> Result<(String, Option<HeaderValue>), AdmissionError> {
     let ownership = Arc::new(
         state
             .invocation()
@@ -1560,7 +1626,10 @@ async fn admit_queued(
                         let pressure = matches!(&error, crate::queue::SyncEnqueueError::Rejected(rejection)
                             if matches!(rejection.reason, crate::sync_queue::SyncQueueRejectReason::Depth
                                 | crate::sync_queue::SyncQueueRejectReason::EstWait));
-                        if !pressure || !dispatch_input.resolve_local_first(true) {
+                        let redirected = pressure
+                            && (dispatch_input.resolve_local_first(true)
+                                || dispatch_input.resolve_ordinary_pressure(true));
+                        if !redirected {
                             state.invocation().cleanup_spawned_admission(
                                 &execution_id,
                                 name,
@@ -1636,6 +1705,7 @@ async fn admit_queued(
     }
 
     dispatch_input.resolve_local_first(false);
+    dispatch_input.resolve_ordinary_pressure(false);
     if dispatch_input.bypasses_local_capacity()
         && let Err(error) = state
             .invocation()
@@ -1648,6 +1718,9 @@ async fn admit_queued(
         );
         return Err(error);
     }
+    let offloaded_to = dispatch_input
+        .ordinary_offloaded_target()
+        .and_then(header_value);
     let context = crate::invocation::ExecutionContext {
         execution_id: execution_id.clone(),
         dispatch,
@@ -1673,7 +1746,7 @@ async fn admit_queued(
         claim,
     )
     .await?;
-    Ok(execution_id)
+    Ok((execution_id, offloaded_to))
 }
 
 /// Spawns and starts the execution's one queued coordinator, attaches it to
@@ -2244,6 +2317,21 @@ fn sync_waiter_response(state: &AppState, execution_id: &str, answer: &TerminalA
         return sync_timeout_refusal(state.queue().sync_retry_after_seconds());
     }
     invoke_response(state, execution_id, answer, false)
+}
+
+fn fresh_sync_waiter_response(
+    state: &AppState,
+    execution_id: &str,
+    answer: &TerminalAnswer,
+    offloaded_to: Option<HeaderValue>,
+) -> Response {
+    let mut response = sync_waiter_response(state, execution_id, answer);
+    if let Some(target) = offloaded_to {
+        response
+            .headers_mut()
+            .insert("x-nanofaas-offloaded", target);
+    }
+    response
 }
 
 /// Whether a live sync waiter received the canonical queue-expiry answer.

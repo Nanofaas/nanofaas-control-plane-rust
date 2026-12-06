@@ -63,7 +63,8 @@ async fn fresh_queue_publication_uses_current_capacity_but_keeps_logical_generat
         admitted.is_ok(),
         "Java resolves fresh ticket capacity by name at publication: {admitted:?}"
     );
-    let execution_id = admitted.unwrap();
+    let (execution_id, offloaded_to) = admitted.unwrap();
+    assert!(offloaded_to.is_none());
     assert_eq!(
         state.queue().snapshot().per_generation.get(&current),
         Some(&1)

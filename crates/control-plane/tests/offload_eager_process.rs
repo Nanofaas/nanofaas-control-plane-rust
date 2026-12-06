@@ -62,6 +62,11 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     let forwarded = request(api, "POST", "/v1/functions/echo:invoke", &headers, input).await;
     assert_eq!(forwarded.status, 200, "{}", forwarded.text());
     assert_eq!(forwarded.json()["output"], json!({"target":"remote"}));
+    let target = format!("http://{remote_api}");
+    assert_eq!(
+        forwarded.header("x-nanofaas-offloaded"),
+        Some(target.as_str())
+    );
     let captured = upstream.requests();
     assert_eq!(captured.len(), 1);
     let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
@@ -80,6 +85,7 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     for response in [arrived_by_hop, explicitly_disabled] {
         assert_eq!(response.status, 200, "{}", response.text());
         assert_eq!(response.json()["output"], json!({"target":"local"}));
+        assert!(response.header("x-nanofaas-offloaded").is_none());
     }
     assert_eq!(upstream.requests().len(), 1);
 

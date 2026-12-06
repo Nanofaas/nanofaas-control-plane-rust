@@ -1,4 +1,4 @@
-//! Verify the ordinary DEPTH offload branch using real control-plane processes.
+//! Verify ordinary pressure offload using real control-plane processes.
 #![cfg(unix)]
 
 mod common;
@@ -12,6 +12,26 @@ use tokio::sync::watch;
 #[tokio::test]
 #[ignore = "requires an explicitly assembled ordinary-offload and sync-queue binary"]
 async fn sync_depth_offloads_once_while_the_local_lease_and_queue_remain_occupied() {
+    assert_pressure_offloads(
+        "depth",
+        "--sync-queue.max-depth=1",
+        "--sync-queue.admission-enabled=false",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly assembled ordinary-offload and sync-queue binary"]
+async fn sync_estimated_wait_offloads_once_while_the_local_lease_and_queue_remain_occupied() {
+    assert_pressure_offloads(
+        "est_wait",
+        "--sync-queue.max-depth=16",
+        "--sync-queue.max-estimated-wait=2s",
+    )
+    .await;
+}
+
+async fn assert_pressure_offloads(reason: &str, max_depth: &str, admission_setting: &str) {
     let binary = PathBuf::from(std::env::var_os("NANOFAAS_TEST_OFFLOAD_BINARY").unwrap());
     let (api, management) = free_addr_pair();
     let (remote_api, remote_management) = free_addr_pair();
@@ -20,9 +40,9 @@ async fn sync_depth_offloads_once_while_the_local_lease_and_queue_remain_occupie
     origin_args.extend([
         "--nanofaas.admission.profile=sync-queue".into(),
         "--sync-queue.enabled=true".into(),
-        "--sync-queue.max-depth=1".into(),
+        max_depth.into(),
         "--sync-queue.max-queue-wait=4s".into(),
-        "--sync-queue.admission-enabled=false".into(),
+        admission_setting.into(),
     ]);
     let mut remote_args = volatile_args(remote_api, remote_management);
     remote_args.extend([
@@ -115,7 +135,7 @@ async fn sync_depth_offloads_once_while_the_local_lease_and_queue_remain_occupie
         "offload must not acquire a local slot"
     );
     assert_eq!(hop.status, 429, "{}", hop.text());
-    assert_eq!(hop.header("x-queue-reject-reason"), Some("depth"));
+    assert_eq!(hop.header("x-queue-reject-reason"), Some(reason));
     let timed_out = request(
         api,
         "POST",
@@ -142,6 +162,11 @@ async fn sync_depth_offloads_once_while_the_local_lease_and_queue_remain_occupie
         Some(target.as_str())
     );
     assert_eq!(overflow.json()["output"], "overflow");
+    assert!(
+        overflow.json()["headers"]
+            .get("x-nanofaas-offloaded")
+            .is_none()
+    );
     let replay = request(
         api,
         "POST",
@@ -151,6 +176,7 @@ async fn sync_depth_offloads_once_while_the_local_lease_and_queue_remain_occupie
     )
     .await;
     assert_eq!(replay.status, 200, "{}", replay.text());
+    assert!(replay.header("x-nanofaas-offloaded").is_none());
     assert_eq!(replay.json()["executionId"], overflow.json()["executionId"]);
 
     origin.sigterm();

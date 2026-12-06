@@ -620,9 +620,10 @@ tramite un upstream che restituisce un valore distinto. Passano l’inoltro
 dell’header applicativo, il percorso locale con `enabled: false`, il
 divieto del secondo hop e il replay con la stessa chiave senza ripetere
 l’inoltro. Il grafo normale e di build della feature isolata coincide
-con quello del core. Restano aperti i default globali, l’header di
-risposta `X-NanoFaaS-Offloaded` e l’inoltro per pressione. La feature
-resta fuori dalle ricette pubbliche.
+con quello del core. La risposta fresca espone
+`X-NanoFaaS-Offloaded` come header HTTP, senza aggiungerlo all’envelope SDK
+o all’esito archiviato. Restano aperti i default globali. La feature resta
+fuori dalle ricette pubbliche.
 
 Sul commit `789a85d`, a parità di target e profilo release, il core pesa
 7.587.464 byte. Con la sola anteprima eager pesa 7.683.480 byte, circa
@@ -637,20 +638,19 @@ NANOFAAS_TEST_OFFLOAD_BINARY="$PWD/target/debug/nanofaas-control-plane" \
 ```
 
 La fixture `offload_pressure_process` trattiene una chiamata fisica
-nel runtime locale e occupa un unico posto nella coda sincrona. Uno
-stesso overflow via hop precedente e un’attesa in coda scaduta devono
-restare risposte locali. L’overflow senza hop deve raggiungere il
-control plane remoto, mantenere il contesto di esecuzione per il
-replay idempotente e lasciare intatti lo slot fisico e la coda locali.
-Il chiamante verifica l’header `X-NanoFaaS-Offloaded` nella risposta.
-
-La release combinata `2debe3a` restituisce 429 `depth` al ramo
-che deve inoltrare. Nella stessa esecuzione passano i controlli di
-429 `depth` per un hop ricevuto e 429 `timeout` per l’attesa scaduta.
-Il caso `EST_WAIT` resta una prova distinta dell’integrazione.
+nel runtime locale e occupa un unico posto nella coda sincrona. L’anteprima
+inoltra entrambi i rifiuti `DEPTH` e `EST_WAIT` a una destinazione esplicita
+della funzione. L’hop già ricevuto e la scadenza in coda restano risposte
+locali. La prova verifica il replay della chiave, l’header HTTP
+`X-NanoFaaS-Offloaded` sulla risposta fresca e uno slot fisico locale
+occupato durante l’inoltro. La prova unitaria del percorso LOCAL verifica
+che l’input mantenga la stessa rappresentazione finché la coda lo accetta.
+Il caso di inoltro serializza l’envelope una sola volta.
 
 ```sh
-NANOFAAS_TEST_OFFLOAD_BINARY="$binary" \
+cargo build --locked --offline --no-default-features \
+  --features ordinary-offload-preview,async-queue,sync-queue -p nanofaas-control-plane
+NANOFAAS_TEST_OFFLOAD_BINARY="$PWD/target/debug/nanofaas-control-plane" \
   cargo test --locked --offline --no-default-features \
     -p nanofaas-control-plane --test offload_pressure_process -- --ignored
 ```

@@ -3465,6 +3465,30 @@ impl Drop for KeyedClaimGuard {
 
 /// The canonical input owned by one execution.
 ///
+/// A fresh sync admission's local-first payload for the ordinary pressure hop.
+///
+/// EXTERNAL/DEPLOYMENT reuse the already serialized upstream body. LOCAL keeps
+/// only the raw lexeme plus the deferred envelope inputs, so the live admission
+/// never retains a second payload representation; the upstream body is built
+/// only when the sync gateway actually refuses for pressure.
+#[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+#[derive(Debug, Clone)]
+pub enum OrdinaryPressureInput {
+    Forwarded(Bytes),
+    Local {
+        input: Arc<RawValue>,
+        metadata: Option<BTreeMap<String, String>>,
+        headers: BTreeMap<String, String>,
+    },
+}
+
+#[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+#[derive(Debug, Clone)]
+pub struct OrdinaryPressure {
+    pub(crate) input: OrdinaryPressureInput,
+    pub(crate) forward: crate::offload_http::OrdinaryCloudForward,
+}
+
 /// EXTERNAL retains the serialized upstream body; LOCAL retains the exact raw
 /// input lexeme that becomes the identity output. The two modes never share a
 /// payload, so an EXTERNAL execution does not also retain a second copy of its
@@ -3486,6 +3510,11 @@ pub enum DispatchInput {
     /// one-shot epoch fence.
     #[cfg(feature = "ordinary-offload-preview")]
     PlannedOrdinaryCloud(Bytes, Box<crate::offload_http::OrdinaryCloudForward>),
+    /// A fresh sync admission that starts local and becomes
+    /// `PlannedOrdinaryCloud` only when the sync gateway refuses for DEPTH or
+    /// EST_WAIT. TIMEOUT and every other refusal keep the local path.
+    #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+    PlannedOrdinaryPressure(Box<OrdinaryPressure>),
     #[cfg(any(
         feature = "offload-runtime-preview",
         all(test, unix, feature = "forecasting", feature = "offload-profile-api")
@@ -3519,6 +3548,49 @@ impl DispatchInput {
                 Self::PlannedCloud(body.clone(), forward.clone())
             } else {
                 Self::PlannedLocal(body.clone(), forward.fence.clone())
+            };
+            return true;
+        }
+        let _ = cloud;
+        false
+    }
+
+    pub(crate) fn ordinary_offloaded_target(&self) -> Option<&str> {
+        #[cfg(feature = "ordinary-offload-preview")]
+        if let Self::PlannedOrdinaryCloud(_, forward) = self {
+            return Some(forward.target.as_str());
+        }
+        None
+    }
+
+    /// Resolve an ordinary candidate only at the sync gateway's pressure decision.
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    pub(crate) fn resolve_ordinary_pressure(&mut self, cloud: bool) -> bool {
+        #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+        if matches!(self, Self::PlannedOrdinaryPressure(..)) {
+            let Self::PlannedOrdinaryPressure(candidate) =
+                std::mem::replace(self, Self::External(Bytes::new()))
+            else {
+                unreachable!("ordinary pressure candidate checked above");
+            };
+            let OrdinaryPressure { input, forward } = *candidate;
+            *self = match input {
+                OrdinaryPressureInput::Forwarded(body) if cloud => {
+                    Self::PlannedOrdinaryCloud(body, Box::new(forward))
+                }
+                OrdinaryPressureInput::Forwarded(body) => Self::External(body),
+                OrdinaryPressureInput::Local {
+                    input,
+                    metadata,
+                    headers,
+                } if cloud => {
+                    let Ok(body) = upstream_body(input.as_ref(), metadata, headers) else {
+                        *self = Self::Local(input);
+                        return false;
+                    };
+                    Self::PlannedOrdinaryCloud(body.into(), Box::new(forward))
+                }
+                OrdinaryPressureInput::Local { input, .. } => Self::Local(input),
             };
             return true;
         }
@@ -4787,6 +4859,8 @@ async fn dispatch_attempt(
             all(test, unix, feature = "forecasting", feature = "offload-profile-api")
         ))]
         DispatchInput::PlannedLocalThenCloud(..) => unreachable!("resolved at admission"),
+        #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+        DispatchInput::PlannedOrdinaryPressure(..) => unreachable!("resolved at admission"),
         DispatchInput::Local(_) => {
             return Ok(TerminalAnswer::error(
                 "EXTERNAL_INPUT_MISSING",
@@ -5483,6 +5557,48 @@ pub fn header_value(value: &str) -> Option<HeaderValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+    #[test]
+    fn ordinary_pressure_keeps_local_raw_input_until_redirect() {
+        let input: Arc<RawValue> = Arc::from(RawValue::from_string("[ 12, 34 ]".into()).unwrap());
+        let target = crate::offload_http::pressure_target(
+            Some(&nanofaas_protocol::OffloadPolicy {
+                enabled: None,
+                target_url: Some("http://127.0.0.1:8080".into()),
+                mode: None,
+            }),
+            &HeaderMap::new(),
+        )
+        .unwrap();
+        let mut candidate = DispatchInput::PlannedOrdinaryPressure(Box::new(OrdinaryPressure {
+            input: OrdinaryPressureInput::Local {
+                input: Arc::clone(&input),
+                metadata: Some(BTreeMap::from([("trace".into(), "fixture".into())])),
+                headers: BTreeMap::new(),
+            },
+            forward: crate::offload_http::OrdinaryCloudForward::new(
+                target,
+                "echo",
+                &HeaderMap::new(),
+            ),
+        }));
+
+        let mut queued = candidate.clone();
+        assert!(queued.resolve_ordinary_pressure(false));
+        let DispatchInput::Local(queued_input) = queued else {
+            panic!("a locally accepted input must remain local");
+        };
+        assert!(Arc::ptr_eq(&input, &queued_input));
+
+        assert!(candidate.resolve_ordinary_pressure(true));
+        let DispatchInput::PlannedOrdinaryCloud(body, _) = candidate else {
+            panic!("a pressure refusal must select the configured target");
+        };
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["input"], serde_json::json!([12, 34]));
+        assert_eq!(request["metadata"]["trace"], "fixture");
+    }
 
     /// Source-conformance probe for the pinned `RetainedInputLease` state
     /// machine: the canonical base owner starts at one reference, a retain at

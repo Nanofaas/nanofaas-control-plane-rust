@@ -19,12 +19,24 @@ use nanofaas_protocol::{ErrorInfo, OutputValue};
 #[derive(Debug, Clone)]
 pub struct OrdinaryCloudForward {
     pub(crate) endpoint: String,
+    /// The canonical target used in the origin's fresh response.
+    pub(crate) target: String,
     pub(crate) headers: HeaderMap,
+}
+
+/// A validated ordinary target. `target` preserves the configured base after trimming,
+/// not the normalized URL used for the request path.
+#[cfg(feature = "ordinary-offload-preview")]
+#[derive(Debug, Clone)]
+pub(crate) struct OrdinaryTarget {
+    pub(crate) endpoint: url::Url,
+    pub(crate) target: String,
 }
 
 #[cfg(feature = "ordinary-offload-preview")]
 impl OrdinaryCloudForward {
-    pub(crate) fn new(mut endpoint: url::Url, name: &str, caller: &HeaderMap) -> Self {
+    pub(crate) fn new(target: OrdinaryTarget, name: &str, caller: &HeaderMap) -> Self {
+        let mut endpoint = target.endpoint;
         endpoint
             .path_segments_mut()
             .expect("HTTP target has path segments")
@@ -62,29 +74,64 @@ impl OrdinaryCloudForward {
         }
         Self {
             endpoint: endpoint.into(),
+            target: target.target,
             headers,
         }
     }
 }
 
-/// Select the ordinary eager target from the same policy as the dispatch snapshot.
+/// A valid explicit ordinary target. `enabled: false` and any existing offload
+/// hop disqualify it. The canonical base is retained for the origin header.
+#[cfg(feature = "ordinary-offload-preview")]
+fn ordinary_target(
+    policy: Option<&nanofaas_protocol::OffloadPolicy>,
+    headers: &HeaderMap,
+) -> Option<OrdinaryTarget> {
+    let policy = policy?;
+    if policy.enabled == Some(false) || headers.contains_key("x-nanofaas-offload-hop") {
+        return None;
+    }
+    let target = policy
+        .target_url
+        .as_deref()?
+        .trim_matches(crate::java_text::java_is_whitespace)
+        .trim_end_matches('/');
+    let endpoint = url::Url::parse(target).ok()?;
+    (matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some()).then_some(
+        OrdinaryTarget {
+            endpoint,
+            target: target.to_string(),
+        },
+    )
+}
+
+/// Select the ordinary eager target from the same policy as the dispatch
+/// snapshot. `ALWAYS` keeps its verified direct-forward behavior.
 #[cfg(feature = "ordinary-offload-preview")]
 pub(crate) fn eager_target(
     policy: Option<&nanofaas_protocol::OffloadPolicy>,
     headers: &HeaderMap,
-) -> Option<url::Url> {
+) -> Option<OrdinaryTarget> {
     let policy = policy?;
-    if policy.enabled == Some(false)
-        || headers.contains_key("x-nanofaas-offload-hop")
-        || !policy
-            .mode
-            .as_deref()
-            .is_some_and(|mode| mode.eq_ignore_ascii_case("ALWAYS"))
+    if !policy
+        .mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("ALWAYS"))
     {
         return None;
     }
-    let endpoint = url::Url::parse(policy.target_url.as_deref()?.trim()).ok()?;
-    (matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some()).then_some(endpoint)
+    ordinary_target(Some(policy), headers)
+}
+
+/// Select the ordinary target used only after a fresh sync-gateway refusal for
+/// `DEPTH` or `EST_WAIT`. The mode is not consulted: pressure forwarding is a
+/// property of the ordinary gateway policy, not of the eager `ALWAYS` mode.
+#[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
+pub(crate) fn pressure_target(
+    policy: Option<&nanofaas_protocol::OffloadPolicy>,
+    headers: &HeaderMap,
+) -> Option<OrdinaryTarget> {
+    ordinary_target(policy, headers)
 }
 
 #[derive(serde::Deserialize)]
