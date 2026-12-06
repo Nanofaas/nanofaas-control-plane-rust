@@ -216,6 +216,11 @@ settled or the three-second deadline passes. Overlapping syncs reuse a
 pending request for the same peer. The TCP caller retains current
 records, sends the messages and publishes confirmed peers. The probes
 below use the bootstrap both as a seed and as a joining peer.
+Both probes use the Rust TCP transport to own their listener, receive
+frames and send replies. The transport tests check reuse of a connection
+between frames, the deadline for a partial frame and shutdown with an
+incomplete read. This transport runs in the test profile. The
+control-plane process still needs its lifecycle wiring.
 
 ScalaCube compares namespace path components for equality or ancestry.
 The pinned Linux reference produces [namespace-relations.tsv](namespace-relations.tsv).

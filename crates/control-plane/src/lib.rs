@@ -173,6 +173,8 @@ mod p2p_settings;
 #[cfg(test)]
 mod p2p_state_file;
 #[cfg(test)]
+mod p2p_transport;
+#[cfg(test)]
 mod p2p_vivaldi;
 
 #[cfg(test)]

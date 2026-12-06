@@ -1235,8 +1235,9 @@ una sola richiesta pendente per ID, con capacità limitata e scadenza
 monotona. Il componente di bootstrap gestisce sync, ack e metadata in
 entrambe le direzioni nelle prove TCP. Come seed, Rust attende i metadata
 prima di inviare syncAck con l'istantanea corrente. Sync concorrenti
-riusano la richiesta pendente per lo stesso peer. I socket e la
-pubblicazione dei peer appartengono al chiamante.
+riusano la richiesta pendente per lo stesso peer. Nelle prove Java/Rust
+il trasporto TCP possiede il listener, le connessioni in ingresso e una
+coda limitata. La pubblicazione dei peer appartiene al chiamante.
 L’ammissione applica le relazioni fra namespace di ScalaCube prima di
 chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i

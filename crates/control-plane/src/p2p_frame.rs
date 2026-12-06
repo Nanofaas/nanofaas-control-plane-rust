@@ -229,10 +229,7 @@ mod tests {
             time::{Duration, Instant},
         };
 
-        use tokio::{
-            io::{AsyncBufReadExt, BufReader},
-            net::{TcpListener, TcpStream},
-        };
+        use tokio::io::{AsyncBufReadExt, BufReader};
 
         use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
         use crate::p2p_membership_sync::{
@@ -241,10 +238,13 @@ mod tests {
             metadata,
         };
         use crate::p2p_neighbors::{NeighborSettings, PeerTable};
+        use crate::p2p_transport::{self, PeerTransport};
 
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe";
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
+        let mut transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 4)
+            .await
+            .unwrap();
+        let address = transport.address().to_string();
         let mut java = start_java_membership_probe(CLASS, &[&address, "localhost"]);
         let mut lines = BufReader::new(java.child().stdout.take().unwrap()).lines();
 
@@ -271,11 +271,9 @@ mod tests {
             );
             let mut records = BTreeMap::new();
             let sync = bootstrap.sync(Instant::now()).unwrap();
-            let mut outbound = TcpStream::connect(anchor).await.unwrap();
-            write_frame(&mut outbound, &membership::encode(&sync).unwrap())
+            p2p_transport::send(anchor, &membership::encode(&sync).unwrap())
                 .await
                 .unwrap();
-            let (mut inbound, _) = listener.accept().await.unwrap();
 
             let mut peers = PeerTable::new(
                 NeighborSettings {
@@ -287,21 +285,19 @@ mod tests {
             .unwrap();
             let mut responded = false;
             while !(responded && peers.ping_target("java-anchor").is_some()) {
-                let frame = read_frame(&mut inbound)
-                    .await
-                    .unwrap()
-                    .expect("Java closed the transport");
+                let frame = transport.receive().await.expect("Rust transport stopped");
                 if let Ok(ack) = membership::decode(&frame) {
                     for request in bootstrap.acknowledge(ack, &records, Instant::now()) {
-                        write_frame(&mut outbound, &metadata::encode(&request).unwrap())
+                        p2p_transport::send(anchor, &metadata::encode(&request).unwrap())
                             .await
                             .unwrap();
                         assert!(peers.ping_target("java-anchor").is_none());
                     }
                 } else if let Ok(message) = metadata::decode(&frame) {
+                    let sender = message.sender.clone();
                     match bootstrap.metadata(message, &records, Instant::now()) {
                         Some(MetadataOutcome::Reply(response)) => {
-                            write_frame(&mut outbound, &metadata::encode(&response).unwrap())
+                            p2p_transport::send(&sender, &metadata::encode(&response).unwrap())
                                 .await
                                 .unwrap();
                             responded = true;
@@ -338,7 +334,7 @@ mod tests {
                 }],
             })
             .unwrap();
-            write_frame(&mut outbound, &leaving).await.unwrap();
+            p2p_transport::send(anchor, &leaving).await.unwrap();
             let result = lines
                 .next_line()
                 .await
@@ -352,6 +348,7 @@ mod tests {
             let _ = java.child().start_kill();
             let _ = java.wait().await;
         }
+        transport.close().await.unwrap();
         exchange.expect("mixed membership probe timed out");
     }
 
@@ -364,19 +361,19 @@ mod tests {
             time::{Duration, Instant},
         };
 
-        use tokio::{
-            io::{AsyncBufReadExt, BufReader},
-            net::{TcpListener, TcpStream},
-        };
+        use tokio::io::{AsyncBufReadExt, BufReader};
 
         use crate::p2p_membership_bootstrap::{MembershipBootstrap, MetadataOutcome};
         use crate::p2p_membership_sync::{
             self as membership, Member, MemberStatus, MembershipRecord, SyncKind, metadata,
         };
+        use crate::p2p_transport::{self, PeerTransport};
 
         const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerJavaJoinProbe";
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
+        let mut transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 4)
+            .await
+            .unwrap();
+        let address = transport.address().to_string();
         let mut java = start_java_membership_probe(CLASS, &[&address]);
         let mut output = BufReader::new(java.child().stdout.take().unwrap()).lines();
 
@@ -396,33 +393,29 @@ mod tests {
                 4,
             );
             let mut records = BTreeMap::new();
-            let (mut inbound, _) = listener.accept().await.unwrap();
-            let frame = read_frame(&mut inbound).await.unwrap().expect("Java sync");
+            let frame = transport.receive().await.expect("Java sync");
             let sync = membership::decode(&frame).unwrap();
             assert_eq!(sync.kind, SyncKind::Sync);
             let joining_address = sync.sender.clone();
             let correlation = sync.correlation.clone();
-            let mut outbound = TcpStream::connect(&joining_address).await.unwrap();
             let requests = bootstrap.receive_sync(sync, &records, Instant::now());
             let [request] = requests.as_slice() else {
                 panic!("expected metadata request");
             };
             assert!(bootstrap.take_sync_ack(&records, Instant::now()).is_none());
-            write_frame(&mut outbound, &metadata::encode(request).unwrap())
+            p2p_transport::send(&joining_address, &metadata::encode(request).unwrap())
                 .await
                 .unwrap();
 
             let mut sent_ack = false;
             let mut sent_metadata = false;
             while !(sent_ack && sent_metadata) {
-                let frame = read_frame(&mut inbound)
-                    .await
-                    .unwrap()
-                    .expect("Java closed incoming transport");
+                let frame = transport.receive().await.expect("Rust transport stopped");
                 if let Ok(message) = metadata::decode(&frame) {
+                    let sender = message.sender.clone();
                     match bootstrap.metadata(message, &records, Instant::now()) {
                         Some(MetadataOutcome::Reply(response)) => {
-                            write_frame(&mut outbound, &metadata::encode(&response).unwrap())
+                            p2p_transport::send(&sender, &metadata::encode(&response).unwrap())
                                 .await
                                 .unwrap();
                             sent_metadata = true;
@@ -440,7 +433,7 @@ mod tests {
                     assert_eq!(destination, joining_address);
                     assert_eq!(ack.correlation, correlation);
                     assert!(records.contains_key("java-joining"));
-                    write_frame(&mut outbound, &membership::encode(&ack).unwrap())
+                    p2p_transport::send(&destination, &membership::encode(&ack).unwrap())
                         .await
                         .unwrap();
                     sent_ack = true;
@@ -460,6 +453,7 @@ mod tests {
             let _ = java.child().start_kill();
             let _ = java.wait().await;
         }
+        transport.close().await.unwrap();
         exchange.expect("Java joining Rust seed timed out");
     }
 
