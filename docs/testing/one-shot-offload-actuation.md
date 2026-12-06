@@ -156,13 +156,26 @@ La variante pianificata arma la sessione, attende `PREPARED` senza
 invocare le rotte manuali, verifica l’output 42 della replica e il
 rilascio dopo SIGTERM.
 
+La variante `mesh` avvia due control plane Rust sullo stesso daemon
+Docker rootless dedicato al collaudo. Attende la selezione reciproca nel roster e usa la stessa
+sessione e la stessa griglia su entrambi. Ciascun nodo passa per
+`NEGOTIATED` e `PREPARED`, invoca la sua replica locale con output
+42 e la rilascia allo shutdown. Questa prova esercita il coordinamento
+tra i nodi e l’esecuzione locale. Lo scambio di invocazioni HTTP fra
+repliche peer resta da verificare.
+
+```sh
+sh scripts/test-offload-preview-native.sh \
+  "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" mesh
+```
+
 Il package usa l’eseguibile release della feature privata e lo stesso
 packager locale del control plane. Il workload è l’archivio Docker
 prodotto dal Dockerfile della ricetta originale.
 
-La release locale Linux x86-64 del checkpoint 79173b0 misura
-14 846 072 byte. Dieci campioni di VmRSS a intervalli di 100 ms
-danno una mediana di 9 748 KiB a offload disabilitato e 10 564 KiB
+La release locale Linux x86-64 del checkpoint 9051079 misura
+14 473 832 byte. Dieci campioni di VmRSS a intervalli di 100 ms
+danno una mediana di 9 460 KiB a offload disabilitato e 10 344 KiB
 a offload abilitato. Entrambi i
 processi sono a riposo, con catalogo volatile e senza repliche
 registrate. Per riprodurre la misura si può avviare la release con gli
