@@ -999,3 +999,12 @@ target normali del workspace. Passa anche Clippy su tutti i target di
 CLI e protocollo. Il controllo stretto del workspace con
 `--all-targets` rileva ancora 23 avvisi nei target di test del control
 plane, registrati nel [registro dei rilievi](../architecture/debt.md).
+
+Il comando `sh scripts/check_architecture.sh` ha superato le 11
+fixture delle dipendenze, i 2.501 grafi Cargo su Linux x86_64 e i 20
+test del checker sorgente. Il grafo normale e di build del core
+contiene 110 pacchetti e zero dipendenze vietate. Le 10 regole
+sorgente configurate riportano zero violazioni e il checker ha
+lasciato 8.773 riferimenti fuori dalla propria risoluzione. Il
+[contratto architetturale](../architecture/README.md) descrive i limiti
+per dev-dependencies, macro, codice generato e codice compilato nei test.

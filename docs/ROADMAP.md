@@ -16,12 +16,11 @@ una riscrittura generale. SDK invariati e verifiche di esecuzione locali.
 
 Il [riesame del perimetro](reviews/2026-12-04-kubernetes-product-scope.md)
 distingue l'uso dimostrato in NanoFaaS dalle capacità ereditate da Fabric8.
-Nessun nuovo incremento OIDC o di compatibilità della libreria viene avviato;
-D32/D33 restano correzioni registrate, non il prossimo incarico automatico.
-L'integrazione exec in corso resta privata e soggetta ad accettazione separata.
-La priorità successiva è integrare lifecycle, discovery e dispatch del provider
-pubblico usando i componenti esistenti. Il port completo resta l'obiettivo;
-questo aggiornamento non certifica il supporto di autenticazione ancora assente.
+Il provider pubblico usa il percorso `exec` già revisionato. Il
+[collaudo del binario release](testing/composition-progress.md#credenziali-kubernetes-nel-binario-pubblico)
+ha verificato l’uso della credenziale prodotta dal comando e il rifiuto
+esplicito di `auth-provider`. D32/D33 rimandano alle correzioni OIDC
+registrate in Java. Il supporto legacy resta una decisione di compatibilità.
 
 ## Provider Kubernetes opzionale
 
