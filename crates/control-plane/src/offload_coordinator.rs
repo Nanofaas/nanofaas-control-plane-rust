@@ -264,10 +264,21 @@ impl EpochCoordinator {
 
     #[cfg(unix)]
     pub(crate) fn into_closed_auction(self) -> Option<(AuctionState, ClosedAuction)> {
+        let activation = self.logical_timing?.activation;
+        self.into_closed_auction_at(activation)
+    }
+
+    /// Close a finalized auction at an explicit activation instant. V1 supplies
+    /// the monotonic projection of its UTC `starts_at`; V2 delegates from the
+    /// logical timing above.
+    #[cfg(unix)]
+    pub(crate) fn into_closed_auction_at(
+        self,
+        activation: Instant,
+    ) -> Option<(AuctionState, ClosedAuction)> {
         if self.done != Some(Progress::Completed) || !self.readiness_taken {
             return None;
         }
-        let activation = self.logical_timing?.activation;
         Some((
             self.auction,
             ClosedAuction {
@@ -281,6 +292,12 @@ impl EpochCoordinator {
     pub(crate) fn logical_identity(&self) -> Option<(&str, i64)> {
         let epoch = self.inbox.epoch();
         Some((epoch.session.as_deref()?, epoch.epoch))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn sessionless_identity(&self) -> Option<i64> {
+        let epoch = self.inbox.epoch();
+        epoch.session.is_none().then_some(epoch.epoch)
     }
 
     pub(crate) fn logical_timing(&self) -> Option<&LogicalEpochTiming> {

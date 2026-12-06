@@ -2935,6 +2935,210 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     runtime.shutdown().await;
 }
 
+#[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+#[tokio::test]
+async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
+    use crate::offload_actuation::LegacyWindow;
+    use crate::offload_auction_state::SellerPrices;
+    use crate::offload_bids::BidOptions;
+    use crate::offload_coordinator::{EpochCoordinator, Progress};
+    use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochs};
+    use crate::offload_round_inbox::RoundEpoch;
+    use crate::offload_router::Origin;
+    use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
+    use crate::{AppState, Config};
+    use std::{collections::BTreeMap, sync::Arc, time::Duration};
+    use tokio::time::Instant;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-a"),
+        ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    installed_runtime(&runtime, "process-a");
+    installed_runtime(&runtime, "process-a");
+    let config = Config {
+        catalog_path: fake.socket().with_extension("json"),
+        ..Config::default()
+    };
+    let function = crate::resolve::resolve(
+        spec("echo", true),
+        config.function_defaults,
+        config.max_lifetime,
+    )
+    .unwrap();
+    let provider = Arc::new(manager(&fake, &runtime).await);
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        .await
+        .unwrap();
+    state.register_function(function).await.unwrap();
+    let target = generation_of(&state, "echo");
+    let period = Duration::from_secs(60);
+    let until = i128::try_from(period.as_nanos()).unwrap();
+    let starts_at = jiff::Timestamp::UNIX_EPOCH;
+    let before = jiff::Timestamp::from_nanosecond(-1).unwrap();
+    let ends_at = jiff::Timestamp::from_nanosecond(until).unwrap();
+    let origin = Instant::now();
+    let window = LegacyWindow {
+        origin,
+        starts_at: origin + Duration::from_secs(10),
+        ends_at: origin + Duration::from_secs(10) + period,
+    };
+    let prepare_auction = |epoch| {
+        let mut coordinator = EpochCoordinator::open_timed(
+            echo_auction(target.id, 1, epoch, until),
+            RoundEpoch {
+                epoch,
+                starts_at: 0,
+                ends_at: until,
+                quantum: 1.0,
+                session: None,
+                max_rounds: 1,
+                deadline: i64::MAX,
+            },
+            1,
+            BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
+            SellerPrices::new(0.0, 0.0).unwrap(),
+            None,
+        )
+        .unwrap();
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        for _ in 0..4 {
+            assert_eq!(
+                coordinator.advance(true, &solver, &limits),
+                Progress::Advanced
+            );
+        }
+        assert_eq!(
+            coordinator.advance(true, &solver, &limits),
+            Progress::Completed
+        );
+        coordinator
+    };
+    let mut lifecycle = LogicalEpochs::unclaimed(
+        Duration::ZERO,
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+    );
+    let forecasts = BTreeMap::from([("echo".to_owned(), 1.0)]);
+    lifecycle
+        .stage_v1(
+            &state,
+            prepare_auction(1),
+            forecasts.clone(),
+            false,
+            None,
+            window,
+            before,
+        )
+        .await
+        .unwrap();
+    let (clock_owner, clock_state) = tokio::sync::watch::channel(Some(before));
+    let clock: Arc<dyn Fn() -> Option<jiff::Timestamp> + Send + Sync> =
+        Arc::new(move || *clock_state.borrow());
+    let routes = lifecycle.route_view();
+    let local = ("edge", "edge-run");
+    let generation = target.id as i64;
+    let select = || {
+        routes.select(
+            "echo",
+            generation,
+            Origin::Original,
+            0.0,
+            &BTreeMap::new(),
+            Some((1, local)),
+        )
+    };
+    assert!(!lifecycle.activate_v1(&clock));
+    lifecycle.prepare_v1(&state, 1).await.unwrap();
+    lifecycle.finish_v1(&state, 1, true).unwrap();
+    assert!(lifecycle.router().is_none());
+    assert!(
+        lifecycle
+            .stage_v1(
+                &state,
+                prepare_auction(2),
+                forecasts.clone(),
+                false,
+                None,
+                window,
+                before,
+            )
+            .await
+            .is_err(),
+        "unfinished window must retain the prepared successor"
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(!lifecycle.activate_v1(&clock));
+    clock_owner.send_replace(None);
+    assert!(!lifecycle.activate_v1(&clock));
+    clock_owner.send_replace(Some(ends_at));
+    assert!(!lifecycle.activate_v1(&clock));
+    clock_owner.send_replace(Some(starts_at));
+    assert!(lifecycle.activate_v1(&clock));
+    assert!(lifecycle.router().is_some());
+    assert!(!lifecycle.activate_v1(&clock));
+    assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
+    assert_eq!(
+        routes.with_active("echo", generation, 1, 1, local, || ()),
+        Some(())
+    );
+    assert!(routes.active_router(local).is_some());
+    clock_owner.send_replace(None);
+    assert_eq!(select(), Ok(None));
+    assert_eq!(
+        routes.with_active("echo", generation, 1, 1, local, || ()),
+        None
+    );
+    assert_eq!(routes.with_no_plan(Some(local), || ()), Some(()));
+    assert!(routes.active_router(local).is_none());
+    clock_owner.send_replace(Some(ends_at));
+    assert_eq!(select(), Ok(None));
+    assert_eq!(
+        routes.with_active("echo", generation, 1, 1, local, || ()),
+        None
+    );
+    assert!(
+        lifecycle
+            .stage_v1(
+                &state,
+                prepare_auction(2),
+                forecasts.clone(),
+                false,
+                None,
+                window,
+                before,
+            )
+            .await
+            .is_err(),
+        "active window must reject an overlapping successor"
+    );
+    tokio::time::resume();
+    lifecycle.drain(&state).await.unwrap();
+    assert!(
+        lifecycle
+            .stage(
+                &state,
+                negotiate_echo(target.id, 1, 2, "v2-session", Instant::now(), period),
+                forecasts,
+                false,
+                None,
+            )
+            .await
+            .is_err(),
+        "drain must preserve the V1 protocol fence"
+    );
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     use crate::catalog_coordinator::TestPause;

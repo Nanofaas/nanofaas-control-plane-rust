@@ -891,6 +891,34 @@ la griglia. Il collegamento HTTP e lo scheduler V1 devono ancora
 fornire al costruttore l’osservazione UTC e la verifica di
 validità durante l’asta.
 
+### Handoff V1 e confini della finestra
+
+V1 e V2 usano lo stesso proprietario dei piani e delle repliche.
+Per V1 il limite dell’asta resta ancorato all’avvio monotono.
+La finestra della preparazione fisica si calcola usando un campione
+monotono associato allo stesso campione UTC dopo il congelamento
+degli input. In questo modo il tempo speso a congelare gli input
+non anticipa la finestra riservata.
+
+Il lifecycle conserva il piano preparato fino al passaggio ad active
+e rifiuta una finestra in conflitto con il piano o con le assegnazioni
+già riservate. Dopo una preparazione V1, il fencing del protocollo
+resta valido anche dopo il drain. La pubblicazione V1 offre una sola
+verifica di UTC sana e appartenenza a `[startsAt, endsAt)` a lookup,
+stato e presa in carico del dispatch.
+
+La fixture locale usa il catalogo Rust e un daemon Docker simulato.
+Completa negoziazione, preparazione e rilascio, e verifica i rifiuti
+prima della finestra, allo scadere, con clock non valido, con una
+finestra sovrapposta e dopo un tentativo di passaggio a V2. Il
+prossimo passo di integrazione è collegare lo scambio READY V1,
+il timer del proprietario, l’API manuale e lo scheduler.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview,sync-queue --lib docker_one_shot_v1_handoff
+```
+
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview,sync-queue --lib offload_configured_epoch

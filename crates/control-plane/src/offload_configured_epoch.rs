@@ -12,6 +12,7 @@ use tokio::time::Instant;
 #[path = "offload_auction_exchange.rs"]
 mod exchange;
 
+use crate::offload_actuation::LegacyWindow;
 use crate::offload_auction_codec::{CodecError, Phase};
 use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion, SellerPrices};
 use crate::offload_bids::BidOptions;
@@ -55,6 +56,7 @@ pub(crate) struct ConfiguredEpoch {
     coordinator: EpochCoordinator,
     forecasts: BTreeMap<String, f64>,
     started: Instant,
+    legacy_window: Option<LegacyWindow>,
     budget: Budget,
     parallelism: usize,
     peer_timeout: Duration,
@@ -115,9 +117,9 @@ impl ConfiguredEpoch {
     /// monotonic auction budget.
     ///
     /// The forecast labels record the requested window. The caller supplies
-    /// the UTC observation used after freezing input and the original monotonic
-    /// start. Preparation must precede the window. The auction gets at most
-    /// the time remaining to its start.
+    /// the original monotonic start and paired clocks sampled after freezing
+    /// input. Auction budgeting uses the original start. Projection of the
+    /// replica window uses the monotonic sample paired with UTC.
     #[cfg_attr(not(test), allow(dead_code))] // runtime integration supplies the caller
     pub(crate) fn begin_v1(
         input: PreparedEpoch,
@@ -126,8 +128,12 @@ impl ConfiguredEpoch {
         incarnation: String,
         peers: Arc<BTreeMap<String, String>>,
         started: Instant,
-        wall_now: jiff::Timestamp,
+        observed: (jiff::Timestamp, Instant),
     ) -> Result<Self, StartError> {
+        let (wall_now, observed_at) = observed;
+        if observed_at < started {
+            return Err(StartError::Invalid);
+        }
         let settings = &snapshot.settings;
         let negotiation = &settings.negotiation;
         if settings.schema_version != 1 || settings.session_id.is_some() {
@@ -146,6 +152,19 @@ impl ConfiguredEpoch {
         }
         let deadline = i64::try_from(remaining.min(auction_budget.as_nanos() as i128))
             .map_err(|_| StartError::Invalid)?;
+        let ends_offset = ends_at
+            .checked_sub(wall_now.as_nanosecond())
+            .ok_or(StartError::Invalid)?;
+        let starts_at_mono = observed_at
+            .checked_add(Duration::from_nanos(
+                u64::try_from(remaining).map_err(|_| StartError::Invalid)?,
+            ))
+            .ok_or(StartError::Invalid)?;
+        let ends_at_mono = observed_at
+            .checked_add(Duration::from_nanos(
+                u64::try_from(ends_offset).map_err(|_| StartError::Invalid)?,
+            ))
+            .ok_or(StartError::Invalid)?;
         let round = RoundEpoch {
             epoch,
             starts_at,
@@ -155,7 +174,7 @@ impl ConfiguredEpoch {
             max_rounds: negotiation.max_rounds,
             deadline,
         };
-        Self::start(
+        let mut configured = Self::start(
             input,
             snapshot,
             incarnation,
@@ -164,7 +183,13 @@ impl ConfiguredEpoch {
             round,
             deadline,
             None,
-        )
+        )?;
+        configured.legacy_window = Some(LegacyWindow {
+            origin: started,
+            starts_at: starts_at_mono,
+            ends_at: ends_at_mono,
+        });
+        Ok(configured)
     }
 
     /// Shared construction after the constructor-specific timing is frozen.
@@ -245,6 +270,7 @@ impl ConfiguredEpoch {
             coordinator,
             forecasts,
             started,
+            legacy_window: None,
             budget,
             parallelism: negotiation.parallelism as usize,
             peer_timeout: Duration::from_nanos(
@@ -296,6 +322,19 @@ impl ConfiguredEpoch {
         self,
     ) -> (EpochCoordinator, BTreeMap<String, f64>, Arc<Snapshot>) {
         (self.coordinator, self.forecasts, self.configuration)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // runtime integration supplies the caller
+    pub(crate) fn into_v1_activation(
+        self,
+    ) -> Option<(
+        EpochCoordinator,
+        BTreeMap<String, f64>,
+        Arc<Snapshot>,
+        LegacyWindow,
+    )> {
+        let window = self.legacy_window?;
+        Some((self.coordinator, self.forecasts, self.configuration, window))
     }
 }
 
@@ -450,7 +489,7 @@ mod tests {
             "edge-run".into(),
             Arc::new(BTreeMap::new()),
             started,
-            wall_now,
+            (wall_now, Instant::now()),
         )
         .unwrap();
 
@@ -484,7 +523,7 @@ mod tests {
                 "edge-run".into(),
                 Arc::clone(&peers),
                 started,
-                wall_now,
+                (wall_now, Instant::now()),
             )
         };
 
@@ -528,7 +567,7 @@ mod tests {
                 "edge-run".into(),
                 Arc::clone(&peers),
                 started,
-                wall_now,
+                (wall_now, Instant::now()),
             ),
             Err(StartError::Invalid)
         ));
@@ -541,7 +580,7 @@ mod tests {
             "edge-run".into(),
             Arc::clone(&peers),
             started,
-            wall_now,
+            (wall_now, Instant::now()),
         )
         .unwrap();
         let envelope = noncanonical.coordinator.auction().envelope("", "");
@@ -554,7 +593,7 @@ mod tests {
                 "edge-run".into(),
                 Arc::clone(&peers),
                 started,
-                wall_now,
+                (wall_now, Instant::now()),
             ),
             Err(StartError::Invalid)
         ));
@@ -568,7 +607,7 @@ mod tests {
                 "edge-run".into(),
                 own_node,
                 started,
-                wall_now,
+                (wall_now, Instant::now()),
             ),
             Err(StartError::Invalid)
         ));
@@ -588,7 +627,7 @@ mod tests {
                 "edge-run".into(),
                 Arc::clone(&peers),
                 started,
-                wall_now,
+                (wall_now, Instant::now()),
             ),
             Err(StartError::Invalid)
         ));
@@ -619,6 +658,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn v1_projects_the_replica_window_from_the_paired_observation() {
+        let snapshot = snapshot();
+        let (start, end) = snapshot.settings.logical_labels(0).unwrap();
+        let started = Instant::now();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        let observed_at = Instant::now();
+        let wall_now = jiff::Timestamp::from_nanosecond(start - 1_000_000_000).unwrap();
+        let configured = ConfiguredEpoch::begin_v1(
+            input_for("edge", (start, end)),
+            &snapshot,
+            0,
+            "edge-run".into(),
+            Arc::new(BTreeMap::new()),
+            started,
+            (wall_now, observed_at),
+        )
+        .unwrap();
+        assert_eq!(
+            configured.coordinator.auction_deadline_nanos(),
+            AUCTION_NANOS
+        );
+        let window = configured.legacy_window.unwrap();
+        assert_eq!(window.origin, started);
+        assert_eq!(window.starts_at, observed_at + Duration::from_secs(1));
+        assert_eq!(window.ends_at, observed_at + Duration::from_secs(11));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn v1_monotonic_deadline_expires_at_the_auction_budget() {
         let snapshot = snapshot();
         let (start, end) = snapshot.settings.logical_labels(0).unwrap();
@@ -633,7 +700,7 @@ mod tests {
             "edge-run".into(),
             Arc::new(BTreeMap::new()),
             started,
-            wall_now,
+            (wall_now, Instant::now()),
         )
         .unwrap();
         assert_eq!(
@@ -650,7 +717,7 @@ mod tests {
                 "edge-run".into(),
                 Arc::new(BTreeMap::new()),
                 started,
-                wall_now,
+                (wall_now, Instant::now()),
             ),
             Err(StartError::Expired)
         ));
@@ -669,7 +736,7 @@ mod tests {
             "edge-run".into(),
             Arc::new(BTreeMap::from([("neighbor".into(), "neighbor-run".into())])),
             started,
-            wall_now,
+            (wall_now, Instant::now()),
         )
         .unwrap();
         let mut neighbor = ConfiguredEpoch::begin_v1(
@@ -679,7 +746,7 @@ mod tests {
             "neighbor-run".into(),
             Arc::new(BTreeMap::from([("edge".into(), "edge-run".into())])),
             started,
-            wall_now,
+            (wall_now, Instant::now()),
         )
         .unwrap();
 
