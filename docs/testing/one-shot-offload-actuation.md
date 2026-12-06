@@ -166,8 +166,18 @@ Docker rootless dedicato al collaudo. Attende la selezione reciproca nel roster 
 sessione e la stessa griglia su entrambi. Ciascun nodo passa per
 `NEGOTIATED` e `PREPARED`, invoca la sua replica locale con output
 42 e la rilascia allo shutdown. Questa prova esercita il coordinamento
-tra i nodi e l’esecuzione locale. Lo scambio di invocazioni HTTP fra
-repliche peer resta da verificare.
+tra i nodi e l’esecuzione locale.
+
+Lo scambio di invocazioni fra peer resta un requisito da implementare
+all’ingresso HTTP. Nel riferimento Java, anche una destinazione peer
+riceve `POST /v1/functions/{name}:invoke` tramite il client HTTP.
+Il destinatario distingue il primo hop dell’offload, controlla il
+roster corrente, l’incarnazione e l’assegnazione READY del piano.
+In Rust il router calcola già le assegnazioni, mentre l’ingresso
+sincrono originale dispone solo delle destinazioni locale e cloud.
+Il collaudo di accettazione dovrà far eseguire un’invocazione al peer
+effettivamente selezionato, bloccare un secondo inoltro e verificare
+il rifiuto di un’assegnazione scaduta o di un’incarnazione superata.
 
 ```sh
 sh scripts/test-offload-preview-native.sh \
@@ -824,8 +834,12 @@ incarnazione non è più instradabile né esposto come attivo dallo stato.
 Finché il vecchio piano resta pubblicato, una nuova invocazione originale
 usa la configurazione corrente e il fallback cloud con epoca 0. Il test
 verifica sia il nuovo invio sia il rifiuto dei tentativi già selezionati
-prima del rientro. Restano da verificare la fase di transizione e i
-percorsi schedulati e nativi P2P.
+prima del rientro. La fase di transizione porta lo stesso identificativo
+della sessione. Una transizione della sessione corrente continua a
+riservare il passaggio al nuovo piano. Dopo il rientro, se è ancora
+pubblicata la vecchia transizione, una nuova invocazione originale può
+usare il fallback cloud. Restano da verificare i percorsi schedulati e
+nativi P2P.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \

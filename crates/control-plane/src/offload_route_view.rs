@@ -14,6 +14,7 @@ pub(super) enum RoutePublication {
     Transition {
         epoch: i64,
         revision: i64,
+        local: (String, String),
         deadline: Instant,
         generations: BTreeMap<String, i64>,
         configuration: Option<Arc<Snapshot>>,
@@ -27,11 +28,12 @@ pub(crate) struct RouteView(pub(super) watch::Receiver<RoutePublication>);
 type LocalIdentity<'a> = (&'a str, &'a str);
 
 fn routable(router: &PlanRouter, local: Option<LocalIdentity<'_>>) -> bool {
-    !router.logical_expired()
-        && local.is_none_or(|(node, incarnation)| {
-            let plan = &router.plan().local;
-            plan.sender == node && plan.incarnation == incarnation
-        })
+    let plan = &router.plan().local;
+    !router.logical_expired() && belongs_to((&plan.sender, &plan.incarnation), local)
+}
+
+fn belongs_to(published: LocalIdentity<'_>, current: Option<LocalIdentity<'_>>) -> bool {
+    current.is_none_or(|local| local == published)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,10 +81,14 @@ impl RouteView {
             RoutePublication::Transition {
                 epoch,
                 revision: transition_revision,
+                local: (node, incarnation),
                 deadline,
                 generations,
                 ..
-            } if owner_open && Instant::now() < *deadline => {
+            } if owner_open
+                && belongs_to((node, incarnation), local)
+                && Instant::now() < *deadline =>
+            {
                 if scope.is_some_and(|(revision, _)| *transition_revision != revision) {
                     return Err(RouteError::NoActivePlan);
                 }
@@ -115,7 +121,11 @@ impl RouteView {
             RoutePublication::Active(router, configuration) if routable(router, local) => {
                 configuration.clone()
             }
-            RoutePublication::Transition { configuration, .. } => configuration.clone(),
+            RoutePublication::Transition {
+                local: (node, incarnation),
+                configuration,
+                ..
+            } if belongs_to((node, incarnation), local) => configuration.clone(),
             _ => None,
         }
     }
@@ -147,7 +157,11 @@ impl RouteView {
         let idle = match &*publication {
             RoutePublication::Idle => true,
             RoutePublication::Active(router, _) => !routable(router, local),
-            RoutePublication::Draining | RoutePublication::Transition { .. } => false,
+            RoutePublication::Transition {
+                local: (node, incarnation),
+                ..
+            } => !belongs_to((node, incarnation), local),
+            RoutePublication::Draining => false,
         };
         idle.then(access)
     }
@@ -186,6 +200,7 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
     let (owner, current) = watch::channel(RoutePublication::Transition {
         epoch: 1,
         revision: 1,
+        local: ("edge".into(), "edge-run".into()),
         deadline: Instant::now() + std::time::Duration::from_secs(60),
         generations: BTreeMap::from([("f".into(), 1)]),
         configuration: None,
@@ -444,10 +459,11 @@ async fn exercise_cloud_fallback(
             .fence
             .admit(&target, || panic!("old active route survived rejoin"))
     );
-    session_owner.send_replace(Some(initial));
+    session_owner.send_replace(Some(Arc::clone(&initial)));
     owner.send_replace(RoutePublication::Transition {
         epoch: 7,
         revision: 1,
+        local: ("edge".into(), "edge-run".into()),
         deadline: Instant::now() + Duration::from_secs(30),
         generations: BTreeMap::from([("f".into(), generation as i64)]),
         configuration: Some(Arc::clone(&snapshot)),
@@ -458,6 +474,17 @@ async fn exercise_cloud_fallback(
             .fence
             .admit(&target, || panic!("idle route survived transition"))
     );
+    session_owner.send_replace(Some(endpoint("edge-next")));
+    let Some(IngressRoute::Cloud(during_transition)) = select(&ingress).unwrap() else {
+        panic!("expected idle cloud when the previous session still owns the transition");
+    };
+    assert_eq!(during_transition.headers["x-nanofaas-offload-epoch"], "0");
+    assert_eq!(
+        during_transition.headers["x-nanofaas-offload-origin"],
+        "edge@edge-next"
+    );
+    assert!(during_transition.fence.admit(&target, || true));
+    session_owner.send_replace(Some(initial));
     owner.send_replace(RoutePublication::Active(
         Arc::new(router(false, Instant::now())),
         Some(Arc::clone(&snapshot)),

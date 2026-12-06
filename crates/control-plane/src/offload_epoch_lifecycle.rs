@@ -280,9 +280,11 @@ impl LogicalEpochs {
             pending.actuation.start_preparation(preparation_budget);
             pending.activating = true;
         }
+        let envelope = pending.auction.envelope("", "");
         self.routes.send_replace(RoutePublication::Transition {
             epoch,
-            revision: pending.auction.envelope("", "").revision,
+            revision: envelope.revision,
+            local: (envelope.sender, envelope.incarnation),
             deadline: pending.actuation.preparation_deadline(),
             generations: pending
                 .auction
