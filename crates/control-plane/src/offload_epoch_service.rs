@@ -57,6 +57,13 @@ use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
 
 type Outcome = Result<Arc<ActivationOutcome>, ActivationFailure>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EpochTopic {
+    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+    Auction,
+    Readiness,
+}
+
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[derive(Clone, Copy)]
 struct Administration {
@@ -183,7 +190,7 @@ impl LogicalEpochService {
         >,
     ) -> Self
     where
-        S: Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
+        S: Fn(EpochTopic, String, Arc<[u8]>) -> F + Send + Sync + 'static,
         F: Future<Output = Option<Vec<u8>>> + Send + 'static,
         P: Fn() -> bool + Send + Sync + 'static,
     {
@@ -357,10 +364,13 @@ struct Owner {
 impl Owner {
     async fn run<S, F, P>(mut self, send: S, peers_current: P) -> Result<(), ActuationError>
     where
-        S: Fn(String, Arc<[u8]>) -> F,
+        S: Fn(EpochTopic, String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
         P: Fn() -> bool,
     {
+        #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
+        let send_auction = |peer, bytes| send(EpochTopic::Auction, peer, bytes);
+        let send_readiness = |peer, bytes| send(EpochTopic::Readiness, peer, bytes);
         loop {
             #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
             let due = scheduled_service::next(&mut self.scheduled);
@@ -369,14 +379,14 @@ impl Owner {
             tokio::select! {
                 biased;
                 Some(epoch) = requested(&mut self.slot) => {
-                    self.complete_activation(epoch, &send, &peers_current).await;
+                    self.complete_activation(epoch, &send_readiness, &peers_current).await;
                 }
                 command = self.inbox.recv() => match command {
                     Some(Command::Stage(stage)) => self.stage(*stage).await,
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     Some(Command::Configure(command)) => self.configure(*command),
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-                    Some(Command::Prepare(command)) => self.prepare(command, &send, &peers_current).await,
+                    Some(Command::Prepare(command)) => self.prepare(command, &send_auction, &peers_current).await,
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     Some(Command::Arm(command)) => self.arm(command),
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
@@ -402,11 +412,11 @@ impl Owner {
                 work = due => {
                     #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                     match work {
-                        scheduled_service::Event::Work(initiation::Work::Prepare(claim)) => self.prepare_claim(claim, &send, &peers_current).await,
-                        scheduled_service::Event::Work(initiation::Work::Activate(epoch)) => self.complete_activation(epoch, &send, &peers_current).await,
+                        scheduled_service::Event::Work(initiation::Work::Prepare(claim)) => self.prepare_claim(claim, &send_auction, &peers_current).await,
+                        scheduled_service::Event::Work(initiation::Work::Activate(epoch)) => self.complete_activation(epoch, &send_readiness, &peers_current).await,
                         scheduled_service::Event::Packet(packet) => {
                             if let Some(claim) = self.receive_proposal(packet, peers_current()) {
-                                self.prepare_claim(claim, &send, &peers_current).await;
+                                self.prepare_claim(claim, &send_auction, &peers_current).await;
                             }
                         }
                     }
