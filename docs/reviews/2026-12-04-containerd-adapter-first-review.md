@@ -931,3 +931,20 @@ precedente restituiva 409 torna a rispondere 200. Un secondo caso
 presenta un task BusyBox vivo con identità valida e health positiva
 ma privo della prova SDK. La funzione restituisce 409, il catalogo è
 identico byte per byte e il PID resta in esecuzione.
+
+
+### DELETE one-shot nella composizione dei test
+
+Il DELETE verifica gli ID nel catalogo e chiude gli slot all’ammissione.
+Le lease rimangono di proprietà degli slot anche se l’attesa scade.
+Il coordinatore salva l’intento `Cleanup` solo dopo il drain e poi usa
+la pulizia ripetibile del provider. In assenza di slot, un task vivo
+richiede una prova positiva di inattività SDK. L’assenza del task o uno
+stato verificato in cui non può eseguire handler permette la pulizia
+delle risorse ancora tracciate.
+
+La fixture mantiene una lease riservata durante il DELETE e verifica
+che task e record `Desired` restino intatti mentre la richiesta
+attende. Dopo il rilascio, verifica HTTP 204, catalogo vuoto, task
+assente e rilascio di percorsi e ricevute CNI. Un task vivo privo
+della prova SDK resta registrato e riceve HTTP 503 al DELETE.

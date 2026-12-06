@@ -75,6 +75,12 @@ pub(crate) async fn verify_one_shot_admission(
 ) {
     let name = "one-shot-admission";
     let catalog_path = fixture.join("one-shot-admission.json");
+    let state_paths = fs::read_dir(&config.location.state_directory)
+        .unwrap()
+        .count();
+    let receipts = fs::read_dir(&config.location.receipt_directory)
+        .unwrap()
+        .count();
 
     let state = AppState::new_with_containerd_provider(
         Config {
@@ -241,11 +247,83 @@ pub(crate) async fn verify_one_shot_admission(
     assert_eq!(status, 200, "{after_restart}");
     assert_eq!(after_restart["output"], 41);
 
+    let admission = restored.invocation().containerd_admission.as_ref().unwrap();
+    let reserved = tokio::time::timeout(config.timeout, async {
+        loop {
+            if let Some(lease) = admission.acquire(name, "held-during-delete", 1) {
+                break lease;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the restored slot reopens after its SDK receipt");
+    assert!(matches!(reserved, ContainerdLease::OneShot(_)));
+
+    let mut deletion = Box::pin(
+        router.oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        ),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), &mut deletion)
+            .await
+            .is_err(),
+        "DELETE must wait while a one-shot slot is reserved",
+    );
+    let while_draining = catalog.load(LIMITS).unwrap();
+    let [while_draining] = while_draining.as_slice() else {
+        panic!("DELETE must retain the registration while draining");
+    };
+    assert_eq!(
+        read(
+            &while_draining.deployment_metadata.deployment_objects,
+            LIMITS.max_bytes
+        )
+        .unwrap()
+        .unwrap(),
+        record,
+        "startup must still see Desired while physical dispatch is fenced",
+    );
+    let draining_task = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(draining_task.pid, original_task.pid);
+    assert_eq!(draining_task.status, TaskStatus::Running);
+
+    drop(reserved);
+    let response = tokio::time::timeout(config.timeout, deletion)
+        .await
+        .expect("DELETE completes when the slot drains")
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    assert!(catalog.load(LIMITS).unwrap().is_empty());
+    assert!(
+        task.observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.state_directory)
+            .unwrap()
+            .count(),
+        state_paths
+    );
+    assert_eq!(
+        fs::read_dir(&config.location.receipt_directory)
+            .unwrap()
+            .count(),
+        receipts
+    );
+
     restored.begin_shutdown();
     restored.join_catalog_mutations().await.unwrap();
     restored.join_shutdown().await.unwrap();
-    // The test owns teardown until one-shot deletion is wired.
-    cleanup(&config, attempt).await.unwrap();
 }
 
 pub(crate) async fn verify_missing_one_shot_proof(
@@ -351,6 +429,21 @@ pub(crate) async fn verify_missing_one_shot_proof(
     let (status, unavailable) = invoke(&router, "one-shot-missing-proof", 1).await;
     assert_eq!(status, 409, "{unavailable}");
     assert_eq!(unavailable["error"], "FUNCTION_APPLICATION_PENDING");
+    let removal = router
+        .oneshot(
+            Request::delete("/v1/functions/one-shot-missing-proof")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removal.status(), 503);
+    let error = axum::body::to_bytes(removal.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let error: Value = serde_json::from_slice(&error).unwrap();
+    assert_eq!(error["error"], "SERVICE_UNAVAILABLE");
+    assert_eq!(error["message"], "containerd one-shot drain is pending");
     let after = task
         .observe(&client, config.timeout)
         .await

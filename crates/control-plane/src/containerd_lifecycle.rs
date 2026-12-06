@@ -220,6 +220,8 @@ pub(crate) enum LifecycleError {
     MissingRecord,
     PendingRecord,
     CleanupIntentRequired,
+    #[cfg(test)]
+    DrainPending,
     Namespace,
     Connect(String),
     Transfer(TransferError),
@@ -237,6 +239,8 @@ impl fmt::Display for LifecycleError {
             Self::CleanupIntentRequired => {
                 out.write_str("containerd removal requires a durable cleanup intent")
             }
+            #[cfg(test)]
+            Self::DrainPending => out.write_str("containerd one-shot drain is pending"),
             Self::Namespace => out.write_str("invalid containerd namespace"),
             Self::Connect(error) => write!(out, "cannot connect to containerd ({error})"),
             Self::Transfer(error) => error.fmt(out),
@@ -254,6 +258,8 @@ impl std::error::Error for LifecycleError {
             Self::Transfer(error) => Some(error),
             Self::Image(error) => Some(error),
             Self::Attempt(error) => Some(error),
+            #[cfg(test)]
+            Self::DrainPending => None,
             Self::MissingRecord
             | Self::PendingRecord
             | Self::CleanupIntentRequired
@@ -1273,24 +1279,51 @@ impl ContainerdAdmission {
         }
     }
 
-    /// Close admission and move this function's membership outside the lock
-    /// so the caller can wait for already dispatched leases.
-    pub(crate) fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
-        let mut functions = self
+    #[cfg(test)]
+    fn fence_one_shot(
+        &self,
+        function: &str,
+        record: &AttemptsRecord,
+    ) -> Result<Option<Vec<Arc<OneShotReplica>>>, LifecycleError> {
+        let functions = self
             .functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !matches!(
-            functions.get(function),
-            Some(FunctionMembership::Ordinary(_))
-        ) {
-            return None;
-        }
-        let Some(FunctionMembership::Ordinary(membership)) = functions.remove(function) else {
-            unreachable!("ordinary membership was checked under the same lock");
+        let slots = match functions.get(function) {
+            Some(FunctionMembership::OneShot(slots)) => slots,
+            Some(FunctionMembership::Ordinary(_)) => return Err(LifecycleError::DrainPending),
+            None => return Ok(None),
         };
-        membership.pool.close();
-        Some(ContainerdDrain(membership))
+        if slots.len() != record.attempts.len()
+            || !slots
+                .iter()
+                .zip(record.attempts.values())
+                .all(|(slot, attempt)| slot.engine_id() == attempt.identity.container_id)
+        {
+            return Err(LifecycleError::DrainPending);
+        }
+        for slot in slots {
+            slot.begin_drain();
+        }
+        Ok(Some(slots.clone()))
+    }
+
+    /// The one-shot drain precedes the durable cleanup intent; the ordinary
+    /// drain remains after the save. Both memberships leave admission here.
+    pub(crate) fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
+        let membership = self
+            .functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(function)?;
+        match membership {
+            FunctionMembership::Ordinary(membership) => {
+                membership.pool.close();
+                Some(ContainerdDrain(membership))
+            }
+            #[cfg(test)]
+            FunctionMembership::OneShot(_) => None,
+        }
     }
 
     /// Replace one function's derived membership. Callers observe first and
@@ -1843,6 +1876,64 @@ pub(crate) async fn cleanup_catalog_attempt(
     let record = catalog_record(objects, max_bytes)?;
     let attempt = record.single_attempt().map_err(LifecycleError::Record)?;
     cleanup(config, attempt).await
+}
+
+/// A saved Cleanup intent can be replayed as soon as the process restarts.
+/// Establish drain evidence before writing it for a live one-shot deployment.
+#[cfg(test)]
+pub(crate) async fn drain_one_shot_before_removal(
+    config: &ContainerdConfig,
+    objects: &BTreeMap<String, String>,
+    max_bytes: usize,
+    function: &str,
+    admission: Option<&ContainerdAdmission>,
+) -> Result<(), LifecycleError> {
+    let record = catalog_record(objects, max_bytes)?;
+    for attempt in record.attempts.values() {
+        attempt
+            .verify_location(&config.location)
+            .map_err(LifecycleError::Record)?;
+    }
+    if record.intent == AttemptIntent::Cleanup || record.attempts.is_empty() {
+        return Ok(());
+    }
+
+    let probe = ReadinessProbe::new().map_err(|_| LifecycleError::DrainPending)?;
+    let deadline = tokio::time::Instant::now() + config.readiness_timeout;
+    let slots = admission
+        .map(|admission| admission.fence_one_shot(function, &record))
+        .transpose()?
+        .flatten();
+    if let Some(slots) = slots {
+        for slot in slots {
+            if !slot.wait_drained(&probe, deadline).await {
+                return Err(LifecycleError::DrainPending);
+            }
+        }
+        return Ok(());
+    }
+
+    // Startup can leave a function unavailable without local slots. A live
+    // owned task still needs positive SDK proof, even when nobody can route to it.
+    tokio::time::timeout_at(deadline, async {
+        for attempt in record.attempts.values() {
+            if let Some(task) = observe_owned_attempt(config, attempt).await? {
+                let address = task.address.to_canonical();
+                if address.is_unspecified()
+                    || address.is_loopback()
+                    || probe
+                        .idle_incarnation(&host_url(address, FUNCTION_PORT))
+                        .await
+                        .is_none()
+                {
+                    return Err(LifecycleError::DrainPending);
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| LifecycleError::DrainPending)?
 }
 
 /// Remove all owned attempts of a saved cleanup intent. Validate all locations

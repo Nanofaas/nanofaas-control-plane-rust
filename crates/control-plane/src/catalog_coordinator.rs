@@ -88,7 +88,7 @@ use crate::containerd_lifecycle::{
     prepare_catalog_cleanup, prepare_growth, prepare_many, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::{PreparedAttempt, prepare};
+use crate::containerd_lifecycle::{PreparedAttempt, drain_one_shot_before_removal, prepare};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
@@ -2141,7 +2141,8 @@ impl CatalogCoordinator {
         let Some(mut entry) = candidate.recovery_entry(name) else {
             return Ok(MutationOutcome::NotFound);
         };
-        if !supports_ordinary_dispatch(&entry.spec) {
+        let one_shot = !supports_ordinary_dispatch(&entry.spec);
+        if one_shot && !cfg!(test) {
             return Err(MutationError::Unsupported(
                 "containerd one-shot deletion is not supported".to_owned(),
             ));
@@ -2161,6 +2162,22 @@ impl CatalogCoordinator {
                 reason: error.to_string(),
             },
         )?;
+
+        #[cfg(test)]
+        if one_shot {
+            drain_one_shot_before_removal(
+                config,
+                &entry.deployment_metadata.deployment_objects,
+                self.limits.max_bytes,
+                name,
+                self.invocation.containerd_admission.as_deref(),
+            )
+            .await
+            .map_err(|error| RegistryError::ManagedUnavailable {
+                name: name.to_owned(),
+                reason: error.to_string(),
+            })?;
+        }
 
         let ids = prepare_catalog_cleanup(
             config,
