@@ -531,3 +531,33 @@ The x86-64 Linux release with state persistence weighed 9,632,856 bytes
 (SHA-256 `f6f5e0abea4a44f36fad65567b818b7d66afa5f2b56e3205e1681a6f3467258a`).
 The largest observed Rust `VmHWM` before shutdown in the restart smoke
 with one loopback Java seed was 7,476 KiB.
+
+## Application request from Rust to Java
+
+The private application client shares the membership listener and outbound
+tasks. At most four requests can retain data across admission, send and
+response. The membership task resolves the recipient and completes a
+response only for the corresponding request and current confirmed member.
+The client is ready for composition with peer polling.
+
+Compile the probe against the pinned production `PeerCluster` classpath
+defined above.
+
+```sh
+probe_dir=$(mktemp -d)
+trap 'rm -rf -- "$probe_dir"' EXIT
+javac -encoding UTF-8 -cp "$NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH" \
+  -d "$probe_dir" tools/java-oracles/p2p-membership/PeerApplicationReplyProbe.java
+NANOFAAS_JAVA_APPLICATION_REPLY_CLASSPATH="$probe_dir:$NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH" \
+  cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib rust_request_is_answered_by_the_original_java_peer -- --ignored
+```
+
+The check starts one local Java peer and one local Rust peer. The Java
+handler echoes the payload through the original ScalaCube request lifecycle.
+The regular Rust tests cover two Rust endpoints, bounded admission,
+cancellation, timeout, membership replacement and shutdown.
+
+With the outbound request support compiled, the private x86-64 Linux
+release weighed 10,101,320 bytes (SHA-256
+`eee9f0ba0f6831f2d7fa9c121dd973c02fd1966d8ccb6fcf8a065d31bcc5d4ac`).

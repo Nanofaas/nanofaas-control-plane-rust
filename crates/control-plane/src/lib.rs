@@ -147,6 +147,8 @@ mod offload_epoch_lifecycle;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_application_envelope;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+mod p2p_application_requests;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_bootstrap_policy;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_failure_probe;
@@ -552,3 +554,7 @@ mod sync_epoch_root_review;
 #[cfg(test)]
 #[path = "../tests/support/removal_pending_root.rs"]
 mod removal_pending_root;
+
+#[cfg(test)]
+#[path = "../tests/support/p2p_application_requests.rs"]
+mod p2p_application_requests_tests;

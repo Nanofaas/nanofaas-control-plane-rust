@@ -13,12 +13,13 @@ use rand::seq::IteratorRandom;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch},
     task::{JoinHandle, JoinSet},
-    time::{Instant as TokioInstant, sleep_until, timeout},
+    time::{Instant as TokioInstant, sleep_until, timeout, timeout_at},
 };
 
 use crate::{
     java_text::java_is_blank,
     p2p_application_envelope::{self, ApplicationMessage, InboundApplication},
+    p2p_application_requests::{self, ApplicationClient, ApplicationRequests, OutboundRequest},
     p2p_failure_probe::{FailureProbe, PROBE_INTERVAL, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
     p2p_gossip_rounds::{FANOUT, GossipRounds},
@@ -61,6 +62,7 @@ pub(crate) struct MembershipService {
     #[cfg(test)]
     address: SocketAddr,
     members: watch::Receiver<Arc<[Arc<Member>]>>,
+    client: ApplicationClient,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -117,6 +119,7 @@ impl MembershipService {
         });
         let (shutdown, stop) = oneshot::channel();
         let (publisher, members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
+        let (client, requests) = ApplicationRequests::new();
         let owner = Owner {
             transport,
             bootstrap: MembershipBootstrap::new(local, capacity),
@@ -127,6 +130,7 @@ impl MembershipService {
             suspicions: BTreeMap::new(),
             publisher,
             application,
+            requests,
             capacity,
         };
         let task = tokio::spawn(owner.run(seeds, stop));
@@ -134,6 +138,7 @@ impl MembershipService {
             #[cfg(test)]
             address,
             members,
+            client,
             shutdown: Some(shutdown),
             task,
         })
@@ -146,6 +151,11 @@ impl MembershipService {
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<[Arc<Member>]>> {
         self.members.clone()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn application_client(&self) -> ApplicationClient {
+        self.client.clone()
     }
 
     pub(crate) async fn close(mut self) -> io::Result<()> {
@@ -172,6 +182,7 @@ struct Owner {
     suspicions: BTreeMap<String, Instant>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
     application: Option<EmptyRequestHandler>,
+    requests: ApplicationRequests,
     capacity: usize,
 }
 
@@ -180,6 +191,7 @@ enum Message {
     Metadata(MetadataEnvelope),
     Detector(DetectorMessage),
     Gossip(Arc<[u8]>),
+    ApplicationRequest(OutboundRequest),
     ApplicationReply {
         sender: String,
         correlation: String,
@@ -190,6 +202,11 @@ enum Message {
 
 type Outbound = (String, Message);
 
+enum SendFailure {
+    Probe(String),
+    Request(String, io::Error),
+}
+
 impl Owner {
     async fn run(mut self, seeds: Vec<String>, mut stop: oneshot::Receiver<()>) -> io::Result<()> {
         let mut sends = JoinSet::new();
@@ -199,6 +216,7 @@ impl Owner {
 
         let graceful = loop {
             self.expire_suspicions(Instant::now());
+            self.requests.expire();
             while sends.len() < self.capacity {
                 let now = Instant::now();
                 let next = outgoing.pop_front().or_else(|| {
@@ -226,6 +244,25 @@ impl Owner {
                     continue;
                 };
                 sends.spawn(async move {
+                    if let Message::ApplicationRequest(request) = message {
+                        let OutboundRequest {
+                            correlation,
+                            bytes,
+                            deadline,
+                            permit: _permit,
+                        } = request;
+                        let result = timeout_at(deadline, p2p_transport::send(&address, &bytes))
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "P2P send timed out",
+                                ))
+                            });
+                        return result
+                            .err()
+                            .map(|error| SendFailure::Request(correlation, error));
+                    }
                     let direct = match &message {
                         Message::Detector(ping)
                             if ping.kind == Kind::Ping && ping.original_issuer.is_none() =>
@@ -236,6 +273,7 @@ impl Owner {
                     };
                     let result: io::Result<()> = async {
                         let bytes = match message {
+                            Message::ApplicationRequest(_) => unreachable!(),
                             Message::Sync(message) => membership::encode(&message)?,
                             Message::Metadata(message) => metadata::encode(&message)?,
                             Message::Detector(message) => detector::encode(&message)?,
@@ -264,7 +302,7 @@ impl Owner {
                         p2p_transport::send(&address, &bytes).await
                     }
                     .await;
-                    if result.is_err() { direct } else { None }
+                    result.err().and(direct).map(SendFailure::Probe)
                 });
             }
 
@@ -284,12 +322,33 @@ impl Owner {
                 biased;
                 signal = &mut stop => break signal.is_ok(),
                 joined = sends.join_next(), if !sends.is_empty() => {
-                    if let Some(Ok(Some(correlation))) = joined {
-                        self.probes.send_failed(&correlation, Instant::now());
+                    match joined {
+                        Some(Ok(Some(SendFailure::Probe(correlation)))) => {
+                            self.probes.send_failed(&correlation, Instant::now());
+                        }
+                        Some(Ok(Some(SendFailure::Request(correlation, error)))) => {
+                            self.requests.failed(&correlation, error);
+                        }
+                        _ => {}
                     }
                 }
+                _ = p2p_application_requests::wait_until(self.requests.deadline()) => {}
+                _ = self.requests.canceled.notified() => {}
                 _ = wait_for_deadline(suspicion_deadline) => {}
                 _ = wait_for_deadline(deadline), if sends.len() < self.capacity => {}
+                Some(command) = self.requests.commands.recv(), if outgoing.is_empty() && sends.len() < self.capacity => {
+                    let member = self.confirmed.get(&command.peer)
+                        .filter(|record| record.status != MemberStatus::Leaving)
+                        .map(|record| Arc::clone(&record.member));
+                    if let Some(member) = member {
+                        let address = member.address.clone();
+                        if let Some(request) = self.requests.begin(command, member, &self.bootstrap.local_member().address) {
+                            outgoing.push_back((address, Message::ApplicationRequest(request)));
+                        }
+                    } else {
+                        command.unknown_peer();
+                    }
+                }
                 frame = self.transport.receive(), if outgoing.is_empty() => {
                     let Some(frame) = frame else { break false; };
                     outgoing = self.receive(&frame, Instant::now());
@@ -298,6 +357,7 @@ impl Owner {
         };
 
         sends.shutdown().await;
+        self.requests.close();
         let departure = if graceful {
             let attempted_seeds = &seeds[..seeds.len() - initial_seeds.len()];
             self.announce_departure(attempted_seeds).await
@@ -452,20 +512,39 @@ impl Owner {
         } else if let Ok(message) = gossip::decode(frame) {
             return self.receive_gossip(message, now);
         }
-        self.application_reply(frame).into_iter().collect()
+        let reply = match p2p_application_envelope::decode(frame) {
+            Ok(InboundApplication::Response {
+                sender,
+                correlation,
+                payload,
+            }) => {
+                if let Some(member) = self.confirmed.values().find(|peer| {
+                    peer.status != MemberStatus::Leaving && peer.member.address == sender
+                }) {
+                    self.requests
+                        .complete(&correlation, &member.member, payload);
+                }
+                None
+            }
+            Ok(InboundApplication::Request {
+                sender,
+                topic,
+                correlation,
+                payload,
+            }) => self.application_reply(sender, &topic, correlation, payload),
+            _ => None,
+        };
+        reply.into_iter().collect()
     }
 
-    fn application_reply(&self, frame: &[u8]) -> Option<Outbound> {
+    fn application_reply(
+        &self,
+        sender: String,
+        topic: &str,
+        correlation: String,
+        payload: &[u8],
+    ) -> Option<Outbound> {
         let handler = self.application.as_ref()?;
-        let InboundApplication::Request {
-            sender,
-            topic,
-            correlation,
-            payload,
-        } = p2p_application_envelope::decode(frame).ok()?
-        else {
-            return None;
-        };
         if topic != handler.topic || !payload.is_empty() || correlation.is_empty() {
             return None;
         }
@@ -795,6 +874,7 @@ mod tests {
             suspicions: BTreeMap::new(),
             publisher,
             application: Some(EmptyRequestHandler::new("fixture", || Some(Vec::new()))),
+            requests: ApplicationRequests::new().1,
             capacity,
         };
         let address = "127.0.0.1:7201";
@@ -807,7 +887,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(owner.application_reply(&request).is_none());
+        assert!(owner.receive(&request, now).is_empty());
         assert!(owner.publish(Arc::new(MembershipRecord {
             member: Arc::new(Member {
                 address: address.into(),
@@ -817,11 +897,11 @@ mod tests {
             incarnation: 1,
         })));
         let mut admitted: Vec<_> = (0..APPLICATION_REPLY_LIMIT)
-            .map(|_| owner.application_reply(&request).unwrap())
+            .map(|_| owner.receive(&request, now).pop_front().unwrap())
             .collect();
-        assert!(owner.application_reply(&request).is_none());
+        assert!(owner.receive(&request, now).is_empty());
         admitted.pop();
-        assert!(owner.application_reply(&request).is_some());
+        assert!(!owner.receive(&request, now).is_empty());
         owner.transport.close().await.unwrap();
     }
 
@@ -850,6 +930,7 @@ mod tests {
             suspicions: BTreeMap::new(),
             publisher,
             application: None,
+            requests: ApplicationRequests::new().1,
             capacity: 4,
         };
         let remote = Arc::new(Member {
@@ -976,6 +1057,7 @@ mod tests {
             suspicions: BTreeMap::new(),
             publisher,
             application: None,
+            requests: ApplicationRequests::new().1,
             capacity: 1,
         };
         let seeds = ["127.0.0.1:7733".to_owned()];
@@ -1630,6 +1712,7 @@ mod tests {
             suspicions: BTreeMap::new(),
             publisher,
             application: None,
+            requests: ApplicationRequests::new().1,
             capacity: 4,
         };
         observer.publish(Arc::clone(&remote));

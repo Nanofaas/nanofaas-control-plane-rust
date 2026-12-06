@@ -36,7 +36,6 @@ pub(crate) enum ApplicationMessage<'a> {
     Send {
         topic: &'a str,
     },
-    #[cfg(test)]
     Request {
         topic: &'a str,
         correlation: &'a str,
@@ -54,7 +53,6 @@ pub(crate) fn encode(
     let (qualifier, topic, correlation) = match message {
         #[cfg(test)]
         ApplicationMessage::Send { topic } => ("p2p.msg", Some(topic), None),
-        #[cfg(test)]
         ApplicationMessage::Request { topic, correlation } => {
             ("p2p.req", Some(topic), Some(correlation))
         }
