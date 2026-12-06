@@ -735,6 +735,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p2p_membership_departure_crosses_a_confirmed_relay() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let relay = MembershipService::start(bind, local("relay"), Vec::new(), 4)
+            .await
+            .unwrap();
+        let seeds = vec![relay.address().to_string()];
+        let departing = MembershipService::start(bind, local("departing"), seeds.clone(), 4)
+            .await
+            .unwrap();
+        let mut relay_view = relay.subscribe();
+        timeout(
+            Duration::from_secs(8),
+            relay_view.wait_for(|peers| peers.iter().any(|peer| peer.id == "departing")),
+        )
+        .await
+        .expect("relay must first know the departing peer")
+        .unwrap();
+
+        let observer = MembershipService::start(bind, local("observer"), seeds, 4)
+            .await
+            .unwrap();
+        let mut observer_view = observer.subscribe();
+        timeout(Duration::from_secs(8), async {
+            observer_view
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "departing"))
+                .await
+                .unwrap();
+            relay_view
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "observer"))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("relay and observer must complete admission");
+
+        let sender = departing.address().to_string();
+        let announcement = gossip::encode(&MembershipGossip {
+            sender: sender.clone(),
+            from: "departing".into(),
+            entries: vec![Gossip {
+                gossiper_id: "departing".into(),
+                sequence: 17,
+                record: Arc::new(MembershipRecord {
+                    member: Arc::new(Member {
+                        address: sender,
+                        ..local("departing")
+                    }),
+                    status: MemberStatus::Leaving,
+                    incarnation: 1,
+                }),
+            }],
+        })
+        .unwrap();
+        let address = relay.address().to_string();
+        // Keep the subject running and send the announcement only to the relay.
+        p2p_transport::send(&address, &announcement).await.unwrap();
+        timeout(
+            Duration::from_secs(2),
+            observer_view.wait_for(|peers| peers.iter().all(|peer| peer.id != "departing")),
+        )
+        .await
+        .expect("observer must see the departure through the relay")
+        .unwrap();
+        p2p_transport::send(&address, &announcement).await.unwrap();
+        assert!(
+            observer_view
+                .borrow()
+                .iter()
+                .all(|peer| peer.id != "departing")
+        );
+
+        drop(departing);
+        observer.close().await.unwrap();
+        relay.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn p2p_membership_explicit_close_notifies_a_reachable_peer_after_another_disappears() {
         let bind = "127.0.0.1:0".parse().unwrap();
         let seed = MembershipService::start(bind, local("seed"), Vec::new(), 4)
