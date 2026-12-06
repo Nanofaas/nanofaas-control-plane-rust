@@ -120,17 +120,21 @@ def check(root, policy, target):
 
 class ViolationFixtures(unittest.TestCase):
     """Real Cargo resolution, not fabricated tree output."""
-    def test_private_api_and_membership_previews_keep_the_core_package_set(self):
+    def test_private_previews_confine_their_dependencies(self):
         policy = json.loads(POLICY.read_text())
         target = host_target()
-        core_packages = normal_packages(ROOT, policy["core_package"], target)
+        core_packages = set(normal_packages(ROOT, policy["core_package"], target))
         for profile in [("offload-profile-api",), ("p2p-membership-preview",)]:
             with self.subTest(profile=profile):
                 self.assertIn(profile, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
-                self.assertEqual(
-                    normal_packages(ROOT, policy["core_package"], target, profile),
-                    core_packages,
-                )
+                packages = set(normal_packages(ROOT, policy["core_package"], target, profile))
+                self.assertFalse(forbidden(packages, policy, profile))
+                if profile == ("offload-profile-api",):
+                    self.assertEqual(packages, core_packages)
+                else:
+                    self.assertIn("serde-saphyr", packages - core_packages)
+                    core = next(p for p in metadata(ROOT)["packages"] if p["name"] == policy["core_package"])
+                    self.assertEqual(core["features"]["p2p-membership-preview"], ["dep:serde-saphyr"])
 
     def test_dependency_kinds_aliases_and_transitivity(self):
         policy = json.loads(POLICY.read_text())

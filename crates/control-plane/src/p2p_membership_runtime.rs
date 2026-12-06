@@ -1,0 +1,256 @@
+//! Lifecycle of the private membership preview and its durable peer hints.
+
+use std::{
+    collections::BTreeMap,
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, spawn_blocking},
+    time::{Instant, MissedTickBehavior, interval_at},
+};
+
+use crate::{
+    atomic_file::ReplaceError,
+    config::P2pMembershipConfig,
+    generation::format_uuid_v4,
+    p2p_bootstrap_policy::identity_and_seeds,
+    p2p_file_format::{FileState, KnownPeer, P2pFile},
+    p2p_membership_service::MembershipService,
+    p2p_membership_sync::Member,
+    p2p_state_file::P2pStateFile,
+};
+
+const PREVIEW_CAPACITY: usize = 16;
+const PERSIST_INTERVAL: Duration = Duration::from_secs(5);
+const HINT_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+pub(crate) struct MembershipRuntime {
+    service: MembershipService,
+    writer: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl MembershipRuntime {
+    pub(crate) async fn start(settings: &P2pMembershipConfig) -> io::Result<Option<Self>> {
+        if !settings.enabled {
+            return Ok(None);
+        }
+        let host = settings.external_host.as_deref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nanofaas.p2p.external-host is required",
+            )
+        })?;
+        let bind_ip = if host.parse::<Ipv6Addr>().is_ok() {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        };
+
+        let store = settings
+            .state_file
+            .clone()
+            .map(|path| Arc::new(P2pStateFile::new(path)));
+        let file = if let Some(store) = store.as_ref().map(Arc::clone) {
+            match spawn_blocking(move || store.load())
+                .await
+                .map_err(io::Error::other)?
+            {
+                Ok(file) => file,
+                Err(error) => {
+                    eprintln!(
+                        "warning: could not read P2P state, using configured defaults: {error}"
+                    );
+                    P2pFile::default()
+                }
+            }
+        } else {
+            P2pFile::default()
+        };
+        let (id, seeds, _) =
+            identity_and_seeds(settings.node_id.as_deref(), &settings.seeds, &file, || {
+                format_uuid_v4(rand::random())
+            });
+        let local = Member {
+            alias: Some(id.clone()),
+            id: id.clone(),
+            address: String::new(),
+            namespace: "default".into(),
+        };
+        let service = MembershipService::start_with_host(
+            SocketAddr::new(bind_ip, settings.port),
+            local,
+            seeds,
+            PREVIEW_CAPACITY,
+            Some(host),
+        )
+        .await?;
+        let writer = if let Some(store) = store {
+            let mut state = file.state;
+            let changed_id = state.node_id.as_deref() != Some(&id);
+            state.node_id = Some(id);
+            let mut dirty = false;
+            if changed_id {
+                if let Err(error) = save_snapshot(&store, state.clone()).await {
+                    eprintln!("warning: could not save the P2P node identity: {error}");
+                    dirty = true;
+                }
+            }
+            Some(tokio::spawn(persist_members(
+                store,
+                state,
+                service.subscribe(),
+                dirty,
+            )))
+        } else {
+            None
+        };
+        Ok(Some(Self { service, writer }))
+    }
+
+    pub(crate) async fn close(self) -> io::Result<()> {
+        let closed = self.service.close().await;
+        let persisted = match self.writer {
+            Some(writer) => writer
+                .await
+                .map_err(io::Error::other)
+                .and_then(|result| result),
+            None => Ok(()),
+        };
+        closed.and(persisted)
+    }
+}
+
+async fn persist_members(
+    store: Arc<P2pStateFile>,
+    mut state: FileState,
+    mut membership: watch::Receiver<Arc<[Arc<Member>]>>,
+    mut dirty: bool,
+) -> io::Result<()> {
+    let now = Instant::now();
+    let hints_deadline = now + HINT_LIFETIME;
+    let mut hints: BTreeMap<_, _> = state
+        .peers
+        .iter()
+        .map(|peer| (peer.id.clone(), peer.clone()))
+        .collect();
+    let mut ticks = interval_at(now + PERSIST_INTERVAL, PERSIST_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut failing = dirty;
+
+    loop {
+        let stopping = tokio::select! {
+            result = membership.changed() => {
+                if result.is_ok() {
+                    dirty = true;
+                    continue;
+                }
+                true
+            }
+            _ = ticks.tick() => false,
+        };
+        if !hints.is_empty() && Instant::now() >= hints_deadline {
+            hints.clear();
+            dirty = true;
+        }
+        if dirty {
+            let members = membership.borrow_and_update().clone();
+            merge_peer_snapshot(&mut state, &mut hints, &members);
+            match save_snapshot(&store, state.clone()).await {
+                Ok(()) => {
+                    dirty = false;
+                    failing = false;
+                }
+                Err(error) => {
+                    if !failing || stopping {
+                        eprintln!("warning: could not persist P2P membership: {error}");
+                    }
+                    failing = true;
+                }
+            }
+        }
+        if stopping {
+            return Ok(());
+        }
+    }
+}
+
+fn merge_peer_snapshot(
+    state: &mut FileState,
+    hints: &mut BTreeMap<String, KnownPeer>,
+    members: &[Arc<Member>],
+) {
+    let mut previous: BTreeMap<_, _> = state
+        .peers
+        .drain(..)
+        .map(|peer| (peer.id.clone(), peer))
+        .collect();
+    let mut peers = hints.clone();
+    for member in members {
+        hints.remove(&member.id);
+        let mut peer = previous.remove(&member.id).unwrap_or_else(|| KnownPeer {
+            id: member.id.clone(),
+            address: member.address.clone(),
+            rtt_ms: None,
+            coord: None,
+        });
+        peer.address.clone_from(&member.address);
+        peers.insert(member.id.clone(), peer);
+    }
+    state.peers = peers.into_values().collect();
+}
+
+async fn save_snapshot(store: &Arc<P2pStateFile>, state: FileState) -> io::Result<()> {
+    let store = Arc::clone(store);
+    spawn_blocking(move || {
+        store.save(state).map_err(|error| match error {
+            ReplaceError::NotCommitted(error) | ReplaceError::CommitUncertain(error) => error,
+        })
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membership_snapshot_preserves_metrics_and_removes_departed_confirmed_peers() {
+        let saved = KnownPeer {
+            id: "seen".into(),
+            address: "127.0.0.1:7946".into(),
+            rtt_ms: Some(12.0),
+            coord: Some(vec![1.0, 0.0, 0.0]),
+        };
+        let unseen = KnownPeer {
+            id: "unseen".into(),
+            address: "127.0.0.1:7947".into(),
+            rtt_ms: None,
+            coord: None,
+        };
+        let mut state = FileState {
+            peers: vec![saved.clone(), unseen.clone()],
+            ..Default::default()
+        };
+        let mut hints = BTreeMap::from([(saved.id.clone(), saved), (unseen.id.clone(), unseen)]);
+        let member = Arc::new(Member {
+            id: "seen".into(),
+            alias: None,
+            address: "127.0.0.1:7950".into(),
+            namespace: "default".into(),
+        });
+        merge_peer_snapshot(&mut state, &mut hints, &[member]);
+        assert_eq!(state.peers[0].address, "127.0.0.1:7950");
+        assert_eq!(state.peers[0].rtt_ms, Some(12.0));
+        assert_eq!(state.peers[0].coord.as_deref(), Some(&[1.0, 0.0, 0.0][..]));
+        assert_eq!(hints.len(), 1);
+        merge_peer_snapshot(&mut state, &mut hints, &[]);
+        assert_eq!(state.peers.len(), 1);
+        assert_eq!(state.peers[0].id, "unseen");
+    }
+}

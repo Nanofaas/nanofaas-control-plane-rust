@@ -496,3 +496,38 @@ an ephemeral port. The check used one seed and only loopback traffic.
 Repeating the binary smoke with originated gossip enabled gave an
 8,035,560-byte release (SHA-256 `66b3fec789483097d3e708744c462fc4e004bb9792647ee04080acdca522dfb0`).
 The largest observed Rust `VmHWM` before shutdown was 5,668 KiB.
+
+
+## Membership state and restart
+
+Set `nanofaas.p2p.state-file` to persist membership identity and peer hints
+in the existing Java YAML layout. The application node ID wins over a saved
+identity. Application seeds, file seeds and remembered addresses are merged
+in that order. Unconfirmed hints remain eligible for ten minutes. The
+private preview uses `serde-saphyr` to read and write this format. Its
+dependency graph excludes Kubernetes, and the core build excludes the
+preview's YAML dependency.
+
+A single writer coalesces snapshots and persists changed membership at a
+five-second interval and during shutdown. The writer uses the existing
+atomic file replacement and preserves operator configuration, coordinates
+and overrides. Startup without the master switch leaves the file untouched.
+
+Compile `PeerStateRestartProbe.java` with the other Java fixtures above.
+The restart check verifies the disabled path, a stable generated identity,
+and a second startup that joins the same Java seed using the stored peer
+address. It supplies a seed argument only on the first startup.
+
+```sh
+cargo build --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-membership-preview
+binary="${CARGO_TARGET_DIR:-target}/debug/nanofaas-control-plane"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B tools/java-oracles/p2p-membership/check_binary_restart.py "$1" "$2"' \
+  sh "$binary" "$NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH"
+```
+
+The x86-64 Linux release with state persistence weighed 9,632,856 bytes
+(SHA-256 `f6f5e0abea4a44f36fad65567b818b7d66afa5f2b56e3205e1681a6f3467258a`).
+The largest observed Rust `VmHWM` before shutdown in the restart smoke
+with one loopback Java seed was 7,476 KiB.

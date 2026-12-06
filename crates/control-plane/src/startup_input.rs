@@ -84,6 +84,8 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.p2p.node-id", "NANOFAAS_P2P_NODEID"),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.seeds", "NANOFAAS_P2P_SEEDS"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.state-file", "NANOFAAS_P2P_STATEFILE"),
     (
         "nanofaas.defaults.timeout-ms",
         "NANOFAAS_DEFAULTS_TIMEOUTMS",
@@ -622,6 +624,7 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_P2P_PINGTIMEOUT",
         area: "the p2p-discovery module",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.state-file",
         env: "NANOFAAS_P2P_STATEFILE",
@@ -1119,6 +1122,11 @@ fn apply_canonical_value(
                 .filter(|seed| !seed.is_empty())
                 .map(str::to_owned)
                 .collect();
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.state-file" => {
+            state.config.p2p_membership.state_file =
+                (!java_is_blank(value)).then(|| PathBuf::from(value));
         }
         #[cfg(feature = "runtime-config")]
         "nanofaas.admin.runtime-config.enabled" => {

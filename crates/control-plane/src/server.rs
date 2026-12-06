@@ -42,7 +42,9 @@ pub async fn serve_with_shutdown(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     #[cfg(feature = "p2p-membership-preview")]
-    let p2p = start_membership_preview(state.config()).await?;
+    let p2p =
+        crate::p2p_membership_runtime::MembershipRuntime::start(&state.config().p2p_membership)
+            .await?;
     state.start_background();
     let api_permits = Arc::new(Semaphore::new(state.config().max_connections));
     let management_permits = Arc::new(Semaphore::new(MANAGEMENT_MAX_CONNECTIONS));
@@ -131,52 +133,6 @@ pub async fn serve_with_shutdown(
         return served.and(p2p.close().await);
     }
     served
-}
-
-#[cfg(feature = "p2p-membership-preview")]
-async fn start_membership_preview(
-    config: &Config,
-) -> io::Result<Option<crate::p2p_membership_service::MembershipService>> {
-    use crate::generation::format_uuid_v4;
-    use crate::p2p_membership_service::MembershipService;
-    use crate::p2p_membership_sync::Member;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-
-    const PREVIEW_CAPACITY: usize = 16;
-    let settings = &config.p2p_membership;
-    if !settings.enabled {
-        return Ok(None);
-    }
-    let host = settings.external_host.as_deref().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "nanofaas.p2p.external-host is required",
-        )
-    })?;
-    let bind_ip = if host.parse::<Ipv6Addr>().is_ok() {
-        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-    } else {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-    };
-    let id = settings
-        .node_id
-        .clone()
-        .unwrap_or_else(|| format_uuid_v4(rand::random()));
-    let local = Member {
-        alias: Some(id.clone()),
-        id,
-        address: String::new(),
-        namespace: "default".into(),
-    };
-    MembershipService::start_with_host(
-        SocketAddr::new(bind_ip, settings.port),
-        local,
-        settings.seeds.clone(),
-        PREVIEW_CAPACITY,
-        Some(host),
-    )
-    .await
-    .map(Some)
 }
 
 async fn join_catalog(state: &AppState) -> io::Result<()> {

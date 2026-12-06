@@ -102,6 +102,9 @@ fn print_usage() {
         println!(
             "  --nanofaas.p2p.seeds ADDRESSES      Comma-separated host:port seed list (NANOFAAS_P2P_SEEDS)."
         );
+        println!(
+            "  --nanofaas.p2p.state-file PATH      Persist membership identity and peer hints (NANOFAAS_P2P_STATEFILE)."
+        );
     }
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     {

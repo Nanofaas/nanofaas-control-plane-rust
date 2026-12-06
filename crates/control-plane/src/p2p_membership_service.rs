@@ -37,7 +37,6 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 pub(crate) struct MembershipService {
     #[cfg(test)]
     address: SocketAddr,
-    #[cfg(test)]
     members: watch::Receiver<Arc<[Arc<Member>]>>,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<io::Result<()>>,
@@ -94,8 +93,6 @@ impl MembershipService {
         });
         let (shutdown, stop) = oneshot::channel();
         let (publisher, members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
-        #[cfg(not(test))]
-        drop(members);
         let owner = Owner {
             transport,
             bootstrap: MembershipBootstrap::new(local, capacity),
@@ -111,7 +108,6 @@ impl MembershipService {
         Ok(Self {
             #[cfg(test)]
             address,
-            #[cfg(test)]
             members,
             shutdown: Some(shutdown),
             task,
@@ -123,7 +119,6 @@ impl MembershipService {
         self.address
     }
 
-    #[cfg(test)]
     pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<[Arc<Member>]>> {
         self.members.clone()
     }

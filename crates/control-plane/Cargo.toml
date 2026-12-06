@@ -30,7 +30,7 @@ forecasting-wasm = ["dep:wasmi"]
 # the composed offload module.
 offload-profile-api = ["dep:aws-lc-rs"]
 # Private startup preview of the membership service.
-p2p-membership-preview = []
+p2p-membership-preview = ["dep:serde-saphyr"]
 # Optional managed Kubernetes provider. The Kubernetes client/runtime crates are
 # normal dependencies only when this feature is selected; the default core graph
 # remains free of kube/k8s-openapi.

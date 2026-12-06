@@ -146,13 +146,13 @@ mod offload_epoch_lifecycle;
 
 #[cfg(test)]
 mod p2p_application_envelope;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_bootstrap_policy;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_failure_probe;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_failure_relay;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_file_format;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_frame;
@@ -166,6 +166,8 @@ mod p2p_latency;
 mod p2p_membership_admission;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_bootstrap;
+#[cfg(feature = "p2p-membership-preview")]
+mod p2p_membership_runtime;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -176,9 +178,11 @@ mod p2p_neighbors;
 mod p2p_node;
 #[cfg(test)]
 mod p2p_node_information;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+mod p2p_peer_mode;
 #[cfg(test)]
 mod p2p_settings;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_state_file;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_transport;

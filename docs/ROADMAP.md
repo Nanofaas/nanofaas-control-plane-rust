@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Restano composizione pubblica, scambio applicativo, API e persistenza. |
+| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario, persistenza e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Restano composizione pubblica, scambio applicativo e API. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1294,6 +1294,14 @@ locale usa un seed Java, verifica la porta fissa e quella effimera e
 aspetta l’annuncio all’arresto.
 [Anteprima del binario](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview)
 
+L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.
+L’identità riparte dal file salvo override esplicito, e gli indirizzi
+salvati si aggiungono ai seed di configurazione. Il writer riusa la
+sostituzione atomica e salva soltanto l’ultimo snapshot disponibile
+ogni cinque secondi o alla chiusura. La prova locale riavvia Rust senza
+seed CLI e verifica l’ingresso nello stesso cluster Java.
+[Prova di riavvio](../tools/java-oracles/p2p-membership/README.md#membership-state-and-restart)
+
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si
 serializzano gli override. Una latenza positiva ma non finita viene
@@ -1304,7 +1312,7 @@ La persistenza P2P legge il formato YAML Java `config` e `state` con
 un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
 del catalogo e conserva una copia esatta del file corrotto prima
 di sostituirlo. All’avvio legge il solo percorso configurato.
-Restano da collegare la persistenza e l’API al servizio P2P del binario.
+Restano da collegare le API amministrative e le misure dei vicini al servizio P2P del binario.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 
 Il codec delle misure P2P, per ora nei test, conserva i 32 byte

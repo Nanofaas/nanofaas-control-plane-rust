@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::p2p_neighbors::PeerMode;
+use crate::p2p_peer_mode::PeerMode;
 
 /// On-disk document: `config` belongs to the operator, `state` to the node.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -41,7 +41,7 @@ pub(crate) struct PeerEntry {
     pub(crate) mode: Option<PeerMode>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct KnownPeer {
     pub(crate) id: String,
@@ -50,7 +50,7 @@ pub(crate) struct KnownPeer {
     pub(crate) coord: Option<Vec<f64>>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FileState {
     pub(crate) node_id: Option<String>,

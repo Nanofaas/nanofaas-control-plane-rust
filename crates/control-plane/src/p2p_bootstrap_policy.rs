@@ -2,12 +2,15 @@
 
 use std::collections::HashSet;
 
+use crate::p2p_file_format::P2pFile;
+
+#[cfg(test)]
 use crate::{
-    p2p_file_format::P2pFile,
     p2p_neighbors::NeighborSettings,
     p2p_settings::{P2pSettings, SettingsError, Sharing},
 };
 
+#[cfg(test)]
 pub(crate) struct StartupInput<'a> {
     pub(crate) node_id: Option<&'a str>,
     pub(crate) seeds: &'a [String],
@@ -15,6 +18,7 @@ pub(crate) struct StartupInput<'a> {
     pub(crate) sharing: Sharing,
 }
 
+#[cfg(test)]
 pub(crate) struct ResolvedP2p {
     pub(crate) node_id: String,
     pub(crate) generated_id: bool,
@@ -24,6 +28,7 @@ pub(crate) struct ResolvedP2p {
     pub(crate) overrides_error: Option<SettingsError>,
 }
 
+#[cfg(test)]
 pub(crate) fn resolve(
     input: StartupInput<'_>,
     file: &P2pFile,
@@ -56,18 +61,8 @@ pub(crate) fn resolve(
     };
     let overrides_error = settings.load_overrides(&file.state.overrides).err();
 
-    let known_id = input.node_id.or(file.state.node_id.as_deref());
-    let generated_id = known_id.is_none();
-    let node_id = known_id.map_or_else(generate_id, str::to_owned);
-    let mut seen = HashSet::new();
-    let seeds = input
-        .seeds
-        .iter()
-        .chain(&config.seeds)
-        .chain(file.state.peers.iter().map(|peer| &peer.address))
-        .filter(|address| seen.insert(address.as_str()))
-        .cloned()
-        .collect();
+    let (node_id, seeds, generated_id) =
+        identity_and_seeds(input.node_id, input.seeds, file, generate_id);
 
     Ok(ResolvedP2p {
         node_id,
@@ -77,6 +72,26 @@ pub(crate) fn resolve(
         file_limits_error,
         overrides_error,
     })
+}
+
+pub(crate) fn identity_and_seeds(
+    node_id: Option<&str>,
+    configured_seeds: &[String],
+    file: &P2pFile,
+    generate_id: impl FnOnce() -> String,
+) -> (String, Vec<String>, bool) {
+    let known_id = node_id.or(file.state.node_id.as_deref());
+    let generated = known_id.is_none();
+    let node_id = known_id.map_or_else(generate_id, str::to_owned);
+    let mut seen = HashSet::new();
+    let seeds = configured_seeds
+        .iter()
+        .chain(&file.config.seeds)
+        .chain(file.state.peers.iter().map(|peer| &peer.address))
+        .filter(|address| seen.insert(address.as_str()))
+        .cloned()
+        .collect();
+    (node_id, seeds, generated)
 }
 
 #[cfg(test)]
