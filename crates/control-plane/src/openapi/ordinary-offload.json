@@ -1,0 +1,40 @@
+{
+  "components": {
+    "headers": {
+      "OffloadTarget": {
+        "description": "Remote target URL on a fresh forwarded response. An archived idempotent replay omits this header.",
+        "schema": { "type": "string" }
+      }
+    }
+  },
+  "x-nanofaas-overlays": [
+    {
+      "operationId": "invokeFunctionSync",
+      "patch": {
+        "responses": {
+          "200": {
+            "headers": {
+              "X-NanoFaaS-Offloaded": { "$ref": "#/components/headers/OffloadTarget" }
+            }
+          },
+          "502": {
+            "headers": {
+              "X-NanoFaaS-Offloaded": { "$ref": "#/components/headers/OffloadTarget" }
+            }
+          },
+          "504": {
+            "description": "The forwarded invocation exceeded the remote execution budget.",
+            "headers": {
+              "X-NanoFaaS-Offloaded": { "$ref": "#/components/headers/OffloadTarget" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvocationResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

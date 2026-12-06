@@ -753,3 +753,10 @@ Il secondo comando di test usa un kubeconfig con contesto e namespace
 espliciti e un server HTTP su loopback. La prova eager registra funzioni
 `LOCAL` ed `EXTERNAL`, quindi non richiede chiamate a quell’API Kubernetes.
 La prima prova include invece un’API Kubernetes simulata dal test.
+
+L’OpenAPI del binario con l’anteprima ordinaria descrive
+`X-NanoFaaS-Offloaded` per la risposta fresca, inclusi `502 OFFLOAD_FAILED`
+e `504 OFFLOAD_TIMEOUT`. Il replay continua a omettere l’header. Le prove
+HTTP verificano invocazione inoltrata, errore della destinazione e timeout
+su loopback. La prova del compositore verifica che il core non dichiari
+l’header e che l’anteprima ordinaria non dichiari le rotte one-shot.

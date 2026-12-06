@@ -643,3 +643,23 @@ fn pinned_offload_fragment_preserves_both_one_shot_admin_protocols() {
             .is_some()
     );
 }
+
+#[test]
+fn embedded_ordinary_offload_documents_only_the_compiled_forwarding_capability() {
+    let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
+        .expect("valid embedded OpenAPI");
+    let invocation = &document["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"];
+    for code in ["200", "502", "504"] {
+        let header = invocation[code]["headers"].get("X-NanoFaaS-Offloaded");
+        assert_eq!(
+            header.is_some(),
+            cfg!(feature = "ordinary-offload-preview"),
+            "HTTP {code}"
+        );
+    }
+    assert!(
+        document["paths"]
+            .get("/v1/admin/offload/one-shot/status")
+            .is_none()
+    );
+}

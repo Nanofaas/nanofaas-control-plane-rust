@@ -168,6 +168,12 @@ fn compose_openapi() {
         fragments.push(("p2p-discovery".to_string(), read_json(&fragment_path)));
     }
 
+    if env::var_os("CARGO_FEATURE_ORDINARY_OFFLOAD_PREVIEW").is_some() {
+        let fragment_path = manifest_dir.join("src/openapi/ordinary-offload.json");
+        println!("cargo:rerun-if-changed={}", fragment_path.display());
+        fragments.push(("ordinary-offload".to_string(), read_json(&fragment_path)));
+    }
+
     let provider = if env::var_os("CARGO_FEATURE_K8S_DEPLOYMENT_PROVIDER").is_some() {
         Some("k8s-deployment-provider")
     } else if env::var_os("CARGO_FEATURE_CONTAINER_DEPLOYMENT_PROVIDER").is_some() {

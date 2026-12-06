@@ -130,6 +130,73 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     assert_eq!(captured.len(), 2);
     assert!(captured[1].header("idempotency-key").is_none());
 
+    let spec = request(api, "GET", "/openapi.yaml", &[], &[]).await;
+    assert_eq!(spec.status, 200);
+    let spec = spec.json();
+    let responses = &spec["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"];
+    for status in ["200", "502", "504"] {
+        assert!(
+            responses[status]["headers"]
+                .get("X-NanoFaaS-Offloaded")
+                .is_some(),
+            "missing ordinary offload header for HTTP {status}"
+        );
+    }
+    let failures = [
+        (
+            "error",
+            FakeUpstreamConfig {
+                status: 502,
+                ..FakeUpstreamConfig::default()
+            },
+            502,
+            "OFFLOAD_FAILED",
+        ),
+        (
+            "timeout",
+            FakeUpstreamConfig {
+                delay_ms: 2_000,
+                ..FakeUpstreamConfig::default()
+            },
+            504,
+            "OFFLOAD_TIMEOUT",
+        ),
+    ];
+    for (name, fixture, status, code) in failures {
+        let upstream = FakeUpstream::start(fixture).await;
+        let base = upstream.url();
+        let response = request(
+            api,
+            "POST",
+            "/v1/functions",
+            &content_type,
+            &serde_json::to_vec(&json!({
+                "name": name, "image": "unused", "executionMode": "LOCAL",
+                "timeoutMs": 800, "maxRetries": 0,
+                "offload": {"enabled": true, "mode": "ALWAYS", "targetUrl": &base}
+            }))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status, 201, "{}", response.text());
+        let response = request(
+            api,
+            "POST",
+            &format!("/v1/functions/{name}:invoke"),
+            &content_type,
+            input,
+        )
+        .await;
+        assert_eq!(response.status, status, "{}", response.text());
+        assert_eq!(
+            response.header("x-nanofaas-offloaded"),
+            Some(base.trim_end_matches('/'))
+        );
+        assert_eq!(response.json()["error"]["code"], code);
+        assert_eq!(upstream.requests().len(), 1);
+        upstream.shutdown().await;
+    }
+
     origin.sigterm();
     remote.sigterm();
     assert!(origin.wait(Duration::from_secs(5)).await.status.success());
