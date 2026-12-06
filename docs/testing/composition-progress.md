@@ -284,7 +284,10 @@ only the control-plane SDK to `rust` failed with
 `Recipe distribution components differ from recipe`. This checks the
 consumer's component-identity validation and uses no image or daemon.
 An end-to-end NanoLab recipe integration needs a consumer path that accepts
-an explicitly Rust component.
+an explicitly Rust component. Both prebuilt one-shot paths, `runtimeDistribution`
+and `runtimeDistributions`, still call `read_distribution`. The pinned
+`ScenarioConfig._validate_one_shot` rejects direct `controlPlaneImage` and
+`functionImages` overrides.
 
 ```sh
 # NANOLAB_PYTHON points to the environment for NanoLab d9f768b3.
@@ -411,15 +414,9 @@ size and SHA-256. Packaging and reload passed on isolated Engine 20.10.24.
 The report and archive are local Docker outputs. NanoLab distribution
 integration has a separate milestone.
 
-NanoLab at `d9f768b3` validates the recipe hash, deployment tag, module set,
-image IDs and component identities. A local call to its original
-`nanolab.tasks.recipes.workflow.read_distribution` accepted a synthetic
-schema 2 report with a Java control plane. Changing only that component's
-SDK to `rust` returned `Recipe distribution components differ from recipe`.
-The pinned one-shot scenario also rejects `controlPlaneImage` and
-`functionImages` overrides in `ScenarioConfig._validate_one_shot`. The
-Rust package identifies itself as Rust. Supporting that NanoLab path
-requires an explicit consumer change and an acceptance test.
+The package identifies the control plane as Rust. The pinned
+[NanoLab consumer contract](#nanolab-inputs-for-the-m6-distribution-milestone)
+requires a separate integration for one-shot.
 
 
 ### Java recipe conversion
