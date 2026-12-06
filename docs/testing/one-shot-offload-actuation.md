@@ -713,3 +713,9 @@ pacchetti normali e di build, uno in meno (`futures-macro`). Kubernetes
 ne risolve ancora 192. Il core e l’offload ordinario restano entrambi a
 110. Passano 1.382 test della libreria con l’anteprima one-shot e le
 code, 363 casi Kubernetes e le dieci fixture della policy Cargo.
+
+L’anteprima ordinaria accetta `nanofaas.offload.one-shot.enabled=false`
+sia da CLI sia da ambiente. La validazione usa il valore effettivo dopo
+aver applicato la precedenza CLI. Un valore effettivo `true` richiede un
+binario che includa il runtime one-shot. La prova in avvio ordinario con
+`false` ha ottenuto `404` sia dallo stato sia dal caricamento profili.
