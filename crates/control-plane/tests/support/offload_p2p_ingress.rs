@@ -5,7 +5,7 @@ use tokio::{sync::mpsc, task::yield_now, time::timeout};
 
 use crate::{
     offload_p2p_ingress::{AuctionIngress, TOPIC},
-    offload_round_inbox::{RoundEpoch, RoundInbox},
+    offload_round_inbox::{EpochTopic, RoundEpoch, RoundInbox},
     p2p_membership_service::{ApplicationResponder, MembershipService},
     p2p_membership_sync::Member,
 };
@@ -29,10 +29,21 @@ async fn v2_auction_receipts_cross_the_owned_p2p_services() {
         vec![],
         8,
         None,
-        Some(ApplicationResponder::new(vec![ingress.route(
-            |member| member.id == "edge-a",
-            Duration::from_secs(2),
-        )])),
+        Some(ApplicationResponder::new(
+            [
+                EpochTopic::Auction,
+                EpochTopic::LegacyAuction,
+                EpochTopic::LegacyReadiness,
+            ]
+            .map(|topic| {
+                ingress.route_for(
+                    topic,
+                    |member| member.id == "edge-a",
+                    Duration::from_secs(2),
+                )
+            })
+            .into(),
+        )),
     )
     .await
     .unwrap();
@@ -121,11 +132,32 @@ async fn v2_auction_receipts_cross_the_owned_p2p_services() {
         [0],
     );
     let accepted = inbound.recv().await.unwrap();
+    assert_eq!(accepted.topic, EpochTopic::Auction);
     assert_eq!(accepted.sender, "edge-a");
     assert_eq!(accepted.bytes.as_ref(), bytes);
     let receipt = inbox.receive(&accepted.sender, &accepted.bytes, 10, true);
     accepted.reply.send(receipt).unwrap();
     assert_eq!(first.await.unwrap().unwrap(), [1]);
+
+    for topic in [EpochTopic::LegacyAuction, EpochTopic::LegacyReadiness] {
+        let request = client.request(
+            "edge-b",
+            topic.wire(),
+            bytes.clone(),
+            Duration::from_secs(2),
+        );
+        let check_topic = async {
+            let incoming = inbound.recv().await.unwrap();
+            assert_eq!(incoming.topic, topic);
+            assert_eq!(incoming.sender, "edge-a");
+            incoming
+                .reply
+                .send(crate::offload_round_inbox::Receipt::Rejected)
+                .unwrap();
+        };
+        let (reply, ()) = tokio::join!(request, check_topic);
+        assert_eq!(reply.unwrap(), [0]);
+    }
 
     ingress.publish(None);
     assert_eq!(

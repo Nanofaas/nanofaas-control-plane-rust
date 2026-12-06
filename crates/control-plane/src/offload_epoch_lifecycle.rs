@@ -13,7 +13,7 @@ mod service;
 pub(crate) use service::ClockHealth;
 pub(crate) use service::LogicalEpochService;
 #[cfg(feature = "offload-runtime-preview")]
-pub(crate) use service::{EpochTopic, ScheduleInbox};
+pub(crate) use service::ScheduleInbox;
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 pub(crate) use service::{PeerContact, ScheduleTransport};
 #[path = "offload_route_view.rs"]
@@ -26,6 +26,8 @@ use crate::offload_actuation::{ActuationError, EpochActuation, LegacyWindow};
 use crate::offload_auction_state::AuctionState;
 use crate::offload_coordinator::{ClosedAuction, EpochCoordinator};
 use crate::offload_readiness::Readiness;
+#[cfg(feature = "offload-runtime-preview")]
+pub(crate) use crate::offload_round_inbox::EpochTopic;
 use crate::offload_round_inbox::Receipt;
 use crate::offload_router::PlanRouter;
 use crate::offload_settings::Snapshot;

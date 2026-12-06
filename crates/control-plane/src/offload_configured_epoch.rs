@@ -20,7 +20,7 @@ use crate::offload_coordinator::{
     EpochCoordinator, LogicalEpochStart, LogicalEpochTiming, Progress,
 };
 use crate::offload_epoch_input::PreparedEpoch;
-use crate::offload_round_inbox::{Receipt, RoundEpoch};
+use crate::offload_round_inbox::{EpochTopic, Receipt, RoundEpoch};
 use crate::offload_settings::Snapshot;
 use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
 
@@ -300,7 +300,10 @@ impl ConfiguredEpoch {
         self.coordinator.request(peer)
     }
 
-    fn receive(&mut self, peer: &str, bytes: &[u8], current: bool) -> Receipt {
+    fn receive(&mut self, topic: EpochTopic, peer: &str, bytes: &[u8], current: bool) -> Receipt {
+        if topic != EpochTopic::auction(self.coordinator.logical_timing().is_some()) {
+            return Receipt::Rejected;
+        }
         // V2 additionally requires the logical activation window to be open.
         // V1 has no logical timing; the caller's `current` already carries the
         // wall-clock window check supplied by the runtime.
@@ -751,7 +754,23 @@ mod tests {
         .unwrap();
 
         let bytes = edge.request("neighbor").unwrap().unwrap();
-        assert_eq!(neighbor.receive("edge", &bytes, true), Receipt::Accepted);
-        assert_eq!(neighbor.receive("edge", &bytes, false), Receipt::Rejected);
+        for wrong in [
+            EpochTopic::Auction,
+            EpochTopic::Readiness,
+            EpochTopic::LegacyReadiness,
+        ] {
+            assert_eq!(
+                neighbor.receive(wrong, "edge", &bytes, true),
+                Receipt::Rejected
+            );
+        }
+        assert_eq!(
+            neighbor.receive(EpochTopic::LegacyAuction, "edge", &bytes, true),
+            Receipt::Accepted
+        );
+        assert_eq!(
+            neighbor.receive(EpochTopic::LegacyAuction, "edge", &bytes, false),
+            Receipt::Rejected
+        );
     }
 }

@@ -160,7 +160,12 @@ where
 
     fn deliver(&mut self, epoch: &mut ConfiguredEpoch, incoming: Option<InboundPeer>) {
         if let Some(incoming) = incoming {
-            let receipt = epoch.receive(&incoming.sender, &incoming.bytes, (self.peers_current)());
+            let receipt = epoch.receive(
+                incoming.topic,
+                &incoming.sender,
+                &incoming.bytes,
+                (self.peers_current)(),
+            );
             if receipt == Receipt::Rejected {
                 (self.rejected)(incoming);
             } else {

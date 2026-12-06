@@ -923,3 +923,21 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview,sync-queue --lib offload_configured_epoch
 ```
+
+### Separazione dei topic P2P
+
+Il responder selezionato registra i topic di asta e di readiness per
+entrambi i protocolli. L’inbox conserva il topic ricevuto. L’asta e il
+replay confrontano il topic con il protocollo dell’epoca prima di
+accettare un pacchetto. Il percorso V1 rifiuta ancora READY e ACK
+finché il servizio di preparazione non collega lo scambio.
+
+La fixture P2P locale verifica che entrambi i topic V1 passino dalla
+membership selezionata e conservino la loro identità. Il test dell’asta
+V1 verifica anche lo scarto di pacchetti consegnati sui topic V2 o di
+readiness. Le prove esercitano i servizi P2P in-process.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview,sync-queue --lib offload_
+```

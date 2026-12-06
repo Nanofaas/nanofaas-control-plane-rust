@@ -2880,6 +2880,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
             "session",
             0,
             InboundPeer {
+                topic: crate::offload_round_inbox::EpochTopic::Readiness,
                 sender: "neighbor".into(),
                 bytes: Arc::clone(&neighbor_packet),
                 reply,

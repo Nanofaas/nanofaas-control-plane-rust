@@ -11,7 +11,7 @@ use super::{LogicalEpochs, RouteView};
 use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError};
 use crate::offload_coordinator::EpochCoordinator;
-use crate::offload_round_inbox::{InboundPeer, Receipt};
+use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[path = "offload_configuration_http.rs"]
@@ -56,13 +56,6 @@ use crate::offload_epoch_input::InputError;
 use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
 
 type Outcome = Result<Arc<ActivationOutcome>, ActivationFailure>;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EpochTopic {
-    #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
-    Auction,
-    Readiness,
-}
 
 #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
 #[derive(Clone, Copy)]
@@ -745,11 +738,12 @@ fn receive_prior_epoch(
     incoming: InboundPeer,
     peers_current: bool,
 ) {
-    let receipt =
-        lifecycle.replay_auction_receipt(&incoming.sender, &incoming.bytes, peers_current);
-    if receipt != Receipt::Rejected {
+    if incoming.topic == EpochTopic::auction(lifecycle.session.is_some()) {
+        let receipt =
+            lifecycle.replay_auction_receipt(&incoming.sender, &incoming.bytes, peers_current);
         let _ = incoming.reply.send(receipt);
-    } else if let (Some(session), Some(epoch)) = (
+    } else if let (EpochTopic::Readiness, Some(session), Some(epoch)) = (
+        incoming.topic,
         lifecycle.session.clone(),
         lifecycle.active.as_ref().map(|active| active.epoch),
     ) {

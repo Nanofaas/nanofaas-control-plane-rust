@@ -13,7 +13,7 @@ use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::LogicalEpochTiming;
 use crate::offload_readiness::{AckFailure, Readiness};
-use crate::offload_round_inbox::{InboundPeer, Receipt};
+use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
 
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 
@@ -79,6 +79,10 @@ impl LogicalEpochs {
         incoming: InboundPeer,
         peers_current: bool,
     ) {
+        if incoming.topic != EpochTopic::Readiness {
+            let _ = incoming.reply.send(Receipt::Rejected);
+            return;
+        }
         let receipt = self
             .active_for(session, epoch)
             .and_then(|actuation| {
@@ -224,6 +228,10 @@ where
     }
 
     fn deliver(&mut self, incoming: InboundPeer) {
+        if incoming.topic != EpochTopic::Readiness {
+            let _ = incoming.reply.send(Receipt::Rejected);
+            return;
+        }
         let receipt = self.readiness.receive(
             &incoming.sender,
             &incoming.bytes,
@@ -331,6 +339,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             let (reply, result) = oneshot::channel();
             to_seller
                 .send(InboundPeer {
+                    topic: EpochTopic::Readiness,
                     sender: "buyer".into(),
                     bytes,
                     reply,
@@ -345,6 +354,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             let (reply, result) = oneshot::channel();
             to_buyer
                 .send(InboundPeer {
+                    topic: EpochTopic::Readiness,
                     sender: "seller".into(),
                     bytes,
                     reply,
