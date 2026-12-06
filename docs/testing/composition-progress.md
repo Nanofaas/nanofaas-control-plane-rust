@@ -412,10 +412,14 @@ The report and archive are local Docker outputs. NanoLab distribution
 integration has a separate milestone.
 
 NanoLab at `d9f768b3` validates the recipe hash, deployment tag, module set,
-image IDs and component identities. Its reader expects the Java recipe
-shape and a control-plane component with `sdk: java`. A Rust package
-report must identify itself as Rust. Compatibility through a future
-consumer integration needs its own acceptance test.
+image IDs and component identities. A local call to its original
+`nanolab.tasks.recipes.workflow.read_distribution` accepted a synthetic
+schema 2 report with a Java control plane. Changing only that component's
+SDK to `rust` returned `Recipe distribution components differ from recipe`.
+The pinned one-shot scenario also rejects `controlPlaneImage` and
+`functionImages` overrides in `ScenarioConfig._validate_one_shot`. The
+Rust package identifies itself as Rust. Supporting that NanoLab path
+requires an explicit consumer change and an acceptance test.
 
 
 ### Java recipe conversion
@@ -728,3 +732,29 @@ del bundle. Entrambi gli SDK originali hanno completato registrazione
 cancellazione 204. Il control plane è uscito con codice 0 dopo la
 rimozione delle repliche gestite. L’assembly della distribuzione
 NanoLab resta un traguardo distinto.
+
+## Release core e java-default
+
+Il commit `4ed6997` è stato assemblato localmente in release su Linux.
+`core` ha una selezione vuota e pesa 7.592.328 byte. `java-default`
+seleziona `async-queue`, `autoscaler`, `build-metadata`,
+`concurrency-control`, `k8s-deployment-provider`, `offload`,
+`runtime-config` e `sync-queue`. Pesa 19.113.048 byte. Il suo SHA-256 è
+`847e888b569a84057b59a374b9c9d08c3bfb674d9629cd8f3fd0b7490745df68`.
+
+Il binario release di `java-default` ha completato 20 invocazioni con
+catalogo persistente e 20 con catalogo volatile contro l’API Kubernetes
+simulata su loopback. Il massimo RSS osservato sotto carico è stato di
+14.440 KiB. La prova verifica il lifecycle Kubernetes della composizione
+su API simulata con un carico breve.
+
+```sh
+cargo run --locked --offline -p xtask -- build --preset java-default \
+  --profile release --output "$default_artifact"
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/core.yaml --output "$core_artifact"
+NANOFAAS_MEASURE_K8S_BINARY="$default_artifact/nanofaas-control-plane" \
+  cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features async-queue,autoscaler,build-metadata,concurrency-control,k8s-deployment-provider,offload,runtime-config,sync-queue \
+  --test catalog_restart binary_kubeconfig_runs_managed_function_in_both_catalog_modes -- --nocapture
+```

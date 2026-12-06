@@ -169,10 +169,10 @@ di assemblare un artefatto e il limite delle prove associate.
 | `offload` | Sì. One-shot si compone con Docker, `forecasting` e `p2p-discovery` | [Prove V1 manuale e schedulato, inoltro V1/V2 e ricetta Docker](testing/one-shot-offload-actuation.md#scheduler-v1-nella-composizione-pubblica) |
 | `p2p-discovery` | Sì | [Ricetta P2P](../recipes/p2p-discovery.yaml), membership, persistenza e nove operazioni OpenAPI. Il [confronto con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview) usa il runtime condiviso dalla ricetta. |
 
-Il preset `core` resta assemblabile senza moduli opzionali. La validazione
-ora indica come costruibile anche `java-default`, che seleziona l’offload
-ordinario con Kubernetes. Il controllo di selezione rifiuta l’accoppiata
-Docker e Kubernetes.
+I preset `core` e `java-default` sono stati assemblati in release.
+`java-default` seleziona l’offload ordinario con Kubernetes e passa il
+[test di processo con API simulate](testing/composition-progress.md#release-core-e-java-default).
+Il controllo di selezione rifiuta l’accoppiata Docker e Kubernetes.
 
 L’[anteprima privata `ALWAYS`](testing/one-shot-offload-actuation.md#offload-ordinario)
 passa l’inoltro su due binari, il replay della chiave e il divieto del
