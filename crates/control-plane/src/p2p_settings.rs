@@ -153,7 +153,7 @@ impl Overrides {
     }
 }
 
-fn positive_latency(value: f64) -> bool {
+pub(crate) fn positive_latency(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 

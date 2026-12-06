@@ -498,6 +498,27 @@ Repeating the binary smoke with originated gossip enabled gave an
 The largest observed Rust `VmHWM` before shutdown was 5,668 KiB.
 
 
+## Neighbor limits from startup configuration
+
+With `p2p-membership-preview`, startup accepts
+`nanofaas.p2p.max-neighbors` and `nanofaas.p2p.max-latency-ms`. An omitted or
+empty property leaves the corresponding limit unset. Zero neighbors keeps
+automatic peers inactive. A latency limit must be finite and positive.
+The existing settings owner applies the startup values, the persisted
+operator configuration and then the saved API overrides in that order.
+
+The local process test starts two control planes and sets
+`NANOFAAS_P2P_MAXNEIGHBORS=0` on the joining node. The seed remains visible
+in the roster with `active: false` and `reason: over-max-neighbors`. The
+startup tests also verify numeric binding, value rejection, precedence and
+rejection of the properties when the private feature is absent.
+
+```sh
+cargo test --locked --offline --no-default-features \
+  --features p2p-membership-preview -p nanofaas-control-plane \
+  --test p2p_membership_process
+```
+
 ## Membership state and restart
 
 Set `nanofaas.p2p.state-file` to persist membership identity and peer hints

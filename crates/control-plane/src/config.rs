@@ -610,7 +610,7 @@ pub(crate) const DEFAULT_P2P_PING_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) const DEFAULT_P2P_PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(feature = "p2p-membership-preview")]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct P2pMembershipConfig {
     pub enabled: bool,
     pub admin_enabled: bool,
@@ -621,6 +621,8 @@ pub struct P2pMembershipConfig {
     pub external_host: Option<String>,
     pub node_id: Option<String>,
     pub seeds: Vec<String>,
+    pub max_neighbors: Option<usize>,
+    pub max_latency_ms: Option<f64>,
     pub state_file: Option<PathBuf>,
     pub invocation_uri: Option<String>,
     pub ping_interval: Duration,
@@ -640,6 +642,8 @@ impl Default for P2pMembershipConfig {
             external_host: None,
             node_id: None,
             seeds: Vec::new(),
+            max_neighbors: None,
+            max_latency_ms: None,
             state_file: None,
             invocation_uri: None,
             ping_interval: DEFAULT_P2P_PING_INTERVAL,
@@ -674,7 +678,10 @@ impl Default for OneShotRuntimeConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[cfg_attr(not(feature = "forecasting"), derive(Eq))]
+#[cfg_attr(
+    all(not(feature = "forecasting"), not(feature = "p2p-membership-preview")),
+    derive(Eq)
+)]
 pub struct Config {
     pub api_listen: SocketAddr,
     pub management_listen: SocketAddr,

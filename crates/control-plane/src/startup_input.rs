@@ -53,7 +53,7 @@ const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
 /// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
 const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
 
-/// The thirty-one canonical properties whose mechanisms exist in this build.
+/// Canonical properties supported in this build.
 /// Each row is `(canonical property, canonical environment spelling)`.
 const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("server.port", "SERVER_PORT"),
@@ -118,6 +118,10 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.p2p.node-id", "NANOFAAS_P2P_NODEID"),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.seeds", "NANOFAAS_P2P_SEEDS"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.max-neighbors", "NANOFAAS_P2P_MAXNEIGHBORS"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.max-latency-ms", "NANOFAAS_P2P_MAXLATENCYMS"),
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.state-file", "NANOFAAS_P2P_STATEFILE"),
     #[cfg(feature = "p2p-membership-preview")]
@@ -654,11 +658,13 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_P2P_SEEDS",
         area: "the private p2p-membership-preview feature",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.max-neighbors",
         env: "NANOFAAS_P2P_MAXNEIGHBORS",
         area: "the p2p-discovery module",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
         property: "nanofaas.p2p.max-latency-ms",
         env: "NANOFAAS_P2P_MAXLATENCYMS",
@@ -1194,6 +1200,14 @@ fn apply_canonical_value(
                 .filter(|seed| !seed.is_empty())
                 .map(str::to_owned)
                 .collect();
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.max-neighbors" => {
+            state.config.p2p_membership.max_neighbors = parse_p2p_max_neighbors(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.max-latency-ms" => {
+            state.config.p2p_membership.max_latency_ms = parse_p2p_max_latency(source, value)?;
         }
         #[cfg(feature = "p2p-membership-preview")]
         "nanofaas.p2p.invocation-uri" => {
@@ -2162,6 +2176,30 @@ fn parse_int(source: &str, value: &str) -> Result<i32, String> {
     }
 }
 
+/// `nanofaas.p2p.max-neighbors` is a nullable Java `Integer`: an empty source
+/// binds null, and the neighbor policy accepts zero through `i32::MAX`.
+#[cfg(feature = "p2p-membership-preview")]
+fn parse_p2p_max_neighbors(source: &str, value: &str) -> Result<Option<usize>, String> {
+    spring_integer(value)
+        .and_then(|count| count.map(usize::try_from).transpose().map_err(|_| ()))
+        .map_err(|()| format!("{source} requires a nonnegative Java integer, got {value}"))
+}
+
+/// `nanofaas.p2p.max-latency-ms` is a nullable latency in milliseconds: an
+/// empty source binds null, and every supplied value must be finite and
+/// positive.
+#[cfg(feature = "p2p-membership-preview")]
+fn parse_p2p_max_latency(source: &str, value: &str) -> Result<Option<f64>, String> {
+    use crate::{p2p_settings::positive_latency, spring_number::spring_double};
+
+    match spring_double(value) {
+        Ok(latency) if latency.is_none_or(positive_latency) => Ok(latency),
+        _ => Err(format!(
+            "{source} requires a positive finite latency in milliseconds, got {value}"
+        )),
+    }
+}
+
 /// Java `HttpClientProperties` fields are nullable `Integer`s: an empty source
 /// converts to null and the constructor applies its default. A whitespace-only
 /// source is not empty to Spring's converter; it trims to an empty decimal and
@@ -2515,19 +2553,22 @@ mod tests {
 
     #[cfg(feature = "p2p-membership-preview")]
     #[test]
-    fn membership_preview_binds_canonical_inputs_without_accepting_other_p2p_properties() {
+    fn membership_preview_binds_canonical_inputs() {
         let config = parse_ok(
             &[
                 "--nanofaas.p2p.enabled=yes",
                 "--nanofaas.p2p.port=0x1f0a",
                 "--nanofaas.p2p.ping-interval=250ms",
                 "--nanofaas.p2p.seeds=first:7946, second:7946",
+                "--nanofaas.p2p.max-neighbors=0",
             ],
             &[
                 ("NANOFAAS_P2P_ENABLED", "invalid but shadowed"),
                 ("NANOFAAS_P2P_EXTERNALHOST", "127.0.0.1"),
                 ("NANOFAAS_P2P_NODEID", "edge-a"),
                 ("NANOFAAS_P2P_PINGTIMEOUT", "500ms"),
+                ("NANOFAAS_P2P_MAXNEIGHBORS", "0x8"),
+                ("NANOFAAS_P2P_MAXLATENCYMS", "0x1.4p 3"),
             ],
         );
         assert!(config.p2p_membership.enabled);
@@ -2551,10 +2592,54 @@ mod tests {
         let defaults = parse_ok(&[], &[]).p2p_membership;
         assert_eq!(defaults.ping_interval, Duration::from_secs(1));
         assert_eq!(defaults.ping_timeout, Duration::from_secs(2));
+        assert_eq!(config.p2p_membership.max_neighbors, Some(0));
+        assert_eq!(config.p2p_membership.max_latency_ms, Some(10.0));
+        assert_eq!(defaults.max_neighbors, None);
+        assert_eq!(defaults.max_latency_ms, None);
 
         assert!(parse_err(&["--nanofaas.p2p.enabled=true"], &[]).contains("external-host"));
         assert!(parse_err(&["--nanofaas.p2p.ping-timeout=0s"], &[]).contains("positive duration"));
-        assert!(parse_err(&["--nanofaas.p2p.max-neighbors=2"], &[]).contains("not implemented"));
+    }
+
+    #[cfg(feature = "p2p-membership-preview")]
+    #[test]
+    fn membership_preview_refuses_invalid_neighbor_limits() {
+        for value in ["-1", "2147483648", "one"] {
+            let error = parse_err(&[], &[("NANOFAAS_P2P_MAXNEIGHBORS", value)]);
+            assert!(
+                error.contains("requires a nonnegative Java integer"),
+                "{error}"
+            );
+        }
+        for value in ["0", "-1", "NaN", "Infinity", "fast"] {
+            let error = parse_err(&[], &[("NANOFAAS_P2P_MAXLATENCYMS", value)]);
+            assert!(
+                error.contains("requires a positive finite latency"),
+                "{error}"
+            );
+        }
+        let limits = parse_ok(
+            &[
+                "--nanofaas.p2p.max-latency-ms=",
+                "--nanofaas.p2p.max-neighbors=",
+            ],
+            &[
+                ("NANOFAAS_P2P_MAXLATENCYMS", "2"),
+                ("NANOFAAS_P2P_MAXNEIGHBORS", "1"),
+            ],
+        )
+        .p2p_membership;
+        assert_eq!(limits.max_neighbors, None);
+        assert_eq!(limits.max_latency_ms, None);
+    }
+
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    #[test]
+    fn neighbor_limits_require_the_membership_preview() {
+        let error = parse_err(&["--nanofaas.p2p.max-neighbors=0"], &[]);
+        assert!(error.contains("not implemented"), "{error}");
+        let error = parse_err(&[], &[("NANOFAAS_P2P_MAXLATENCYMS", "1")]);
+        assert!(error.contains("unsupported environment input"), "{error}");
     }
 
     #[test]

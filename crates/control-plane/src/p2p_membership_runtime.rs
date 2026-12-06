@@ -99,8 +99,8 @@ impl MembershipRuntime {
                 node_id: settings.node_id.as_deref(),
                 seeds: &settings.seeds,
                 limits: NeighborSettings {
-                    max_neighbors: None,
-                    max_latency_ms: None,
+                    max_neighbors: settings.max_neighbors,
+                    max_latency_ms: settings.max_latency_ms,
                 },
                 sharing: Sharing {
                     functions: settings.share_functions,

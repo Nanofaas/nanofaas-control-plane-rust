@@ -106,6 +106,18 @@ pub(crate) fn spring_long(value: &str) -> Result<Option<i64>, ()> {
     parsed.map(Some).ok_or(())
 }
 
+/// Spring's nullable Double conversion uses Java Double syntax after removing
+/// all Java whitespace from a nonempty source.
+#[cfg(feature = "p2p-membership-preview")]
+pub(crate) fn spring_double(value: &str) -> Result<Option<f64>, ()> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    parse_java_double(&trim_all_java_whitespace(value))
+        .map(Some)
+        .ok_or(())
+}
+
 /// Java trimmable ASCII controls, signed special values, and an optional
 /// decimal or hexadecimal floating-point suffix.
 #[cfg(any(
