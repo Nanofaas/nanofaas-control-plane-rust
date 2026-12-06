@@ -884,3 +884,45 @@ for _ in range(3):
     print(result["queuedAfterTwoSeconds"], result["afterCallbacks"])
 PY
 ```
+
+### Ricostruzione delle tre release dal candidato
+
+I tre artefatti sono stati prodotti dal checkout pulito di `ce20c31`.
+Per ciascuno, commit e selezione effettiva coincidono col manifest.
+La verifica indipendente ha ricalcolato i digest dei binari e
+dell’archivio Docker.
+
+| Artefatto Linux x86_64 | Byte | SHA-256 |
+| --- | ---: | --- |
+| `core` | 7.592.328 | `3a48cb2ee7b0060e8ed440770984239c10f68ee8c5d875e765c647e7f61899eb` |
+| `java-default` | 19.111.384 | `00a3d33c853c59b9ff3013b6ee8cf4122a252d082cea436ff08c3cce384c3898` |
+| `docker-one-shot` | 15.595.784 | `a3d95a05a5c5aeaf9ca0099d75e77b2393701210ac7b423bbded12cf360f0a84` |
+| Archivio Docker one-shot | 18.892.288 | `72296d7242c0aeac77a418dcffb6b1ee4e7a35d6c940ce029d5f251f1c63cce9` |
+
+La prova breve del nuovo core ha completato 20 invocazioni su 20 in
+entrambi i passaggi. Il primo ha raggiunto 5.898.240 B di picco RSS e
+il ciclo 5.894.144 B. Entrambi gli svuotamenti hanno riportato i
+gauge a zero. Il nuovo `java-default` ha completato 20 invocazioni
+con catalogo persistente e 20 con catalogo volatile contro l’API
+Kubernetes simulata. Picco RSS sotto carico 14.636 KiB.
+
+Il nuovo pacchetto Docker ha superato `legacy-scheduled`,
+`legacy-mesh-forward` e `mesh-forward` nel namespace del daemon
+rootless locale, con l’immagine SDK originale `283e01a`. In V1
+schedulato è stato osservato un solo evento PREPARED all’epoca 20.
+Nelle due prove di inoltro la funzione ha restituito `42` sul
+venditore, con tasso locale e cloud del buyer entrambi a zero.
+Tutti i processi hanno restituito codice 0 e tutte le repliche gestite
+sono state rimosse.
+
+```sh
+cargo run --locked --offline -p xtask -- recipe assemble \
+  --recipe recipes/docker-one-shot.yaml --output "$docker_artifact"
+sh scripts/package-control-plane-image.sh \
+  "$test_docker_socket" "$docker_artifact" "$control_plane_package"
+for mode in legacy-scheduled legacy-mesh-forward mesh-forward; do
+  nsenter -t "$docker_rootless_child_pid" -U -n \
+    sh scripts/test-offload-preview-native.sh "$test_docker_socket" \
+      "$control_plane_package" "$one_shot_workload_archive" "$mode"
+done
+```
