@@ -17,6 +17,7 @@ pub(crate) const REFERENCE: u8 = 0x71;
 pub(crate) const CLASS_DESCRIPTOR: u8 = 0x72;
 pub(crate) const OBJECT: u8 = 0x73;
 pub(crate) const STRING: u8 = 0x74;
+#[cfg(test)]
 pub(crate) const ARRAY: u8 = 0x75;
 pub(crate) const ENUM: u8 = 0x7e;
 pub(crate) const END_BLOCK_DATA: u8 = 0x78;

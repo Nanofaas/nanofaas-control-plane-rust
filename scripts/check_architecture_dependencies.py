@@ -120,15 +120,17 @@ def check(root, policy, target):
 
 class ViolationFixtures(unittest.TestCase):
     """Real Cargo resolution, not fabricated tree output."""
-    def test_profile_upload_preview_keeps_the_core_package_set(self):
+    def test_private_api_and_membership_previews_keep_the_core_package_set(self):
         policy = json.loads(POLICY.read_text())
-        profile = ("offload-profile-api",)
-        self.assertIn(profile, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
         target = host_target()
-        self.assertEqual(
-            normal_packages(ROOT, policy["core_package"], target, profile),
-            normal_packages(ROOT, policy["core_package"], target),
-        )
+        core_packages = normal_packages(ROOT, policy["core_package"], target)
+        for profile in [("offload-profile-api",), ("p2p-membership-preview",)]:
+            with self.subTest(profile=profile):
+                self.assertIn(profile, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+                self.assertEqual(
+                    normal_packages(ROOT, policy["core_package"], target, profile),
+                    core_packages,
+                )
 
     def test_dependency_kinds_aliases_and_transitivity(self):
         policy = json.loads(POLICY.read_text())

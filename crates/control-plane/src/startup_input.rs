@@ -31,6 +31,7 @@ use crate::config::{
     default_concurrency_control_total_budget,
 };
 #[cfg(any(
+    feature = "p2p-membership-preview",
     feature = "async-queue",
     feature = "sync-queue",
     feature = "container-deployment-provider"
@@ -73,6 +74,16 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
         "nanofaas.admin.runtime-config.enabled",
         "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
     ),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.enabled", "NANOFAAS_P2P_ENABLED"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.port", "NANOFAAS_P2P_PORT"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.external-host", "NANOFAAS_P2P_EXTERNALHOST"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.node-id", "NANOFAAS_P2P_NODEID"),
+    #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.seeds", "NANOFAAS_P2P_SEEDS"),
     (
         "nanofaas.defaults.timeout-ms",
         "NANOFAAS_DEFAULTS_TIMEOUTMS",
@@ -561,6 +572,66 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         env: "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
         area: "the runtime-config module (not built in the core-only binary)",
     },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.p2p.enabled",
+        env: "NANOFAAS_P2P_ENABLED",
+        area: "the private p2p-membership-preview feature",
+    },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.p2p.port",
+        env: "NANOFAAS_P2P_PORT",
+        area: "the private p2p-membership-preview feature",
+    },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.p2p.external-host",
+        env: "NANOFAAS_P2P_EXTERNALHOST",
+        area: "the private p2p-membership-preview feature",
+    },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.p2p.node-id",
+        env: "NANOFAAS_P2P_NODEID",
+        area: "the private p2p-membership-preview feature",
+    },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
+        property: "nanofaas.p2p.seeds",
+        env: "NANOFAAS_P2P_SEEDS",
+        area: "the private p2p-membership-preview feature",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.max-neighbors",
+        env: "NANOFAAS_P2P_MAXNEIGHBORS",
+        area: "the p2p-discovery module",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.max-latency-ms",
+        env: "NANOFAAS_P2P_MAXLATENCYMS",
+        area: "the p2p-discovery module",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.ping-interval",
+        env: "NANOFAAS_P2P_PINGINTERVAL",
+        area: "the p2p-discovery module",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.ping-timeout",
+        env: "NANOFAAS_P2P_PINGTIMEOUT",
+        area: "the p2p-discovery module",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.state-file",
+        env: "NANOFAAS_P2P_STATEFILE",
+        area: "the p2p-discovery module",
+    },
+    UnsupportedInput {
+        property: "nanofaas.p2p.admin.enabled",
+        env: "NANOFAAS_P2P_ADMIN_ENABLED",
+        area: "the p2p-discovery module",
+    },
     UnsupportedInput {
         property: "nanofaas.p2p.share-functions",
         env: "NANOFAAS_P2P_SHAREFUNCTIONS",
@@ -1023,6 +1094,32 @@ fn apply_canonical_value(
         "nanofaas.metrics.profile" => {
             state.config.metrics_profile = parse_configured_metrics(source, value)?;
         }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.enabled" => {
+            state.config.p2p_membership.enabled = parse_spring_bool(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.port" => {
+            state.config.p2p_membership.port = parse_port(source, value)?;
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.external-host" => {
+            state.config.p2p_membership.external_host =
+                (!java_is_blank(value)).then(|| value.trim().to_owned());
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.node-id" => {
+            state.config.p2p_membership.node_id = (!java_is_blank(value)).then(|| value.to_owned());
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.seeds" => {
+            state.config.p2p_membership.seeds = value
+                .split(',')
+                .map(str::trim)
+                .filter(|seed| !seed.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
         #[cfg(feature = "runtime-config")]
         "nanofaas.admin.runtime-config.enabled" => {
             state.config.runtime_config_enabled = value.eq_ignore_ascii_case("true");
@@ -1414,6 +1511,7 @@ fn apply_forecasting(
 /// `trim()` (Java chars <= U+0020), then a case-insensitive `true/on/yes/1` or
 /// `false/off/no/0`. Empty and unknown text fail binding.
 #[cfg(any(
+    feature = "p2p-membership-preview",
     feature = "sync-queue",
     feature = "container-deployment-provider",
     all(feature = "containerd-backend", target_os = "linux")
@@ -2266,6 +2364,35 @@ mod tests {
         assert_eq!(config.function_defaults.concurrency, 7);
         assert_eq!(config.function_defaults.queue_size, 9);
         assert_eq!(config.function_defaults.max_retries, 2);
+    }
+
+    #[cfg(feature = "p2p-membership-preview")]
+    #[test]
+    fn membership_preview_binds_canonical_inputs_without_accepting_other_p2p_properties() {
+        let config = parse_ok(
+            &[
+                "--nanofaas.p2p.enabled=yes",
+                "--nanofaas.p2p.port=0x1f0a",
+                "--nanofaas.p2p.seeds=first:7946, second:7946",
+            ],
+            &[
+                ("NANOFAAS_P2P_ENABLED", "invalid but shadowed"),
+                ("NANOFAAS_P2P_EXTERNALHOST", "127.0.0.1"),
+                ("NANOFAAS_P2P_NODEID", "edge-a"),
+            ],
+        );
+        assert!(config.p2p_membership.enabled);
+        assert_eq!(config.p2p_membership.port, 7946);
+        assert_eq!(
+            config.p2p_membership.external_host.as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(config.p2p_membership.node_id.as_deref(), Some("edge-a"));
+        assert_eq!(config.p2p_membership.seeds, ["first:7946", "second:7946"]);
+        assert!(config.validate().is_ok());
+
+        assert!(parse_err(&["--nanofaas.p2p.enabled=true"], &[]).contains("external-host"));
+        assert!(parse_err(&["--nanofaas.p2p.admin.enabled=true"], &[]).contains("not implemented"));
     }
 
     #[test]

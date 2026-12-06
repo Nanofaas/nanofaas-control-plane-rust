@@ -604,6 +604,16 @@ impl ForecastingConfig {
     }
 }
 
+#[cfg(feature = "p2p-membership-preview")]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct P2pMembershipConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub external_host: Option<String>,
+    pub node_id: Option<String>,
+    pub seeds: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(not(feature = "forecasting"), derive(Eq))]
 pub struct Config {
@@ -631,6 +641,8 @@ pub struct Config {
     pub rate_max_per_second: i32,
     #[cfg(feature = "runtime-config")]
     pub runtime_config_enabled: bool,
+    #[cfg(feature = "p2p-membership-preview")]
+    pub p2p_membership: P2pMembershipConfig,
     #[cfg(feature = "forecasting")]
     pub forecasting: ForecastingConfig,
     /// `nanofaas.concurrency-control.poll-interval-ms`, normalized to a
@@ -792,6 +804,8 @@ impl Default for Config {
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             #[cfg(feature = "runtime-config")]
             runtime_config_enabled: false,
+            #[cfg(feature = "p2p-membership-preview")]
+            p2p_membership: P2pMembershipConfig::default(),
             #[cfg(feature = "forecasting")]
             forecasting: ForecastingConfig::default(),
             #[cfg(feature = "concurrency-control")]
@@ -893,6 +907,8 @@ pub enum ConfigError {
     },
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     InvalidContainerd(String),
+    #[cfg(feature = "p2p-membership-preview")]
+    InvalidP2p(&'static str),
     ClientBuild,
 }
 
@@ -907,6 +923,8 @@ impl fmt::Display for ConfigError {
             Self::InvalidForecasting(property) => {
                 write!(formatter, "invalid nanofaas.forecasting.{property}")
             }
+            #[cfg(feature = "p2p-membership-preview")]
+            Self::InvalidP2p(message) => formatter.write_str(message),
             Self::InvalidCatalogPath => formatter.write_str("catalog path must not be empty"),
             Self::InvalidLimit(name) => {
                 write!(formatter, "invalid limit {name}: must be greater than zero")
@@ -981,6 +999,29 @@ impl Config {
         }
         #[cfg(feature = "forecasting")]
         self.forecasting.validate()?;
+        #[cfg(feature = "p2p-membership-preview")]
+        if self.p2p_membership.enabled {
+            let Some(host) = self.p2p_membership.external_host.as_deref() else {
+                return Err(ConfigError::InvalidP2p(
+                    "nanofaas.p2p.external-host is required for the membership preview",
+                ));
+            };
+            let valid_host = match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => !ip.is_unspecified(),
+                Err(_) => {
+                    !host.is_empty()
+                        && host.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')
+                        })
+                }
+            };
+            if !valid_host {
+                return Err(ConfigError::InvalidP2p(
+                    "nanofaas.p2p.external-host requires a hostname or non-wildcard IP address",
+                ));
+            }
+        }
+
         // Volatile mode must not name a catalog file: an explicit path would be
         // ambiguous about whether the process persists anything. The Java
         // default path is tolerated because it is the unmodified default and

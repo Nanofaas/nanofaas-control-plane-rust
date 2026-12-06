@@ -85,6 +85,24 @@ fn print_usage() {
     );
     println!();
     println!("Canonical Java property flags (the environment spelling is shown):");
+    #[cfg(feature = "p2p-membership-preview")]
+    {
+        println!(
+            "  --nanofaas.p2p.enabled BOOL          Enable private membership preview (NANOFAAS_P2P_ENABLED)."
+        );
+        println!(
+            "  --nanofaas.p2p.port PORT            P2P port, 0 for ephemeral (NANOFAAS_P2P_PORT)."
+        );
+        println!(
+            "  --nanofaas.p2p.external-host HOST   Required advertised host when enabled (NANOFAAS_P2P_EXTERNALHOST)."
+        );
+        println!(
+            "  --nanofaas.p2p.node-id ID           Optional member identifier (NANOFAAS_P2P_NODEID)."
+        );
+        println!(
+            "  --nanofaas.p2p.seeds ADDRESSES      Comma-separated host:port seed list (NANOFAAS_P2P_SEEDS)."
+        );
+    }
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     {
         println!(

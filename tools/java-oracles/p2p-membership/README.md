@@ -357,8 +357,8 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
     --no-default-features --lib rust_seed_removes_a_failed_java_peer_over_tcp -- --ignored'
 ```
 
-These probes run with the test-only membership service. Gossip
-dissemination and startup composition remain open.
+These probes run the membership task directly. The binary acceptance
+check below uses the same task through server startup.
 
 ## Periodic sync
 
@@ -399,12 +399,14 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
     --no-default-features --lib rust_seed_observes_java_graceful_departure_over_tcp -- --ignored'
 ```
 
-The acceptance scope is incoming gossip in the test-only service.
+This check isolates incoming gossip from binary startup.
 The reverse TCP probe verifies that explicit Rust shutdown announces departure
 using the next incarnation, as ScalaCube does. The owner cancels ordinary sends first, encodes
 one frame, and shares it between the bounded sends. They use a common
-three-second budget. A Rust test verifies continued delivery to a reachable
-peer when another has stopped abruptly.
+three-second budget. Confirmed peers take priority over seeds already tried,
+which can have published this node before their own admission completes.
+A Rust test checks that early shutdown notifies such a seed. Another checks
+delivery to a reachable peer when a different peer has stopped abruptly.
 
 ## Membership gossip relay
 
@@ -427,4 +429,39 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --lib p2p_membership_gossip_shares_admission_and_expires_a_departure_once
 ```
 
-Local, periodic gossip origination and production composition remain open.
+Local, periodic gossip origination and public module composition remain open.
+
+## Local binary membership preview
+
+The private `p2p-membership-preview` Cargo feature starts membership from
+the control plane's normal lifecycle. The master switch
+`nanofaas.p2p.enabled` defaults to false. When enabled for this preview,
+set `nanofaas.p2p.external-host` to an explicit advertised hostname or IP.
+The port defaults to 0 and the actual bound port is advertised.
+`nanofaas.p2p.node-id` and the comma-separated `nanofaas.p2p.seeds` are optional.
+The preview uses a shared internal capacity of 16 for membership and transport
+work. The core profile excludes the preview, and recipe assembly continues
+to require the remaining public P2P capabilities.
+
+With the pinned Java fixture classpath described above, the following builds
+the preview and tests it in a loopback-only namespace.
+
+```sh
+cargo build --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-membership-preview
+binary="${CARGO_TARGET_DIR:-target}/debug/nanofaas-control-plane"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B tools/java-oracles/p2p-membership/check_binary.py "$1" "$2"' \
+  sh "$binary" "$NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH"
+```
+
+The check covers disabled startup, joining a Java seed with fixed and
+ephemeral ports, a graceful departure and closure of the listening socket.
+
+The x86-64 Linux release built with `cargo build --release --no-default-features`
+weighed 7,576,232 bytes for core and 8,002,760 bytes with the preview. The
+preview binary SHA-256 was
+`171c8b44cb71a79a8c9742c300f5a6fa87527669fac5b9a3a00b9b22cd2e22e4`.
+Sampling the Rust process's `VmHWM` before shutdown during this same smoke
+gave 5,496 KiB when disabled, 5,628 KiB with a fixed port and 5,528 KiB with
+an ephemeral port. The check used one seed and only loopback traffic.

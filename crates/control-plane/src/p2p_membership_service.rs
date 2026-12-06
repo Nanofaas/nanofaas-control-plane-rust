@@ -34,18 +34,31 @@ use crate::{
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 
 pub(crate) struct MembershipService {
+    #[cfg(test)]
     address: SocketAddr,
+    #[cfg(test)]
     members: watch::Receiver<Arc<[Arc<Member>]>>,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<io::Result<()>>,
 }
 
 impl MembershipService {
+    #[cfg(test)]
     pub(crate) async fn start(
+        bind: SocketAddr,
+        local: Member,
+        seeds: Vec<String>,
+        capacity: usize,
+    ) -> io::Result<Self> {
+        Self::start_with_host(bind, local, seeds, capacity, None).await
+    }
+
+    pub(crate) async fn start_with_host(
         bind: SocketAddr,
         mut local: Member,
         seeds: Vec<String>,
         capacity: usize,
+        advertised_host: Option<&str>,
     ) -> io::Result<Self> {
         if capacity >= MAX_RECORDS || java_is_blank(&local.id) {
             return Err(io::Error::new(
@@ -53,7 +66,7 @@ impl MembershipService {
                 "invalid P2P identity or capacity",
             ));
         }
-        if local.address.is_empty() && bind.ip().is_unspecified() {
+        if local.address.is_empty() && bind.ip().is_unspecified() && advertised_host.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "missing advertised P2P address",
@@ -61,7 +74,12 @@ impl MembershipService {
         }
         let transport = PeerTransport::bind(bind, capacity).await?;
         let address = transport.address();
-        if local.address.is_empty() {
+        if let Some(host) = advertised_host {
+            local.address = match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => SocketAddr::new(ip, address.port()).to_string(),
+                Err(_) => format!("{host}:{}", address.port()),
+            };
+        } else if local.address.is_empty() {
             local.address = address.to_string();
         }
         let seeds = seeds
@@ -75,6 +93,8 @@ impl MembershipService {
         });
         let (shutdown, stop) = oneshot::channel();
         let (publisher, members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
+        #[cfg(not(test))]
+        drop(members);
         let owner = Owner {
             transport,
             bootstrap: MembershipBootstrap::new(local, capacity),
@@ -87,17 +107,21 @@ impl MembershipService {
         };
         let task = tokio::spawn(owner.run(seeds, stop));
         Ok(Self {
+            #[cfg(test)]
             address,
+            #[cfg(test)]
             members,
             shutdown: Some(shutdown),
             task,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn address(&self) -> SocketAddr {
         self.address
     }
 
+    #[cfg(test)]
     pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<[Arc<Member>]>> {
         self.members.clone()
     }
@@ -222,7 +246,8 @@ impl Owner {
 
         sends.shutdown().await;
         let departure = if graceful {
-            self.announce_departure().await
+            let attempted_seeds = &seeds[..seeds.len() - initial_seeds.len()];
+            self.announce_departure(attempted_seeds).await
         } else {
             Ok(())
         };
@@ -230,13 +255,20 @@ impl Owner {
         departure.and(listener)
     }
 
-    async fn announce_departure(&self) -> io::Result<()> {
-        let destinations: BTreeSet<_> = self
+    async fn announce_departure(&self, attempted_seeds: &[String]) -> io::Result<()> {
+        let confirmed = self
             .confirmed
             .values()
             .filter(|record| record.status != MemberStatus::Leaving)
-            .map(|record| &record.member.address)
-            .collect();
+            .map(|record| &record.member.address);
+        let mut destinations = BTreeSet::new();
+        // A seed can publish us before we finish admitting it.
+        for address in confirmed.chain(attempted_seeds) {
+            destinations.insert(address);
+            if destinations.len() == self.capacity {
+                break;
+            }
+        }
         if destinations.is_empty() {
             return Ok(());
         }
@@ -253,8 +285,7 @@ impl Owner {
         })?
         .into();
         let mut sends = JoinSet::new();
-        // Confirmed records share the service's capacity. Deduplication can
-        // only reduce this set, and every send shares the same encoded frame.
+        // Every send shares the same encoded frame.
         for destination in destinations {
             let address = destination.clone();
             let bytes = Arc::clone(&bytes);
@@ -547,6 +578,9 @@ impl Owner {
     }
 
     fn publish_members(&self) {
+        if self.publisher.receiver_count() == 0 {
+            return;
+        }
         self.publisher.send_replace(
             self.confirmed
                 .values()
@@ -875,6 +909,37 @@ mod tests {
         drop(departing);
         observer.close().await.unwrap();
         relay.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_close_notifies_an_attempted_seed_before_admission() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let mut seed = PeerTransport::bind(bind, 2).await.unwrap();
+        let joining =
+            MembershipService::start(bind, local("joining"), vec![seed.address().to_string()], 2)
+                .await
+                .unwrap();
+
+        let frame = timeout(Duration::from_secs(2), seed.receive())
+            .await
+            .expect("seed never received its initial sync")
+            .unwrap();
+        let sync = membership::decode(&frame).unwrap();
+        assert_eq!(sync.kind, SyncKind::Sync);
+        assert!(joining.subscribe().borrow().is_empty());
+
+        joining.close().await.unwrap();
+        let frame = timeout(Duration::from_secs(2), seed.receive())
+            .await
+            .expect("the attempted seed did not receive a departure")
+            .unwrap();
+        let gossip = gossip::decode(&frame).unwrap();
+        let [entry] = gossip.entries.as_slice() else {
+            panic!("expected one departure")
+        };
+        assert_eq!(entry.record.member.id, "joining");
+        assert_eq!(entry.record.status, MemberStatus::Leaving);
+        seed.close().await.unwrap();
     }
 
     #[tokio::test]

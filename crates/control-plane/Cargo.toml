@@ -29,6 +29,8 @@ forecasting-wasm = ["dep:wasmi"]
 # Explicit preview of the calibration upload endpoint. This does not select
 # the composed offload module.
 offload-profile-api = ["dep:aws-lc-rs"]
+# Private startup preview of the membership service.
+p2p-membership-preview = []
 # Optional managed Kubernetes provider. The Kubernetes client/runtime crates are
 # normal dependencies only when this feature is selected; the default core graph
 # remains free of kube/k8s-openapi.

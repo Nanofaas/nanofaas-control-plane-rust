@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import os
 import selectors
 import socket
 import subprocess
@@ -29,9 +30,9 @@ def reachable(port):
 
 
 @contextmanager
-def process(command, *, capture=False):
+def process(command, *, capture=False, env=None):
     stdout = subprocess.PIPE if capture else subprocess.DEVNULL
-    child = subprocess.Popen(command, stdout=stdout, text=True)
+    child = subprocess.Popen(command, stdout=stdout, text=True, env=env)
     try:
         yield child
     finally:
@@ -55,7 +56,8 @@ def start_server(binary, management, peer, *, enabled, seed=None):
     ]
     if seed is not None:
         command.append(f"--nanofaas.p2p.seeds={seed}")
-    return process(command)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("NANOFAAS_")}
+    return process(command, env=env)
 
 
 def ready(server, port):
@@ -99,29 +101,40 @@ def main():
         assert not reachable(peer), "disabled membership opened a socket"
         stop(server)
 
+    management, peer = two_ports()
+    check_enabled(args.binary, args.classpath, management, peer)
+    management, _ = two_ports()
+    check_enabled(args.binary, args.classpath, management, 0)
+    print("disabled=closed fixed=joined-java ephemeral=joined-java shutdown=announced socket=released")
+
+
+def check_enabled(binary, classpath, management, peer):
     java_command = [
         "java",
         "-Dreactor.netty.ioWorkerCount=2",
         "-Dio.netty.transport.noNative=true",
         "-cp",
-        args.classpath,
+        classpath,
         "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerRustJoinProbe",
-        f"{BIND}:{peer}",
+        f"{BIND}:{peer}" if peer else "",
         BIND,
     ]
     with process(java_command, capture=True) as java:
         event = java_line(java)
         assert event.startswith("READY "), f"unexpected Java startup event: {event}"
         seed = event.removeprefix("READY ")
-        with start_server(args.binary, management, peer, enabled=True, seed=seed) as server:
+        with start_server(binary, management, peer, enabled=True, seed=seed) as server:
             ready(server, management)
-            assert reachable(peer), "enabled membership did not open its socket"
-            assert java_line(java) == f"ADDED {BIND}:{peer}"
+            added = java_line(java)
+            assert added.startswith(f"ADDED {BIND}:"), f"unexpected Java result: {added}"
+            address = added.removeprefix("ADDED ")
+            actual_port = int(address.rsplit(":", 1)[1])
+            assert actual_port > 0 and (peer == 0 or actual_port == peer)
+            assert reachable(actual_port), "enabled membership did not open its socket"
             stop(server)
-            assert java_line(java) == f"REMOVED {BIND}:{peer}"
+            assert java_line(java) == f"REMOVED {address}"
         assert java.wait(timeout=LIMIT) == 0
-    assert not reachable(peer), "stopped membership held its socket"
-    print("disabled=closed enabled=joined-java shutdown=announced socket=released")
+    assert not reachable(actual_port), "stopped membership held its socket"
 
 
 if __name__ == "__main__":

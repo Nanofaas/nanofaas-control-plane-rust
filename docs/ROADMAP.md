@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Scadenza dei sospetti, sincronizzazione periodica e uscita ordinata in entrambe le direzioni verificate sul TCP locale. Il relay degli aggiornamenti di stato confermati è verificato su tre peer. Restano il servizio nel binario e la diffusione periodica degli aggiornamenti locali. |
+| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Restano composizione pubblica, scambio applicativo, API, persistenza e produzione periodica del gossip. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1245,7 +1245,7 @@ chiedere i metadata. Il codec del gossip di membership riproduce la
 cattura Java e conserva le identità del mittente e dell’origine, i
 riferimenti condivisi e le sequenze a 64 bit. Nella prova TCP, la chiusura
 esplicita di Rust invia `LEAVING` e fa emettere `REMOVED` al seed Java.
-Restano il servizio Rust nel binario e la diffusione periodica degli
+Restano la composizione pubblica e la diffusione periodica degli
 aggiornamenti locali. La precedenza dei record con lo stesso ID
 coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
 del tipo. Il servizio nei test risponde al ping ScalaCube con
@@ -1261,7 +1261,7 @@ confermato rimuove il record dell’identità precedente. Un peer sospetto
 resta visibile fino alla scadenza usata da ScalaCube. Se risponde prima,
 uno scambio SYNC consente al peer di aumentare la propria incarnazione.
 La conferma dei relativi metadata annulla la scadenza. La perdita di un
-peer Java è verificata sul TCP locale. Il servizio resta nel profilo di test.
+peer Java è verificata sul TCP locale nello stesso task usato dall’anteprima del binario.
 [Scadenza e recupero dei peer](../tools/java-oracles/p2p-membership/README.md#failure-suspicion-and-recovery)
 
 La sincronizzazione periodica usa un solo destinatario ogni tre secondi
@@ -1281,6 +1281,12 @@ applicato a peer confermati. L’origine e la sequenza rimangono nel
 frame inoltrato. Una prova a tre servizi Rust osserva l’uscita anche dal
 nodo a cui il mittente non ha inviato l’annuncio direttamente.
 [Prova a tre nodi](../tools/java-oracles/p2p-membership/README.md#membership-gossip-relay)
+
+Il binario privato `p2p-membership-preview` avvia il task dal normale
+lifecycle del server quando `nanofaas.p2p.enabled` è attivo. La prova
+locale usa un seed Java, verifica la porta fissa e quella effimera e
+aspetta l’annuncio all’arresto.
+[Anteprima del binario](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview)
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si
