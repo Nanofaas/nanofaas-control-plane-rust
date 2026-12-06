@@ -76,6 +76,25 @@ pub(crate) struct MembershipRecord {
     pub(crate) incarnation: i32,
 }
 
+impl MembershipRecord {
+    /// Compare updates within one peer ID before applying lifecycle rules.
+    pub(crate) fn overrides(&self, current: Option<&Self>) -> bool {
+        use MemberStatus::{Alive, Dead, Leaving, Suspect};
+
+        let Some(current) = current else {
+            return matches!(self.status, Alive | Leaving);
+        };
+        if self.member.id != current.member.id || current.status == Dead {
+            return false;
+        }
+        self.status == Dead
+            || self.incarnation > current.incarnation
+            || (self.incarnation == current.incarnation
+                && self.status == Suspect
+                && matches!(current.status, Alive | Leaving))
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct MembershipSync {
     pub(crate) kind: SyncKind,
@@ -519,6 +538,58 @@ pub(crate) fn encode(message: &MembershipSync) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn membership_record_order_matches_pinned_scalecube() {
+        let table = include_str!("../../../tools/java-oracles/p2p-membership/record-order.tsv");
+        let fixture: Vec<_> = table
+            .lines()
+            .map(|line| {
+                let (status, rest) = line.split_once('\t').unwrap();
+                let (incarnation, expected) = rest.split_once('\t').unwrap();
+                (
+                    MemberStatus::from_name(status).unwrap(),
+                    incarnation.parse().unwrap(),
+                    expected,
+                )
+            })
+            .collect();
+
+        let incoming = Arc::new(Member {
+            id: "edge-one".into(),
+            alias: Some("new".into()),
+            address: "127.0.0.1:7733".into(),
+            namespace: "default".into(),
+        });
+        let previous = Arc::new(Member {
+            id: "edge-one".into(),
+            alias: Some("old".into()),
+            address: "127.0.0.1:7744".into(),
+            namespace: "default".into(),
+        });
+        let current_records: Vec<_> = fixture
+            .iter()
+            .map(|&(status, incarnation, _)| MembershipRecord {
+                member: Arc::clone(&previous),
+                status,
+                incarnation,
+            })
+            .collect();
+
+        assert_eq!(fixture.len(), 20);
+        for (status, incarnation, expected) in fixture {
+            let update = MembershipRecord {
+                member: Arc::clone(&incoming),
+                status,
+                incarnation,
+            };
+            let actual: String = std::iter::once(None)
+                .chain(current_records.iter().map(Some))
+                .map(|current| if update.overrides(current) { '1' } else { '0' })
+                .collect();
+            assert_eq!(actual, expected, "{status:?} {incarnation}");
+        }
+    }
 
     fn captured(kind: &str) -> Vec<u8> {
         let table =

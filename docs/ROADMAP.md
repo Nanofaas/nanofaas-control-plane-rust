@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md). Restano lifecycle nel binario e membership mista. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [join e uscita di un peer Rust presso un seed Java](../tools/java-oracles/p2p-membership/README.md#admission-and-graceful-departure-at-a-java-seed). Restano il servizio nel binario, la diffusione del gossip e il recupero dei guasti. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1235,7 +1235,9 @@ membership riproduce la cattura Java e conserva le identità del mittente
 e dell’origine, i riferimenti condivisi e le sequenze a 64 bit. Nella
 prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
 al seed Java. Restano il servizio Rust nel binario, la diffusione del
-gossip e il recupero dei guasti.
+gossip e il recupero dei guasti. La precedenza dei record con lo stesso ID
+coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
+del tipo. Le transizioni del servizio e i timer restano da collegare.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.

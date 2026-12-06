@@ -130,6 +130,27 @@ indirizzo, stati e incarnazioni. Questa verifica riguarda i payload
 del codec. Il join di nodi misti richiede ancora l’integrazione dello
 scambio metadata e dei messaggi di controllo.
 
+## Precedence of membership records
+
+The pinned ScalaCube `MembershipRecord.isOverrides` generates
+[record-order.tsv](record-order.tsv). Each row gives the incoming status,
+incarnation and the expected decisions for a missing record followed
+by all statuses and incarnations in fixture order. The 420 decisions
+cover signed integer endpoints and a peer whose address and alias have
+changed. The Rust test checks those decisions within one member ID.
+The membership service still owns metadata admission, special handling
+of a peer that is leaving, and suspicion timers.
+
+The commands regenerate the table using the pinned classpath above
+and run the Rust comparison.
+
+```sh
+main=it.unimib.datai.nanofaas.modules.p2pdiscovery.MembershipRecordOrderProbe
+java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/record-order.tsv"
+cmp "$scratch/record-order.tsv" "$fixture/record-order.tsv"
+cargo test --locked -p nanofaas-control-plane --no-default-features --lib membership_record_order_matches_pinned_scalecube
+```
+
 ## ScalaCube metadata wire codec
 
 The Rust test `captured_java_metadata_round_trips_exactly` asserts that
