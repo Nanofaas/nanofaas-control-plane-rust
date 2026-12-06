@@ -116,6 +116,23 @@ Con una ricevuta valida entrambi confermano il grant. Trattenendo la
 ricevuta finché l’attesa di risposta sul venditore scade, il compratore
 non conferma il grant e il venditore conserva la capacità già impegnata.
 
+La feature privata `offload-runtime-preview` compila il coordinatore,
+il catalogo Docker, il dispatch calibrato e il trasporto P2P nella stessa
+build. Le rotte amministrative del ciclo one-shot attendono il montaggio
+nel server. La suite della feature include il fallback diretto con entrambe
+le code disattivate. Il controllo Cargo analizza 628 profili risolti,
+incluse le dipendenze normali e di build. Nel profilo host verificato,
+il core ha 110 pacchetti e l’anteprima ne ha 133. Entrambi escludono
+`kube` e `k8s-openapi`.
+
+```sh
+cargo check --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --bin nanofaas-control-plane
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --lib
+python3 scripts/check_architecture_dependencies.py
+```
+
 Per riprodurre anche la prova con un inbox V2 a un solo posto:
 
 ```sh

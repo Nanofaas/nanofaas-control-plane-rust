@@ -250,9 +250,15 @@ struct AppStateInner {
     forecast: Option<Arc<Forecasting>>,
     #[cfg(feature = "offload-profile-api")]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
 
@@ -690,15 +696,24 @@ impl AppState {
                 forecast,
                 #[cfg(feature = "offload-profile-api")]
                 offload_profiles: Arc::default(),
-                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                #[cfg(any(
+                    feature = "offload-runtime-preview",
+                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                ))]
                 offload_inputs: Arc::default(),
-                #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+                #[cfg(any(
+                    feature = "offload-runtime-preview",
+                    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+                ))]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
         })
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn attach_offload_ingress(
         &self,
         ingress: crate::offload_invocation::OffloadIngress,
@@ -709,19 +724,28 @@ impl AppState {
         );
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::OffloadIngress> {
         self.inner.offload_invocation.get()
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn offload_inputs(
         &self,
     ) -> &Arc<crate::offload_settings::OneShotConfigurationStore> {
         &self.inner.offload_inputs
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn offload_catalog_generations(&self) -> std::collections::BTreeMap<String, u64> {
         self.with_registry(|registry| registry.forecast_generations())
             .into_iter()
@@ -734,7 +758,10 @@ impl AppState {
         &self.inner.offload_profiles
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn configure_one_shot_inputs(
         &self,
         expected: i64,
@@ -768,7 +795,10 @@ impl AppState {
             .map_err(InputError::Settings)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     pub(crate) fn freeze_one_shot_inputs(
         &self,
         snapshot: &crate::offload_settings::Snapshot,
@@ -788,7 +818,10 @@ impl AppState {
         prepare(snapshot, self.offload_profiles(), &window, &registrations)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     fn offload_registrations<'a>(
         &self,
         settings: &'a crate::offload_settings::OneShotSettings,
@@ -1125,7 +1158,7 @@ impl AppState {
         Err(MutationError::Provider)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) fn one_shot_desired_replicas(
         &self,
         target: &FunctionGeneration,
@@ -1146,7 +1179,7 @@ impl AppState {
         })
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn prepare_one_shot_replicas(
         &self,
         target: FunctionGeneration,
@@ -1162,7 +1195,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn publish_one_shot_replicas(
         &self,
         change: crate::catalog_coordinator::PreparedOneShot,
@@ -1175,7 +1208,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn release_one_shot_replicas(
         &self,
         target: FunctionGeneration,

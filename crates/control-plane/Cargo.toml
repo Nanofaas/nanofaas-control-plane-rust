@@ -31,6 +31,15 @@ forecasting-wasm = ["dep:wasmi"]
 offload-profile-api = ["dep:aws-lc-rs"]
 # Private startup preview of the membership service.
 p2p-membership-preview = ["dep:serde-saphyr", "dep:jiff"]
+# Private, opt-in assembly of the one-shot runtime.
+offload-runtime-preview = [
+    "container-deployment-provider",
+    "forecasting",
+    "offload-profile-api",
+    "p2p-membership-preview",
+    "dep:futures-util",
+    "jiff/serde",
+]
 # Optional managed Kubernetes provider. The Kubernetes client/runtime crates are
 # normal dependencies only when this feature is selected; the default core graph
 # remains free of kube/k8s-openapi.

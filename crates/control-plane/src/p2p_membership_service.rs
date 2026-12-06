@@ -1,6 +1,6 @@
 //! Serialized membership on the owned ScalaCube TCP transport.
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 use std::future::Future;
 
 use std::{
@@ -42,9 +42,9 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 const APPLICATION_REPLY_LIMIT: usize = 4;
 type ApplicationResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 pub(crate) type ReplyFuture = std::pin::Pin<Box<dyn Future<Output = Vec<u8>> + Send>>;
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 type PrepareReply = Box<dyn Fn(&Arc<Member>, &[u8]) -> Option<ReplyFuture> + Send + Sync>;
 
 enum ApplicationHandler {
@@ -52,7 +52,7 @@ enum ApplicationHandler {
         payload_size: Option<usize>,
         response: ApplicationResponse,
     },
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     Deferred {
         prepare: PrepareReply,
         timeout: Duration,
@@ -64,7 +64,7 @@ enum ApplicationReply {
         member: Arc<Member>,
         response: ApplicationResponse,
     },
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     Deferred {
         reply: ReplyFuture,
         timeout: Duration,
@@ -75,7 +75,7 @@ impl ApplicationReply {
     async fn resolve(self) -> Option<Vec<u8>> {
         match self {
             Self::Immediate { member, response } => response(&member),
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             Self::Deferred {
                 reply,
                 timeout: budget,
@@ -104,7 +104,7 @@ impl ApplicationRoute {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) fn deferred(
         topic: &'static str,
         timeout: Duration,
@@ -133,7 +133,7 @@ impl ApplicationRoute {
                     response: Arc::clone(response),
                 })
             }
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             ApplicationHandler::Deferred { prepare, timeout } => Some(ApplicationReply::Deferred {
                 reply: prepare(member, payload)?,
                 timeout: *timeout,

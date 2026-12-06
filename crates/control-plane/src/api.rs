@@ -813,13 +813,19 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     // before input estimation and quota reservation.
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     let offload_managed = {
-        #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+        #[cfg(any(
+            feature = "offload-runtime-preview",
+            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        ))]
         {
             state
                 .offload_ingress()
                 .is_some_and(|ingress| ingress.manages(&name))
         }
-        #[cfg(not(all(test, unix, feature = "forecasting", feature = "offload-profile-api")))]
+        #[cfg(not(any(
+            feature = "offload-runtime-preview",
+            all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+        )))]
         {
             false
         }
@@ -852,7 +858,10 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Ok(input) => input,
         Err(_) => return bad_request(),
     };
-    #[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+    #[cfg(any(
+        feature = "offload-runtime-preview",
+        all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+    ))]
     let dispatch_input =
         match planned_offload_input(&state, &name, generation, input, &headers, dispatch_input) {
             Ok(input) => input,
@@ -1042,7 +1051,10 @@ fn dispatch_input(
     }
 }
 
-#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(any(
+    feature = "offload-runtime-preview",
+    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+))]
 fn planned_offload_input(
     state: &AppState,
     name: &str,

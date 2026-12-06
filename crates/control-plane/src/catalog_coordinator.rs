@@ -40,15 +40,6 @@ use crate::deployment_result::ProvisionResult;
 use crate::generation::FunctionGeneration;
 use crate::invocation::InvocationShared;
 #[cfg(any(
-    feature = "k8s-deployment-provider",
-    all(
-        feature = "autoscaler",
-        any(test, feature = "container-deployment-provider")
-    )
-))]
-use crate::registry::WakeUpTransition;
-use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
-#[cfg(any(
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
@@ -61,6 +52,15 @@ use crate::registry::ScaleSource;
     feature = "container-deployment-provider",
 ))]
 use crate::registry::Unavailable;
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
+    )
+))]
+use crate::registry::WakeUpTransition;
+use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
 #[cfg(any(
     test,
@@ -83,10 +83,10 @@ use tokio::time::Instant;
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig, LifecycleError, PreparedDeployment, ReadyMembership, ScaleAttempts, classify_startup,
-    cleanup_catalog_removal, drain_one_shot_before_removal, empty_desired_objects, load_scale_attempts,
-    observe_tracked_replicas, prepare_catalog_cleanup, prepare_growth, prepare_many,
-    prove_one_shot_membership, supports_ordinary_dispatch,
+    ContainerdConfig, LifecycleError, PreparedDeployment, ReadyMembership, ScaleAttempts,
+    classify_startup, cleanup_catalog_removal, drain_one_shot_before_removal,
+    empty_desired_objects, load_scale_attempts, observe_tracked_replicas, prepare_catalog_cleanup,
+    prepare_growth, prepare_many, prove_one_shot_membership, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{PreparedAttempt, prepare};
@@ -208,16 +208,16 @@ enum Mutation {
         name: String,
         generation: u64,
     },
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     PrepareOneShot {
         target: FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
         window: OneShotWindow,
     },
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     PublishOneShot(Box<PreparedOneShot>),
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     ReleaseOneShot {
         target: FunctionGeneration,
         plan_epoch: i64,
@@ -239,15 +239,15 @@ pub(crate) enum MutationOutcome {
     Function(FunctionResponse),
     Removed(FunctionResponse),
     NotFound,
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     PreparedOneShot(PreparedOneShot),
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     PublishedOneShot,
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     ReleasedOneShot,
 }
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedOneShot {
     target: FunctionGeneration,
@@ -255,7 +255,7 @@ pub(crate) struct PreparedOneShot {
     pub(crate) status: crate::deployment_result::ReplicaStatus,
 }
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 #[derive(Clone, Copy)]
 pub(crate) struct OneShotWindow {
     pub(crate) prepare_until: Instant,
@@ -263,7 +263,7 @@ pub(crate) struct OneShotWindow {
     pub(crate) hold_until: Instant,
 }
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 impl From<Instant> for OneShotWindow {
     fn from(expires_at: Instant) -> Self {
         Self {
@@ -274,7 +274,7 @@ impl From<Instant> for OneShotWindow {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 struct OneShotTransition {
     target: FunctionGeneration,
     plan_epoch: i64,
@@ -285,7 +285,7 @@ struct OneShotTransition {
     window: Option<OneShotWindow>,
 }
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OneShotPhase {
     Applying,
@@ -300,7 +300,7 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     one_shot: std::collections::BTreeMap<String, OneShotTransition>,
     #[cfg(any(
         test,
@@ -499,7 +499,8 @@ impl ManagedBackend<'_> {
             Self::Docker(provider, _) => provider
                 .validate_deprovision_target(
                     &entry.spec,
-                    persisted_container_prefix(provider, entry).map_err(|error| error.to_string())?,
+                    persisted_container_prefix(provider, entry)
+                        .map_err(|error| error.to_string())?,
                 )
                 .map_err(|error| error.to_string()),
         }
@@ -516,7 +517,8 @@ impl ManagedBackend<'_> {
             Self::Docker(provider, _) => provider
                 .deprovision(
                     &entry.spec,
-                    persisted_container_prefix(provider, entry).map_err(|error| error.cleanup_resources())?,
+                    persisted_container_prefix(provider, entry)
+                        .map_err(|error| error.cleanup_resources())?,
                 )
                 .await
                 .map_err(|error| error.cleanup_resources()),
@@ -605,7 +607,7 @@ impl CatalogCoordinator {
             MutationOutcome::Removed(_) | MutationOutcome::NotFound => {
                 unreachable!("a register mutation cannot remove or miss a function")
             }
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -631,7 +633,7 @@ impl CatalogCoordinator {
             MutationOutcome::Removed(_) => {
                 unreachable!("an update mutation cannot remove a function")
             }
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -798,7 +800,7 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn prepare_one_shot(
         self: &Arc<Self>,
         target: FunctionGeneration,
@@ -820,7 +822,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn publish_one_shot(
         self: &Arc<Self>,
         change: PreparedOneShot,
@@ -834,7 +836,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     pub(crate) async fn release_one_shot(
         self: &Arc<Self>,
         target: FunctionGeneration,
@@ -864,7 +866,7 @@ impl CatalogCoordinator {
             MutationOutcome::Function(_) => {
                 unreachable!("a remove mutation cannot return a function")
             }
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -1091,7 +1093,7 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
-        #[cfg(all(test, unix))]
+        #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
         {
             // Evict records for retired generations before admitting another transition.
             let registry = self.lock_registry();
@@ -1099,7 +1101,7 @@ impl CatalogCoordinator {
                 .one_shot
                 .retain(|name, phase| registry.generation(name) == Some(phase.target.id));
         }
-        #[cfg(all(test, unix))]
+        #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
         match &mutation {
             Mutation::PrepareOneShot {
                 target,
@@ -1140,7 +1142,7 @@ impl CatalogCoordinator {
             observed,
         } = &mutation
         {
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             if self
                 .lock_inner()
                 .one_shot
@@ -1166,7 +1168,11 @@ impl CatalogCoordinator {
             }
             #[cfg(all(
                 feature = "autoscaler",
-                any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")
+                any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
+                )
             ))]
             let _idle_pause = if *replicas == 0
                 && let Some(observed) = observed
@@ -1197,9 +1203,17 @@ impl CatalogCoordinator {
                 ))
                 .await;
             }
-            #[cfg(any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider"))]
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
             return self.run_scale(name, *replicas, *source, None).await;
-            #[cfg(not(any(test, feature = "k8s-deployment-provider", feature = "container-deployment-provider")))]
+            #[cfg(not(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )))]
             return Err(MutationError::Unsupported(
                 "no managed provider is available for scaling".into(),
             ));
@@ -1222,7 +1236,7 @@ impl CatalogCoordinator {
                     .clone();
                 return Ok(MutationOutcome::Function(response));
             }
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             if self
                 .lock_inner()
                 .one_shot
@@ -1294,7 +1308,7 @@ impl CatalogCoordinator {
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
-            #[cfg(all(test, unix))]
+            #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
             Mutation::PrepareOneShot { .. }
             | Mutation::PublishOneShot(_)
             | Mutation::ReleaseOneShot { .. } => {
@@ -1333,7 +1347,7 @@ impl CatalogCoordinator {
             let registry = self.lock_registry();
             let mut candidate = registry.clone();
             let planned = match mutation {
-                #[cfg(all(test, unix))]
+                #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
                 Mutation::PrepareOneShot { .. }
                 | Mutation::PublishOneShot(_)
                 | Mutation::ReleaseOneShot { .. } => {
@@ -1550,7 +1564,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     async fn run_prepare_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -1668,7 +1682,7 @@ impl CatalogCoordinator {
         }))
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     async fn apply_physical_scale(
         &self,
         provider: &DockerLifecycle,
@@ -1692,7 +1706,7 @@ impl CatalogCoordinator {
             .ok_or(MutationError::Provider)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     fn run_publish_one_shot(
         &self,
         change: &PreparedOneShot,
@@ -1767,7 +1781,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::PublishedOneShot)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     async fn run_release_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -1831,7 +1845,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::ReleasedOneShot)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
     async fn drain_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -2426,14 +2440,14 @@ impl CatalogCoordinator {
                 if let Some(error) = failure.take() {
                     return Err(map_containerd_prepare_error(error));
                 }
-                membership = prove_one_shot_membership(
-                    members,
-                    admission.ok_or(MutationError::Provider)?,
-                )
-                .await
-                .map_err(map_containerd_prepare_error)?;
+                membership =
+                    prove_one_shot_membership(members, admission.ok_or(MutationError::Provider)?)
+                        .await
+                        .map_err(map_containerd_prepare_error)?;
                 for index in indices {
-                    attempts.mark_published(index).map_err(map_containerd_prepare_error)?;
+                    attempts
+                        .mark_published(index)
+                        .map_err(map_containerd_prepare_error)?;
                 }
             } else {
                 membership = members.into();

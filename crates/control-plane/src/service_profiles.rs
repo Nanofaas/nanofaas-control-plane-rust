@@ -120,9 +120,9 @@ pub(crate) enum ProfileError {
     BadHashOrSize,
     Invalid,
     RetentionExhausted,
-    #[cfg(test)]
+    #[cfg(any(feature = "offload-runtime-preview", test))]
     Missing,
-    #[cfg(test)]
+    #[cfg(any(feature = "offload-runtime-preview", test))]
     Incompatible,
 }
 
@@ -191,7 +191,7 @@ impl ServiceProfileStore {
         Ok(replacement)
     }
 
-    #[cfg(test)]
+    #[cfg(any(feature = "offload-runtime-preview", test))]
     pub(crate) fn compatible<'a>(
         &self,
         id: &str,

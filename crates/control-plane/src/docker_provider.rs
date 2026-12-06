@@ -214,13 +214,13 @@ enum ObservedPhase {
 struct Admission {
     epoch: u64,
     paused: bool,
-    #[cfg(test)]
+    #[cfg(any(feature = "offload-runtime-preview", test))]
     expires_at: Option<Instant>,
 }
 
 impl Admission {
     fn is_open(self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(feature = "offload-runtime-preview", test))]
         if self
             .expires_at
             .is_some_and(|deadline| deadline <= Instant::now())
@@ -231,13 +231,13 @@ impl Admission {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 pub(crate) struct AdmissionPause {
     epoch: u64,
     slots: Vec<std::sync::Weak<OneShotReplica>>,
 }
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 pub(crate) enum ResumeAdmission {
     RequireIdle,
     RetainOccupied,
@@ -1255,7 +1255,7 @@ impl DockerProvider {
         target
     }
 
-    #[cfg(test)]
+    #[cfg(any(feature = "offload-runtime-preview", test))]
     pub(crate) fn pause_admission(&self) -> Option<AdmissionPause> {
         let mut state = self.state();
         if !self.one_shot || !matches!(state.phase, ObservedPhase::Ready { .. }) {
@@ -1275,7 +1275,7 @@ impl DockerProvider {
         Some(AdmissionPause { epoch, slots })
     }
 
-    #[cfg(test)]
+    #[cfg(any(feature = "offload-runtime-preview", test))]
     pub(crate) fn resume_admission(
         &self,
         token: &AdmissionPause,
@@ -1491,7 +1491,8 @@ impl DockerProvider {
             match self.runtime.run_container(run_spec).await {
                 Ok(handle) => created.push(handle),
                 Err(error) => {
-                    let failed = error.failed_start_id()
+                    let failed = error
+                        .failed_start_id()
                         .map(|id| failed_handle(&self.identity, index, id));
                     return Err(self.rollback_error(error.into(), &created, failed).await);
                 }

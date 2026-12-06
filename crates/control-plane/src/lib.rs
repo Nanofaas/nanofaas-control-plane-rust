@@ -105,43 +105,43 @@ mod forecasting;
 #[cfg(feature = "forecasting-wasm")]
 mod forecasting_wasm;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod flow_units;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_solver;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_bids;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_auction_memory;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_auction_state;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_auction_codec;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_round_inbox;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_coordinator;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_readiness;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_routing_plan;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_router;
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 mod offload_actuation;
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 mod offload_epoch_lifecycle;
 
 #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -206,10 +206,16 @@ mod p2p_vivaldi;
 #[path = "../tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 
-#[cfg(all(test, feature = "forecasting"))]
+#[cfg(any(
+    feature = "offload-runtime-preview",
+    all(test, feature = "forecasting")
+))]
 mod offload_epoch_input;
 
-#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(any(
+    feature = "offload-runtime-preview",
+    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+))]
 mod offload_configured_epoch;
 
 #[cfg(any(test, feature = "offload-profile-api"))]
@@ -221,13 +227,16 @@ mod offload_profile_http;
 #[cfg(any(test, feature = "offload-profile-api"))]
 mod java_json;
 
-#[cfg(all(test, unix, feature = "forecasting", feature = "offload-profile-api"))]
+#[cfg(any(
+    feature = "offload-runtime-preview",
+    all(test, unix, feature = "forecasting", feature = "offload-profile-api")
+))]
 mod offload_invocation;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_workload_hash;
 
-#[cfg(test)]
+#[cfg(any(feature = "offload-runtime-preview", test))]
 mod offload_settings;
 
 #[cfg(any(
@@ -563,7 +572,7 @@ mod removal_pending_root;
 #[path = "../tests/support/p2p_application_requests.rs"]
 mod p2p_application_requests_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(any(feature = "offload-runtime-preview", all(test, unix)))]
 mod offload_p2p_ingress;
 
 #[cfg(all(test, unix))]
