@@ -378,3 +378,26 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec cargo test --locked --offline -p nanofaas-control-plane \
     --no-default-features --lib rust_rediscovers_a_late_java_seed_over_tcp -- --ignored'
 ```
+
+
+## Incoming membership gossip
+
+The task feeds incoming membership gossip through the existing metadata gate
+and failure deadlines. A suspected peer stays visible. A departure hides
+the peer from consumers immediately and keeps its protocol record until
+expiry or a terminal update. Repeated departures leave the original deadline
+and membership view intact.
+
+The mixed TCP test starts the original Java peer, waits for membership in both
+directions, then asks Java to shut down normally. Rust must withdraw the peer
+within five seconds, ahead of the failure suspicion deadline. Compile the
+updated Java fixture and set the membership classpath as above.
+
+```sh
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec cargo test --locked --offline -p nanofaas-control-plane \
+    --no-default-features --lib rust_seed_observes_java_graceful_departure_over_tcp -- --ignored'
+```
+
+The acceptance scope is incoming gossip in the test-only service.
+Rust gossip dissemination and production composition remain open.

@@ -81,6 +81,10 @@ impl MembershipAdmission {
         })
     }
 
+    pub(crate) fn discard(&mut self, id: &str) {
+        self.pending.remove(id);
+    }
+
     pub(crate) fn waits_for(&self, record: &MembershipRecord, now: Instant) -> bool {
         record.status == MemberStatus::Alive
             && self.pending.get(&record.member.id).is_some_and(|pending| {

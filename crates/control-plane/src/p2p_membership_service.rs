@@ -25,6 +25,7 @@ use crate::{
         self as membership, MAX_RECORDS, Member, MemberStatus, MembershipRecord, MembershipSync,
         SyncKind,
         detector::{self, AckType, DetectorMessage, Kind},
+        gossip::{self, MembershipGossip},
         metadata::{self, MetadataEnvelope, Payload},
     },
     p2p_transport::{self, PeerTransport},
@@ -312,8 +313,90 @@ impl Owner {
                 .into_iter()
                 .map(|(address, message)| (address, Message::Detector(message)))
                 .collect();
+        } else if let Ok(message) = gossip::decode(frame) {
+            return self.receive_gossip(message, now);
         }
         VecDeque::new()
+    }
+
+    fn receive_gossip(&mut self, message: MembershipGossip, now: Instant) -> VecDeque<Outbound> {
+        self.bootstrap
+            .refute_local(message.entries.iter().map(|entry| &entry.record));
+        let mut metadata = BTreeMap::new();
+        let mut visible_changed = false;
+        for entry in message.entries {
+            let record = entry.record;
+            let id = &record.member.id;
+            let previous = self.confirmed.get(id);
+            if record.status == MemberStatus::Alive {
+                if let Some(request) = self.bootstrap.request_metadata(
+                    Arc::clone(&record),
+                    previous.map(Arc::as_ref),
+                    now,
+                ) {
+                    metadata.insert(
+                        id.clone(),
+                        (record.member.address.clone(), Message::Metadata(request)),
+                    );
+                }
+                continue;
+            }
+
+            // Status-only updates must keep the metadata-confirmed address and identity.
+            let Some(previous) = previous.filter(|previous| {
+                previous.member.address == record.member.address
+                    && previous.member.namespace == record.member.namespace
+            }) else {
+                continue;
+            };
+            match record.status {
+                MemberStatus::Leaving if previous.status != MemberStatus::Leaving => {
+                    // A normal ScalaCube departure carries the current incarnation.
+                    let leaving = Arc::new(MembershipRecord {
+                        member: Arc::clone(&previous.member),
+                        ..(*record).clone()
+                    });
+                    self.mark_with_deadline(leaving, now);
+                    self.bootstrap.discard_metadata(id);
+                    metadata.remove(id);
+                    visible_changed = true;
+                }
+                MemberStatus::Dead => {
+                    visible_changed |= self.withdraw(id);
+                    metadata.remove(id);
+                }
+                MemberStatus::Suspect
+                    if previous.status != MemberStatus::Leaving
+                        && record.overrides(Some(previous)) =>
+                {
+                    let suspected = Arc::new(MembershipRecord {
+                        member: Arc::clone(&previous.member),
+                        ..(*record).clone()
+                    });
+                    self.mark_with_deadline(suspected, now);
+                }
+                _ => {}
+            }
+        }
+        if visible_changed {
+            self.publish_members();
+        }
+        metadata.into_values().collect()
+    }
+
+    fn mark_with_deadline(&mut self, record: Arc<MembershipRecord>, now: Instant) {
+        let deadline = now + suspicion_timeout(self.confirmed.len() + 1);
+        let id = record.member.id.clone();
+        self.suspicions.entry(id.clone()).or_insert(deadline);
+        self.confirmed.insert(id, record);
+    }
+
+    fn withdraw(&mut self, id: &str) -> bool {
+        self.suspicions.remove(id);
+        self.bootstrap.discard_metadata(id);
+        self.confirmed
+            .remove(id)
+            .is_some_and(|record| record.status != MemberStatus::Leaving)
     }
 
     fn apply_probe(&mut self, result: ProbeResult, now: Instant) -> Option<Outbound> {
@@ -328,18 +411,16 @@ impl Owner {
         }
         match (result.status, record.status) {
             (MemberStatus::Dead, _) => {
-                self.suspicions.remove(id);
-                self.confirmed.remove(id);
-                self.publish_members();
+                if self.withdraw(id) {
+                    self.publish_members();
+                }
             }
             (MemberStatus::Suspect, MemberStatus::Alive) => {
-                let deadline = now.checked_add(suspicion_timeout(self.confirmed.len() + 1))?;
                 let suspected = Arc::new(MembershipRecord {
                     status: MemberStatus::Suspect,
                     ..(*record).clone()
                 });
-                self.confirmed.insert(id.clone(), suspected);
-                self.suspicions.insert(id.clone(), deadline);
+                self.mark_with_deadline(suspected, now);
             }
             (MemberStatus::Alive, MemberStatus::Suspect) => {
                 let sync = self.bootstrap.sync(&self.confirmed, now)?;
@@ -356,7 +437,11 @@ impl Owner {
             if now < *deadline {
                 return true;
             }
-            removed |= self.confirmed.remove(id).is_some();
+            self.bootstrap.discard_metadata(id);
+            removed |= self
+                .confirmed
+                .remove(id)
+                .is_some_and(|record| record.status != MemberStatus::Leaving);
             false
         });
         if removed {
@@ -378,6 +463,7 @@ impl Owner {
         self.publisher.send_replace(
             self.confirmed
                 .values()
+                .filter(|record| record.status != MemberStatus::Leaving)
                 .map(|record| Arc::clone(&record.member))
                 .collect(),
         );
@@ -411,6 +497,97 @@ mod tests {
             address: String::new(),
             namespace: "default".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_gossip_shares_admission_and_expires_a_departure_once() {
+        let transport = PeerTransport::bind("127.0.0.1:0".parse().unwrap(), 4)
+            .await
+            .unwrap();
+        let now = Instant::now();
+        let record = Arc::new(MembershipRecord {
+            member: Arc::new(Member {
+                address: transport.address().to_string(),
+                ..local("local")
+            }),
+            status: MemberStatus::Alive,
+            incarnation: 0,
+        });
+        let (publisher, mut members) = watch::channel::<Arc<[Arc<Member>]>>(Arc::from([]));
+        let mut owner = Owner {
+            transport,
+            bootstrap: MembershipBootstrap::new(record, 4),
+            relay: FailureRelay::new(4),
+            probes: FailureProbe::new(now),
+            confirmed: BTreeMap::new(),
+            suspicions: BTreeMap::new(),
+            publisher,
+            capacity: 4,
+        };
+        let remote = Arc::new(Member {
+            address: "127.0.0.1:7733".into(),
+            ..local("remote")
+        });
+        let announce = |status, incarnation| {
+            gossip::encode(&MembershipGossip {
+                sender: remote.address.clone(),
+                from: remote.id.clone(),
+                entries: vec![gossip::Gossip {
+                    gossiper_id: remote.id.clone(),
+                    sequence: i64::from(incarnation),
+                    record: Arc::new(MembershipRecord {
+                        member: Arc::clone(&remote),
+                        status,
+                        incarnation,
+                    }),
+                }],
+            })
+            .unwrap()
+        };
+        let reply = |request: MetadataEnvelope| {
+            metadata::encode(&MetadataEnvelope {
+                sender: remote.address.clone(),
+                correlation: request.correlation,
+                payload: Payload::Response {
+                    member: Arc::clone(&remote),
+                    bytes: Vec::new(),
+                },
+            })
+            .unwrap()
+        };
+
+        let mut requests = owner.receive(&announce(MemberStatus::Alive, 0), now);
+        let Some((address, Message::Metadata(request))) = requests.pop_front() else {
+            panic!("ALIVE gossip must initiate metadata admission");
+        };
+        assert_eq!(address, remote.address);
+        assert!(members.borrow().is_empty());
+        owner.receive(&reply(request), now);
+        assert_eq!(members.borrow_and_update().as_ref(), &[Arc::clone(&remote)]);
+
+        owner.receive(&announce(MemberStatus::Suspect, 0), now);
+        let deadline = owner.suspicions["remote"];
+        assert!(!members.has_changed().unwrap());
+
+        let mut requests = owner.receive(&announce(MemberStatus::Alive, 1), now);
+        let Some((_, Message::Metadata(late_request))) = requests.pop_front() else {
+            panic!("new ALIVE incarnation must use metadata admission");
+        };
+        let leaving = announce(MemberStatus::Leaving, 0);
+        owner.receive(&leaving, now + Duration::from_secs(1));
+        assert!(members.has_changed().unwrap());
+        assert!(members.borrow_and_update().is_empty());
+        assert_eq!(owner.confirmed["remote"].status, MemberStatus::Leaving);
+        owner.receive(&leaving, now + Duration::from_secs(2));
+        assert_eq!(owner.suspicions["remote"], deadline);
+        assert!(!members.has_changed().unwrap());
+
+        owner.receive(&reply(late_request), now + Duration::from_secs(2));
+        assert!(members.borrow().is_empty());
+        owner.expire_suspicions(deadline);
+        assert!(!owner.confirmed.contains_key("remote"));
+        assert!(!members.has_changed().unwrap());
+        owner.transport.close().await.unwrap();
     }
 
     #[tokio::test]

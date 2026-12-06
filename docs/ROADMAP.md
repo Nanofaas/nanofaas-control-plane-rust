@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Scadenza dei sospetti e sincronizzazione periodica verificate sul TCP locale. Restano il servizio nel binario e la diffusione del gossip. |
+| `p2p-discovery` | Integrazione confinata ai test | [Scambio applicativo Java/Rust su TCP](../tools/java-oracles/p2p-node-information/README.md), [ammissione Java/Rust con entrambi i ruoli di seed](../tools/java-oracles/p2p-membership/README.md#java-peer-joining-a-rust-seed). Scadenza dei sospetti, sincronizzazione periodica e ricezione del gossip verificate sul TCP locale. Restano il servizio nel binario e la diffusione del gossip. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1269,6 +1269,12 @@ tra seed configurati e peer confermati. Riusa la finestra esistente per
 correlare le risposte e salta i giri che non può inviare. Nella prova mista
 Rust scopre un seed Java avviato dopo il primo tentativo senza risposta.
 [Prova di riallineamento](../tools/java-oracles/p2p-membership/README.md#periodic-sync)
+
+Il gossip in ingresso riusa l’ammissione tramite metadata e il timer
+del failure detector. Un peer Java che esce in modo ordinato scompare
+subito dalla vista dei consumer anche se il servizio conserva il record
+di protocollo fino alla scadenza.
+[Prova di uscita ordinata](../tools/java-oracles/p2p-membership/README.md#incoming-membership-gossip)
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.
 Il valore `null` rimuove un limite e viene conservato quando si

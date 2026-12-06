@@ -171,10 +171,13 @@ impl MembershipBootstrap {
             .collect()
     }
 
-    fn refute_local(&mut self, records: &[Arc<MembershipRecord>]) {
+    pub(crate) fn refute_local<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a Arc<MembershipRecord>>,
+    ) {
         let local = &self.local.member;
         let highest = records
-            .iter()
+            .into_iter()
             .filter(|record| {
                 record.member.id == local.id
                     && record.member.address == local.address
@@ -202,6 +205,19 @@ impl MembershipBootstrap {
             .then(|| self.syncs.values().copied().min())
             .flatten();
         acknowledgement.chain(seed_slot).min()
+    }
+
+    pub(crate) fn request_metadata(
+        &mut self,
+        record: Arc<MembershipRecord>,
+        current: Option<&MembershipRecord>,
+        now: Instant,
+    ) -> Option<MetadataEnvelope> {
+        self.admission.request(record, current, now)
+    }
+
+    pub(crate) fn discard_metadata(&mut self, id: &str) {
+        self.admission.discard(id);
     }
 
     pub(crate) fn metadata(
