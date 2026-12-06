@@ -168,16 +168,33 @@ sessione e la stessa griglia su entrambi. Ciascun nodo passa per
 42 e la rilascia allo shutdown. Questa prova esercita il coordinamento
 tra i nodi e l’esecuzione locale.
 
-Lo scambio di invocazioni fra peer resta un requisito da implementare
-all’ingresso HTTP. Nel riferimento Java, anche una destinazione peer
+Nel riferimento Java, una destinazione peer
 riceve `POST /v1/functions/{name}:invoke` tramite il client HTTP.
 Il destinatario distingue il primo hop dell’offload, controlla il
 roster corrente, l’incarnazione e l’assegnazione READY del piano.
-In Rust il router calcola già le assegnazioni, mentre l’ingresso
-sincrono originale dispone solo delle destinazioni locale e cloud.
-Il collaudo di accettazione dovrà far eseguire un’invocazione al peer
-effettivamente selezionato, bloccare un secondo inoltro e verificare
-il rifiuto di un’assegnazione scaduta o di un’incarnazione superata.
+Il destinatario Rust applica questi controlli prima di scegliere
+l’esecuzione locale e ricontrolla il roster al dispatch. La prova
+locale chiama il router HTTP del destinatario, osserva l’esecuzione
+sulla replica e verifica che non avvenga un altro inoltro. Copre
+anche le intestazioni duplicate, l’assegnazione errata e la perdita
+del peer dopo la selezione. Il protocollo HTTP usa identificatori
+di roster e piano. L’identità del chiamante dipende dal confine di
+rete del cluster.
+
+Una prova separata collega due control plane Rust su loopback con
+un piano di test in cui l’unica scelta del compratore è il venditore.
+La richiesta HTTP raggiunge il venditore, ottiene l’output della sua
+replica e genera una sola richiesta backend. Il test ritira poi
+il venditore dal roster e verifica il rifiuto del tentativo già
+selezionato e il fallback cloud alla selezione successiva. La prova
+usa il router reale con un piano già pubblicato e un backend
+simulato. La ricetta con Docker e negoziazione resta il collaudo di
+sistema.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview,sync-queue --lib offload_ready_assignment_crosses_http_once
+```
 
 ```sh
 sh scripts/test-offload-preview-native.sh \
@@ -860,7 +877,7 @@ il roster usati all’ammissione. L’attivazione ricontrolla entrambi
 prima di chiedere nuove repliche. Le fixture coprono il rifiuto
 del pacchetto durante l’isolamento, la perdita dell’endpoint durante
 l’asta e il cambio di incarnazione fra negoziazione e attivazione.
-L’invocazione HTTP nativa tra peer resta aperta.
+Il collaudo con l’inoltro HTTP fra due nodi resta aperto.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -891,3 +908,10 @@ dell’inizio, allo scoccare dell’inizio e dopo. Va anche verificato il
 budget abbreviato quando l’anticipo è minore del budget dell’asta.
 Il rifiuto delle finestre oltre l’orizzonte e il limite di un giorno
 sulla durata si verificano separatamente.
+
+La preparazione fisica delle repliche V1 ha una seconda scadenza
+prima di `startsAt`. Lo scambio READY deve concludersi entro il
+budget residuo con clock sano e incarnazione corrente. Il piano
+completo diventa instradabile solo in `[startsAt, endsAt)` e
+rispetta le finestre già riservate. Questi passaggi richiedono una
+prova di runtime separata dal test del costruttore.

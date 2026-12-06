@@ -98,6 +98,7 @@ impl OffloadRuntime {
         let (sender, inbox) = mpsc::channel(1);
         let client = membership.application_client();
         let endpoints = membership.endpoint_reader();
+        let current_peers = endpoints.clone();
         let roster = move || {
             Arc::new(
                 endpoints()
@@ -152,11 +153,14 @@ impl OffloadRuntime {
             Some(schedule),
         );
         let admin = owner.administrative_routes_with_active_endpoint(roster, active_contact);
-        state.attach_offload_ingress(OffloadIngress::new(
-            Arc::clone(state.offload_inputs()),
-            owner.route_view(),
-            active_endpoint,
-        ));
+        state.attach_offload_ingress(
+            OffloadIngress::new(
+                Arc::clone(state.offload_inputs()),
+                owner.route_view(),
+                active_endpoint,
+            )
+            .with_peer_endpoints(current_peers),
+        );
         ingress.publish(Some(sender));
         scheduled_ingress.publish(owner.initiation_inbox());
         Ok(Self {

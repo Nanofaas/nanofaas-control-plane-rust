@@ -3505,8 +3505,8 @@ pub enum DispatchInput {
         offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    PlannedCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
-    /// A generation-checked ordinary hop. Unlike `PlannedCloud`, it carries no
+    PlannedRemote(Bytes, Box<crate::offload_invocation::TerminalForward>),
+    /// A generation-checked ordinary hop. Unlike `PlannedRemote`, it carries no
     /// one-shot epoch fence.
     #[cfg(feature = "ordinary-offload-preview")]
     PlannedOrdinaryCloud(Bytes, Box<crate::offload_http::OrdinaryCloudForward>),
@@ -3519,7 +3519,7 @@ pub enum DispatchInput {
         offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    PlannedLocalThenCloud(Bytes, Box<crate::offload_invocation::CloudForward>),
+    PlannedLocalThenCloud(Bytes, Box<crate::offload_invocation::TerminalForward>),
     Local(Arc<RawValue>),
 }
 
@@ -3530,7 +3530,7 @@ impl DispatchInput {
                 offload_one_shot,
                 all(test, unix, feature = "forecasting", offload_profiles)
             ))]
-            Self::PlannedCloud(..) => true,
+            Self::PlannedRemote(..) => true,
             #[cfg(feature = "ordinary-offload-preview")]
             Self::PlannedOrdinaryCloud(..) => true,
             _ => false,
@@ -3545,7 +3545,7 @@ impl DispatchInput {
         ))]
         if let Self::PlannedLocalThenCloud(body, forward) = self {
             *self = if cloud {
-                Self::PlannedCloud(body.clone(), forward.clone())
+                Self::PlannedRemote(body.clone(), forward.clone())
             } else {
                 Self::PlannedLocal(body.clone(), forward.fence.clone())
             };
@@ -4183,7 +4183,7 @@ fn spawn_attempt(
                         feature = "ordinary-offload-preview",
                         all(test, unix, feature = "forecasting", offload_profiles)
                     )))]
-                    unreachable!("only a cloud attempt bypasses the local lease")
+                    unreachable!("only a terminal forward bypasses the local lease")
                 };
                 drop(input_reference);
                 drop(slot);
@@ -4763,17 +4763,17 @@ async fn dispatch_cloud(
             offload_one_shot,
             all(test, unix, feature = "forecasting", offload_profiles)
         ))]
-        DispatchInput::PlannedCloud(_, cloud) => cloud.endpoint.clone(),
+        DispatchInput::PlannedRemote(_, forward) => forward.endpoint.clone(),
         #[cfg(feature = "ordinary-offload-preview")]
         DispatchInput::PlannedOrdinaryCloud(_, cloud) => cloud.endpoint.clone(),
-        _ => unreachable!("only a cloud attempt bypasses the local lease"),
+        _ => unreachable!("only a terminal forward bypasses the local lease"),
     });
     #[cfg(any(
         offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     let fence = match &context.input {
-        DispatchInput::PlannedCloud(_, cloud) => Some(cloud.fence.clone()),
+        DispatchInput::PlannedRemote(_, forward) => Some(forward.fence.clone()),
         _ => None,
     };
     // Match the Java offload gateway's 50 ms caller-side margin.
@@ -4844,8 +4844,8 @@ async fn dispatch_attempt(
             offload_one_shot,
             all(test, unix, feature = "forecasting", offload_profiles)
         ))]
-        DispatchInput::PlannedCloud(body, cloud) => {
-            cloud_headers = Some(cloud.headers);
+        DispatchInput::PlannedRemote(body, forward) => {
+            cloud_headers = Some(forward.headers);
             body
         }
         #[cfg(feature = "ordinary-offload-preview")]
