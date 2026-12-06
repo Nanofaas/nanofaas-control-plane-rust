@@ -1029,3 +1029,34 @@ periodo. Le fixture devono coprire cambio di topologia o profilo,
 e passaggio a un epoch successivo senza ripetizioni. Questi controlli
 V1 restano nel proprietario del lifecycle e nei suoi input congelati.
 V2 mantiene il proprio avvio di sessione e l’attivazione esplicita.
+
+### Verifica della composizione pubblica e prova Docker V1
+
+Il merge `64413ea` passa 1.378 test di libreria e un test di
+processo con i moduli pubblici. Undici casi risultano ignorati.
+Il controllo sorgente passa 10 regole e lascia 8.722 riferimenti
+fuori dalla risoluzione. `cargo check` e `cargo tree --edges
+normal,build` su core e su `offload` da solo confermano che entrambi
+compilano e che i loro grafi sono privi di `kube`, `k8s-openapi` e
+`jiff`.
+
+La release `11f7ac5`, compilata con `xtask` e i sei moduli pubblici
+indicati nella procedura precedente, pesa 15.420.296 byte. Il suo
+SHA-256 è `654c3b8f6369cec8c3da5ef4b79760bab52f5e9a5a08d65517c6b4f93ee98b50`.
+L’archivio Docker pesa 18.718.208 byte. La prova `mesh-forward` con
+Docker rootless locale e l’immagine SDK originale verifica
+l’assegnazione READY tra due nodi, l’output `42` sul venditore e zero
+traffico locale o cloud sull’acquirente. Entrambi i control plane
+si arrestano con codice 0 e le repliche gestite vengono rimosse.
+
+Per la nuova prova `legacy` si usano la stessa immagine SDK e la
+stessa composizione pubblica. Il probe richiede un `PREPARED` prima
+dell’inizio di una finestra fuori griglia, verifica l’apertura del
+piano dentro la finestra e invoca il workload. La release di partenza
+`11f7ac5` fallisce con 400 alla configurazione V1. La prova dovrà
+passare dopo il collegamento dell’API manuale.
+
+```sh
+TMPDIR="$test_scratch" sh scripts/test-offload-preview-native.sh \
+  "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" legacy
+```

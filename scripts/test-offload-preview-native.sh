@@ -3,13 +3,13 @@
 set -eu
 
 if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled|mesh|mesh-forward]\n' "$0" >&2
+    printf 'Usage: %s TEST_DOCKER_SOCKET CONTROL_PLANE_PACKAGE ONE_SHOT_WORKLOAD_ARCHIVE [manual|scheduled|mesh|mesh-forward|legacy]\n' "$0" >&2
     exit 2
 fi
 mode=${4:-manual}
 case "$mode" in
-    manual|scheduled|mesh|mesh-forward) ;;
-    *) printf 'error: expected manual, scheduled, mesh or mesh-forward\n' >&2; exit 2 ;;
+    manual|scheduled|mesh|mesh-forward|legacy) ;;
+    *) printf 'error: expected manual, scheduled, mesh, mesh-forward or legacy\n' >&2; exit 2 ;;
 esac
 
 socket=$(realpath "$1")

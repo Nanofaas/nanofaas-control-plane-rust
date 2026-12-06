@@ -1,4 +1,4 @@
-"""Drive a V2 epoch against the mounted manual or scheduled preview."""
+"""Exercise the mounted one-shot API with the local SDK workload."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -85,8 +85,11 @@ def configure(name, host, image, mode, now):
 
     settings = json.loads((FIXTURES / "one-shot-settings/workflow-test-config.json").read_text())
     settings.update(schemaVersion=2, sessionId=SESSION, period="PT30S", anchor=stamp(now),
-                    leadTime="PT10S", preparationBudget="PT5S", scheduled=mode != "manual",
+                    leadTime="PT10S", preparationBudget="PT5S", scheduled=mode not in ("manual", "legacy"),
                     maxOperationalFraction=0.5, memoryCapacityMiB=32, flowQuantum=0.1)
+    if mode == "legacy":
+        settings["schemaVersion"] = 1
+        settings.pop("sessionId")
     settings["negotiation"].update(auctionBudget="PT1S", maxAuctionFraction=0.25, maxRounds=2)
     calibration = settings["functions"].pop("f")
     calibration.update(generation=generation, imageDigest=image, inputHash=fingerprint)
@@ -126,6 +129,23 @@ def activate_manually(host, now):
     assert activated["status"] == "PREPARED", activated
     assert activated["readyReplicas"][FUNCTION] == 1, activated
     print("prepare=NEGOTIATED activate=PREPARED", flush=True)
+
+
+def prepare_legacy(host):
+    start = datetime.now(timezone.utc) + timedelta(seconds=10)
+    end = start + timedelta(seconds=12)
+    result = request(host, "POST", BASE + "/epochs/0/prepare", obj={
+        "startsAt": stamp(start), "endsAt": stamp(end),
+    })
+    assert result["status"] == "PREPARED", result
+    assert result["readyReplicas"][FUNCTION] == 1, result
+    assert datetime.now(timezone.utc) < start, result
+    status = request(host, "GET", BASE + "/status")
+    assert not status.get("activePlan"), status
+    status = wait(lambda: prepared(host), 15)
+    assert datetime.now(timezone.utc) >= start, status
+    assert status["activePlan"]["epoch"] == 0, status
+    print("legacyPrepare=PREPARED inactiveBeforeWindow=true activeInsideWindow=true", flush=True)
 
 
 def arm(host):
@@ -181,7 +201,9 @@ def main():
     for name, host in nodes.items():
         configure(name, host, image, mode, now)
 
-    if mode == "manual":
+    if mode == "legacy":
+        prepare_legacy(hosts[0])
+    elif mode == "manual":
         activate_manually(hosts[0], now)
     else:
         with ThreadPoolExecutor(max_workers=len(hosts)) as workers:
@@ -207,8 +229,9 @@ def main():
         assert first["output"] == replay["output"] == 42, (first, replay)
         assert first["executionId"] == replay["executionId"], (first, replay)
         events = request(host, "GET", BASE + "/epochs/0/events")["entries"]
-        assert [row["event"]["status"] for row in events] == ["NEGOTIATED", "PREPARED"], events
-        print(f"{name} mode={mode} epoch=0 output=42 events=NEGOTIATED,PREPARED", flush=True)
+        expected = ["PREPARED"] if mode == "legacy" else ["NEGOTIATED", "PREPARED"]
+        assert [row["event"]["status"] for row in events] == expected, events
+        print(f"{name} mode={mode} epoch=0 output=42 events={','.join(expected)}", flush=True)
 
 
 if __name__ == "__main__":
