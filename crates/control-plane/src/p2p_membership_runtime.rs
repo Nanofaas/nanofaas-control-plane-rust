@@ -18,12 +18,15 @@ use crate::{
     AppState,
     atomic_file::ReplaceError,
     generation::format_uuid_v4,
-    p2p_bootstrap_policy::{file_sharing, identity_and_seeds},
+    p2p_bootstrap_policy::{StartupInput, resolve},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
     p2p_membership_service::{EmptyRequestHandler, MembershipService},
     p2p_membership_sync::Member,
+    p2p_neighbors::{NeighborSettings, PeerTable},
     p2p_node_cache::LocalNodeInformation,
-    p2p_settings::{Sharing, saved_sharing},
+    p2p_peer_mode::PeerMode,
+    p2p_remote_information::{RemoteNodeInformation, RemotePublication, TOPIC},
+    p2p_settings::Sharing,
     p2p_state_file::P2pStateFile,
 };
 
@@ -34,6 +37,7 @@ const HINT_LIFETIME: Duration = Duration::from_secs(10 * 60);
 pub(crate) struct MembershipRuntime {
     service: MembershipService,
     information: LocalNodeInformation,
+    remote_information: RemoteNodeInformation,
     admin_enabled: bool,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
@@ -76,40 +80,62 @@ impl MembershipRuntime {
         } else {
             P2pFile::default()
         };
-        let (id, seeds, _) =
-            identity_and_seeds(settings.node_id.as_deref(), &settings.seeds, &file, || {
-                format_uuid_v4(rand::random())
-            });
+        let resolved = resolve(
+            StartupInput {
+                node_id: settings.node_id.as_deref(),
+                seeds: &settings.seeds,
+                limits: NeighborSettings {
+                    max_neighbors: None,
+                    max_latency_ms: None,
+                },
+                sharing: Sharing {
+                    functions: settings.share_functions,
+                    images: settings.share_images,
+                    resources: settings.share_resources,
+                },
+            },
+            &file,
+            || format_uuid_v4(rand::random()),
+        )
+        .map_err(|error| io::Error::other(format!("invalid P2P startup settings: {error:?}")))?;
+        if let Some(error) = resolved.file_limits_error {
+            eprintln!("warning: invalid P2P file limits, using configured defaults: {error:?}");
+        }
+        if let Some(error) = resolved.overrides_error {
+            eprintln!("warning: invalid saved P2P overrides, using configured settings: {error:?}");
+        }
+        let id = resolved.node_id;
         let local = Member {
             alias: Some(id.clone()),
             id: id.clone(),
             address: String::new(),
             namespace: "default".into(),
         };
-        let base = file_sharing(
-            &file.config,
-            Sharing {
-                functions: settings.share_functions,
-                images: settings.share_images,
-                resources: settings.share_resources,
-            },
-        );
-        let sharing = saved_sharing(base, &file.state.overrides).unwrap_or_else(|error| {
-            eprintln!("warning: invalid saved P2P overrides, using configured sharing: {error:?}");
-            base
-        });
+        let (limits, sharing) = resolved.settings.effective();
+        let capacity = PREVIEW_CAPACITY
+            .max(file.config.peers.len())
+            .max(file.state.peer_modes.len());
+        let mut neighbors =
+            PeerTable::new(limits, capacity).expect("validated limits satisfy the neighbor policy");
+        for peer in &file.config.peers {
+            neighbors.set_operator_mode(&peer.id, peer.mode.unwrap_or(PeerMode::Auto));
+        }
+        for (id, mode) in &file.state.peer_modes {
+            neighbors.set_api_mode(id, Some(*mode));
+        }
         let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
         let reader = information.reader();
+        let publication = RemotePublication::new();
+        let selected = publication.selection();
         let service = MembershipService::start_with_host(
             SocketAddr::new(bind_ip, settings.port),
             local,
-            seeds,
+            resolved.seeds,
             PREVIEW_CAPACITY,
             Some(host),
-            Some(EmptyRequestHandler::new(
-                "nanofaas.node-info.v1",
-                move || reader.encode().ok(),
-            )),
+            Some(EmptyRequestHandler::new(TOPIC, move |member| {
+                selected(member).then(|| reader.encode().ok()).flatten()
+            })),
         )
         .await;
         let service = match service {
@@ -119,6 +145,12 @@ impl MembershipRuntime {
                 return Err(error);
             }
         };
+        let remote_information = RemoteNodeInformation::start(
+            service.application_client(),
+            service.subscribe(),
+            neighbors,
+            publication,
+        );
         let writer = if let Some(store) = store {
             let mut state = file.state;
             let changed_id = state.node_id.as_deref() != Some(&id);
@@ -142,17 +174,26 @@ impl MembershipRuntime {
         Ok(Some(Self {
             service,
             information,
+            remote_information,
             admin_enabled: settings.admin_enabled,
             writer,
         }))
     }
 
     pub(crate) fn admin_routes(&self) -> Option<axum::Router> {
-        self.admin_enabled.then(|| self.information.route())
+        self.admin_enabled.then(|| {
+            self.information
+                .route()
+                .merge(self.remote_information.route())
+        })
     }
 
     pub(crate) async fn close(self) -> io::Result<()> {
-        let (closed, collected) = tokio::join!(self.service.close(), self.information.close());
+        let (closed, collected, remote) = tokio::join!(
+            self.service.close(),
+            self.information.close(),
+            self.remote_information.close()
+        );
         let persisted = match self.writer {
             Some(writer) => writer
                 .await
@@ -160,7 +201,7 @@ impl MembershipRuntime {
                 .and_then(|result| result),
             None => Ok(()),
         };
-        closed.and(collected).and(persisted)
+        closed.and(collected).and(remote).and(persisted)
     }
 }
 

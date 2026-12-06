@@ -109,6 +109,7 @@ fn select<'a>(
 struct RttWindow(VecDeque<f64>);
 
 impl RttWindow {
+    #[cfg(test)]
     fn record(&mut self, rtt_ms: f64) {
         if self.0.len() == RTT_WINDOW {
             self.0.pop_front();
@@ -137,21 +138,25 @@ impl RttWindow {
 
 struct Peer {
     address: String,
+    #[cfg(test)]
     membership: u64,
     activation: u64,
     rtt: RttWindow,
     hint: Option<f64>,
+    #[cfg(test)]
     coordinates: [f64; 3],
     decision: Decision,
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct PingTarget {
     pub(crate) id: String,
     pub(crate) address: String,
     membership: u64,
 }
 
+#[cfg(test)]
 pub(crate) struct PeerSnapshot<'a> {
     pub(crate) id: &'a str,
     pub(crate) address: &'a str,
@@ -198,6 +203,7 @@ impl PeerTable {
             None if self.peers.len() == self.capacity => return false,
             _ => {}
         }
+        #[cfg(test)]
         let Some(membership) = allocate() else {
             return false;
         };
@@ -205,10 +211,12 @@ impl PeerTable {
             id.into(),
             Peer {
                 address: address.into(),
+                #[cfg(test)]
                 membership,
                 activation: 0,
                 rtt: RttWindow::default(),
                 hint: None,
+                #[cfg(test)]
                 coordinates: [0.0; 3],
                 decision: Decision::Unavailable,
             },
@@ -223,6 +231,7 @@ impl PeerTable {
     }
 
     /// The caller restores hints only after membership confirms the peer.
+    #[cfg(test)]
     pub(crate) fn restore_hint(
         &mut self,
         id: &str,
@@ -243,6 +252,7 @@ impl PeerTable {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn ping_target(&self, id: &str) -> Option<PingTarget> {
         if !self.available {
             return None;
@@ -257,6 +267,7 @@ impl PeerTable {
 
     /// A timeout supplies its configured duration and no coordinates.
     /// The caller updates its Vivaldi coordinates only after acceptance.
+    #[cfg(test)]
     pub(crate) fn record_sample(
         &mut self,
         probe: &PingTarget,
@@ -312,6 +323,7 @@ impl PeerTable {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn set_settings(&mut self, settings: NeighborSettings) -> bool {
         if !valid_policy(settings) {
             return false;
@@ -321,6 +333,7 @@ impl PeerTable {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn set_available(&mut self, available: bool) {
         if self.available == available {
             return;
@@ -341,6 +354,7 @@ impl PeerTable {
         Some((&peer.address, peer.activation))
     }
 
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Vec<PeerSnapshot<'_>> {
         let mut peers: Vec<_> = self
             .peers

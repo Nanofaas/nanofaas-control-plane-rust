@@ -32,13 +32,9 @@ const MAX_NUMBER_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodecError {
-    #[cfg(test)]
     PayloadLimit,
-    #[cfg(test)]
     ReadConstraint,
-    #[cfg(test)]
     InvalidJson,
-    #[cfg(test)]
     InvalidSnapshot,
     EncodeLimit,
 }
@@ -121,6 +117,29 @@ impl<T> Category<T> {
             }
             CategoryStatus::Disabled | CategoryStatus::Unavailable => self.data.is_none(),
         }
+    }
+}
+
+#[cfg(feature = "p2p-membership-preview")]
+const MAX_AGE_MILLIS: i64 = 15_000;
+
+#[cfg(feature = "p2p-membership-preview")]
+impl<T: Clone> Category<T> {
+    pub(crate) fn aged(&self, elapsed: std::time::Duration) -> Self {
+        if !matches!(
+            self.status,
+            CategoryStatus::Available | CategoryStatus::Partial
+        ) {
+            return self.clone();
+        }
+        let elapsed = elapsed.as_millis().min(MAX_AGE_MILLIS as u128) as i64;
+        let age_millis = self.age_millis.saturating_add(elapsed);
+        if age_millis >= MAX_AGE_MILLIS {
+            return Self::unavailable("STALE");
+        }
+        let mut category = self.clone();
+        category.age_millis = age_millis;
+        category
     }
 }
 
@@ -324,7 +343,6 @@ pub(crate) fn encode_bounded(info: &NodeInformation) -> Result<Vec<u8>, CodecErr
 
 /// Decode a snapshot, rejecting wrong identities, trailing data and any
 /// category that violates the Java record constraints or the size/entry bounds.
-#[cfg(test)]
 pub(crate) fn decode(bytes: &[u8], expected_node_id: &str) -> Result<NodeInformation, CodecError> {
     if bytes.len() > MAX_BYTES {
         return Err(CodecError::PayloadLimit);

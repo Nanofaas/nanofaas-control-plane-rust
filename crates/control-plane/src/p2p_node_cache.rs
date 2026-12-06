@@ -19,14 +19,12 @@ use crate::{
     AppState,
     p2p_node_collector::{collect_functions, collect_images, collect_resources},
     p2p_node_information::{
-        self, Category, CategoryData, CategoryStatus, FunctionInfo, ImageInventory,
-        NodeInformation, ResourceInfo,
+        self, Category, CategoryData, FunctionInfo, ImageInventory, NodeInformation, ResourceInfo,
     },
     p2p_settings::Sharing,
 };
 
 const REFRESH: Duration = Duration::from_secs(5);
-const MAX_AGE_MILLIS: i64 = 15_000;
 
 #[derive(Clone)]
 struct Sample<T> {
@@ -48,18 +46,8 @@ impl<T: Clone> Sample<T> {
     }
 
     fn aged(&self, now: Instant) -> Category<T> {
-        let mut category = self.category.as_ref().clone();
-        if matches!(
-            category.status,
-            CategoryStatus::Available | CategoryStatus::Partial
-        ) {
-            let elapsed = now.saturating_duration_since(self.started).as_millis();
-            category.age_millis = category
-                .age_millis
-                .saturating_add(elapsed.min(MAX_AGE_MILLIS as u128) as i64)
-                .min(MAX_AGE_MILLIS);
-        }
-        category
+        self.category
+            .aged(now.saturating_duration_since(self.started))
     }
 }
 
@@ -195,6 +183,7 @@ async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::p2p_node_information::CategoryStatus;
 
     #[tokio::test(start_paused = true)]
     async fn a_busy_category_is_joined_without_starting_another_sample() {
@@ -261,6 +250,9 @@ mod tests {
             sample.aged(start + Duration::from_millis(50)).age_millis,
             60
         );
-        assert_eq!(sample.aged(now).age_millis, MAX_AGE_MILLIS);
+        let stale = sample.aged(now);
+        assert_eq!(stale.status, CategoryStatus::Unavailable);
+        assert_eq!(stale.reason_code.as_deref(), Some("STALE"));
+        assert!(stale.data.is_none());
     }
 }

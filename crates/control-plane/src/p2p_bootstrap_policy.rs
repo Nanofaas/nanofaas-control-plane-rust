@@ -4,16 +4,10 @@ use std::collections::HashSet;
 
 use crate::{
     p2p_file_format::{FileConfig, P2pFile},
-    p2p_settings::Sharing,
-};
-
-#[cfg(test)]
-use crate::{
     p2p_neighbors::NeighborSettings,
-    p2p_settings::{P2pSettings, SettingsError},
+    p2p_settings::{P2pSettings, SettingsError, Sharing},
 };
 
-#[cfg(test)]
 pub(crate) struct StartupInput<'a> {
     pub(crate) node_id: Option<&'a str>,
     pub(crate) seeds: &'a [String],
@@ -21,9 +15,9 @@ pub(crate) struct StartupInput<'a> {
     pub(crate) sharing: Sharing,
 }
 
-#[cfg(test)]
 pub(crate) struct ResolvedP2p {
     pub(crate) node_id: String,
+    #[cfg(test)]
     pub(crate) generated_id: bool,
     pub(crate) seeds: Vec<String>,
     pub(crate) settings: P2pSettings,
@@ -31,7 +25,6 @@ pub(crate) struct ResolvedP2p {
     pub(crate) overrides_error: Option<SettingsError>,
 }
 
-#[cfg(test)]
 pub(crate) fn resolve(
     input: StartupInput<'_>,
     file: &P2pFile,
@@ -60,12 +53,13 @@ pub(crate) fn resolve(
     };
     let overrides_error = settings.load_overrides(&file.state.overrides).err();
 
-    let (node_id, seeds, generated_id) =
+    let (node_id, seeds, _generated_id) =
         identity_and_seeds(input.node_id, input.seeds, file, generate_id);
 
     Ok(ResolvedP2p {
         node_id,
-        generated_id,
+        #[cfg(test)]
+        generated_id: _generated_id,
         seeds,
         settings,
         file_limits_error,

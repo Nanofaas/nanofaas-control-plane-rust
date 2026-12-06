@@ -37,7 +37,7 @@ use crate::{
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 
 const APPLICATION_REPLY_LIMIT: usize = 4;
-type EmptyResponse = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+type EmptyResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
 
 pub(crate) struct EmptyRequestHandler {
     topic: &'static str,
@@ -48,7 +48,7 @@ pub(crate) struct EmptyRequestHandler {
 impl EmptyRequestHandler {
     pub(crate) fn new(
         topic: &'static str,
-        response: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static,
+        response: impl Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync + 'static,
     ) -> Self {
         Self {
             topic,
@@ -153,7 +153,6 @@ impl MembershipService {
         self.members.clone()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn application_client(&self) -> ApplicationClient {
         self.client.clone()
     }
@@ -195,6 +194,7 @@ enum Message {
     ApplicationReply {
         sender: String,
         correlation: String,
+        member: Arc<Member>,
         response: EmptyResponse,
         permit: OwnedSemaphorePermit,
     },
@@ -280,10 +280,11 @@ impl Owner {
                             Message::ApplicationReply {
                                 sender,
                                 correlation,
+                                member,
                                 response,
                                 permit: _permit,
                             } => {
-                                let Some(reply) = response() else {
+                                let Some(reply) = response(&member) else {
                                     return Ok(());
                                 };
                                 let bytes = p2p_application_envelope::encode(
@@ -557,6 +558,7 @@ impl Owner {
             Message::ApplicationReply {
                 sender: self.bootstrap.local_member().address.clone(),
                 correlation,
+                member: Arc::clone(&peer.member),
                 response: Arc::clone(&handler.response),
                 permit: Arc::clone(&handler.permits).try_acquire_owned().ok()?,
             },
@@ -873,7 +875,7 @@ mod tests {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
-            application: Some(EmptyRequestHandler::new("fixture", || Some(Vec::new()))),
+            application: Some(EmptyRequestHandler::new("fixture", |_| Some(Vec::new()))),
             requests: ApplicationRequests::new().1,
             capacity,
         };

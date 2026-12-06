@@ -37,7 +37,7 @@ async fn requests_cross_owned_services_and_release_on_timeout_and_shutdown() {
         Some(EmptyRequestHandler::new("fixture", {
             let received = Arc::clone(&received);
             let responding = Arc::clone(&responding);
-            move || {
+            move |_| {
                 if responding.load(Ordering::Relaxed) {
                     Some(b"fixture-answer".to_vec())
                 } else {

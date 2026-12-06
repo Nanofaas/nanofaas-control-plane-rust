@@ -1302,10 +1302,15 @@ La preview privata espone la cache locale con `GET /v1/admin/p2p/information`
 sul listener API quando partecipazione e amministrazione sono entrambe attive.
 Le categorie si aggiornano in background. Un peer ammesso può già leggere
 la stessa cache sul topic `nanofaas.node-info.v1`, come verificato con un
-membro Java. Il client interno Rust può inviare richieste correlate sullo
-stesso trasporto e gestisce timeout, cancellazione e arresto. Restano da
-collegare il polling al client, le osservazioni remote e gli altri endpoint
-amministrativi.
+membro Java. La preview interroga ora i vicini selezionati ogni cinque
+secondi e serve le osservazioni da cache su
+`GET /v1/admin/p2p/peers/{id}/information`. Il polling concorrente è limitato
+a quattro richieste. Una risposta perde validità quando cambia
+l'attivazione del peer e risulta scaduta dopo 15 secondi. Il selettore
+usa i limiti e le modalità lette dal file. Con un filtro di latenza,
+i peer automatici restano inattivi in attesa di misure. Restano da
+collegare RTT e coordinate al binario, gli altri endpoint amministrativi
+e l'offload.
 [Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
 
 L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.

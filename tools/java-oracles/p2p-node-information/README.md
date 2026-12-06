@@ -101,8 +101,8 @@ the cache age. Missing inventory is reported as unavailable.
 Resource observations include function workload and finite cgroup v2 memory
 readings when available. CPU and JVM fields stay absent in this increment.
 The collector runs in the private preview and supplies local observations
-to HTTP and admitted peer requests. Outbound polling and remote peer
-observations are pending.
+to HTTP and selected peer requests. The private preview polls and
+publishes the remote observations described below.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
@@ -131,7 +131,8 @@ omission of registration secrets and endpoints, and precedence of file
 settings and saved overrides. The cache refreshes each enabled category
 immediately and then every five seconds, with one collection per category at a time. The administrative
 request reads the cache without querying any source. Snapshot age uses the
-monotonic clock and is capped at 15 seconds. Kubernetes inventory is available
+monotonic clock. At 15 seconds an aged category becomes unavailable with
+reason `STALE`. Kubernetes inventory is available
 only in a build with the Kubernetes provider. The preview has no public
 recipe.
 
@@ -171,3 +172,32 @@ weighed 10,043,944 bytes (SHA-256
 `50763d13c2e7c6b84002acd011d4449d9818b4d20eebeb615ba965766288f2ae`).
 The Rust process reported 6,284 KiB of `VmHWM` in the one-peer loopback
 fixture, with sharing disabled and no function workload.
+
+### Poll a Java neighbor from the Rust binary
+
+Compile and run the publisher with the production Java codec and
+membership classes used above.
+
+```sh
+probe_dir=$(mktemp -d)
+trap 'rm -rf -- "$probe_dir"' EXIT
+javac -encoding UTF-8 -cp "$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH" \
+  -d "$probe_dir" tools/java-oracles/p2p-node-information/NodeInformationPublisherProbe.java
+cargo build --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-membership-preview --bin nanofaas-control-plane
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B tools/java-oracles/p2p-node-information/check_remote_information.py "$1" "$2"' \
+  sh "${CARGO_TARGET_DIR:-target}/debug/nanofaas-control-plane" \
+  "$probe_dir:$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH"
+```
+
+The administrative endpoint returns a cached result. Its states for known
+peers are `INACTIVE`, `NOT_RECEIVED`, `CURRENT` and `STALE`. The real-process
+check validates the Java sample, a zero-neighbor policy, and 404 for an
+unknown peer, an admin-disabled startup and the management listener. A
+clock-controlled Rust test covers the 15-second expiry, an invalid reply
+and replacement of a peer at the same address.
+
+With polling integrated, the private x86-64 Linux release weighed
+10,397,288 bytes (SHA-256
+`ca59cd5e4376b09ec226861bb9c19bb4eb08f0a4cdb346960737f5da91ecfffa`).

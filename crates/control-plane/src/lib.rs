@@ -174,7 +174,7 @@ mod p2p_membership_runtime;
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_sync;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_neighbors;
 #[cfg(test)]
 mod p2p_node;
@@ -189,6 +189,8 @@ mod p2p_node_collector_kubernetes_tests;
 mod p2p_node_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_peer_mode;
+#[cfg(feature = "p2p-membership-preview")]
+mod p2p_remote_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_settings;
 #[cfg(any(test, feature = "p2p-membership-preview"))]

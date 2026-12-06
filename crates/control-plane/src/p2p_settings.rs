@@ -3,7 +3,6 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-#[cfg(test)]
 use crate::p2p_neighbors::NeighborSettings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,14 +35,12 @@ pub(crate) enum SettingsError {
     Unknown(String),
 }
 
-#[cfg(test)]
 pub(crate) struct P2pSettings {
     base: NeighborSettings,
     sharing: Sharing,
     overrides: Overrides,
 }
 
-#[cfg(test)]
 impl P2pSettings {
     pub(crate) fn new(base: NeighborSettings, sharing: Sharing) -> Result<Self, SettingsError> {
         if base
@@ -78,6 +75,7 @@ impl P2pSettings {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn overrides(&self) -> Map<String, Value> {
         let Value::Object(overrides) =
             serde_json::to_value(self.overrides).expect("validated P2P overrides are serializable")
@@ -87,6 +85,7 @@ impl P2pSettings {
         overrides
     }
 
+    #[cfg(test)]
     pub(crate) fn patch(&mut self, patch: &Map<String, Value>) -> Result<(), SettingsError> {
         self.overrides = self.overrides.patched(patch)?;
         Ok(())
@@ -101,17 +100,10 @@ impl P2pSettings {
         loaded.map(|_| ())
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_overrides(&mut self) {
         self.overrides = Overrides::default();
     }
-}
-
-#[cfg(feature = "p2p-membership-preview")]
-pub(crate) fn saved_sharing(
-    base: Sharing,
-    loaded: &Map<String, Value>,
-) -> Result<Sharing, SettingsError> {
-    Ok(Overrides::default().patched(loaded)?.apply_sharing(base))
 }
 
 impl Overrides {

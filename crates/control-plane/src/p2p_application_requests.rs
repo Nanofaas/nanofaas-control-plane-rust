@@ -26,7 +26,6 @@ pub(crate) struct ApplicationClient {
 
 impl ApplicationClient {
     // The local peer-information poller will consume this private entry point.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn request(
         &self,
         peer: &str,
