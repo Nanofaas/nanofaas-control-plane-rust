@@ -405,9 +405,13 @@ async fn exercise_cloud_fallback(
     };
     let initial = endpoint("edge-run");
     let (session_owner, session) = watch::channel(Some(Arc::clone(&initial)));
+    let buyer =
+        Arc::new(crate::p2p_endpoint::Endpoint::new("buyer", "buyer-run", "http://buyer").unwrap());
+    let (peer_owner, peers) = watch::channel(vec![buyer]);
     let ingress = OffloadIngress::new(Arc::clone(store), RouteView(current), move || {
         session.borrow().clone()
-    });
+    })
+    .with_peer_endpoints(move || peers.borrow().clone());
     let Some(IngressRoute::Cloud(idle)) = select(&ingress).unwrap() else {
         panic!("expected cloud without an active plan");
     };
@@ -618,6 +622,96 @@ async fn exercise_cloud_fallback(
             .admit(&target, || panic!("idle route survived drain"))
     );
     assert_eq!(cloud.requests().len(), 4);
+
+    let expiry = Instant::now() + Duration::from_secs(30);
+    let mut peer_plan = router(false, expiry).plan().as_ref().clone();
+    let current_snapshot = store.snapshot().unwrap();
+    peer_plan.local.revision = current_snapshot.revision;
+    let function = peer_plan.functions.get_mut("f").unwrap();
+    function.ready_replicas = 1;
+    function.inbound.push(Assignment {
+        id: "buyer-grant".into(),
+        buyer: "buyer".into(),
+        buyer_incarnation: "buyer-run".into(),
+        seller: "edge".into(),
+        seller_incarnation: "edge-run".into(),
+        function: "f".into(),
+        version: function.version.clone(),
+        seller_generation: generation as i64,
+        buyer_generation: 1,
+        epoch: 7,
+        quantity: 1,
+        ready: true,
+    });
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(PlanRouter::new(peer_plan, false, Some(expiry)).unwrap()),
+        Some(current_snapshot),
+    ));
+    cloud.push(
+        "POST",
+        local_path,
+        Reply::Json(200, json!({"served":"seller"})),
+    );
+    let peer_request = |origin, epoch, assignment| {
+        Request::post("/v1/functions/f:invoke")
+            .header("content-type", "application/json")
+            .header("x-nanofaas-offload-hop", "1")
+            .header("x-nanofaas-offload-version", "1")
+            .header("x-nanofaas-offload-origin", origin)
+            .header("x-nanofaas-offload-epoch", epoch)
+            .header("x-nanofaas-offload-assignment", assignment)
+            .body(Body::from(r#"{"input":{"b":2,"a":1}}"#))
+            .unwrap()
+    };
+    let receive_peer =
+        |origin, epoch, assignment| app.clone().oneshot(peer_request(origin, epoch, assignment));
+    let peer = receive_peer("buyer@buyer-run", "7", "buyer-grant")
+        .await
+        .unwrap();
+    assert_eq!(peer.status(), StatusCode::OK);
+    let peer: Value =
+        serde_json::from_slice(&to_bytes(peer.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(peer["output"]["served"], "seller");
+    let requests = cloud.requests();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[4].path(), local_path);
+    for (origin, epoch, assignment) in [
+        ("buyer@old-run", "7", "buyer-grant"),
+        ("buyer@buyer-run", "8", "buyer-grant"),
+        ("buyer@buyer-run", "7", "another-grant"),
+    ] {
+        let refusal = receive_peer(origin, epoch, assignment).await.unwrap();
+        assert_eq!(refusal.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut duplicate = peer_request("buyer@buyer-run", "7", "buyer-grant");
+    duplicate.headers_mut().append(
+        "x-nanofaas-offload-assignment",
+        axum::http::HeaderValue::from_static("buyer-grant"),
+    );
+    let duplicate = app.clone().oneshot(duplicate).await.unwrap();
+    assert_eq!(duplicate.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let pending = peer_request("buyer@buyer-run", "7", "buyer-grant");
+    let Some(IngressRoute::Local(peer_fence)) = state
+        .offload_ingress()
+        .unwrap()
+        .select(
+            "f",
+            generation,
+            serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap(),
+            pending.headers(),
+        )
+        .unwrap()
+    else {
+        panic!("expected local seller route");
+    };
+    peer_owner.send_replace(Vec::new());
+    assert!(!peer_fence.admit(&target, || panic!("removed peer was admitted")));
+    let refused = receive_peer("buyer@buyer-run", "7", "buyer-grant")
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(cloud.requests().len(), 5);
     drop(owner);
     state.begin_shutdown();
     state.join_shutdown().await.unwrap();
