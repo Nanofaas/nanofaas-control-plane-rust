@@ -303,15 +303,16 @@ impl PeerTable {
             return false;
         }
         if let Some(mode) = mode {
-            if !self.api_modes.contains_key(id) && self.api_modes.len() == self.capacity {
-                return false;
-            }
             self.api_modes.insert(id.into(), mode);
         } else {
             self.api_modes.remove(id);
         }
         self.recompute();
         true
+    }
+
+    pub(crate) fn api_modes(&self) -> &BTreeMap<String, PeerMode> {
+        &self.api_modes
     }
 
     #[cfg(test)]
@@ -453,6 +454,19 @@ mod tests {
         let mut replacement_table = PeerTable::new(settings(None, None), 4).unwrap();
         assert!(replacement_table.upsert("node", "new:7946"));
         assert!(!replacement_table.record_sample(&previous, 5.0, None));
+    }
+
+    #[test]
+    fn api_modes_grow_independently_of_peer_capacity() {
+        let mut table = PeerTable::new(settings(None, None), 1).unwrap();
+        for index in 0..18 {
+            assert!(table.set_api_mode(&format!("peer-{index}"), Some(PeerMode::Excluded)));
+        }
+        assert!(table.upsert("peer-17", "127.0.0.1:7946"));
+        assert!(!result(&table, "peer-17").decision.active());
+        assert!(!table.upsert("next", "127.0.0.1:7947"));
+        assert!(table.set_api_mode("peer-17", None));
+        assert!(result(&table, "peer-17").decision.active());
     }
 
     #[test]

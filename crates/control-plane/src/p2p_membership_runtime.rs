@@ -28,7 +28,8 @@ use crate::{
     p2p_node_cache::LocalNodeInformation,
     p2p_peer_mode::PeerMode,
     p2p_remote_information::{
-        LatencySchedule, PING_TOPIC, PeerSelection, RemoteNodeInformation, RemotePublication, TOPIC,
+        LatencySchedule, ModeOverrideSource, ModeSnapshot, PING_TOPIC, PeerSelection,
+        RemoteNodeInformation, RemotePublication, TOPIC,
     },
     p2p_settings::{P2pSettings, Sharing},
     p2p_state_file::P2pStateFile,
@@ -127,9 +128,9 @@ impl MembershipRuntime {
         };
         let (limits, sharing) = resolved.settings.effective();
         let admin_settings = settings.admin_enabled.then(|| Arc::new(resolved.settings));
-        let capacity = PREVIEW_CAPACITY
-            .max(file.config.peers.len())
-            .max(file.state.peer_modes.len());
+        // Saved API overrides may exceed the physical capacity and must not
+        // enlarge it on restart; only membership and operator entries count.
+        let capacity = PREVIEW_CAPACITY.max(file.config.peers.len());
         let mut neighbors =
             PeerTable::new(limits, capacity).expect("validated limits satisfy the neighbor policy");
         for peer in &file.config.peers {
@@ -215,10 +216,13 @@ impl MembershipRuntime {
                     dirty = true;
                 }
             }
+            let (mode_source, mode_snapshot) = remote_information.mode_overrides();
             Some(tokio::spawn(persist_members(
                 store,
                 state,
                 service.subscribe(),
+                settings.admin_enabled.then_some(mode_source),
+                mode_snapshot,
                 dirty,
             )))
         } else {
@@ -292,6 +296,8 @@ async fn persist_members(
     store: Arc<P2pStateFile>,
     mut state: FileState,
     mut membership: watch::Receiver<Arc<[Arc<Member>]>>,
+    mode_source: Option<ModeOverrideSource>,
+    mut final_snapshot: watch::Receiver<Option<ModeSnapshot>>,
     mut dirty: bool,
 ) -> io::Result<()> {
     let now = Instant::now();
@@ -304,22 +310,42 @@ async fn persist_members(
     let mut ticks = interval_at(now + PERSIST_INTERVAL, PERSIST_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failing = dirty;
+    let mut membership_closed = false;
+    let mut overrides_closed = false;
 
     loop {
-        let stopping = tokio::select! {
-            result = membership.changed() => {
+        tokio::select! {
+            result = membership.changed(), if !membership_closed => {
                 if result.is_ok() {
                     dirty = true;
                     continue;
                 }
-                true
+                membership_closed = true;
             }
-            _ = ticks.tick() => false,
-        };
+            result = final_snapshot.changed(), if !overrides_closed => {
+                if result.is_ok() {
+                    if let Some(snapshot) = (*final_snapshot.borrow_and_update()).clone() {
+                        state.peer_modes = snapshot;
+                        dirty = true;
+                    }
+                } else {
+                    overrides_closed = true;
+                }
+            }
+            _ = ticks.tick() => {
+                if let Some(source) = &mode_source
+                    && let Some(snapshot) = source.snapshot().await
+                {
+                    state.peer_modes = snapshot;
+                    dirty = true;
+                }
+            }
+        }
         if !hints.is_empty() && Instant::now() >= hints_deadline {
             hints.clear();
             dirty = true;
         }
+        let stopping = membership_closed && overrides_closed;
         if dirty {
             let members = membership.borrow_and_update().clone();
             merge_peer_snapshot(&mut state, &mut hints, &members);

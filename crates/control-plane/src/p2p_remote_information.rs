@@ -7,7 +7,14 @@ use std::{
     time::Duration,
 };
 
-use axum::{Json, Router, extract::Path, http::StatusCode, response::IntoResponse, routing::get};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::Path,
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, put},
+};
 use serde::Serialize;
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -22,6 +29,7 @@ use crate::{
     p2p_neighbors::{Decision, PeerSnapshot, PeerTable, PingTarget},
     p2p_node::P2pNode,
     p2p_node_information::{self, NodeInformation},
+    p2p_peer_mode::PeerMode,
 };
 
 pub(crate) const TOPIC: &str = "nanofaas.node-info.v1";
@@ -32,6 +40,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const TTL: Duration = Duration::from_secs(15);
 const MAX_IN_FLIGHT: usize = 4;
 type Members = Arc<[Arc<Member>]>;
+pub(crate) type ModeSnapshot = BTreeMap<String, PeerMode>;
 
 #[derive(Clone)]
 struct Observation {
@@ -179,7 +188,52 @@ impl From<PeerSnapshot<'_>> for PeerView {
     }
 }
 
-type RosterReply = oneshot::Sender<Vec<PeerView>>;
+enum RosterRequest {
+    List(oneshot::Sender<Vec<PeerView>>),
+    SetMode {
+        id: String,
+        mode: PeerMode,
+        reply: oneshot::Sender<Result<(), StatusCode>>,
+    },
+    Overrides(oneshot::Sender<Option<ModeSnapshot>>),
+}
+
+/// Reads coalesced mode-override snapshots through the remote-information
+/// owner, which serializes them with API updates and membership changes.
+#[derive(Clone)]
+pub(crate) struct ModeOverrideSource {
+    requests: mpsc::Sender<RosterRequest>,
+}
+
+impl ModeOverrideSource {
+    /// Returns the latest overrides only if they changed since the previous
+    /// delivery; mutations since then coalesce into one snapshot.
+    pub(crate) async fn snapshot(&self) -> Option<ModeSnapshot> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(RosterRequest::Overrides(reply))
+            .await
+            .ok()?;
+        result.await.ok().flatten()
+    }
+}
+
+#[derive(Serialize)]
+struct PeerModeResponse {
+    id: String,
+    mode: PeerMode,
+}
+
+/// Java treats a missing or malformed mode as a bad request.
+fn parse_mode(bytes: &[u8]) -> Option<PeerMode> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    match body.get("mode")?.as_str()? {
+        "AUTO" => Some(PeerMode::Auto),
+        "FORCE_ACTIVE" => Some(PeerMode::ForceActive),
+        "EXCLUDED" => Some(PeerMode::Excluded),
+        _ => None,
+    }
+}
 
 pub(crate) struct LatencySchedule {
     pub(crate) interval: Duration,
@@ -188,8 +242,9 @@ pub(crate) struct LatencySchedule {
 
 pub(crate) struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
-    roster: mpsc::Sender<RosterReply>,
+    roster: mpsc::Sender<RosterRequest>,
     observations: watch::Receiver<Arc<Peers>>,
+    overrides: watch::Receiver<Option<ModeSnapshot>>,
     stop: watch::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -205,6 +260,7 @@ impl RemoteNodeInformation {
         let (stop, stopping) = watch::channel(());
         let (roster, requests) = mpsc::channel(1);
         let observations = publication.observations.clone();
+        let (mode_publisher, mode_snapshot) = watch::channel(None);
         let task = tokio::spawn(poll(
             client,
             members.clone(),
@@ -212,28 +268,44 @@ impl RemoteNodeInformation {
             publication,
             stopping,
             requests,
+            mode_publisher,
             latency,
         ));
         Self {
             members,
             roster,
             observations,
+            overrides: mode_snapshot,
             stop,
             task,
         }
+    }
+
+    /// The writer reads coalesced overrides on demand and receives the final
+    /// snapshot once when this owner stops.
+    pub(crate) fn mode_overrides(
+        &self,
+    ) -> (ModeOverrideSource, watch::Receiver<Option<ModeSnapshot>>) {
+        (
+            ModeOverrideSource {
+                requests: self.roster.clone(),
+            },
+            self.overrides.clone(),
+        )
     }
 
     pub(crate) fn route(&self) -> Router {
         let members = self.members.clone();
         let observations = self.observations.clone();
         let roster = self.roster.clone();
+        let mode_roster = self.roster.clone();
         Router::new()
             .route(
                 "/v1/admin/p2p/peers",
                 get(move || async move {
                     let (reply, result) = oneshot::channel();
                     roster
-                        .send(reply)
+                        .send(RosterRequest::List(reply))
                         .await
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                     result
@@ -241,6 +313,36 @@ impl RemoteNodeInformation {
                         .map(Json)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
                 }),
+            )
+            .route(
+                "/v1/admin/p2p/peers/{id}",
+                put(
+                    move |Path(id): Path<String>, body: Bytes| async move {
+                        let Some(mode) = parse_mode(&body) else {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({"error": "mode must be one of AUTO, FORCE_ACTIVE, EXCLUDED"})),
+                            ).into_response();
+                        };
+                        let (reply, result) = oneshot::channel();
+                        if mode_roster
+                            .send(RosterRequest::SetMode {
+                                id: id.clone(),
+                                mode,
+                                reply,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        match result.await {
+                            Ok(Ok(())) => Json(PeerModeResponse { id, mode }).into_response(),
+                            Ok(Err(status)) => status.into_response(),
+                            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        }
+                    },
+                ),
             )
             .route(
                 "/v1/admin/p2p/peers/{id}/information",
@@ -394,12 +496,14 @@ async fn poll(
     mut node: P2pNode,
     publication: RemotePublication,
     mut stop: watch::Receiver<()>,
-    mut roster: mpsc::Receiver<RosterReply>,
+    mut roster: mpsc::Receiver<RosterRequest>,
+    mode_snapshot: watch::Sender<Option<ModeSnapshot>>,
     latency: LatencySchedule,
 ) {
     let RemotePublication {
         publisher, ping, ..
     } = publication;
+    let mut overrides_dirty = false;
     let mut peers = Peers::new();
     reconcile(
         &mut peers,
@@ -519,13 +623,52 @@ async fn poll(
                     pending.information.extend(selected(&peers));
                 }
             }
-            Some(reply) = roster.recv() => {
-                if !reply.is_closed() {
-                    let views = node.peers().snapshot().into_iter().map(PeerView::from).collect();
-                    let _ = reply.send(views);
+            Some(request) = roster.recv() => {
+                match request {
+                    RosterRequest::List(reply) => {
+                        if !reply.is_closed() {
+                            let views = node
+                                .peers()
+                                .snapshot()
+                                .into_iter()
+                                .map(PeerView::from)
+                                .collect();
+                            let _ = reply.send(views);
+                        }
+                    }
+                    RosterRequest::SetMode { id, mode, reply } => {
+                        let changed = match mode {
+                            PeerMode::Auto => node.peers().api_modes().contains_key(&id),
+                            mode => node.peers().api_modes().get(&id).copied() != Some(mode),
+                        };
+                        if node.peers_mut().set_api_mode(&id, (mode != PeerMode::Auto).then_some(mode)) {
+                            if changed {
+                                overrides_dirty = true;
+                            }
+                            // Selection is republished before the request is
+                            // acknowledged so stale activations cannot survive.
+                            if sync_activation(&mut peers, node.peers()) {
+                                publisher.send_replace(Arc::new(peers.clone()));
+                            }
+                            let _ = reply.send(Ok(()));
+                        } else {
+                            let _ = reply.send(Err(StatusCode::BAD_REQUEST));
+                        }
+                    }
+                    RosterRequest::Overrides(reply) => {
+                        let snapshot = overrides_dirty
+                            .then(|| node.peers().api_modes().clone());
+                        if reply.send(snapshot).is_ok() {
+                            overrides_dirty = false;
+                        }
+                    }
                 }
             }
         }
+    }
+    if overrides_dirty {
+        let snapshot = node.peers().api_modes().clone();
+        let _ = mode_snapshot.send_replace(Some(snapshot));
     }
     tokio::join!(active.shutdown(), pings.shutdown(), endpoints.shutdown());
 }

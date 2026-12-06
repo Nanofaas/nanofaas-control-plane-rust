@@ -530,6 +530,20 @@ operator file over startup values, and the explicit null in both fields.
 The handler uses the validated startup settings and holds them only when
 the administrative routes are enabled.
 
+### Change a peer mode
+
+`PUT /v1/admin/p2p/peers/{id}` accepts `AUTO`, `FORCE_ACTIVE` or
+`EXCLUDED` when P2P administration is enabled. `AUTO` removes the API
+override. Unknown peer IDs may have overrides before they join. The
+number of overrides is independent of the live membership capacity.
+The existing state-file size limit still applies when saving to disk.
+
+The node applies the mode and updates the selection before acknowledging
+the request. The state writer coalesces changes and consumes the last
+snapshot on graceful shutdown. The process test creates 18 overrides,
+removes one with `AUTO`, rejects a lower-case mode, excludes a live seed
+and verifies the last update after restarting the control plane.
+
 ## Membership state and restart
 
 Set `nanofaas.p2p.state-file` to persist membership identity and peer hints
