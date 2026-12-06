@@ -140,3 +140,24 @@ weighed 10,022,952 bytes. Its SHA-256 was
 Sampling each Rust process's `VmHWM` in `/proc/<pid>/status` just before
 shutdown gave a highest value of 8,020 KiB across the five fixture
 scenarios. This measures a loopback smoke with one function and no load.
+
+### Application request from a joined peer
+
+The private application transport can be checked with a real Java member
+and the built Rust binary. Use the same classpaths as the TCP oracle above.
+
+```sh
+probe_dir=$(mktemp -d)
+trap 'rm -rf -- "$probe_dir"' EXIT
+javac -encoding UTF-8 -cp "$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH" \
+  -d "$probe_dir" tools/java-oracles/p2p-node-information/NodeInformationPeerProbe.java
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec python3 -B tools/java-oracles/p2p-node-information/check_peer_information.py "$1" "$2"' \
+  sh "${CARGO_TARGET_DIR:-target}/debug/nanofaas-control-plane" \
+  "$probe_dir:$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH"
+```
+
+Java waits for a normal membership event, then uses `PeerCluster.request` to
+send the application request. The fixture checks response correlation through
+the Java client and decodes the Rust snapshot with the original Java codec.
+The Rust application route serves this request with no HTTP admin flag.
