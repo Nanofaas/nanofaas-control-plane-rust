@@ -1307,10 +1307,11 @@ secondi e serve le osservazioni da cache su
 `GET /v1/admin/p2p/peers/{id}/information`. Il polling concorrente è limitato
 a quattro richieste. Una risposta perde validità quando cambia
 l'attivazione del peer e risulta scaduta dopo 15 secondi. Il selettore
-usa i limiti e le modalità lette dal file. Con un filtro di latenza,
-i peer automatici restano inattivi in attesa di misure. Restano da
-collegare RTT e coordinate al binario, gli altri endpoint amministrativi
-e l'offload.
+usa i limiti e le modalità lette dal file. La preview misura i peer
+confermati, anche quando il filtro RTT li rende inattivi. Il monitor
+riusa Vivaldi e i valori iniziali del file. Restano da integrare la
+configurazione dei timer di misura, il salvataggio dei campioni e delle
+coordinate aggiornate, gli altri endpoint amministrativi e l'offload.
 [Prove del collector](../tools/java-oracles/p2p-node-information/README.md#local-collector)
 
 L’anteprima carica `nanofaas.p2p.state-file` quando la membership è attiva.

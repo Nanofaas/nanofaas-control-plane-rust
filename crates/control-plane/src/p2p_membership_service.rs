@@ -37,22 +37,37 @@ use crate::{
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 
 const APPLICATION_REPLY_LIMIT: usize = 4;
-type EmptyResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
+type ApplicationResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
 
-pub(crate) struct EmptyRequestHandler {
+pub(crate) struct ApplicationRoute {
     topic: &'static str,
-    response: EmptyResponse,
-    permits: Arc<Semaphore>,
+    payload_size: Option<usize>,
+    response: ApplicationResponse,
 }
 
-impl EmptyRequestHandler {
+impl ApplicationRoute {
     pub(crate) fn new(
         topic: &'static str,
+        payload_size: Option<usize>,
         response: impl Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync + 'static,
     ) -> Self {
         Self {
             topic,
+            payload_size,
             response: Arc::new(response),
+        }
+    }
+}
+
+pub(crate) struct ApplicationResponder {
+    routes: Vec<ApplicationRoute>,
+    permits: Arc<Semaphore>,
+}
+
+impl ApplicationResponder {
+    pub(crate) fn new(routes: Vec<ApplicationRoute>) -> Self {
+        Self {
+            routes,
             permits: Arc::new(Semaphore::new(APPLICATION_REPLY_LIMIT)),
         }
     }
@@ -84,7 +99,7 @@ impl MembershipService {
         seeds: Vec<String>,
         capacity: usize,
         advertised_host: Option<&str>,
-        application: Option<EmptyRequestHandler>,
+        application: Option<ApplicationResponder>,
     ) -> io::Result<Self> {
         if capacity >= MAX_RECORDS || java_is_blank(&local.id) {
             return Err(io::Error::new(
@@ -180,7 +195,7 @@ struct Owner {
     confirmed: BTreeMap<String, Arc<MembershipRecord>>,
     suspicions: BTreeMap<String, Instant>,
     publisher: watch::Sender<Arc<[Arc<Member>]>>,
-    application: Option<EmptyRequestHandler>,
+    application: Option<ApplicationResponder>,
     requests: ApplicationRequests,
     capacity: usize,
 }
@@ -195,7 +210,7 @@ enum Message {
         sender: String,
         correlation: String,
         member: Arc<Member>,
-        response: EmptyResponse,
+        response: ApplicationResponse,
         permit: OwnedSemaphorePermit,
     },
 }
@@ -546,9 +561,12 @@ impl Owner {
         payload: &[u8],
     ) -> Option<Outbound> {
         let handler = self.application.as_ref()?;
-        if topic != handler.topic || !payload.is_empty() || correlation.is_empty() {
+        if correlation.is_empty() {
             return None;
         }
+        let route = handler.routes.iter().find(|route| {
+            topic == route.topic && route.payload_size.is_none_or(|size| size == payload.len())
+        })?;
         let peer = self
             .confirmed
             .values()
@@ -559,7 +577,7 @@ impl Owner {
                 sender: self.bootstrap.local_member().address.clone(),
                 correlation,
                 member: Arc::clone(&peer.member),
-                response: Arc::clone(&handler.response),
+                response: Arc::clone(&route.response),
                 permit: Arc::clone(&handler.permits).try_acquire_owned().ok()?,
             },
         ))
@@ -875,7 +893,11 @@ mod tests {
             confirmed: BTreeMap::new(),
             suspicions: BTreeMap::new(),
             publisher,
-            application: Some(EmptyRequestHandler::new("fixture", |_| Some(Vec::new()))),
+            application: Some(ApplicationResponder::new(vec![ApplicationRoute::new(
+                "fixture",
+                Some(0),
+                |_| Some(Vec::new()),
+            )])),
             requests: ApplicationRequests::new().1,
             capacity,
         };

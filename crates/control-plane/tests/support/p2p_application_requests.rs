@@ -10,7 +10,7 @@ use std::{
 use tokio::{sync::Notify, time::timeout};
 
 use crate::{
-    p2p_membership_service::{EmptyRequestHandler, MembershipService},
+    p2p_membership_service::{ApplicationResponder, ApplicationRoute, MembershipService},
     p2p_membership_sync::Member,
 };
 
@@ -34,18 +34,22 @@ async fn requests_cross_owned_services_and_release_on_timeout_and_shutdown() {
         vec![],
         8,
         None,
-        Some(EmptyRequestHandler::new("fixture", {
-            let received = Arc::clone(&received);
-            let responding = Arc::clone(&responding);
-            move |_| {
-                if responding.load(Ordering::Relaxed) {
-                    Some(b"fixture-answer".to_vec())
-                } else {
-                    received.notify_one();
-                    None
+        Some(ApplicationResponder::new(vec![ApplicationRoute::new(
+            "fixture",
+            Some(0),
+            {
+                let received = Arc::clone(&received);
+                let responding = Arc::clone(&responding);
+                move |_| {
+                    if responding.load(Ordering::Relaxed) {
+                        Some(b"fixture-answer".to_vec())
+                    } else {
+                        received.notify_one();
+                        None
+                    }
                 }
-            }
-        })),
+            },
+        )])),
     )
     .await
     .unwrap();

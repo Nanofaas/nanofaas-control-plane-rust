@@ -12,7 +12,7 @@ from check_admin_information import BIND, fetch, ready, stop, two_ports
 from check_binary import java_line
 
 
-def start(binary, management, api, seed, *, state=None, admin=True):
+def start(binary, management, api, seed, *, state=None, admin=True, node_id=None):
     command = [
         binary,
         "--experimental-in-memory",
@@ -23,6 +23,8 @@ def start(binary, management, api, seed, *, state=None, admin=True):
         f"--nanofaas.p2p.admin.enabled={str(admin).lower()}",
         f"--nanofaas.p2p.seeds={seed}",
     ]
+    if node_id is not None:
+        command.append(f"--nanofaas.p2p.node-id={node_id}")
     if state is not None:
         command.append(f"--nanofaas.p2p.state-file={state}")
     env = {key: value for key, value in os.environ.items() if not key.startswith("NANOFAAS_")}
@@ -43,6 +45,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("classpath")
+    parser.add_argument("--check-latency", action="store_true")
     args = parser.parse_args()
     fixture = Path(__file__).with_name("wire.jsonl")
     expected = json.loads(fixture.read_text().splitlines()[0])
@@ -53,6 +56,8 @@ def main():
         "it.unimib.datai.nanofaas.modules.p2pdiscovery.NodeInformationPublisherProbe",
         str(fixture),
     ]
+    if args.check_latency:
+        command.append("--gate-measurement")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as java:
         try:
             event = java_line(java)
@@ -81,6 +86,28 @@ def main():
                     assert not result.get("information")
                 finally:
                     stop(server)
+            if args.check_latency:
+                with tempfile.TemporaryDirectory() as directory:
+                    state = Path(directory) / "p2p.yaml"
+                    state.write_text(
+                        "config: {maxLatencyMs: 1000}\nstate: {coord: [1.0, 2.0, 3.0], coordError: 0.6}\n",
+                        encoding="utf-8",
+                    )
+                    management, api = two_ports()
+                    server = start(args.binary, management, api, seed, state=state, node_id="latency-rust")
+                    try:
+                        ready(server, management)
+                        wait_for(api, path, "INACTIVE")
+                        java.stdin.write("CHECK_RUST latency-rust\n")
+                        java.stdin.flush()
+                        assert java_line(java, limit=10) == "PONG32"
+                        java.stdin.write("MEASURE\n")
+                        java.stdin.flush()
+                        result = wait_for(api, path, "CURRENT")
+                        assert result["information"]["sampledAt"] == expected["sampledAt"]
+                    finally:
+                        stop(server)
+                print("latency=unmeasured-inactive java-to-rust=restored-coordinate measured=selected")
             management, api = two_ports()
             server = start(args.binary, management, api, seed, admin=False)
             try:

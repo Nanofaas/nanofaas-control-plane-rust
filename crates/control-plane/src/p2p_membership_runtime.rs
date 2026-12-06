@@ -20,14 +20,16 @@ use crate::{
     generation::format_uuid_v4,
     p2p_bootstrap_policy::{StartupInput, resolve},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
-    p2p_membership_service::{EmptyRequestHandler, MembershipService},
+    p2p_membership_service::{ApplicationResponder, ApplicationRoute, MembershipService},
     p2p_membership_sync::Member,
     p2p_neighbors::{NeighborSettings, PeerTable},
+    p2p_node::P2pNode,
     p2p_node_cache::LocalNodeInformation,
     p2p_peer_mode::PeerMode,
-    p2p_remote_information::{RemoteNodeInformation, RemotePublication, TOPIC},
+    p2p_remote_information::{PING_TOPIC, RemoteNodeInformation, RemotePublication, TOPIC},
     p2p_settings::Sharing,
     p2p_state_file::P2pStateFile,
+    p2p_vivaldi::Vivaldi,
 };
 
 const PREVIEW_CAPACITY: usize = 16;
@@ -125,7 +127,11 @@ impl MembershipRuntime {
         }
         let information = LocalNodeInformation::start(state.clone(), id.clone(), sharing);
         let reader = information.reader();
-        let publication = RemotePublication::new();
+        let mut vivaldi = Vivaldi::default();
+        vivaldi.restore(file.state.coord.as_deref(), file.state.coord_error);
+        let node = P2pNode::new(neighbors, vivaldi);
+        let publication = RemotePublication::new(node.ping_payload());
+        let ping_response = publication.ping_response();
         let selected = publication.selection();
         let service = MembershipService::start_with_host(
             SocketAddr::new(bind_ip, settings.port),
@@ -133,9 +139,12 @@ impl MembershipRuntime {
             resolved.seeds,
             PREVIEW_CAPACITY,
             Some(host),
-            Some(EmptyRequestHandler::new(TOPIC, move |member| {
-                selected(member).then(|| reader.encode().ok()).flatten()
-            })),
+            Some(ApplicationResponder::new(vec![
+                ApplicationRoute::new(TOPIC, Some(0), move |member| {
+                    selected(member).then(|| reader.encode().ok()).flatten()
+                }),
+                ApplicationRoute::new(PING_TOPIC, None, move |_| Some(ping_response())),
+            ])),
         )
         .await;
         let service = match service {
@@ -148,7 +157,7 @@ impl MembershipRuntime {
         let remote_information = RemoteNodeInformation::start(
             service.application_client(),
             service.subscribe(),
-            neighbors,
+            node,
             publication,
         );
         let writer = if let Some(store) = store {

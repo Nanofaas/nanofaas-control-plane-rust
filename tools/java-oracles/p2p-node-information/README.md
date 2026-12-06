@@ -191,6 +191,14 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   "$probe_dir:$JAVA_NODE_INFO_CLASSPATH:$JAVA_CLUSTER_CLASSPATH"
 ```
 
+Add `--check-latency` to the Python command to test active measurements.
+With `maxLatencyMs: 1000`, the Java peer stays inactive while it withholds
+its pong. Java also requests the Rust coordinate and verifies the 32-byte
+reply restored from the state file. Once Java answers, the Rust selector
+can admit it and the endpoint returns its remote NodeInformation.
+The preview uses a one-second measurement cadence and a two-second
+timeout. Both periodic rounds share the four-request budget.
+
 The administrative endpoint returns a cached result. Its states for known
 peers are `INACTIVE`, `NOT_RECEIVED`, `CURRENT` and `STALE`. The real-process
 check validates the Java sample, a zero-neighbor policy, and 404 for an
@@ -201,3 +209,7 @@ and replacement of a peer at the same address.
 With polling integrated, the private x86-64 Linux release weighed
 10,397,288 bytes (SHA-256
 `ca59cd5e4376b09ec226861bb9c19bb4eb08f0a4cdb346960737f5da91ecfffa`).
+
+With live measurements integrated, the private x86-64 Linux release
+weighed 10,470,920 bytes (SHA-256
+`e2265b8aa2185ab76166c71594deba3f875db42f9cb0b0a57e5998ba97b35622`).

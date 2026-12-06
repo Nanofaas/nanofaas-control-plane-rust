@@ -20,6 +20,16 @@ impl P2pNode {
         Self { peers, vivaldi }
     }
 
+    #[cfg(feature = "p2p-membership-preview")]
+    pub(crate) fn peers(&self) -> &PeerTable {
+        &self.peers
+    }
+
+    #[cfg(feature = "p2p-membership-preview")]
+    pub(crate) fn peers_mut(&mut self) -> &mut PeerTable {
+        &mut self.peers
+    }
+
     pub(crate) fn ping_payload(&self) -> [u8; 32] {
         p2p_latency::encode(self.vivaldi.coord(), self.vivaldi.error())
     }

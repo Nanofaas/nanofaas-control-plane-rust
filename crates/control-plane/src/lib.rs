@@ -162,7 +162,7 @@ mod p2p_frame;
 mod p2p_gossip_rounds;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_java_wire;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_latency;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_admission;
@@ -176,7 +176,7 @@ mod p2p_membership_service;
 mod p2p_membership_sync;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_neighbors;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_node;
 #[cfg(feature = "p2p-membership-preview")]
 mod p2p_node_cache;
@@ -197,7 +197,7 @@ mod p2p_settings;
 mod p2p_state_file;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_transport;
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_vivaldi;
 
 #[cfg(test)]
