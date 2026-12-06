@@ -49,3 +49,19 @@ Every new library-specific task must name: the NanoFaaS caller/deployment that
 needs it; the observable product contract; why native facilities are insufficient;
 and its dependency, state-ownership and edge cost. Historical parity probes are
 supporting evidence, not the product specification.
+
+## Public provider follow-up
+
+The provider now constructs its client through
+`SharedTokenClient::from_bootstrap`. The selected kubeconfig context can
+execute the previously reviewed credential command. The source-backed
+constructor explicitly rejects a selected legacy `auth-provider`.
+
+The pinned `kube-client` 5.2.0 already implements OIDC behind its optional
+`oidc` feature. Source inspection confirms URL-safe Base64 decoding and
+an i64 expiration claim for D32. With the current Rustls choices, its OIDC
+refresh client uses native certificate roots and HTTPS. That is a starting
+point for D33 if a deployment requires the legacy mode. Before enabling
+the feature, check the contract for explicit issuer trust and refresh
+fallback, along with keeping one owner of credential publication. These
+are source findings. The provider does not currently enable `oidc`.
