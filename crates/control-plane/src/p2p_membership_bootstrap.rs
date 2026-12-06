@@ -10,7 +10,7 @@ use crate::{
     generation::format_uuid_v4,
     p2p_membership_admission::MembershipAdmission,
     p2p_membership_sync::{
-        MembershipRecord, MembershipSync, SyncKind,
+        Member, MembershipRecord, MembershipSync, SyncKind,
         metadata::{MetadataEnvelope, Payload},
     },
 };
@@ -48,6 +48,10 @@ impl MembershipBootstrap {
             syncs: BTreeMap::new(),
             incoming: Vec::new(),
         }
+    }
+
+    pub(crate) fn local_member(&self) -> &Member {
+        &self.local.member
     }
 
     pub(crate) fn sync(&mut self, now: Instant) -> Option<MembershipSync> {

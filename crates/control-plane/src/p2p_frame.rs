@@ -364,6 +364,48 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerDirectPingWireProbe classpath"]
+    async fn java_failure_detector_receives_rust_acknowledgements_over_tcp() {
+        use std::time::Duration;
+
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        use crate::p2p_membership_service::MembershipService;
+
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerDirectPingWireProbe";
+        let service = MembershipService::start(
+            "127.0.0.1:0".parse().unwrap(),
+            membership_probe_member("rust-seed"),
+            Vec::new(),
+            4,
+        )
+        .await
+        .unwrap();
+        let address = service.address().to_string();
+        let mut java = start_java_membership_probe(CLASS, &["EXCHANGE", &address]);
+        let mut output = BufReader::new(java.child().stdout.take().unwrap()).lines();
+
+        let exchange = tokio::time::timeout(Duration::from_secs(8), async {
+            assert_eq!(
+                output.next_line().await.unwrap().as_deref(),
+                Some("DEST_OK")
+            );
+            assert_eq!(
+                output.next_line().await.unwrap().as_deref(),
+                Some("DEST_GONE")
+            );
+            assert!(java.wait().await.unwrap().success());
+        })
+        .await;
+        if exchange.is_err() {
+            let _ = java.child().start_kill();
+            let _ = java.wait().await;
+        }
+        service.close().await.unwrap();
+        exchange.expect("Java detector probe timed out");
+    }
+
+    #[tokio::test]
     async fn framing_rejects_truncation_and_oversize() {
         for mut bytes in [&[0, 0][..], &[0, 0, 0, 2, 1][..]] {
             let error = read_frame(&mut bytes).await.unwrap_err();

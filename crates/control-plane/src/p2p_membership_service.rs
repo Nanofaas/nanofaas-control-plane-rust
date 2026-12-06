@@ -21,6 +21,7 @@ use crate::{
     p2p_membership_sync::{
         self as membership, MAX_RECORDS, Member, MemberStatus, MembershipRecord, MembershipSync,
         SyncKind,
+        detector::{self, AckType, DetectorMessage, Kind},
         metadata::{self, MetadataEnvelope, Payload},
     },
     p2p_transport::{self, PeerTransport},
@@ -117,6 +118,7 @@ struct Owner {
 enum Message {
     Sync(MembershipSync),
     Metadata(MetadataEnvelope),
+    Detector(DetectorMessage),
 }
 
 type Outbound = (String, Message);
@@ -142,6 +144,7 @@ impl Owner {
                     let bytes = match message {
                         Message::Sync(message) => membership::encode(&message)?,
                         Message::Metadata(message) => metadata::encode(&message)?,
+                        Message::Detector(message) => detector::encode(&message)?,
                     };
                     p2p_transport::send(&address, &bytes).await
                 });
@@ -206,6 +209,22 @@ impl Owner {
                 Some(MetadataOutcome::Admitted(record)) => self.publish(record),
                 None => {}
             }
+        } else if let Ok(ping) = detector::decode(frame)
+            && ping.kind == Kind::Ping
+        {
+            let local = self.bootstrap.local_member();
+            let outcome = if ping.to.id == local.id {
+                AckType::DestOk
+            } else {
+                AckType::DestGone
+            };
+            let address = ping.from.address.clone();
+            let reply = DetectorMessage {
+                sender: local.address.clone(),
+                kind: Kind::Ack(outcome),
+                ..ping
+            };
+            return VecDeque::from([(address, Message::Detector(reply))]);
         }
         VecDeque::new()
     }
@@ -371,6 +390,52 @@ mod tests {
         assert_eq!(ack.records[0].member.id, "seed");
         assert!(seed.subscribe().borrow().is_empty());
 
+        peer.close().await.unwrap();
+        seed.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p2p_membership_service_answers_detector_ping_for_current_and_previous_ids() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 2)
+            .await
+            .unwrap();
+        let mut peer = PeerTransport::bind(bind, 2).await.unwrap();
+        let sender = Arc::new(Member {
+            address: peer.address().to_string(),
+            ..local("joining")
+        });
+
+        for (target_id, outcome) in [("seed", AckType::DestOk), ("previous", AckType::DestGone)] {
+            let ping = DetectorMessage {
+                sender: sender.address.clone(),
+                correlation: format!("probe-{target_id}"),
+                from: Arc::clone(&sender),
+                to: Arc::new(Member {
+                    address: seed.address().to_string(),
+                    ..local(target_id)
+                }),
+                original_issuer: None,
+                kind: Kind::Ping,
+            };
+            p2p_transport::send(
+                &seed.address().to_string(),
+                &detector::encode(&ping).unwrap(),
+            )
+            .await
+            .unwrap();
+            let reply = timeout(Duration::from_secs(2), peer.receive())
+                .await
+                .unwrap()
+                .unwrap();
+            let reply = detector::decode(&reply).unwrap();
+            assert_eq!(reply.kind, Kind::Ack(outcome));
+            assert_eq!(reply.sender, seed.address().to_string());
+            assert_eq!(reply.correlation, ping.correlation);
+            assert_eq!(reply.from, ping.from);
+            assert_eq!(reply.to, ping.to);
+        }
+        assert!(seed.subscribe().borrow().is_empty());
         peer.close().await.unwrap();
         seed.close().await.unwrap();
     }

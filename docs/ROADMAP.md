@@ -1248,7 +1248,11 @@ prova TCP la successiva notifica `LEAVING` di Rust fa emettere `REMOVED`
 al seed Java. Restano il servizio Rust nel binario, la diffusione del
 gossip e il recupero dei guasti. La precedenza dei record con lo stesso ID
 coincide con ScalaCube in 420 confronti, comprese le incarnazioni ai limiti
-del tipo. Le transizioni del servizio e i timer restano da collegare.
+del tipo. Il servizio nei test risponde al ping ScalaCube con
+`DEST_OK` per l'identità corrente e `DEST_GONE` per un'identità
+precedente allo stesso indirizzo. L'oracolo Java verifica entrambi gli
+esiti sul TCP. Restano la pianificazione dei probe, la rimozione per
+guasto e il collegamento al binario.
 
 
 Le impostazioni P2P nei test applicano gli override come patch atomiche.

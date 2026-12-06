@@ -1,4 +1,4 @@
-//! Typed ScalaCube membership sync, ack, metadata and gossip control frames.
+//! Typed ScalaCube membership, metadata, gossip and failure detector control frames.
 
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -8,6 +8,8 @@ use crate::p2p_java_wire::{
     STREAM_HEADER, STRING, invalid, write_block, write_modified_utf,
 };
 
+#[path = "p2p_failure_detector_wire.rs"]
+pub(crate) mod detector;
 #[path = "p2p_membership_gossip.rs"]
 pub(crate) mod gossip;
 #[path = "p2p_metadata_wire.rs"]
@@ -115,6 +117,8 @@ enum Class {
     GossipRequest,
     Gossip,
     GossipMessage,
+    PingData,
+    AckType,
 }
 
 impl Class {
@@ -132,6 +136,8 @@ impl Class {
             Self::GossipRequest => ("io.scalecube.cluster.gossip.GossipRequest", 1, 0x0c),
             Self::Gossip => ("io.scalecube.cluster.gossip.Gossip", 1, 0x0c),
             Self::GossipMessage => ("io.scalecube.cluster.transport.api.Message", 1, 0x0c),
+            Self::PingData => ("io.scalecube.cluster.fdetector.PingData", 1, 0x0c),
+            Self::AckType => ("io.scalecube.cluster.fdetector.PingData$AckType", 0, 0x12),
         }
     }
 }
@@ -224,7 +230,7 @@ impl<'a> Decoder<'a> {
                     return Err(invalid("unexpected membership class descriptor"));
                 }
                 self.handles.push(Handle::Class(class));
-                if class == Class::Status {
+                if matches!(class, Class::Status | Class::AckType) {
                     self.class(Class::Enum)?;
                 } else if self.reader.read_u8()? != NULL {
                     return Err(invalid("unexpected membership superclass"));
@@ -251,7 +257,20 @@ impl<'a> Decoder<'a> {
     }
 
     fn member(&mut self) -> io::Result<Arc<Member>> {
-        match self.reader.read_u8()? {
+        let token = self.reader.read_u8()?;
+        self.member_from(token)
+    }
+
+    fn optional_member(&mut self) -> io::Result<Option<Arc<Member>>> {
+        let token = self.reader.read_u8()?;
+        if token == NULL {
+            return Ok(None);
+        }
+        self.member_from(token).map(Some)
+    }
+
+    fn member_from(&mut self, token: u8) -> io::Result<Arc<Member>> {
+        match token {
             REFERENCE => match self.reference()? {
                 Handle::Member(member) => Ok(member.clone()),
                 _ => Err(invalid("membership handle is not a member")),
@@ -387,7 +406,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
 struct Encoder {
     bytes: Vec<u8>,
     next_handle: u32,
-    classes: [Option<u32>; Class::GossipMessage as usize + 1],
+    classes: [Option<u32>; Class::AckType as usize + 1],
     statuses: [Option<u32>; 4],
     records: BTreeMap<*const MembershipRecord, u32>,
     members: BTreeMap<*const Member, u32>,
@@ -398,7 +417,7 @@ impl Encoder {
         Self {
             bytes: STREAM_HEADER.to_vec(),
             next_handle: BASE_WIRE_HANDLE,
-            classes: [None; Class::GossipMessage as usize + 1],
+            classes: [None; Class::AckType as usize + 1],
             statuses: [None; 4],
             records: BTreeMap::new(),
             members: BTreeMap::new(),
@@ -438,7 +457,7 @@ impl Encoder {
         write_modified_utf(&mut self.bytes, name)?;
         self.bytes.extend_from_slice(&uid.to_be_bytes());
         self.bytes.extend_from_slice(&[flags, 0, 0, END_BLOCK_DATA]);
-        if class == Class::Status {
+        if matches!(class, Class::Status | Class::AckType) {
             self.class(Class::Enum)?;
         } else {
             self.bytes.push(NULL);

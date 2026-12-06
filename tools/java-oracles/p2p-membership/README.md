@@ -288,3 +288,30 @@ classes and classpath as above.
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec cargo test --locked --offline -p nanofaas-control-plane     --no-default-features --lib peer_over_tcp -- --ignored'
 ```
+
+
+## Failure detector ping acknowledgements
+
+The Rust codec re-encodes the captured ScalaCube `ping` and `pingAck`
+byte for byte. The original Java codec generates
+[ping-dest-gone.hex](ping-dest-gone.hex) for the other acknowledgement
+outcome. A Rust test also round-trips the optional issuer as a shared
+member reference.
+
+The Java probe issues a ping for the Rust service's current member ID
+and another for the previous ID at the same address. It uses the
+original codec to check the correlated `DEST_OK` and `DEST_GONE`
+replies over TCP. The Rust service answers probes in the test profile.
+Scheduling probes and changing membership after a failure are separate
+service work.
+
+The commands reproduce the fixture with the pinned classpath above and
+run the mixed TCP exchange.
+
+```sh
+main=it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerDirectPingWireProbe
+java -cp "$scratch/classes:$JARS/*" "$main" DEST_GONE > "$scratch/ping-dest-gone.hex"
+cmp "$scratch/ping-dest-gone.hex" "$fixture/ping-dest-gone.hex"
+unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
+  exec cargo test --locked --offline -p nanofaas-control-plane     --no-default-features --lib java_failure_detector_receives -- --ignored'
+```
