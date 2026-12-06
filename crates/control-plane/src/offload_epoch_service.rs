@@ -41,6 +41,12 @@ pub(crate) use scheduled_service::{ScheduleInbox, ScheduleTransport};
 mod initiation_codec;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
+#[path = "offload_legacy_schedule.rs"]
+mod legacy_schedule;
+#[cfg(all(feature = "forecasting", offload_profiles))]
+use legacy_schedule::LegacySchedule;
+
+#[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_epoch_events.rs"]
 mod epoch_events;
 #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -239,6 +245,8 @@ impl LogicalEpochService {
             #[cfg(all(feature = "forecasting", offload_profiles))]
             legacy_replay: None,
             #[cfg(all(feature = "forecasting", offload_profiles))]
+            legacy_schedule: LegacySchedule::default(),
+            #[cfg(all(feature = "forecasting", offload_profiles))]
             scheduled,
         };
         Self {
@@ -394,6 +402,8 @@ struct Owner {
     #[cfg(all(feature = "forecasting", offload_profiles))]
     legacy_replay: Option<prepare_service::PeerFence>,
     #[cfg(all(feature = "forecasting", offload_profiles))]
+    legacy_schedule: LegacySchedule,
+    #[cfg(all(feature = "forecasting", offload_profiles))]
     scheduled: Option<Scheduled>,
 }
 
@@ -424,6 +434,10 @@ impl Owner {
             };
             #[cfg(all(feature = "forecasting", offload_profiles))]
             let due = scheduled_service::next(&mut self.scheduled);
+            #[cfg(all(feature = "forecasting", offload_profiles))]
+            let legacy_tick = self.legacy_schedule.tick();
+            #[cfg(not(all(feature = "forecasting", offload_profiles)))]
+            let legacy_tick = std::future::pending::<()>();
             #[cfg(not(all(feature = "forecasting", offload_profiles)))]
             let due = std::future::pending::<()>();
             #[cfg(not(all(feature = "forecasting", offload_profiles)))]
@@ -478,6 +492,10 @@ impl Owner {
                     let () = work;
                 }
                 () = legacy_due => {}
+                () = legacy_tick => {
+                    #[cfg(all(feature = "forecasting", offload_profiles))]
+                    self.run_legacy_tick(&send, &peers_current, &legacy_clock).await;
+                }
                 Some(incoming) = self.inbound.recv() => {
                     #[cfg(all(feature = "forecasting", offload_profiles))]
                     if incoming.topic == EpochTopic::LegacyReadiness {
@@ -523,65 +541,78 @@ impl Owner {
             {
                 return Err(PrepareError::Conflict);
             }
-            let incarnation: Arc<str> = (local)()
-                .ok_or(PrepareError::Failed("LOCAL_ENDPOINT_UNAVAILABLE"))?
-                .incarnation
-                .into();
-            let started = tokio::time::Instant::now();
-            self.administration.send_modify(|admin| admin.busy = true);
-            let send_auction = |peer, bytes| send(EpochTopic::LegacyAuction, peer, bytes);
-            let send_ready = |peer, bytes| send(EpochTopic::LegacyReadiness, peer, bytes);
-            let ready = async {
-                let fence = self
-                    .prepare_legacy_auction(
-                        LegacyPreparation {
-                            epoch,
-                            starts_at: window.starts_at,
-                            ends_at: window.ends_at,
-                            started,
-                            incarnation: Arc::clone(&incarnation),
-                            local,
-                            membership,
-                        },
-                        snapshot,
-                        &send_auction,
-                        peers_current,
-                        clock,
-                    )
-                    .await?;
-                let current = || {
-                    peers_current()
-                        && fence.current()
-                        && clock().is_some_and(|now| now < window.starts_at)
-                };
-                let outcome = self
-                    .lifecycle
-                    .confirm_v1(&self.state, epoch, &mut self.inbound, &send_ready, current)
-                    .await
-                    .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))?;
-                self.legacy_replay = Some(fence);
-                Ok(outcome)
-            }
-            .await;
-            let status = ready
-                .as_ref()
-                .map_or("FAILED", |report| report.status.as_str());
-            self.record_event(
-                epoch,
-                &incarnation,
-                status,
-                status != "PREPARED",
-                started.elapsed(),
-            );
-            self.administration.send_modify(|admin| {
-                admin.busy = false;
-                admin.state = status;
-            });
-            ready
+            let work = LegacyPreparation::capture(epoch, window, local, membership, None)?;
+            self.prepare_legacy_work(work, snapshot, send, peers_current, clock)
+                .await
         }
         .await;
         drop(permit);
         let _ = reply.send(result);
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    async fn prepare_legacy_work<S, F>(
+        &mut self,
+        work: prepare_service::LegacyPreparation,
+        snapshot: Arc<Snapshot>,
+        send: &S,
+        peers_current: &impl Fn() -> bool,
+        clock: &LegacyRouteClock,
+    ) -> Result<ActivationOutcome, prepare_service::PrepareError>
+    where
+        S: Fn(EpochTopic, String, Arc<[u8]>) -> F,
+        F: Future<Output = Option<Vec<u8>>>,
+    {
+        use prepare_service::{LegacyAuction, PrepareError};
+        let (epoch, start, started) = (work.epoch, work.starts_at, work.started);
+        let incarnation = Arc::clone(&work.incarnation);
+        self.administration.send_modify(|admin| admin.busy = true);
+        let send_auction = |peer, bytes| send(EpochTopic::LegacyAuction, peer, bytes);
+        let send_ready = |peer, bytes| send(EpochTopic::LegacyReadiness, peer, bytes);
+        let ready = async {
+            let LegacyAuction {
+                fence,
+                profile_hash,
+                members,
+            } = self
+                .prepare_legacy_auction(
+                    work,
+                    Arc::clone(&snapshot),
+                    &send_auction,
+                    peers_current,
+                    clock,
+                )
+                .await?;
+            let current =
+                || peers_current() && fence.current() && clock().is_some_and(|now| now < start);
+            let outcome = self
+                .lifecycle
+                .confirm_v1(&self.state, epoch, &mut self.inbound, &send_ready, current)
+                .await
+                .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))?;
+            if outcome.status == crate::offload_actuation::ActivationStatus::Prepared {
+                self.legacy_schedule
+                    .record(snapshot, profile_hash, members, started.elapsed());
+            }
+            self.legacy_replay = Some(fence);
+            Ok(outcome)
+        }
+        .await;
+        let status = ready
+            .as_ref()
+            .map_or("FAILED", |report| report.status.as_str());
+        self.record_event(
+            epoch,
+            &incarnation,
+            status,
+            status != "PREPARED",
+            started.elapsed(),
+        );
+        self.administration.send_modify(|admin| {
+            admin.busy = false;
+            admin.state = status;
+        });
+        ready
     }
 
     #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -731,8 +762,12 @@ impl Owner {
         } = command;
         let manual = !settings.scheduled;
         let result = self.replace_configuration(expected, settings);
-        if manual && result.is_ok() {
-            self.disarm();
+        if let Ok(snapshot) = &result {
+            self.legacy_schedule
+                .set_enabled(snapshot.settings.schema_version == 1 && snapshot.settings.scheduled);
+            if manual {
+                self.disarm();
+            }
         }
         let _ = reply.send(result);
     }
@@ -750,7 +785,7 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
-        if settings.scheduled && (settings.schema_version == 1 || self.scheduled.is_none()) {
+        if settings.scheduled && self.scheduled.is_none() {
             return Err(ConfigureError::Invalid(
                 "scheduled mode requires a supported scheduler",
             ));
@@ -764,8 +799,14 @@ impl Owner {
         {
             return Err(ConfigureError::Conflict);
         }
+        if settings.schema_version == 1 && settings.scheduled {
+            self.validate_legacy_schedule(&settings)?;
+        }
         let matches_protocol = match settings.session_id.as_deref() {
-            Some(session) => lifecycle.accepts_session(session),
+            Some(session) => {
+                lifecycle.accepts_session(session)
+                    && (lifecycle.session.is_some() || self.last_prepared_epoch.is_none())
+            }
             None => lifecycle.session.is_none(),
         };
         if !matches_protocol

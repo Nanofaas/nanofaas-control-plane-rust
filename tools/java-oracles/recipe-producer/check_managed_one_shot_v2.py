@@ -16,7 +16,8 @@ BASE = "/v1/admin/offload/one-shot"
 FUNCTION = "one-shot-workload"
 PAYLOAD = {"iterations": 0, "working_set_bytes": 0, "seed": 42}
 SESSION = "native-local"
-LEGACY_MODES = ("legacy", "legacy-mesh-forward")
+LEGACY_MODES = ("legacy", "legacy-mesh-forward", "legacy-scheduled")
+LEGACY_PERIOD = timedelta(seconds=4)
 FORWARD_MODES = ("mesh-forward", "legacy-mesh-forward")
 FIXTURES = Path(__file__).resolve().parents[1]
 
@@ -93,6 +94,10 @@ def configure(name, host, image, mode, now):
         settings["schemaVersion"] = 1
         settings.pop("sessionId")
     settings["negotiation"].update(auctionBudget="PT1S", maxAuctionFraction=0.25, maxRounds=2)
+    if mode == "legacy-scheduled":
+        settings.update(period="PT4S", leadTime="PT3S", preparationBudget="PT2.2S",
+                        anchor=stamp(now + timedelta(seconds=3)), maxOperationalFraction=0.9)
+        settings["negotiation"].update(auctionBudget="PT0.2S", maxRounds=1)
     calibration = settings["functions"].pop("f")
     calibration.update(generation=generation, imageDigest=image, inputHash=fingerprint)
     if mode in FORWARD_MODES:
@@ -119,6 +124,7 @@ def configure(name, host, image, mode, now):
         }, headers={"If-Match": "0"})
     settings["functions"][FUNCTION] = calibration
     request(host, "PUT", BASE + "/config", obj=settings, headers={"If-Match": "0"})
+    return settings
 
 
 def activate_manually(host, now):
@@ -134,6 +140,12 @@ def activate_manually(host, now):
     print("prepare=NEGOTIATED activate=PREPARED", flush=True)
 
 
+def prepare_legacy_request(host, epoch, start, end, status=200):
+    return request(host, "POST", BASE + f"/epochs/{epoch}/prepare", status, obj={
+        "startsAt": stamp(start), "endsAt": stamp(end),
+    })
+
+
 def prepare_legacy(host, start, solo):
     end = start + timedelta(seconds=30)
     if solo:
@@ -141,9 +153,7 @@ def prepare_legacy(host, start, solo):
             "startsAt": stamp(start), "endsAt": stamp(start + timedelta(seconds=12)),
         })
         assert rejected["error"] == "INVALID_ONE_SHOT_INPUT", rejected
-    result = request(host, "POST", BASE + "/epochs/0/prepare", obj={
-        "startsAt": stamp(start), "endsAt": stamp(end),
-    })
+    result = prepare_legacy_request(host, 0, start, end)
     assert result["status"] == "PREPARED" or (not solo and result["status"] == "DEGRADED"), result
     if solo:
         assert result["readyReplicas"][FUNCTION] == 1, result
@@ -156,6 +166,34 @@ def prepare_legacy(host, start, solo):
     print("legacyPrepare=" + result["status"] +
           " inactiveBeforeWindow=true activeInsideWindow=true", flush=True)
     return result["diagnostics"]
+
+
+def legacy_scheduled(host, settings):
+    anchor = datetime.fromisoformat(settings["anchor"])
+    automatic = dict(settings, scheduled=True)
+    for epoch in range(20):
+        if epoch == 19:
+            rejected = request(host, "PUT", BASE + "/config", 400, obj=automatic,
+                               headers={"If-Match": "1"})
+            assert rejected["error"] == "INVALID_ONE_SHOT_INPUT", rejected
+        start = anchor + epoch * LEGACY_PERIOD
+        result = prepare_legacy_request(host, epoch, start, start + LEGACY_PERIOD)
+        assert result["status"] == "PREPARED", result
+        wait(lambda: prepared_epoch(host, epoch), 8)
+    request(host, "PUT", BASE + "/config", obj=automatic, headers={"If-Match": "1"})
+    start = anchor + 20 * LEGACY_PERIOD
+    rejected = prepare_legacy_request(host, 20, start, start + LEGACY_PERIOD, 409)
+    wait(lambda: prepared_epoch(host, 20), 8)
+    response = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke", obj={"input": PAYLOAD})
+    assert response["output"] == 42, response
+    events = request(host, "GET", BASE + "/epochs/20/events")["entries"]
+    assert [row["event"]["status"] for row in events] == ["PREPARED"], (events, rejected)
+    print("legacy-scheduled rejectedAt19=true acceptedAt20=true epoch=20 output=42 events=PREPARED", flush=True)
+
+
+def prepared_epoch(host, epoch):
+    status = prepared(host)
+    return status and status["activePlan"]["epoch"] == epoch
 
 
 def arm(host):
@@ -208,8 +246,11 @@ def main():
             wait(lambda: request(host, "GET", BASE + "/status")["peerEndpoints"], 10)
         register(host, image)
     now = datetime.now(timezone.utc)
-    for name, host in nodes.items():
-        configure(name, host, image, mode, now)
+    settings_by_node = {name: configure(name, host, image, mode, now) for name, host in nodes.items()}
+
+    if mode == "legacy-scheduled":
+        legacy_scheduled(hosts[0], settings_by_node["edge"])
+        return
 
     diagnostics = {}
     if mode in LEGACY_MODES:

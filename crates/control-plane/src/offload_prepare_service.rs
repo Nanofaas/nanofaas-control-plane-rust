@@ -96,6 +96,43 @@ pub(super) struct LegacyPreparation {
     pub(super) incarnation: Arc<str>,
     pub(super) local: LocalContact,
     pub(super) membership: Membership,
+    automatic: Option<QualifiedInputs>,
+}
+
+impl LegacyPreparation {
+    pub(super) fn capture(
+        epoch: i64,
+        window: crate::offload_settings::LegacyUtcWindow,
+        local: LocalContact,
+        membership: Membership,
+        automatic: Option<QualifiedInputs>,
+    ) -> Result<Self, PrepareError> {
+        let incarnation = (local)()
+            .ok_or(PrepareError::Failed("LOCAL_ENDPOINT_UNAVAILABLE"))?
+            .incarnation
+            .into();
+        Ok(Self {
+            epoch,
+            starts_at: window.starts_at,
+            ends_at: window.ends_at,
+            started: Instant::now(),
+            incarnation,
+            local,
+            membership,
+            automatic,
+        })
+    }
+}
+
+pub(super) struct QualifiedInputs {
+    pub(super) profile_hash: String,
+    pub(super) members: Members,
+}
+
+pub(super) struct LegacyAuction {
+    pub(super) fence: PeerFence,
+    pub(super) profile_hash: String,
+    pub(super) members: Arc<BTreeMap<String, String>>,
 }
 
 pub(super) enum PrepareError {
@@ -173,7 +210,7 @@ impl Owner {
         send: &S,
         peers_current: &impl Fn() -> bool,
         clock: &LegacyRouteClock,
-    ) -> Result<PeerFence, PrepareError>
+    ) -> Result<LegacyAuction, PrepareError>
     where
         S: Fn(String, Arc<[u8]>) -> F,
         F: Future<Output = Option<Vec<u8>>>,
@@ -186,6 +223,7 @@ impl Owner {
             incarnation,
             local,
             membership,
+            automatic,
         } = work;
         let window_open = || clock().is_some_and(|now| now < starts_at);
         if epoch < 0 || ends_at <= starts_at || !window_open() {
@@ -194,7 +232,16 @@ impl Owner {
         if self.last_prepared_epoch.is_some_and(|last| epoch <= last) {
             return Err(PrepareError::Failed("EPOCH_NOT_MONOTONIC"));
         }
-        let peers = PeerFence::capture(local, Arc::clone(&incarnation), membership, None);
+        let (expected_profile_hash, expected_members) = match automatic {
+            Some(qualified) => (Some(qualified.profile_hash), Some(qualified.members)),
+            None => (None, None),
+        };
+        let peers = PeerFence::capture(
+            local,
+            Arc::clone(&incarnation),
+            membership,
+            expected_members,
+        );
         let current = || peers_current() && peers.current() && window_open();
         if !current() {
             return Err(PrepareError::Failed("PEER_CHANGED"));
@@ -203,7 +250,8 @@ impl Owner {
         let state = self.state.clone();
         let observe = Arc::clone(clock);
         let members = peers.incarnations();
-        let configured = tokio::task::spawn_blocking(move || {
+        let auction_members = Arc::clone(&members);
+        let (configured, profile_hash) = tokio::task::spawn_blocking(move || {
             let node = &state.config().forecasting.node_id;
             let input = state
                 .freeze_one_shot_inputs(
@@ -215,16 +263,24 @@ impl Owner {
                 .map_err(|_| {
                     PrepareError::Invalid("incompatible calibration or unavailable forecast")
                 })?;
+            if expected_profile_hash
+                .as_ref()
+                .is_some_and(|expected| *expected != input.profile_hash)
+            {
+                return Err(PrepareError::Failed("TIMING_QUALIFICATION_EXPIRED"));
+            }
             let observed = observe().ok_or(PrepareError::Failed("CLOCK_UNAVAILABLE"))?;
-            Ok(ConfiguredEpoch::begin_v1(
+            let profile_hash = input.profile_hash.clone();
+            let configured = ConfiguredEpoch::begin_v1(
                 input,
                 &snapshot,
                 epoch,
                 incarnation.to_string(),
-                members,
+                auction_members,
                 started,
                 (observed, Instant::now()),
-            ))
+            );
+            Ok((configured, profile_hash))
         })
         .await
         .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
@@ -282,7 +338,11 @@ impl Owner {
             )
             .await
             .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
-        Ok(peers)
+        Ok(LegacyAuction {
+            fence: peers,
+            profile_hash,
+            members,
+        })
     }
 
     async fn prepare_epoch<S, F>(

@@ -112,6 +112,13 @@ impl Scheduled {
         )
     }
 
+    pub(super) fn contacts(&self) -> (LocalContact, Membership) {
+        (
+            Arc::clone(&self.transport.local),
+            Arc::clone(&self.transport.membership),
+        )
+    }
+
     pub(super) fn armed(&self) -> bool {
         self.initiation.is_armed()
     }
