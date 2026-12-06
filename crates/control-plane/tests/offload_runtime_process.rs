@@ -11,6 +11,17 @@ use std::time::Duration;
 #[tokio::test]
 async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
     const STATUS: &str = "/v1/admin/offload/one-shot/status";
+    const PROFILE: &str = "/v1/admin/offload/one-shot/profiles/example";
+    let upload = |api| async move {
+        request(
+            api,
+            "PUT",
+            PROFILE,
+            &[("Content-Type".into(), "application/json".into())],
+            b"{}",
+        )
+        .await
+    };
     let startup_args = |api, management| {
         let mut args = volatile_args(api, management);
         // No replicas are registered. Startup only probes the CLI's exit status.
@@ -27,6 +38,9 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
     let mut server = ServerProcess::spawn(&startup_args(api, management), &[]);
     wait_until_ready(management).await;
     assert_eq!(request(api, "GET", STATUS, &[], &[]).await.status, 404);
+    if cfg!(feature = "offload") {
+        assert_eq!(upload(api).await.status, 404);
+    }
     server.sigterm();
     assert!(server.wait(Duration::from_secs(5)).await.status.success());
 
@@ -59,6 +73,7 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
     let mut server = ServerProcess::spawn(&args, &[]);
     wait_until_ready(management).await;
 
+    assert_eq!(upload(api).await.status, 400);
     let status = request(api, "GET", STATUS, &[], &[]).await;
     assert_eq!(status.status, 200, "{}", status.text());
     let status = status.json();

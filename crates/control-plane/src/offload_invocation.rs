@@ -9,11 +9,14 @@ use crate::generation::FunctionGeneration;
 use crate::offload_epoch_lifecycle::{InvocationRoute, RouteView};
 use crate::offload_router::Origin;
 use crate::offload_settings::OneShotConfigurationStore;
+use crate::p2p_endpoint::Endpoint;
+
+type ActiveEndpoint = Arc<dyn Fn() -> Option<Arc<Endpoint>> + Send + Sync>;
 
 pub(crate) struct OffloadIngress {
     configurations: Arc<OneShotConfigurationStore>,
     routes: RouteView,
-    local_origin: Option<String>,
+    active_endpoint: ActiveEndpoint,
 }
 
 #[derive(Debug)]
@@ -40,6 +43,8 @@ pub struct RouteFence {
     routes: RouteView,
     revision: i64,
     phase: FencePhase,
+    active_endpoint: ActiveEndpoint,
+    local: Arc<Endpoint>,
 }
 
 #[derive(Clone)]
@@ -70,21 +75,25 @@ impl OffloadIngress {
     pub(crate) fn new(
         configurations: Arc<OneShotConfigurationStore>,
         routes: RouteView,
-        local_origin: Option<(&str, &str)>,
+        active_endpoint: impl Fn() -> Option<Arc<Endpoint>> + Send + Sync + 'static,
     ) -> Self {
         Self {
             configurations,
             routes,
-            local_origin: local_origin.map(|(node, incarnation)| format!("{node}@{incarnation}")),
+            active_endpoint: Arc::new(active_endpoint),
         }
     }
 
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn manages(&self, name: &str) -> bool {
-        [self.routes.configuration(), self.configurations.snapshot()]
-            .into_iter()
-            .flatten()
-            .any(|snapshot| snapshot.settings.functions.contains_key(name))
+        let local = (self.active_endpoint)();
+        [
+            self.routes.configuration(local.as_deref().map(identity)),
+            self.configurations.snapshot(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|snapshot| snapshot.settings.functions.contains_key(name))
     }
 
     pub(crate) fn select(
@@ -94,9 +103,10 @@ impl OffloadIngress {
         input: &RawValue,
         headers: &HeaderMap,
     ) -> Result<Option<IngressRoute>, RouteRefusal> {
+        let local = (self.active_endpoint)();
         let Some(snapshot) = self
             .routes
-            .configuration()
+            .configuration(local.as_deref().map(identity))
             .or_else(|| self.configurations.snapshot())
         else {
             return Ok(None);
@@ -117,6 +127,7 @@ impl OffloadIngress {
         {
             return Err(RouteRefusal::Unavailable);
         }
+        let local = local.ok_or(RouteRefusal::Unavailable)?;
         let revision = snapshot.revision;
         let selected = self.routes.select(
             name,
@@ -124,46 +135,43 @@ impl OffloadIngress {
             Origin::Original,
             rand::random(),
             &BTreeMap::new(),
-            Some(revision),
+            Some((revision, identity(&local))),
         );
         let fence = |phase| RouteFence {
             routes: self.routes.clone(),
             revision,
             phase,
+            active_endpoint: Arc::clone(&self.active_endpoint),
+            local: Arc::clone(&local),
         };
-        let (origin, epoch, local_first) = match selected {
+        let (epoch, local_first) = match selected {
             Ok(Some(InvocationRoute::Local(epoch))) => {
                 return Ok(Some(IngressRoute::Local(fence(FencePhase::Epoch(epoch)))));
             }
             Ok(Some(
                 route @ (InvocationRoute::Cloud(epoch) | InvocationRoute::LocalThenCloud(epoch)),
             )) => {
-                let origin = self
+                if self
                     .routes
-                    .with_active(name, generation, revision, epoch, |plan| {
-                        format!("{}@{}", plan.sender, plan.incarnation)
-                    })
-                    .ok_or(RouteRefusal::Unavailable)?;
+                    .with_active(name, generation, revision, epoch, identity(&local), || ())
+                    .is_none()
+                {
+                    return Err(RouteRefusal::Unavailable);
+                }
                 (
-                    origin,
                     FencePhase::Epoch(epoch),
                     matches!(route, InvocationRoute::LocalThenCloud(_)),
                 )
             }
             Ok(None) => {
-                let origin = self
-                    .routes
-                    .with_no_plan(|| self.local_origin.clone())
-                    .flatten()
+                self.routes
+                    .with_no_plan(Some(identity(&local)), || ())
                     .ok_or(RouteRefusal::Unavailable)?;
-                (
-                    origin,
-                    FencePhase::Idle(Arc::clone(&self.configurations)),
-                    false,
-                )
+                (FencePhase::Idle(Arc::clone(&self.configurations)), false)
             }
             _ => return Err(RouteRefusal::Unavailable),
         };
+        let origin = format!("{}@{}", local.node_id, local.incarnation);
         let cloud = CloudForward::new(
             &snapshot.settings.cloud_uri,
             name,
@@ -178,6 +186,10 @@ impl OffloadIngress {
             IngressRoute::Cloud(cloud)
         }))
     }
+}
+
+fn identity(endpoint: &Endpoint) -> (&str, &str) {
+    (&endpoint.node_id, &endpoint.incarnation)
 }
 
 impl CloudForward {
@@ -248,21 +260,27 @@ impl CloudForward {
 
 impl RouteFence {
     pub(crate) fn admit(&self, target: &FunctionGeneration, mark: impl FnOnce() -> bool) -> bool {
+        let mark = || {
+            (self.active_endpoint)().is_some_and(|active| Arc::ptr_eq(&active, &self.local))
+                && mark()
+        };
         let epoch = match &self.phase {
             FencePhase::Epoch(epoch) => *epoch,
             FencePhase::Idle(configurations) => {
-                return self
-                    .routes
-                    .with_no_plan(|| configurations.with_revision(self.revision, mark))
-                    == Some(true);
+                return self.routes.with_no_plan(Some(identity(&self.local)), || {
+                    configurations.with_revision(self.revision, mark)
+                }) == Some(true);
             }
         };
         i64::try_from(target.id).is_ok_and(|generation| {
-            self.routes
-                .with_active(&target.function, generation, self.revision, epoch, |_| {
-                    mark()
-                })
-                == Some(true)
+            self.routes.with_active(
+                &target.function,
+                generation,
+                self.revision,
+                epoch,
+                identity(&self.local),
+                mark,
+            ) == Some(true)
         })
     }
 }
@@ -283,6 +301,8 @@ fn cloud_forward_excludes_transport_and_client_identity_headers() {
         routes,
         revision: 1,
         phase: FencePhase::Epoch(7),
+        active_endpoint: Arc::new(|| None),
+        local: Arc::new(Endpoint::new("edge", "run", "http://edge").unwrap()),
     };
     let mut caller = HeaderMap::new();
     for (header, value) in [

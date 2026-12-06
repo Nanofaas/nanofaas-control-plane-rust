@@ -166,8 +166,18 @@ Docker rootless dedicato al collaudo. Attende la selezione reciproca nel roster 
 sessione e la stessa griglia su entrambi. Ciascun nodo passa per
 `NEGOTIATED` e `PREPARED`, invoca la sua replica locale con output
 42 e la rilascia allo shutdown. Questa prova esercita il coordinamento
-tra i nodi e l’esecuzione locale. Lo scambio di invocazioni HTTP fra
-repliche peer resta da verificare.
+tra i nodi e l’esecuzione locale.
+
+Lo scambio di invocazioni fra peer resta un requisito da implementare
+all’ingresso HTTP. Nel riferimento Java, anche una destinazione peer
+riceve `POST /v1/functions/{name}:invoke` tramite il client HTTP.
+Il destinatario distingue il primo hop dell’offload, controlla il
+roster corrente, l’incarnazione e l’assegnazione READY del piano.
+In Rust il router calcola già le assegnazioni, mentre l’ingresso
+sincrono originale dispone solo delle destinazioni locale e cloud.
+Il collaudo di accettazione dovrà far eseguire un’invocazione al peer
+effettivamente selezionato, bloccare un secondo inoltro e verificare
+il rifiuto di un’assegnazione scaduta o di un’incarnazione superata.
 
 ```sh
 sh scripts/test-offload-preview-native.sh \
@@ -790,6 +800,17 @@ soggetta all’accettazione V1 e alla correzione del riuso dell’incarnazione
 P2P. Il prototipo conserva l’OpenAPI ordinaria e lascia il frammento
 amministrativo one-shot nella fixture.
 
+La suite della composizione combinata prova l’upload sullo stesso store
+usato dall’asta. Il test di processo verifica separatamente che il server
+monti sia lo stato sia l’upload con one-shot attivo e che risponda 404 a
+entrambi quando è disabilitato.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,container-deployment-provider,forecasting,p2p-discovery,sync-queue \
+  --lib --test offload_runtime_process
+```
+
 ```sh
 CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- \
   build --preset java-default --profile dev --output artifacts/offload-prototype-java
@@ -814,10 +835,49 @@ prima di inviare il comando al proprietario dell’epoca.
 La prova di processo verifica lo stato vuoto durante `ISOLATED` e `LEFT`,
 il rinnovo dell’incarnazione e la stabilità durante un `ACTIVE` idempotente.
 Occupa poi la porta durante `LEFT` e verifica il `409` e lo stato vuoto
-prima del rientro riuscito. Restano da collegare alla stessa identità gli
-invii schedulati, i piani già pubblicati e l’origine del fallback cloud.
+prima del rientro riuscito.
+
+Il dispatch sincrono di un’invocazione originale acquisisce l’endpoint
+corrente alla selezione e lo ricontrolla alla presa in carico del
+tentativo locale o cloud. Il fallback cloud in assenza di piano usa
+l’incarnazione corrente. Un piano attivo pubblicato da una vecchia
+incarnazione non è più instradabile né esposto come attivo dallo stato.
+Finché il vecchio piano resta pubblicato, una nuova invocazione originale
+usa la configurazione corrente e il fallback cloud con epoca 0. Il test
+verifica sia il nuovo invio sia il rifiuto dei tentativi già selezionati
+prima del rientro. La fase di transizione porta lo stesso identificativo
+della sessione. Una transizione della sessione corrente continua a
+riservare il passaggio al nuovo piano. Dopo il rientro, se è ancora
+pubblicata la vecchia transizione, una nuova invocazione originale può
+usare il fallback cloud. Restano da verificare i percorsi schedulati e
+nativi P2P.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features offload-runtime-preview --test offload_runtime_process
 ```
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview --lib offload_cloud_dispatch
+```
+
+### Contratto temporale V1 da verificare
+
+Il riferimento Java è il commit `283e01a`. Per la modalità schedulata
+`OneShotOperations.nextWindow` sceglie una finestra futura sulla griglia.
+Il percorso manuale accetta i due estremi della richiesta e li passa
+alla preparazione. Il confronto con la griglia è esplicito solo nel
+percorso V2. In V1 `EpochCoordinator.begin` richiede che
+l’orologio UTC sia strettamente precedente a `startsAt`, ricontrolla
+l’anticipo dopo aver acquisito gli input e limita l’asta al minore tra
+il budget configurato e il tempo residuo fino a `startsAt`. Un
+orologio che raggiunge `startsAt` durante l’acquisizione produce
+`DEADLINE`. Soltanto il piano è utilizzabile nella finestra
+`[startsAt, endsAt)`.
+
+Per l’accettazione V1 servono casi locali con preparazione prima
+dell’inizio, allo scoccare dell’inizio e dopo. Va anche verificato il
+budget abbreviato quando l’anticipo è minore del budget dell’asta.
+Il rifiuto delle finestre oltre l’orizzonte e il limite di un giorno
+sulla durata si verificano separatamente.
