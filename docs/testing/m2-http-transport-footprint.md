@@ -72,3 +72,18 @@ l’ambiente di sviluppo imposta variabili NanoFaaS estranee al profilo,
 esegui il comando di misura con `env -i PATH="$PATH" LANG=C.UTF-8`.
 Il report è conclusivo per la prova breve. Il protocollo nominale e il
 footprint dei profili con moduli richiedono misure distinte.
+
+## Ripetizione del protocollo nominale
+
+Lo stesso binario `9c69d88` completa tre prove da 600 secondi e cinque
+cicli da 60 secondi, a 100 richieste/s, con concorrenza 16 e un upstream
+locale da 5 ms. Risponde senza errori o rifiuti a tutte le 209.999 richieste
+inviate. Il driver salta un solo invio nella seconda prova, quindi
+il protocollo nominale resta inconclusivo. Tutti gli otto drain riportano
+a zero i cinque gauge monitorati in circa 30,5 secondi. Il picco RSS
+mediano del server fra le tre prove è 8,04 MiB.
+
+Per riprodurre le tre prove e i cinque cicli, esegui il comando di misura
+della sezione precedente senza `--smoke` e con una directory di output
+distinta. Il report registra le richieste offerte, inviate e completate
+separatamente.
