@@ -14,9 +14,15 @@ use crate::p2p_frame::{read_frame, write_frame};
 
 pub(crate) const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 
+struct IsolationCommand {
+    isolated: bool,
+    applied: oneshot::Sender<()>,
+}
+
 pub(crate) struct PeerTransport {
     address: SocketAddr,
     inbox: mpsc::Receiver<Vec<u8>>,
+    isolation: mpsc::Sender<IsolationCommand>,
     stop: Option<oneshot::Sender<()>>,
     listener: JoinHandle<io::Result<()>>,
 }
@@ -33,10 +39,14 @@ impl PeerTransport {
         let address = listener.local_addr()?;
         let (sender, inbox) = mpsc::channel(capacity);
         let (stop, shutdown) = oneshot::channel();
-        let listener = tokio::spawn(accept_frames(listener, sender, shutdown, capacity));
+        let (isolation, controls) = mpsc::channel(1);
+        let listener = tokio::spawn(accept_frames(
+            listener, sender, controls, shutdown, capacity,
+        ));
         Ok(Self {
             address,
             inbox,
+            isolation,
             stop: Some(stop),
             listener,
         })
@@ -48,6 +58,21 @@ impl PeerTransport {
 
     pub(crate) async fn receive(&mut self) -> Option<Vec<u8>> {
         self.inbox.recv().await
+    }
+
+    /// Keep the socket bound and close the old readers before discarding their
+    /// queued frames. Once isolation is acknowledged no reader can publish.
+    pub(crate) async fn set_isolated(&mut self, isolated: bool) -> io::Result<()> {
+        let (applied, confirmation) = oneshot::channel();
+        self.isolation
+            .send(IsolationCommand { isolated, applied })
+            .await
+            .map_err(|_| listener_stopped())?;
+        confirmation.await.map_err(|_| listener_stopped())?;
+        if isolated {
+            while self.inbox.try_recv().is_ok() {}
+        }
+        Ok(())
     }
 
     pub(crate) async fn close(mut self) -> io::Result<()> {
@@ -73,21 +98,36 @@ pub(crate) async fn send(address: &str, frame: &[u8]) -> io::Result<()> {
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "sending P2P frame timed out"))?
 }
 
+fn listener_stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "P2P listener stopped")
+}
+
 async fn accept_frames(
     listener: TcpListener,
     sender: mpsc::Sender<Vec<u8>>,
+    mut controls: mpsc::Receiver<IsolationCommand>,
     mut shutdown: oneshot::Receiver<()>,
     capacity: usize,
 ) -> io::Result<()> {
     let mut connections = JoinSet::new();
+    let mut isolated = false;
     loop {
         tokio::select! {
             biased;
             _ = &mut shutdown => break,
+            Some(command) = controls.recv() => {
+                isolated = command.isolated;
+                if isolated {
+                    connections.shutdown().await;
+                }
+                let _ = command.applied.send(());
+            }
             _ = connections.join_next(), if !connections.is_empty() => {}
-            accepted = listener.accept(), if connections.len() < capacity => {
+            accepted = listener.accept(), if isolated || connections.len() < capacity => {
                 let (connection, _) = accepted?;
-                connections.spawn(receive_frames(connection, sender.clone()));
+                if !isolated {
+                    connections.spawn(receive_frames(connection, sender.clone()));
+                }
             }
         }
     }

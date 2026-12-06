@@ -64,6 +64,13 @@ impl GossipRounds {
         self.next_round.get_or_insert(now);
     }
 
+    /// Drop queued retransmissions while keeping the gossiper sequence
+    /// monotonic across an isolation gap.
+    pub(crate) fn clear(&mut self) {
+        self.pending.clear();
+        self.next_round = None;
+    }
+
     pub(crate) fn discard(&mut self, id: &str) {
         self.pending.remove(id);
         if self.pending.is_empty() {

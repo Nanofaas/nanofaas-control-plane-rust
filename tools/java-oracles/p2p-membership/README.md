@@ -593,6 +593,29 @@ cargo test --locked --offline -p nanofaas-control-plane \
   admin_overrides_delete_restores_operator_config_and_survives_restart
 ```
 
+### Isolation and reentry
+
+The private membership owner serializes the internal isolation transition.
+It cancels existing connection readers, scheduled sends and outstanding
+application work while keeping the listener bound. Peers detect the loss through normal failure detection. Reentry keeps the node ID, bound
+address and handlers. It publishes a new incarnation and readmits peers
+before invoking them.
+
+Two local TCP tests cover a partially read frame from an older connection
+and an outstanding request that fails before its deadline. The latter
+waits for failure detection, exercises the same client after reentry, and
+verifies silent shutdown from isolation.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane \
+  --features p2p-membership-preview --lib p2p_isolation_
+```
+
+The public Java state route also supports `LEFT`. For the Rust route,
+participation must be reflected in the administrative roster, and local
+information must report the inactive state of enabled categories while
+isolated or left. These HTTP contracts are outside the internal tests above.
+
 ## Membership state and restart
 
 Set `nanofaas.p2p.state-file` to persist membership identity and peer hints

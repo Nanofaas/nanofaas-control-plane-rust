@@ -1399,6 +1399,11 @@ La persistenza P2P legge il formato YAML Java `config` e `state` con
 un limite di 4 MiB. Scrive attraverso lo stesso passaggio atomico
 del catalogo e conserva una copia esatta del file corrotto prima
 di sostituirlo. All’avvio legge il solo percorso configurato.
+La [transizione interna di isolamento e rientro](../tools/java-oracles/p2p-membership/README.md#isolation-and-reentry)
+conserva l’indirizzo ma scarta i frame della sessione precedente. Le
+prove locali coprono la cancellazione di una richiesta in corso, il
+rientro dopo la rilevazione del guasto e la chiusura senza annuncio.
+
 Restano da collegare gli endpoint amministrativi di partecipazione e da verificare la completa composizione pubblica del modulo P2P.
 [Riproduzione Java #335](../tools/java-oracles/p2p-state-temp-cleanup/README.md)
 

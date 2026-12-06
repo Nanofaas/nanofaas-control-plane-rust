@@ -101,6 +101,10 @@ impl Command {
             "P2P member is unavailable",
         )));
     }
+
+    pub(crate) fn unavailable(self) {
+        let _ = self.answer.send(Err(participation_isolated()));
+    }
 }
 
 pub(crate) struct OutboundRequest {
@@ -216,6 +220,21 @@ impl ApplicationRequests {
         }
     }
 
+    /// Cancel queued and pending work without closing the command channel:
+    /// reentry keeps the same client and admits new request generations.
+    pub(crate) fn suspend(&mut self) {
+        for (_, request) in std::mem::take(&mut self.pending) {
+            let _ = request.answer.send(Err(participation_isolated()));
+        }
+        // Drain the queue as it stood at the cutover. Concurrent sends
+        // cannot extend the transition; the isolated owner rejects them.
+        for _ in 0..self.commands.len() {
+            if let Ok(command) = self.commands.try_recv() {
+                command.unavailable();
+            }
+        }
+    }
+
     pub(crate) fn close(&mut self) {
         self.commands.close();
         while self.commands.try_recv().is_ok() {}
@@ -237,6 +256,10 @@ pub(crate) async fn wait_until(deadline: Option<Instant>) {
 
 fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "P2P request timed out")
+}
+
+fn participation_isolated() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "P2P participation is isolated")
 }
 
 fn closed() -> io::Error {
@@ -296,6 +319,45 @@ mod tests {
         requests.complete(&physical.correlation, &member, b"duplicate");
         assert_eq!(caller.await.unwrap().unwrap(), b"expected");
         assert!(requests.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn suspension_cancels_pending_and_queued_requests_and_keeps_the_client_open() {
+        let (client, mut requests) = ApplicationRequests::new();
+        let member = peer();
+        let (pending_caller, physical) =
+            dispatch(&client, &mut requests, Arc::clone(&member)).await;
+
+        let permit = Arc::clone(&client.slots).try_acquire_owned().unwrap();
+        let (answer, queued_response) = oneshot::channel();
+        client
+            .commands
+            .try_send(Command {
+                peer: "peer".into(),
+                topic: "fixture".into(),
+                payload: Vec::new(),
+                deadline: Instant::now() + Duration::from_secs(30),
+                answer,
+                permit: Arc::new(permit),
+            })
+            .unwrap();
+
+        requests.suspend();
+        assert_eq!(
+            pending_caller.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert_eq!(
+            queued_response.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        drop(physical);
+        let (replacement, _) = dispatch(&client, &mut requests, member).await;
+        requests.close();
+        assert_eq!(
+            replacement.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 
     #[tokio::test]
