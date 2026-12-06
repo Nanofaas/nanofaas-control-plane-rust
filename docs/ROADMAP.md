@@ -167,7 +167,7 @@ di assemblare un artefatto e il limite delle prove associate.
 | `k8s-deployment-provider` | Sì, alternativo al provider locale | [Binario con API simulata su loopback](testing/m4-kubernetes-release-preview.md) |
 | `containerd-deployment-provider` | Sì su Linux, alternativo a Docker e Kubernetes | [Ricetta e lifecycle nativo con CNI e SDK originale](reviews/2026-12-04-containerd-adapter-first-review.md#ricetta-containerd-su-linux) |
 | `offload` | Anteprima privata | [Upload profili e attuazione one-shot](#offload-one-shot). Restano composizione pubblica e prova del ciclo completo. |
-| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario, persistenza e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Restano composizione pubblica, scambio applicativo e API. |
+| `p2p-discovery` | Anteprima privata della membership | [Avvio dal binario, persistenza e interoperabilità con un seed Java](../tools/java-oracles/p2p-membership/README.md#local-binary-membership-preview). Il roster amministrativo espone i vicini e il motivo di selezione. Restano composizione pubblica e le altre operazioni amministrative. |
 
 Il preset `core` resta assemblabile senza moduli opzionali. Il preset
 `java-default` è valido, ma `offload` ne impedisce ancora l’assembly.
@@ -1202,6 +1202,16 @@ della capacità osservata per la generazione corrente.
 [Prove di ridimensionamento per epoca](testing/one-shot-docker-epoch-resize.md)
 
 ### Vicini P2P
+
+La rotta `GET /v1/admin/p2p/peers` legge il roster direttamente
+dall’owner della selezione quando sono attivi P2P e le sue API
+amministrative. La prova su TCP verifica, attraverso il router,
+il peer selezionato e il suo ritiro dopo la disconnessione.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features p2p-membership-preview --lib runtime_roster_accepts_announced_endpoints_and_removes_departed_peers
+```
 
 La tabella Rust applica soglia RTT, mediana su nove campioni,
 isteresi e precedenza delle modalità. Un ping tardivo non può

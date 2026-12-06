@@ -10,7 +10,7 @@ use std::{
 use axum::{Json, Router, extract::Path, http::StatusCode, response::IntoResponse, routing::get};
 use serde::Serialize;
 use tokio::{
-    sync::watch,
+    sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
     time::{Instant, MissedTickBehavior, interval, interval_at},
 };
@@ -19,7 +19,7 @@ use crate::{
     p2p_application_requests::ApplicationClient,
     p2p_endpoint::{self, Endpoint},
     p2p_membership_sync::Member,
-    p2p_neighbors::{PeerTable, PingTarget},
+    p2p_neighbors::{Decision, PeerSnapshot, PeerTable, PingTarget},
     p2p_node::P2pNode,
     p2p_node_information::{self, NodeInformation},
 };
@@ -145,8 +145,45 @@ impl RemotePublication {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerView {
+    id: String,
+    address: String,
+    mode: crate::p2p_peer_mode::PeerMode,
+    rtt_ms: Option<f64>,
+    coord: [f64; 3],
+    active: bool,
+    reason: &'static str,
+}
+
+impl From<PeerSnapshot<'_>> for PeerView {
+    fn from(peer: PeerSnapshot<'_>) -> Self {
+        Self {
+            id: peer.id.to_owned(),
+            address: peer.address.to_owned(),
+            mode: peer.mode,
+            rtt_ms: peer.rtt_ms,
+            coord: peer.coordinates,
+            active: peer.decision.active(),
+            reason: match peer.decision {
+                Decision::Forced => "forced",
+                Decision::Selected => "selected",
+                Decision::Excluded => "excluded",
+                Decision::NoMeasurement => "no-measurement",
+                Decision::Latency => "latency",
+                Decision::OverMaxNeighbors => "over-max-neighbors",
+                Decision::Unavailable => "unavailable",
+            },
+        }
+    }
+}
+
+type RosterReply = oneshot::Sender<Vec<PeerView>>;
+
 pub(crate) struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
+    roster: mpsc::Sender<RosterReply>,
     observations: watch::Receiver<Arc<Peers>>,
     stop: watch::Sender<()>,
     task: JoinHandle<()>,
@@ -160,6 +197,7 @@ impl RemoteNodeInformation {
         publication: RemotePublication,
     ) -> Self {
         let (stop, stopping) = watch::channel(());
+        let (roster, requests) = mpsc::channel(1);
         let RemotePublication {
             publisher,
             observations,
@@ -172,9 +210,11 @@ impl RemoteNodeInformation {
             publisher,
             ping,
             stopping,
+            requests,
         ));
         Self {
             members,
+            roster,
             observations,
             stop,
             task,
@@ -184,24 +224,40 @@ impl RemoteNodeInformation {
     pub(crate) fn route(&self) -> Router {
         let members = self.members.clone();
         let observations = self.observations.clone();
-        Router::new().route(
-            "/v1/admin/p2p/peers/{id}/information",
-            get(move |Path(id): Path<String>| async move {
-                let member = members
-                    .borrow()
-                    .iter()
-                    .find(|member| member.id == id)
-                    .cloned();
-                let Some(member) = member else {
-                    return StatusCode::NOT_FOUND.into_response();
-                };
-                let views = observations.borrow().clone();
-                let current = views
-                    .get(&id)
-                    .filter(|peer| Arc::ptr_eq(&peer.member, &member));
-                Json(RemoteResponse::from_peer(id, current, Instant::now())).into_response()
-            }),
-        )
+        let roster = self.roster.clone();
+        Router::new()
+            .route(
+                "/v1/admin/p2p/peers",
+                get(move || async move {
+                    let (reply, result) = oneshot::channel();
+                    roster
+                        .send(reply)
+                        .await
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    result
+                        .await
+                        .map(Json)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+                }),
+            )
+            .route(
+                "/v1/admin/p2p/peers/{id}/information",
+                get(move |Path(id): Path<String>| async move {
+                    let member = members
+                        .borrow()
+                        .iter()
+                        .find(|member| member.id == id)
+                        .cloned();
+                    let Some(member) = member else {
+                        return StatusCode::NOT_FOUND.into_response();
+                    };
+                    let views = observations.borrow().clone();
+                    let current = views
+                        .get(&id)
+                        .filter(|peer| Arc::ptr_eq(&peer.member, &member));
+                    Json(RemoteResponse::from_peer(id, current, Instant::now())).into_response()
+                }),
+            )
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -337,6 +393,7 @@ async fn poll(
     publisher: watch::Sender<Arc<Peers>>,
     ping: watch::Sender<[u8; 32]>,
     mut stop: watch::Receiver<()>,
+    mut roster: mpsc::Receiver<RosterReply>,
 ) {
     let mut peers = Peers::new();
     reconcile(
@@ -450,6 +507,12 @@ async fn poll(
             _ = ticks.tick() => {
                 if active.is_empty() && pending.information.is_empty() {
                     pending.information.extend(selected(&peers));
+                }
+            }
+            Some(reply) = roster.recv() => {
+                if !reply.is_closed() {
+                    let views = node.peers().snapshot().into_iter().map(PeerView::from).collect();
+                    let _ = reply.send(views);
                 }
             }
         }

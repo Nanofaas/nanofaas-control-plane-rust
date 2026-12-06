@@ -28,7 +28,7 @@ pub(crate) enum Decision {
 }
 
 impl Decision {
-    fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         matches!(self, Self::Forced | Self::Selected)
     }
 }
@@ -152,7 +152,7 @@ pub(crate) struct PingTarget {
     membership: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "p2p-membership-preview"))]
 pub(crate) struct PeerSnapshot<'a> {
     pub(crate) id: &'a str,
     pub(crate) address: &'a str,
@@ -345,7 +345,7 @@ impl PeerTable {
         Some((&peer.address, peer.activation))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) fn snapshot(&self) -> Vec<PeerSnapshot<'_>> {
         let mut peers: Vec<_> = self
             .peers

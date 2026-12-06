@@ -372,7 +372,12 @@ mod tests {
     #[tokio::test]
     async fn runtime_roster_accepts_announced_endpoints_and_removes_departed_peers() {
         use crate::config::{Config, P2pMembershipConfig};
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
         use std::sync::atomic::{AtomicBool, Ordering};
+        use tower::ServiceExt;
 
         let respond = Arc::new(AtomicBool::new(false));
         let polled = Arc::new(tokio::sync::Notify::new());
@@ -412,6 +417,7 @@ mod tests {
             experimental_in_memory: true,
             p2p_membership: P2pMembershipConfig {
                 enabled: true,
+                admin_enabled: true,
                 external_host: Some("127.0.0.1".into()),
                 node_id: Some("edge".into()),
                 invocation_uri: Some("http://127.0.0.1:8080".into()),
@@ -481,6 +487,31 @@ mod tests {
             reader
         };
 
+        let routes = runtime.admin_routes().unwrap();
+        let roster_request = || {
+            routes.clone().oneshot(
+                Request::get("/v1/admin/p2p/peers")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let roster_json = |response: axum::response::Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), 8192).await.unwrap(),
+            )
+            .unwrap()
+        };
+        let report = roster_json(roster_request().await.unwrap()).await;
+        assert_eq!(report.as_array().unwrap().len(), 1);
+        assert_eq!(report[0]["id"], "fixture");
+        assert_eq!(report[0]["address"], peer.address().to_string());
+        assert_eq!(report[0]["mode"], "AUTO");
+        assert_eq!(report[0]["active"], true);
+        assert_eq!(report[0]["reason"], "selected");
+        assert_eq!(report[0]["coord"], serde_json::json!([0.0, 0.0, 0.0]));
+        assert!(report[0].get("rttMs").is_some());
+
         peer.close().await.unwrap();
         let _ = tokio::time::timeout(
             Duration::from_secs(8),
@@ -493,6 +524,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(runtime.endpoints().is_empty());
+        let report = roster_json(roster_request().await.unwrap()).await;
+        assert_eq!(report, serde_json::json!([]));
         runtime.close().await.unwrap();
         #[cfg(feature = "offload-runtime-preview")]
         assert!(reader().is_empty());
