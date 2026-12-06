@@ -155,7 +155,10 @@ enum Command {
         permit: tokio::sync::OwnedSemaphorePermit,
         reply: oneshot::Sender<bool>,
     },
-    Shutdown(oneshot::Sender<Result<(), ActuationError>>),
+    Shutdown {
+        reply: oneshot::Sender<Result<(), ActuationError>>,
+        final_attempt: bool,
+    },
 }
 
 pub(crate) struct LogicalEpochService {
@@ -299,20 +302,43 @@ impl LogicalEpochService {
         activate(&self.current, session, epoch).await
     }
 
-    /// Join the owner only after completing cleanup. Failed drains can be retried.
+    /// Join after cleanup. Keep the owner available to retry a failed drain.
+    #[cfg(test)]
     pub(crate) async fn shutdown(&mut self) -> Result<(), ActuationError> {
+        self.stop(false).await
+    }
+
+    /// The server must join this owner before closing the catalog, including
+    /// when a provider error prevents retiring the active epoch.
+    #[cfg(feature = "offload-runtime-preview")]
+    pub(crate) async fn shutdown_final(&mut self) -> Result<(), ActuationError> {
+        self.stop(true).await
+    }
+
+    async fn stop(&mut self, final_attempt: bool) -> Result<(), ActuationError> {
         let Some(owner) = self.owner.as_mut() else {
             return Ok(());
         };
         let (reply, result) = oneshot::channel();
-        if self.commands.send(Command::Shutdown(reply)).await.is_ok()
-            && let Ok(result) = result.await
+        let drained = if self
+            .commands
+            .send(Command::Shutdown {
+                reply,
+                final_attempt,
+            })
+            .await
+            .is_ok()
         {
-            result?;
+            result.await.unwrap_or(Ok(()))
+        } else {
+            Ok(())
+        };
+        if !final_attempt && drained.is_err() {
+            return drained;
         }
-        let result = owner.await;
+        let joined = owner.await;
         self.owner = None;
-        result.map_err(|_| ActuationError::Phase)?
+        drained.and(joined.map_err(|_| ActuationError::Phase)?)
     }
 }
 
@@ -395,11 +421,11 @@ impl Owner {
                         drop(permit);
                         let _ = reply.send(released);
                     }
-                    Some(Command::Shutdown(reply)) => {
+                    Some(Command::Shutdown { reply, final_attempt }) => {
                         #[cfg(all(feature = "forecasting", feature = "offload-profile-api"))]
                         self.disarm();
                         let result = self.drain().await;
-                        let finished = result.is_ok();
+                        let finished = final_attempt || result.is_ok();
                         let _ = reply.send(result);
                         if finished { return Ok(()); }
                     }

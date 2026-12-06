@@ -143,7 +143,7 @@ impl OffloadRuntime {
     pub(crate) async fn close(mut self) -> io::Result<()> {
         self.ingress.publish(None);
         self.owner
-            .shutdown()
+            .shutdown_final()
             .await
             .map_err(|error| io::Error::other(format!("one-shot shutdown failed: {error:?}")))
     }
