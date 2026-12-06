@@ -19,7 +19,7 @@ use super::{
     ConfigureError, Owner,
     initiation::{Claim, Initiation, Receipt, Work},
     initiation_codec::{Message, valid_activation_delay},
-    prepare_service::{Members, Membership, PeerContact, Preparation},
+    prepare_service::{LocalContact, Members, Membership, PeerContact, Preparation, same_session},
 };
 use crate::offload_settings::LogicalWindow;
 
@@ -27,7 +27,7 @@ type Request = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
 type SendRequest = Arc<dyn Fn(String, Arc<[u8]>) -> Request + Send + Sync>;
 
 pub(crate) struct ScheduleTransport {
-    local: PeerContact,
+    local: LocalContact,
     membership: Membership,
     send: SendRequest,
 }
@@ -83,7 +83,7 @@ impl ScheduleTransport {
     /// The caller binds the initiation topic separately from auction requests.
     /// The supplied future must be cancellable by dropping it.
     pub(crate) fn new<F>(
-        local: PeerContact,
+        local: impl Fn() -> Option<PeerContact> + Send + Sync + 'static,
         membership: impl Fn() -> Members + Send + Sync + 'static,
         send: impl Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
     ) -> Self
@@ -91,7 +91,7 @@ impl ScheduleTransport {
         F: Future<Output = Option<Vec<u8>>> + Send + 'static,
     {
         Self {
-            local,
+            local: Arc::new(local),
             membership: Arc::new(membership),
             send: Arc::new(move |peer, bytes| Box::pin(send(peer, bytes))),
         }
@@ -134,6 +134,7 @@ impl Scheduled {
     fn forward(
         &mut self,
         bytes: Arc<[u8]>,
+        incarnation: Arc<str>,
         members: Members,
         parallelism: usize,
         duration: Duration,
@@ -144,6 +145,7 @@ impl Scheduled {
         }
         let send = Arc::clone(&self.transport.send);
         let membership = Arc::clone(&self.transport.membership);
+        let local = Arc::clone(&self.transport.local);
         self.forwarding = Some(tokio::spawn(async move {
             let mut tasks = JoinSet::new();
             for (peer, identity) in members.iter() {
@@ -155,9 +157,13 @@ impl Scheduled {
                 let bytes = Arc::clone(&bytes);
                 let send = Arc::clone(&send);
                 let membership = Arc::clone(&membership);
+                let local = Arc::clone(&local);
+                let incarnation = Arc::clone(&incarnation);
                 tasks.spawn(async move {
                     for attempt in 0..3 {
-                        if (membership)().get(&peer) != Some(&identity) {
+                        if !same_session(&local, &incarnation)
+                            || (membership)().get(&peer) != Some(&identity)
+                        {
                             break;
                         }
                         if matches!(timeout(duration, send(peer.clone(), Arc::clone(&bytes))).await,
@@ -224,12 +230,17 @@ impl Scheduled {
         read_only: bool,
     ) -> Option<Claim> {
         let result = peers_current
-            .then(|| self.decode_inbound(&packet))
+            .then(|| {
+                let local = (self.transport.local)()?;
+                let (message, contact) = self.decode_inbound(&packet)?;
+                Some((message, contact, local.incarnation))
+            })
             .flatten()
-            .map(|(message, contact)| {
+            .map(|(message, contact, incarnation)| {
                 let sender = (packet.sender.as_str(), contact.incarnation.as_str());
-                let local = (node_id, self.transport.local.incarnation.as_str());
+                let local = (node_id, incarnation.as_str());
                 let send = &self.transport.send;
+                let active = &self.transport.local;
                 if read_only {
                     self.initiation.existing_receipt(sender, &message, local)
                 } else {
@@ -238,7 +249,20 @@ impl Scheduled {
                         message,
                         local,
                         Instant::now(),
-                        |peer, request| send(peer, request.into()),
+                        |peer, request| {
+                            let send = Arc::clone(send);
+                            let active = Arc::clone(active);
+                            let incarnation = incarnation.clone();
+                            async move {
+                                if !same_session(&active, &incarnation) {
+                                    return None;
+                                }
+                                let reply = send(peer, request.into()).await;
+                                same_session(&active, &incarnation)
+                                    .then_some(reply)
+                                    .flatten()
+                            }
+                        },
                     )
                 }
             });
@@ -375,10 +399,14 @@ impl Owner {
         F: Future<Output = Option<Vec<u8>>>,
     {
         let scheduled = self.scheduled.as_mut().expect("scheduled owner");
-        let Some(message) = scheduled.initiation.proposal(
-            claim,
-            (&self.node_id, &scheduled.transport.local.incarnation),
-        ) else {
+        let Some(local) = (scheduled.transport.local)() else {
+            return false;
+        };
+        let incarnation: Arc<str> = local.incarnation.into();
+        let Some(message) = scheduled
+            .initiation
+            .proposal(claim, (&self.node_id, &incarnation))
+        else {
             return false;
         };
         let settings = &scheduled
@@ -395,6 +423,7 @@ impl Owner {
         };
         scheduled.forward(
             bytes.into(),
+            Arc::clone(&incarnation),
             Arc::clone(&members),
             settings.parallelism as usize,
             Duration::try_from(settings.peer_timeout).expect("positive peer timeout"),
@@ -408,7 +437,8 @@ impl Owner {
                 activation_delay: claim.delay,
             },
             scheduled_at: Some(claim.started),
-            incarnation: scheduled.transport.local.incarnation.clone(),
+            incarnation,
+            local: Arc::clone(&scheduled.transport.local),
             membership: Arc::clone(&scheduled.transport.membership),
             members: Some(members),
         };

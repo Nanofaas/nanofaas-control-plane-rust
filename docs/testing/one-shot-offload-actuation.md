@@ -849,8 +849,18 @@ prima del rientro. La fase di transizione porta lo stesso identificativo
 della sessione. Una transizione della sessione corrente continua a
 riservare il passaggio al nuovo piano. Dopo il rientro, se è ancora
 pubblicata la vecchia transizione, una nuova invocazione originale può
-usare il fallback cloud. Restano da verificare i percorsi schedulati e
-nativi P2P.
+usare il fallback cloud.
+
+Il trasporto dello scheduler legge l’endpoint corrente per le proposte
+e rifiuta i pacchetti quando la sessione locale non è disponibile.
+I retry dell’inoltro e le risposte STATUS in volo verificano
+l’incarnazione da cui è partita la richiesta. L’asta manuale o
+schedulata conserva nello stesso controllo l’incarnazione locale e
+il roster usati all’ammissione. L’attivazione ricontrolla entrambi
+prima di chiedere nuove repliche. Le fixture coprono il rifiuto
+del pacchetto durante l’isolamento, la perdita dell’endpoint durante
+l’asta e il cambio di incarnazione fra negoziazione e attivazione.
+L’invocazione HTTP nativa tra peer resta aperta.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
