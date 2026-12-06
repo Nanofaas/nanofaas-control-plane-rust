@@ -880,3 +880,18 @@ dell’inizio, allo scoccare dell’inizio e dopo. Va anche verificato il
 budget abbreviato quando l’anticipo è minore del budget dell’asta.
 Il rifiuto delle finestre oltre l’orizzonte e il limite di un giorno
 sulla durata si verificano separatamente.
+
+Il costruttore Rust V1 usa gli estremi già congelati con il forecast e
+calcola la scadenza monotona prima di avviare il coordinatore.
+Il test con orologio fermo prova un anticipo maggiore del lead, un
+budget ridotto a 10 ns e il rifiuto all’inizio esatto. Una prova
+separata usa una finestra manuale fuori griglia e verifica che gli
+estremi attraversino il coordinatore. V2 continua a richiedere
+la griglia. Il collegamento HTTP e lo scheduler V1 devono ancora
+fornire al costruttore l’osservazione UTC e la verifica di
+validità durante l’asta.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload-runtime-preview,sync-queue --lib offload_configured_epoch
+```
