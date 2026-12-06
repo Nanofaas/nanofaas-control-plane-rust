@@ -10,10 +10,11 @@ import socket
 import subprocess
 import tempfile
 import time
+from urllib.parse import quote, urlsplit
 
 
-def request(port, method, path, expected, payload=None):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+def request(port, method, path, expected, payload=None, *, host="127.0.0.1"):
+    connection = http.client.HTTPConnection(host, port, timeout=30)
     try:
         headers = {"Content-Type": "application/json"} if payload is not None else {}
         data = json.dumps(payload) if payload is not None else None
@@ -97,6 +98,7 @@ def main():
         "NANOFAAS_CONTAINERD_SYSTEMDCGROUP": "false",
     })
     binary = os.environ["NANOFAAS_NATIVE_CONTROL_PLANE_BINARY"]
+    one_shot = os.environ.get("NANOFAAS_NATIVE_ONE_SHOT_PROCESS") == "1"
     name = "native-process"
     base = f"/v1/functions/{name}"
 
@@ -109,11 +111,31 @@ def main():
             "input": {"iterations": 0, "working_set_bytes": 0, "seed": seed},
         })
         assert result["status"] == "success" and result["output"] == seed
+        return result["executionId"]
+
+    def wait_for_release(endpoint, execution):
+        address = urlsplit(endpoint)
+        deadline = time.monotonic() + 5
+        while True:
+            status = request(address.port, "GET", "/runtime/status", 200, host=address.hostname)
+            assert status["physicalReleaseProof"] is True
+            receipt = request(
+                address.port, "GET", "/runtime/executions/" + quote(execution, safe=""),
+                200, host=address.hostname,
+            )
+            if receipt["state"] == "RELEASED" and status["activeHandlers"] == 0:
+                assert receipt["executionId"] == execution and receipt["dispatchAttempt"] == "1"
+                assert receipt["incarnation"] == status["incarnation"] and receipt["handlerStarted"]
+                return
+            assert time.monotonic() < deadline, receipt
+            time.sleep(0.05)
+
+    def deployment_metadata():
+        [entry] = json.loads(catalog.read_text())["functions"]
+        return entry["deploymentMetadata"]
 
     def identities():
-        [entry] = json.loads(catalog.read_text())["functions"]
-        metadata = entry["deploymentMetadata"]
-        record = json.loads(metadata["deploymentObjects"]["containerdAttemptRecord"])
+        record = json.loads(deployment_metadata()["deploymentObjects"]["containerdAttemptRecord"])
         assert record["version"] == 2 and record["intent"] == "desired"
         return {index: attempt["identity"] for index, attempt in record["attempts"].items()}
 
@@ -131,20 +153,28 @@ def main():
         return pids
 
     with control_plane(binary, catalog, environment) as port:
-        registered = request(port, "POST", "/v1/functions", 201, {
+        function = {
             "name": name,
             "image": "registry.invalid/nanofaas/probe:sdk",
             "executionMode": "DEPLOYMENT",
             "timeoutMs": 30000,
             "concurrency": 1,
             "scalingConfig": {"minReplicas": 0, "maxReplicas": 2},
-        })
+        }
+        if one_shot:
+            function["env"] = {
+                "NANOFAAS_ONE_SHOT_PROFILE": "true",
+                "NANOFAAS_MAX_CONCURRENT_HANDLERS": "1",
+            }
+        registered = request(port, "POST", "/v1/functions", 201, function)
         assert registered["deploymentBackend"] == "containerd"
         counts(port, 0)
         live_attempts(set())
         request(port, "PUT", base + "/replicas", 200, {"replicas": 2})
         counts(port, 2)
-        invoke(port, 23)
+        execution = invoke(port, 23)
+        if one_shot:
+            wait_for_release(deployment_metadata()["effectiveEndpointUrl"], execution)
         created = identities()
         assert set(created) == {"1", "2"} and created["1"] != created["2"]
         initial_pids = live_attempts({attempt["containerId"] for attempt in created.values()})
@@ -153,13 +183,23 @@ def main():
         counts(port, 2)
         assert identities() == created
         assert live_attempts(set(initial_pids)) == initial_pids
-        invoke(port, 24)
+        execution = invoke(port, 24)
+        if one_shot:
+            wait_for_release(deployment_metadata()["effectiveEndpointUrl"], execution)
         request(port, "PUT", base + "/replicas", 200, {"replicas": 1})
         counts(port, 1)
         assert identities() == {"1": created["1"]}
         if inspector is not None:
             kept = created["1"]["containerId"]
             assert live_attempts({kept}) == {kept: initial_pids[kept]}
+        if one_shot:
+            request(port, "PUT", base + "/replicas", 200, {"replicas": 0})
+            counts(port, 0)
+            live_attempts(set())
+            request(port, "PUT", base + "/replicas", 200, {"replicas": 1})
+            counts(port, 1)
+            assert identities()["1"] != created["1"]
+            wait_for_release(deployment_metadata()["effectiveEndpointUrl"], invoke(port, 25))
         request(port, "DELETE", base, 204)
         assert request(port, "GET", "/v1/functions", 200) == []
         assert json.loads(catalog.read_text())["functions"] == []
@@ -167,7 +207,10 @@ def main():
 
     if inspector is not None:
         print("daemonInventoryVerified=true restartRetainsTaskPids=true")
-    print("backend=containerd scale=0→2→1 restartRetainsIdentity=true invoke=200 delete=204")
+    if one_shot:
+        print("backend=containerd oneShot=true scale=0→2→1→0→1 restartRetainsIdentity=true invoke=200 delete=204")
+    else:
+        print("backend=containerd scale=0→2→1 restartRetainsIdentity=true invoke=200 delete=204")
 
 
 if __name__ == "__main__":

@@ -1022,3 +1022,19 @@ Al tentativo successivo ripristina entrambe le repliche con il PID
 originale ancora attivo. Una riduzione interrotta rimuove soltanto
 l’indice in eccesso. La fixture usa anche un task vivo senza prova
 SDK per verificare che una crescita mancata non inneschi riparazioni.
+
+
+### Ciclo one-shot eseguito dal binario Linux
+
+Il binario compilato con `containerd-backend` abilita la modalità
+quando il provider containerd è selezionato e la funzione imposta
+`NANOFAAS_ONE_SHOT_PROFILE=true`. La modalità ordinaria usa la stessa
+build. L’osservatore delle ricevute viene avviato con gli slot one-shot
+e chiuso con il control plane.
+
+La fixture a processo separato usa `NANOFAAS_NATIVE_ONE_SHOT_PROCESS=1`
+con la rootfs SDK originale e il probe di inventario. Verifica
+`0 → 2 → 1 → 0 → 1`, ricevute `RELEASED` del tentativo esatto, stessi
+ID e PID dopo riavvio del control plane e inventario vuoto dopo
+DELETE. Senza la variabile la stessa fixture verifica il ciclo
+ordinario. La configurazione core continua a escludere containerd.

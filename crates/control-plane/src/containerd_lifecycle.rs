@@ -8,11 +8,8 @@ use std::{
     time::Duration,
 };
 
-#[cfg(test)]
 use tokio::sync::{Mutex as TokioMutex, Notify};
-#[cfg(test)]
 use tokio::task::{AbortHandle, JoinHandle};
-#[cfg(test)]
 use tokio::time::sleep;
 
 use nanofaas_containerd_transport_probe::{
@@ -22,7 +19,6 @@ use nanofaas_containerd_transport_probe::{
 use nanofaas_protocol::{FunctionSpec, ResourceSpec};
 
 use crate::container_env::runtime_environment;
-#[cfg(test)]
 use crate::container_one_shot::{OneShotLease, OneShotReplica};
 use crate::container_ports::{FUNCTION_PORT, host_url};
 use crate::container_readiness::ReadinessProbe;
@@ -41,8 +37,7 @@ use crate::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
 
-/// The private composition publishes ordinary deployments until the one-shot
-/// observer and durable lifecycle are connected.
+/// One-shot deployments use physical SDK receipts instead of ordinary leases.
 pub(crate) fn supports_ordinary_dispatch(spec: &FunctionSpec) -> bool {
     !crate::container_one_shot::enabled_for(spec)
 }
@@ -220,7 +215,6 @@ pub(crate) enum LifecycleError {
     MissingRecord,
     PendingRecord,
     CleanupIntentRequired,
-    #[cfg(test)]
     DrainPending,
     Namespace,
     Connect(String),
@@ -239,7 +233,6 @@ impl fmt::Display for LifecycleError {
             Self::CleanupIntentRequired => {
                 out.write_str("containerd removal requires a durable cleanup intent")
             }
-            #[cfg(test)]
             Self::DrainPending => out.write_str("containerd one-shot drain is pending"),
             Self::Namespace => out.write_str("invalid containerd namespace"),
             Self::Connect(error) => write!(out, "cannot connect to containerd ({error})"),
@@ -258,7 +251,6 @@ impl std::error::Error for LifecycleError {
             Self::Transfer(error) => Some(error),
             Self::Image(error) => Some(error),
             Self::Attempt(error) => Some(error),
-            #[cfg(test)]
             Self::DrainPending => None,
             Self::MissingRecord
             | Self::PendingRecord
@@ -365,7 +357,6 @@ pub(crate) struct PreparedDeployment {
 /// Admission prepared outside locks and published only after the Desired save.
 pub(crate) enum ReadyMembership {
     Ordinary(Vec<RecoveredReplica>),
-    #[cfg(test)]
     OneShot {
         endpoint: String,
         slots: Vec<Arc<OneShotReplica>>,
@@ -383,7 +374,6 @@ impl ReadyMembership {
     pub(crate) fn endpoint(&self) -> Option<&str> {
         match self {
             Self::Ordinary(members) => members.first().map(|member| member.endpoint.as_str()),
-            #[cfg(test)]
             Self::OneShot { endpoint, .. } => Some(endpoint),
         }
     }
@@ -393,7 +383,7 @@ impl ReadyMembership {
         admission: Option<&Arc<ContainerdAdmission>>,
         function: &str,
         concurrency: Option<i32>,
-        _config: &ContainerdConfig,
+        config: &ContainerdConfig,
     ) -> bool {
         match self {
             Self::Ordinary(members) => {
@@ -402,9 +392,8 @@ impl ReadyMembership {
                 }
                 true
             }
-            #[cfg(test)]
             Self::OneShot { slots, probe, .. } => admission.is_some_and(|admission| {
-                admission.install_one_shot(function, slots, &probe, _config.readiness_poll_interval)
+                admission.install_one_shot(function, slots, &probe, config.readiness_poll_interval)
             }),
         }
     }
@@ -423,7 +412,6 @@ impl ReadyMembership {
                 }
                 true
             }
-            #[cfg(test)]
             Self::OneShot { slots, .. } => {
                 admission.is_some_and(|admission| admission.extend_one_shot(function, slots))
             }
@@ -431,7 +419,6 @@ impl ReadyMembership {
     }
 }
 
-#[cfg(test)]
 pub(crate) async fn prove_one_shot_membership(
     members: Vec<RecoveredReplica>,
     admission: &ContainerdAdmission,
@@ -473,12 +460,11 @@ impl PreparedDeployment {
         &self,
         config: &ContainerdConfig,
         spec: &FunctionSpec,
-        _admission: Option<&Arc<ContainerdAdmission>>,
+        admission: Option<&Arc<ContainerdAdmission>>,
     ) -> Result<ReadyMembership, LifecycleError> {
         let members = self.launch_ready(config, spec).await?;
-        #[cfg(test)]
         if crate::container_one_shot::enabled_for(spec) {
-            let admission = _admission.ok_or(LifecycleError::Unready)?;
+            let admission = admission.ok_or(LifecycleError::Unready)?;
             return prove_one_shot_membership(members, admission).await;
         }
         Ok(members.into())
@@ -685,7 +671,6 @@ impl ScaleAttempts {
             })
     }
 
-    #[cfg(test)]
     pub(crate) async fn drain_one_shot_departures(
         &self,
         config: &ContainerdConfig,
@@ -1134,13 +1119,11 @@ pub(crate) async fn recover_desired_membership(
 /// composition ends the loop without a task per attempt. It waits on the
 /// membership's buffered send wake: an idle or ordinary composition performs
 /// no receipt probe, and each pass scans only slots currently in Sent state.
-#[cfg(test)]
 struct ReleaseObserver {
     abort: AbortHandle,
     handle: TokioMutex<Option<JoinHandle<()>>>,
 }
 
-#[cfg(test)]
 #[derive(Default)]
 enum ObserverLifecycle {
     #[default]
@@ -1154,13 +1137,10 @@ enum ObserverLifecycle {
 #[derive(Default)]
 pub(crate) struct ContainerdAdmission {
     functions: Mutex<BTreeMap<String, FunctionMembership>>,
-    #[cfg(test)]
     wake: Arc<Notify>,
-    #[cfg(test)]
     observer: Mutex<ObserverLifecycle>,
 }
 
-#[cfg(test)]
 impl Drop for ContainerdAdmission {
     fn drop(&mut self) {
         self.begin_shutdown();
@@ -1169,9 +1149,7 @@ impl Drop for ContainerdAdmission {
 
 enum FunctionMembership {
     Ordinary(OrdinaryMembership),
-    /// Physical one-shot slots remain a private test composition until the
-    /// observer and durable lifecycle are connected to production registration.
-    #[cfg(test)]
+    /// Admission for replicas that prove physical handler release.
     OneShot(Vec<Arc<OneShotReplica>>),
 }
 
@@ -1191,14 +1169,12 @@ impl FunctionMembership {
 
 impl ContainerdAdmission {
     /// The single buffered wake shared by this composition's one-shot slots.
-    /// A fixture that builds a slot for this admission must pass this handle so
+    /// A slot built for this admission uses this handle so
     /// a sent dispatch wakes the bounded observer.
-    #[cfg(test)]
     pub(crate) fn one_shot_wake(&self) -> Arc<Notify> {
         Arc::clone(&self.wake)
     }
 
-    #[cfg(test)]
     fn spawn_release_observer(
         self: &Arc<Self>,
         readiness: &ReadinessProbe,
@@ -1235,7 +1211,6 @@ impl ContainerdAdmission {
     }
 
     /// Clone only sent slots. Reserved and idle slots never allocate or probe.
-    #[cfg(test)]
     fn sent_slots(&self) -> Vec<Arc<OneShotReplica>> {
         let functions = self
             .functions
@@ -1252,7 +1227,6 @@ impl ContainerdAdmission {
 
     /// Fence one-shot slots and abort receipt I/O. Installation and shutdown
     /// take the observer mutex before the membership mutex.
-    #[cfg(test)]
     pub(crate) fn begin_shutdown(&self) {
         let mut lifecycle = self
             .observer
@@ -1283,7 +1257,6 @@ impl ContainerdAdmission {
     }
 
     /// Keep the join handle owned by the admission if awaiting it is cancelled.
-    #[cfg(test)]
     pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
         self.begin_shutdown();
         let observer = {
@@ -1309,7 +1282,6 @@ impl ContainerdAdmission {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn can_grow_one_shot(
         &self,
         function: &str,
@@ -1339,7 +1311,6 @@ impl ContainerdAdmission {
             })
     }
 
-    #[cfg(test)]
     fn extend_one_shot(&self, function: &str, new_slots: Vec<Arc<OneShotReplica>>) -> bool {
         let observer = self
             .observer
@@ -1365,7 +1336,6 @@ impl ContainerdAdmission {
         true
     }
 
-    #[cfg(test)]
     fn fence_one_shot(
         &self,
         function: &str,
@@ -1425,7 +1395,6 @@ impl ContainerdAdmission {
                 membership.pool.close();
                 Some(ContainerdDrain(membership))
             }
-            #[cfg(test)]
             FunctionMembership::OneShot(_) => None,
         }
     }
@@ -1447,7 +1416,6 @@ impl ContainerdAdmission {
             .or_insert_with(FunctionMembership::ordinary)
         {
             FunctionMembership::Ordinary(membership) => membership,
-            #[cfg(test)]
             FunctionMembership::OneShot(_) => return,
         };
         let ids = members
@@ -1487,7 +1455,6 @@ impl ContainerdAdmission {
             .or_insert_with(FunctionMembership::ordinary)
         {
             FunctionMembership::Ordinary(membership) => membership,
-            #[cfg(test)]
             FunctionMembership::OneShot(_) => return,
         };
         for member in members {
@@ -1521,7 +1488,6 @@ impl ContainerdAdmission {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let membership = match functions.get_mut(function) {
             Some(FunctionMembership::Ordinary(membership)) => membership,
-            #[cfg(test)]
             Some(FunctionMembership::OneShot(slots)) => {
                 slots.retain(|slot| {
                     let Some(id) = attempt_ids
@@ -1561,7 +1527,6 @@ impl ContainerdAdmission {
                 .unwrap_or_else(|error| error.into_inner());
             let membership = match functions.get(function) {
                 Some(FunctionMembership::Ordinary(membership)) => membership,
-                #[cfg(test)]
                 Some(FunctionMembership::OneShot(_)) => return false,
                 None => return true,
             };
@@ -1588,7 +1553,6 @@ impl ContainerdAdmission {
             FunctionMembership::Ordinary(membership) => {
                 membership.endpoints.get(attempt_id).cloned()
             }
-            #[cfg(test)]
             FunctionMembership::OneShot(_) => None,
         }
     }
@@ -1602,7 +1566,6 @@ impl ContainerdAdmission {
                 FunctionMembership::Ordinary(membership) => {
                     membership.endpoints.keys().cloned().collect()
                 }
-                #[cfg(test)]
                 FunctionMembership::OneShot(slots) => {
                     let mut attempts: Vec<_> = slots
                         .iter()
@@ -1622,8 +1585,8 @@ impl ContainerdAdmission {
     pub(crate) fn acquire(
         &self,
         function: &str,
-        _execution_id: &str,
-        _attempt: i32,
+        execution_id: &str,
+        attempt: i32,
     ) -> Option<ContainerdLease> {
         let functions = self
             .functions
@@ -1635,14 +1598,13 @@ impl ContainerdAdmission {
                 let endpoint = membership.endpoints.get(lease.backend()).cloned()?;
                 Some(ContainerdLease::Ordinary { lease, endpoint })
             }
-            #[cfg(test)]
             FunctionMembership::OneShot(slots) => {
-                if slots.iter().any(|slot| slot.owns_execution(_execution_id)) {
+                if slots.iter().any(|slot| slot.owns_execution(execution_id)) {
                     return None;
                 }
                 slots
                     .iter()
-                    .find_map(|slot| slot.acquire(_execution_id, _attempt))
+                    .find_map(|slot| slot.acquire(execution_id, attempt))
                     .map(ContainerdLease::OneShot)
             }
         }
@@ -1650,8 +1612,6 @@ impl ContainerdAdmission {
 
     /// Install verified one-shot slots after the catalog has saved ownership.
     /// Slots share the admission's wake and the single receipt observer.
-    /// Available only in the private test composition.
-    #[cfg(test)]
     pub(crate) fn install_one_shot(
         self: &Arc<Self>,
         function: &str,
@@ -1711,7 +1671,6 @@ pub(crate) enum ContainerdLease {
         lease: ManagedReplicaLease,
         endpoint: String,
     },
-    #[cfg(test)]
     OneShot(OneShotLease),
 }
 
@@ -1719,7 +1678,6 @@ impl ContainerdLease {
     pub(crate) fn endpoint_url(&self) -> String {
         match self {
             Self::Ordinary { endpoint, .. } => endpoint.clone(),
-            #[cfg(test)]
             Self::OneShot(lease) => lease.endpoint_url(),
         }
     }
@@ -1727,7 +1685,6 @@ impl ContainerdLease {
     pub(crate) fn mark_dispatched(&mut self) -> bool {
         match self {
             Self::Ordinary { lease, .. } => lease.mark_dispatched(),
-            #[cfg(test)]
             Self::OneShot(lease) => lease.mark_dispatched(),
         }
     }
@@ -1828,7 +1785,6 @@ async fn observe_owned_attempt(
         .map_err(LifecycleError::Attempt)
 }
 
-#[cfg(test)]
 async fn observe_idle_owned_attempt(
     config: &ContainerdConfig,
     attempt: &AttemptRecord,
@@ -1931,7 +1887,6 @@ pub(crate) async fn plan_startup_restore(
             .map_err(|error| error.to_string())?;
     }
 
-    #[cfg(test)]
     let one_shot_probe = if supports_ordinary_dispatch(spec) || record.attempts.is_empty() {
         None
     } else {
@@ -1941,7 +1896,6 @@ pub(crate) async fn plan_startup_restore(
     for (&index, attempt) in &record.attempts {
         // Read all live one-shot attempts, including retiring indexes, before
         // either reserving a replacement or cleaning up an old identity.
-        #[cfg(test)]
         if let Some(probe) = &one_shot_probe {
             let owned = observe_idle_owned_attempt(config, attempt, probe)
                 .await
@@ -2046,7 +2000,6 @@ pub(crate) async fn cleanup_catalog_attempt(
 
 /// A saved Cleanup intent can be replayed as soon as the process restarts.
 /// Establish drain evidence before writing it for a live one-shot deployment.
-#[cfg(test)]
 pub(crate) async fn drain_one_shot_before_removal(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
@@ -2067,7 +2020,6 @@ pub(crate) async fn drain_one_shot_before_removal(
     drain_one_shot_attempts(config, &record, function, admission, 0).await
 }
 
-#[cfg(test)]
 async fn drain_one_shot_attempts(
     config: &ContainerdConfig,
     record: &AttemptsRecord,

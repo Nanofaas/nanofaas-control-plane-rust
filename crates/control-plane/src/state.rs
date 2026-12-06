@@ -13,10 +13,8 @@ use crate::containerd_lifecycle::{
         Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
     },
     classify_startup, cleanup_catalog_removal, from_settings as configure_containerd,
-    plan_startup_restore, supports_ordinary_dispatch,
+    plan_startup_restore, prove_one_shot_membership, supports_ordinary_dispatch,
 };
-#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::prove_one_shot_membership;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
@@ -1512,7 +1510,7 @@ impl AppState {
         if let Some(provider) = &self.inner.invocation.managed_container {
             provider.begin_shutdown();
         }
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(admission) = &self.inner.invocation.containerd_admission {
             admission.begin_shutdown();
         }
@@ -1595,7 +1593,7 @@ impl AppState {
         {
             failure = Some(error);
         }
-        #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(admission) = &self.inner.invocation.containerd_admission
             && let Err(error) = admission.join_shutdown().await
             && failure.is_none()
@@ -2917,7 +2915,7 @@ async fn reconcile_containerd_desired(
     registry: &mut Registry,
     provider: &ContainerdConfig,
     storage: &Catalog,
-    _admission: &ContainerdAdmission,
+    admission: &ContainerdAdmission,
     limits: CatalogLimits,
     max_registry_bytes: usize,
     name: &str,
@@ -2928,9 +2926,6 @@ async fn reconcile_containerd_desired(
         return Ok(Err("invalid containerd desired replica count".to_owned()));
     };
     let one_shot = !supports_ordinary_dispatch(&entry.spec);
-    if one_shot && !cfg!(test) {
-        return Ok(Err("containerd one-shot recovery is not supported".to_owned()));
-    }
     let restore = match plan_startup_restore(
         provider,
         &entry.spec,
@@ -2966,17 +2961,12 @@ async fn reconcile_containerd_desired(
         Err(reason) => return Ok(Err(reason)),
     };
     let members: ReadyMembership;
-    #[cfg(test)]
     if one_shot && !ready.is_empty() {
-        match prove_one_shot_membership(ready, _admission).await {
+        match prove_one_shot_membership(ready, admission).await {
             Ok(verified) => members = verified,
             Err(error) => return Ok(Err(error.to_string())),
         }
     } else {
-        members = ready.into();
-    }
-    #[cfg(not(test))]
-    {
         members = ready.into();
     }
     let endpoint = members.endpoint().map(str::to_owned);

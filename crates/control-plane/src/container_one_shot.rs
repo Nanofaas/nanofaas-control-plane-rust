@@ -125,9 +125,8 @@ impl OneShotReplica {
         self.0.engine_id == engine_id && self.0.incarnation == incarnation
     }
 
-    /// Exact Engine identity of this physical slot. Used by the private
-    /// containerd admission fixture to key one-shot membership.
-    #[cfg(test)]
+    /// Exact Engine identity used to key containerd one-shot membership.
+    #[cfg(any(test, all(feature = "containerd-backend", target_os = "linux")))]
     pub(crate) fn engine_id(&self) -> &str {
         &self.0.engine_id
     }

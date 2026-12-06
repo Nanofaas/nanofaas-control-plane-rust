@@ -114,8 +114,10 @@ registrare una funzione direttamente a zero con il daemon assente
 e riattivarla con un PUT sia a caldo sia dopo il riavvio. Il recupero
 di una transizione interrotta verifica lo stato SDK di ogni task vivo
 prima di sostituire o rimuovere repliche. Conserva l’identità e il PID
-dei superstiti. Per one-shot restano l’attivazione nel binario e
-l’esposizione nelle ricette pubbliche.
+dei superstiti. Anche il binario Linux compilato con `containerd-backend`
+esegue il ciclo one-shot quando la funzione lo richiede. La prova a
+processo separato verifica ricevute SDK, PID dopo riavvio e inventario
+vuoto dopo DELETE. Resta l’esposizione nelle ricette pubbliche.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)

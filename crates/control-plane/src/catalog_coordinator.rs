@@ -84,13 +84,12 @@ use tokio::time::Instant;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdConfig, LifecycleError, PreparedDeployment, ReadyMembership, ScaleAttempts, classify_startup,
-    cleanup_catalog_removal, empty_desired_objects, load_scale_attempts, observe_tracked_replicas,
-    prepare_catalog_cleanup, prepare_growth, prepare_many, supports_ordinary_dispatch,
+    cleanup_catalog_removal, drain_one_shot_before_removal, empty_desired_objects, load_scale_attempts,
+    observe_tracked_replicas, prepare_catalog_cleanup, prepare_growth, prepare_many,
+    prove_one_shot_membership, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
-use crate::containerd_lifecycle::{
-    PreparedAttempt, drain_one_shot_before_removal, prepare, prove_one_shot_membership,
-};
+use crate::containerd_lifecycle::{PreparedAttempt, prepare};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
@@ -1924,12 +1923,6 @@ impl CatalogCoordinator {
                 "containerd registration requires DEPLOYMENT execution mode".to_owned(),
             ));
         }
-        if !cfg!(test) && !supports_ordinary_dispatch(&spec.to_function_spec()) {
-            return Err(MutationError::Unsupported(
-                "containerd one-shot registration is not supported for this configuration"
-                    .to_owned(),
-            ));
-        }
         self.lock_registry()
             .validate_register(&spec.name, self.limits.max_functions)?;
         Ok(())
@@ -2006,7 +1999,6 @@ impl CatalogCoordinator {
     ) -> Result<MutationOutcome, MutationError> {
         self.validate_containerd_registration(spec)?;
         let desired = containerd_desired_replicas(spec);
-        #[cfg(test)]
         if desired == 0 && !supports_ordinary_dispatch(&spec.to_function_spec()) {
             return self.run_containerd_empty_register(spec).await;
         }
@@ -2146,11 +2138,6 @@ impl CatalogCoordinator {
             return Ok(MutationOutcome::NotFound);
         };
         let one_shot = !supports_ordinary_dispatch(&entry.spec);
-        if one_shot && !cfg!(test) {
-            return Err(MutationError::Unsupported(
-                "containerd one-shot deletion is not supported".to_owned(),
-            ));
-        }
         let ownership_objects: Vec<_> = candidate
             .recovery_names_for(CONTAINERD_BACKEND_ID)
             .into_iter()
@@ -2167,7 +2154,6 @@ impl CatalogCoordinator {
             },
         )?;
 
-        #[cfg(test)]
         if one_shot {
             drain_one_shot_before_removal(
                 config,
@@ -2302,11 +2288,6 @@ impl CatalogCoordinator {
             )
         };
         let one_shot = !supports_ordinary_dispatch(&spec);
-        if one_shot && !cfg!(test) {
-            return Err(MutationError::Unsupported(
-                "containerd one-shot scaling is not supported".to_owned(),
-            ));
-        }
         let image_reference = spec.image.clone().ok_or(MutationError::Provider)?;
 
         // Ambiguous ownership anywhere in the containerd catalog fences the
@@ -2332,7 +2313,6 @@ impl CatalogCoordinator {
 
         let admission = self.invocation.containerd_admission.as_ref();
         let starting_empty = one_shot && current_endpoint.is_none();
-        #[cfg(test)]
         if one_shot {
             if !attempts.departing_indices(desired).is_empty() {
                 attempts
@@ -2439,11 +2419,9 @@ impl CatalogCoordinator {
                 .map(|(_, member)| (member.attempt_id().to_owned(), member.endpoint.clone()))
                 .collect();
 
-            #[cfg(test)]
             let indices: Vec<_> = ready.iter().map(|(index, _)| *index).collect();
             let members: Vec<_> = ready.into_iter().map(|(_, member)| member).collect();
             let membership: ReadyMembership;
-            #[cfg(test)]
             if one_shot {
                 if let Some(error) = failure.take() {
                     return Err(map_containerd_prepare_error(error));
@@ -2458,10 +2436,6 @@ impl CatalogCoordinator {
                     attempts.mark_published(index).map_err(map_containerd_prepare_error)?;
                 }
             } else {
-                membership = members.into();
-            }
-            #[cfg(not(test))]
-            {
                 membership = members.into();
             }
 
