@@ -531,3 +531,41 @@ fn forecast_trace_fragment_composes_with_and_without_runtime_config() {
     }
     assert!(core["paths"].get("/v1/admin/forecasting/trace").is_none());
 }
+
+#[test]
+fn p2p_fragment_composes_the_pinned_admin_operations() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let p2p = read_json(&manifest_path("src/openapi/p2p-discovery.json"));
+    let document =
+        compose(&core, &[("p2p-discovery".into(), p2p.clone())]).expect("P2P fragment composes");
+    let operations: &[(&str, &[&str])] = &[
+        ("/v1/admin/p2p/config", &["get", "patch"]),
+        ("/v1/admin/p2p/information", &["get"]),
+        ("/v1/admin/p2p/overrides", &["delete"]),
+        ("/v1/admin/p2p/peers", &["get"]),
+        ("/v1/admin/p2p/peers/{id}", &["put"]),
+        ("/v1/admin/p2p/peers/{id}/information", &["get"]),
+        ("/v1/admin/p2p/state", &["get", "put"]),
+    ];
+    assert_eq!(p2p["paths"].as_object().unwrap().len(), operations.len());
+    for (path, methods) in operations {
+        assert!(core["paths"].get(path).is_none(), "{path}");
+        let item = document["paths"][path].as_object().unwrap();
+        assert_eq!(item.len(), methods.len(), "{path}");
+        for method in *methods {
+            assert!(item.contains_key(*method), "{method} {path}");
+        }
+    }
+
+    let state = &document["paths"]["/v1/admin/p2p/state"];
+    for code in ["200", "400", "404", "409"] {
+        assert!(state["put"]["responses"].get(code).is_some(), "{code}");
+    }
+    let schemas = &document["components"]["schemas"];
+    assert_eq!(
+        schemas["P2pState"]["properties"]["state"]["enum"],
+        serde_json::json!(["ACTIVE", "ISOLATED", "LEFT"])
+    );
+    assert_eq!(schemas["P2pState"]["additionalProperties"], false);
+    assert_eq!(schemas["P2pConfigPatch"]["additionalProperties"], false);
+}

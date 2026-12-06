@@ -107,3 +107,20 @@ No SDK/TLS runtime probes or full workspace suite were repeated for this
 build-only change. Existing route tests were not weakened or modified. Exact
 source and evidence hashes are recorded in
 [m3-openapi-composition-verification.json](m3-openapi-composition-verification.json).
+
+## P2P administration fragment
+
+The [P2P fragment](../../crates/control-plane/src/openapi/p2p-discovery.json)
+uses the seven paths and nine operations from the Java P2P module at
+`283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. The patch schema marks
+unknown keys as invalid to reflect the existing settings validator.
+
+The composition test checks all operation methods, the participation states
+and status codes, and the absence of the seven paths from the core document.
+The fragment is ready for selection when the P2P module is enabled in the
+public recipe inventory.
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane \
+  --no-default-features --test m3_openapi_composition
+```
