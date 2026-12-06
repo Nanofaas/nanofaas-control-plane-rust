@@ -668,3 +668,27 @@ NANOFAAS_TEST_OFFLOAD_BINARY="$PWD/target/debug/nanofaas-control-plane" \
   cargo test --locked --offline --no-default-features \
     -p nanofaas-control-plane --test offload_pressure_process -- --ignored
 ```
+
+## Composizione pubblica e compatibilità V1
+
+Il descrittore Java `offload` non richiede altri moduli. Il preset
+`java-default` seleziona Kubernetes e offload. Le tre ricette one-shot
+nella baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205` selezionano anche
+Docker, P2P e forecasting. La composizione deve conservare entrambi i
+percorsi e il core deve continuare a escludere l’offload.
+
+La variante locale di `d69e39a` ottenuta togliendo il provider Docker da
+`offload-runtime-preview` non compila, sia da sola sia insieme al provider
+Kubernetes. `state.rs` e `catalog_coordinator.rs` usano `DockerLifecycle` e
+il proprietario delle repliche locali. L’offload ordinario ha già un
+percorso separato con il pool HTTP del core. La variante di prova è stata
+ripristinata dopo il controllo.
+
+Il server Rust `d69e39a`, avviato su loopback con one-shot attivo,
+restituisce `404` per `POST /v1/admin/offload/one-shot/epochs/0/prepare`.
+Lo stesso avvio risponde `200` al controllo di stato e `409` alla
+preparazione V2 prima della configurazione. L’operazione V1 è presente
+nell’OpenAPI Java e il controller delega la preparazione e l’attuazione
+alla modalità V1. `LogicalEpochService` accetta al momento solo la
+configurazione V2. La compatibilità V1 comprende configurazione,
+preparazione manuale e schedulazione, oltre alla parità OpenAPI.
