@@ -367,3 +367,23 @@ NANOFAAS_CONTROL_PLANE_BIN="$core_artifact/nanofaas-control-plane" \
   cargo test --release --locked --offline -p nanofaas-cli \
     --test cli_contract -- --include-ignored
 ```
+
+### Output di exec get
+
+Il client Java legge la risposta in un record `ExecutionStatus`
+attraverso `HttpJson`. `ExecGetCommand` stampa quel record con il mapper
+Jackson 2.23.0 e il modulo Java Time, sia in modalità singola sia in
+`--watch`. L’oracolo locale ha ricompilato i sorgenti Java fissati di
+`HttpJson`, `ExecutionStatus` ed `ErrorInfo` e ha usato il mapper di
+stampa del comando. La CLI Rust release è stata interrogata in entrambe
+le modalità con la stessa risposta HTTP su loopback.
+
+| Proprietà della fixture | stdout Java | stdout Rust corrente |
+| --- | --- | --- |
+| `startedAt: "2025-01-02T03:04:05.123456789Z"` | Numero `1735787045.123456789` | Stringa ISO |
+| `finishedAt: "2025-01-02T03:04:06Z"` | Numero `1735787046.000000000` | Stringa ISO |
+| `futureField: 42` | Campo scartato | Campo conservato |
+| Campi conosciuti omessi | Valore `null`, `coldStart` uguale a `false` | Campi assenti |
+
+L’allineamento richiede una decisione sulla compatibilità dello stdout
+Rust. Il caso è circoscritto alla proiezione CLI dello stato di esecuzione.
