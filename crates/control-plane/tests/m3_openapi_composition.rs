@@ -584,3 +584,62 @@ fn embedded_p2p_operations_are_selected_only_by_the_public_feature() {
         assert_eq!(schemas.get(name), enabled.then_some(schema));
     }
 }
+
+#[test]
+fn pinned_offload_fragment_preserves_both_one_shot_admin_protocols() {
+    let core = read_json(&manifest_path("src/openapi/core.json"));
+    let offload = read_json(&manifest_path("src/openapi/offload-one-shot.json"));
+    let document = compose(&core, &[("offload".into(), offload.clone())])
+        .expect("the pinned offload fragment composes over the core document");
+    let operations = [
+        ("/config", "put", "replaceOneShotConfig"),
+        ("/profiles/{id}", "put", "replaceOneShotProfile"),
+        ("/status", "get", "getOneShotStatus"),
+        ("/epochs/{epoch}/events", "get", "getOneShotEpochEvents"),
+        ("/epochs/{epoch}/prepare", "post", "prepareOneShotEpoch"),
+        ("/clock-health", "put", "replaceOneShotClockHealth"),
+        ("/drain-and-release", "post", "drainOneShotOwnership"),
+        (
+            "/sessions/{sessionId}/epochs/{epoch}/prepare",
+            "post",
+            "negotiateLogicalOneShotEpoch",
+        ),
+        (
+            "/sessions/{sessionId}/epochs/{epoch}/activate",
+            "post",
+            "activateLogicalOneShotEpoch",
+        ),
+        (
+            "/sessions/{sessionId}/start",
+            "post",
+            "startLogicalOneShotSession",
+        ),
+    ];
+    assert_eq!(
+        offload["paths"].as_object().unwrap().len(),
+        operations.len()
+    );
+    for (suffix, method, operation) in operations {
+        let path = format!("/v1/admin/offload/one-shot{suffix}");
+        assert_eq!(document["paths"][&path][method]["operationId"], operation);
+        assert!(core["paths"].get(&path).is_none());
+    }
+    let schemas = &document["components"]["schemas"];
+    assert_eq!(
+        schemas["OneShotConfig"]["oneOf"].as_array().unwrap().len(),
+        2
+    );
+    let invocation = &document["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"];
+    for code in ["200", "502", "504"] {
+        assert!(
+            invocation[code]["headers"]
+                .get("X-NanoFaaS-Offloaded")
+                .is_some()
+        );
+    }
+    assert!(
+        invocation["200"]["headers"]
+            .get("X-NanoFaaS-Execution-Node")
+            .is_some()
+    );
+}

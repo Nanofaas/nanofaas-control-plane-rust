@@ -692,3 +692,8 @@ nell’OpenAPI Java e il controller delega la preparazione e l’attuazione
 alla modalità V1. `LogicalEpochService` accetta al momento solo la
 configurazione V2. La compatibilità V1 comprende configurazione,
 preparazione manuale e schedulazione, oltre alla parità OpenAPI.
+
+Il frammento Rust in `crates/control-plane/src/openapi/offload-one-shot.json`
+deriva dal blob Java `660ef35d8a8540ee1ac73010e122cfffceb3faa7`. La prova del compositore controlla le
+dieci operazioni e l’overlay sull’invocazione sincrona. Il frammento è
+presente come fixture e attende il collegamento al profilo pubblico.
