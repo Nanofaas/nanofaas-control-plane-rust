@@ -835,6 +835,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p2p_membership_gossips_locally_detected_suspicion_and_death() {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let seed = MembershipService::start(bind, local("seed"), Vec::new(), 4)
+            .await
+            .unwrap();
+        let seed_address = seed.address().to_string();
+        let failing =
+            MembershipService::start(bind, local("failing"), vec![seed_address.clone()], 4)
+                .await
+                .unwrap();
+        timeout(
+            Duration::from_secs(8),
+            seed.subscribe()
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "failing")),
+        )
+        .await
+        .expect("seed must confirm the peer before it fails")
+        .unwrap();
+        let mut witness = PeerTransport::bind(bind, 4).await.unwrap();
+        let member = Arc::new(Member {
+            address: witness.address().to_string(),
+            ..local("witness")
+        });
+        let join = membership::encode(&MembershipSync {
+            kind: SyncKind::Sync,
+            sender: member.address.clone(),
+            correlation: "witness-join".into(),
+            records: vec![Arc::new(MembershipRecord {
+                member: Arc::clone(&member),
+                status: MemberStatus::Alive,
+                incarnation: 0,
+            })],
+        })
+        .unwrap();
+        p2p_transport::send(&seed_address, &join).await.unwrap();
+
+        let observation = async {
+            let mut failing = Some(failing);
+            let mut suspect = None;
+            while let Some(frame) = witness.receive().await {
+                if let Ok(request) = metadata::decode(&frame) {
+                    if let Payload::Request(target) = request.payload {
+                        assert_eq!(target.id, member.id);
+                        let reply = metadata::encode(&MetadataEnvelope {
+                            sender: member.address.clone(),
+                            correlation: request.correlation,
+                            payload: Payload::Response {
+                                member: Arc::clone(&member),
+                                bytes: Vec::new(),
+                            },
+                        })
+                        .unwrap();
+                        p2p_transport::send(&seed_address, &reply).await.unwrap();
+                    }
+                } else if let Ok(sync) = membership::decode(&frame) {
+                    if sync.kind == SyncKind::Ack && sync.correlation == "witness-join" {
+                        assert!(
+                            sync.records
+                                .iter()
+                                .any(|record| record.member.id == "failing")
+                        );
+                        drop(failing.take());
+                    }
+                } else if let Ok(ping) = detector::decode(&frame) {
+                    if ping.kind == Kind::Ping && ping.to.id == member.id {
+                        let ack = detector::encode(&DetectorMessage {
+                            kind: Kind::Ack(AckType::DestOk),
+                            sender: member.address.clone(),
+                            ..ping
+                        })
+                        .unwrap();
+                        p2p_transport::send(&seed_address, &ack).await.unwrap();
+                    }
+                } else if let Ok(protocol) = gossip::decode(&frame) {
+                    for entry in protocol.entries {
+                        if entry.record.member.id != "failing" {
+                            continue;
+                        }
+                        match entry.record.status {
+                            MemberStatus::Suspect => {
+                                assert_eq!(entry.gossiper_id, "seed");
+                                if let Some(sequence) = suspect {
+                                    assert_eq!(entry.sequence, sequence);
+                                }
+                                suspect = Some(entry.sequence);
+                            }
+                            MemberStatus::Dead => {
+                                assert_eq!(entry.gossiper_id, "seed");
+                                assert!(
+                                    entry.sequence > suspect.expect("suspicion must precede death")
+                                );
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            panic!("witness listener closed unexpectedly");
+        };
+        timeout(Duration::from_secs(17), observation)
+            .await
+            .expect("the witness must see locally generated suspicion and death gossip");
+        witness.close().await.unwrap();
+        seed.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn p2p_membership_departure_crosses_a_confirmed_relay() {
         let bind = "127.0.0.1:0".parse().unwrap();
         let relay = MembershipService::start(bind, local("relay"), Vec::new(), 4)
