@@ -216,6 +216,7 @@ mod tests {
             .arg(classpath)
             .arg(class)
             .args(args)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         crate::child_process::ChildProcess::spawn(command).unwrap()
     }
@@ -472,6 +473,65 @@ mod tests {
         let _ = java.wait().await;
         joining.close().await.unwrap();
         observation.expect("periodic membership sync did not discover the late Java seed");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires JDK 25 and the locally compiled PeerJavaJoinProbe classpath"]
+    async fn rust_seed_observes_java_graceful_departure_over_tcp() {
+        use std::time::Duration;
+
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        use crate::p2p_membership_service::MembershipService;
+
+        const CLASS: &str = "it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerJavaJoinProbe";
+        let service = MembershipService::start(
+            "127.0.0.1:0".parse().unwrap(),
+            membership_probe_member("rust-seed"),
+            Vec::new(),
+            4,
+        )
+        .await
+        .unwrap();
+        let address = service.address().to_string();
+        let mut java = start_java_membership_probe(CLASS, &[&address, "leave"]);
+        let mut stdout = BufReader::new(java.child().stdout.take().unwrap()).lines();
+        let mut stdin = java.child().stdin.take().unwrap();
+
+        let mut members = service.subscribe();
+        let ready = tokio::time::timeout(Duration::from_secs(8), async {
+            assert_eq!(
+                stdout.next_line().await.unwrap(),
+                Some(format!("ADDED {address}"))
+            );
+            members
+                .wait_for(|peers| peers.iter().any(|peer| peer.id == "java-joining"))
+                .await
+                .unwrap();
+        })
+        .await;
+        let departure = if ready.is_ok() {
+            stdin.write_all(&[1]).await.unwrap();
+            Some(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    members.wait_for(|peers| peers.is_empty()),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        drop(stdin);
+
+        let _ = java.child().start_kill();
+        let _ = java.wait().await;
+        service.close().await.unwrap();
+        ready.expect("Java peer did not join");
+        departure
+            .expect("Java peer was not ready")
+            .expect("Java peer stayed visible after announcing departure")
+            .unwrap();
     }
 
     #[tokio::test]

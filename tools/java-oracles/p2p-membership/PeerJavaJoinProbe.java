@@ -17,6 +17,8 @@ public final class PeerJavaJoinProbe {
             System.out.println("ADDED " + event.address());
             if (args.length > 1 && args[1].equals("hold")) {
                 Thread.sleep(60_000);
+            } else if (args.length > 1 && args[1].equals("leave") && System.in.read() != 1) {
+                throw new AssertionError("Rust did not request the graceful departure");
             }
         }
     }
