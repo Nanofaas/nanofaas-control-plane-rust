@@ -21,6 +21,25 @@ const DESCRIPTORS: &[&str] = &[
     include_str!("../../tests/composition/descriptors/sync-queue/module.properties"),
 ];
 
+/// Implemented modules shared by the composition tool and build script.
+/// Callers apply their own platform constraints because a build script's
+/// host may differ from the target it validates.
+pub const IMPLEMENTED_MODULES: &[&str] = &[
+    "async-queue",
+    "autoscaler",
+    "build-metadata",
+    "concurrency-control",
+    "container-deployment-provider",
+    "containerd-deployment-provider",
+    "forecasting",
+    "forecasting-wasm",
+    "k8s-deployment-provider",
+    "offload",
+    "p2p-discovery",
+    "runtime-config",
+    "sync-queue",
+];
+
 struct Module {
     default_enabled: bool,
     strong: Vec<String>,
@@ -101,7 +120,13 @@ pub fn known_ids() -> Result<Vec<String>, String> {
 }
 
 pub fn validate(requested: &[&str]) -> Result<Vec<String>, String> {
-    let modules = catalog()?;
+    validate_selection(&catalog()?, requested)
+}
+
+fn validate_selection(
+    modules: &BTreeMap<String, Module>,
+    requested: &[&str],
+) -> Result<Vec<String>, String> {
     let selected: BTreeSet<&str> = requested.iter().copied().collect();
     if selected.len() != requested.len() {
         return Err("Duplicate requested module".into());
@@ -144,7 +169,7 @@ pub fn java_default() -> Result<Vec<String>, String> {
         .filter(|(_, module)| module.default_enabled)
         .map(|(name, _)| name.as_str())
         .collect();
-    validate(&names)
+    validate_selection(&modules, &names)
 }
 
 pub fn ensure_buildable(requested: &[String], implemented: &[&str]) -> Result<(), String> {

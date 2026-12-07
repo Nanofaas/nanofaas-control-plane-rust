@@ -22,22 +22,6 @@ mod modules;
 #[path = "build_support/openapi_composition.rs"]
 mod openapi_composition;
 
-const IMPLEMENTED_MODULES: &[&str] = &[
-    "async-queue",
-    "autoscaler",
-    "build-metadata",
-    "concurrency-control",
-    "container-deployment-provider",
-    "containerd-deployment-provider",
-    "forecasting",
-    "forecasting-wasm",
-    "k8s-deployment-provider",
-    "offload",
-    "p2p-discovery",
-    "runtime-config",
-    "sync-queue",
-];
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support/openapi_composition.rs");
@@ -99,7 +83,7 @@ fn guard_direct_cargo_features() {
     let requested: Vec<&str> = selected.iter().map(String::as_str).collect();
     let validated = modules::validate(&requested)
         .unwrap_or_else(|error| panic!("invalid module feature combination: {error}"));
-    modules::ensure_buildable(&validated, IMPLEMENTED_MODULES).unwrap_or_else(|error| {
+    modules::ensure_buildable(&validated, modules::IMPLEMENTED_MODULES).unwrap_or_else(|error| {
         panic!("Cargo features select a module without an implementation: {error}")
     });
     if env::var_os("CARGO_FEATURE_CONTAINERD_DEPLOYMENT_PROVIDER").is_some()

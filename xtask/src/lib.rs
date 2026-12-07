@@ -14,25 +14,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Modules that currently have a real Rust implementation. Everything else in
-/// the pinned descriptor set is architecturally selectable but not buildable.
-pub const IMPLEMENTED_MODULES: &[&str] = &[
-    "async-queue",
-    "autoscaler",
-    "build-metadata",
-    "concurrency-control",
-    #[cfg(unix)]
-    "container-deployment-provider",
-    #[cfg(target_os = "linux")]
-    "containerd-deployment-provider",
-    "forecasting",
-    "forecasting-wasm",
-    "k8s-deployment-provider",
-    "offload",
-    "p2p-discovery",
-    "runtime-config",
-    "sync-queue",
-];
+/// Platform restrictions for the host artifact built by xtask.
+fn implemented_modules() -> Vec<&'static str> {
+    modules::IMPLEMENTED_MODULES
+        .iter()
+        .copied()
+        .filter(|id| match *id {
+            "container-deployment-provider" => cfg!(unix),
+            "containerd-deployment-provider" => cfg!(target_os = "linux"),
+            _ => true,
+        })
+        .collect()
+}
 
 /// Crates that must never enter any server-only build, including the enabled
 /// Kubernetes provider artifact.
@@ -117,9 +110,10 @@ pub fn resolve_selection(
 
 /// Architecture validity and current buildability are separate facts.
 pub fn buildability(requested: &[String]) -> (bool, Vec<String>) {
+    let implemented = implemented_modules();
     let missing: Vec<String> = requested
         .iter()
-        .filter(|name| !IMPLEMENTED_MODULES.contains(&name.as_str()))
+        .filter(|name| !implemented.contains(&name.as_str()))
         .cloned()
         .collect();
     (missing.is_empty(), missing)
@@ -622,7 +616,7 @@ pub fn run_build(
     output: &Path,
     repo: &Path,
 ) -> Result<BuildOutcome, String> {
-    modules::ensure_buildable(requested, IMPLEMENTED_MODULES)?;
+    modules::ensure_buildable(requested, &implemented_modules())?;
     preflight_output(output)?;
 
     let before = read_source_state(repo)?;
