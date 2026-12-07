@@ -9,7 +9,7 @@ in locale con lo SDK Rust originale. Le prove coprono V1 manuale e
 schedulato e l’inoltro tra due nodi in V1 e V2. La composizione, i limiti
 e il lavoro ancora aperto sono nella [roadmap](docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo).
 
-Il core release Linux x86_64 occupa **7,24 MiB**. La ripetizione del
+Il checkpoint di riferimento del core Linux x86_64 occupa **7,24 MiB** in release. La ripetizione del
 carico di riferimento ha misurato **7,95 MiB di picco RSS mediano** e
 ha completato tutte le 209.999 richieste inviate. Il generatore ha
 saltato uno slot. I risultati valgono per richieste JSON da 1 KiB,
@@ -18,6 +18,8 @@ concorrenza 16 e retry disabilitato. [Misura e protocollo](docs/testing/composit
 Il [bundle locale Docker one-shot](docs/testing/composition-progress.md#bundle-locale-docker-one-shot)
 include il control plane, la funzione di prova originale, l’OpenAPI
 servito, i manifest e i checksum.
+
+## Primi checkpoint del porting
 
 **Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.
 
@@ -77,7 +79,7 @@ sono accettati dopo la matrice indipendente sulle quattro composizioni e 25 nuov
 prove di processo. I gauge di carico restano legati ai moduli di coda, come nel
 wiring Java. Timer e profilo ADVANCED sono ora accettati; il controllo del carico resta aperto.
 
-## Avvio della slice attuale
+## Avvio del core senza moduli
 
 Richiede la toolchain indicata in `rust-toolchain.toml` e un linker C disponibile.
 Sulla macchina di sviluppo, la toolchain locale si attiva con
@@ -95,7 +97,7 @@ lavoro del processo; `--catalog-path PATH` lo sostituisce e
 (il flag vince). `--catalog-max-bytes N` limita il documento serializzato
 (default provvisorio 8 MiB). Il catalogo viene caricato prima di aprire le
 porte; un catalogo malformato, con schema sconosciuto o oltre i limiti blocca
-l'avvio senza servire porte. La slice attuale gestisce
+l'avvio senza servire porte. Il core gestisce
 registrazione/lista/lettura/cancellazione, PATCH secondo il contratto Java,
 invocazioni LOCAL identity ed EXTERNAL con retry limitati (default Java `maxRetries: 3`), callback,
 stato delle esecuzioni e binding idempotente per `Idempotency-Key` non blank
@@ -103,13 +105,18 @@ stato delle esecuzioni e binding idempotente per `Idempotency-Key` non blank
 Le registrazioni gestite con provider non disponibile restano record di
 recupero nascosti, riservano il nome e rispondono 409
 `FUNCTION_APPLICATION_PENDING`; un DELETE non le dimentica finché il backend non
-è disponibile. Provider DEPLOYMENT e route repliche sono ancora rifiutati esplicitamente.
+è disponibile. Per registrare funzioni `DEPLOYMENT` e gestire le repliche, selezionare
+un provider nelle ricette descritte nella sezione [Build con manifest](#build-con-manifest).
 La coda asincrona è disponibile con la feature opzionale `async-queue`; il core
 senza moduli continua a rispondere 501 a `:enqueue`. Vedere
 [funzionalità e limiti verificati](docs/testing/server-progress.md),
 [catalogo M2 Task 4](docs/testing/catalog-progress.md),
 [retry M2 Task 2b](docs/testing/retry-progress.md) e
 [idempotenza M2 Task 3b](docs/testing/idempotency-progress.md).
+
+## Checkpoint di configurazione M2
+
+Gli stati dei task in questa sezione si riferiscono al relativo checkpoint.
 
 La consegna **M2 Task 5b3a** (accettata dopo verifica indipendente) riconosce
 venti input canonici Java per i meccanismi già esistenti: le due porte, il
@@ -220,7 +227,7 @@ verificata con 453 test workspace e prove TCP di saturazione in entrambe le
 direzioni. [Evidenza e limiti](docs/testing/management-capacity-progress.md).
 
 
-### Profilo edge per payload piccoli
+## Profilo edge per payload piccoli
 
 Esempio opt-in con 16 socket API, richieste JSON fino a 64 KiB e risposte
 upstream fino a 1 MiB per tentativo.
