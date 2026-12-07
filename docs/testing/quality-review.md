@@ -244,3 +244,12 @@ la stessa sequenza osservata nell’oracolo Java. Lo store delle
 prenotazioni centralizza la rimozione e restituisce il payload al
 chiamante, che lo rilascia fuori dal lock. Passano 113 prove mirate
 sullo scheduler, 30 sull’idempotenza e 21 sullo store pending.
+
+L’artefatto core `356e74f`, costruito da `xtask`, pesa 7.592.552
+byte. Su loopback, un campione di 10 s a 100 invocazioni/s con
+concorrenza 16 e upstream simulato da 5 ms ha completato tutte le
+1.000 richieste. Picco RSS del solo control plane 6.574.080 byte,
+p95 6,78 ms. È un campione breve con metriche soak. I comandi
+nella [procedura footprint](m2-core-checkpoint-footprint.md#riproduzione)
+valgono anche qui, con ambiente isolato e opzioni
+`--smoke --idle-seconds 5 --load-seconds 10 --rate 100 --concurrency 16 --cycles 0`.
