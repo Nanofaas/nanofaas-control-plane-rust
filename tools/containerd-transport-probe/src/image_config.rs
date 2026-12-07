@@ -3,7 +3,7 @@
 use std::{fmt, time::Duration};
 
 use containerd_client::{Client, services::v1::GetImageRequest, tonic::Code, types::Platform};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 
 use crate::{ContentError, SnapshotError, read_image_blob, unpacked_overlayfs_parent};
 
@@ -146,7 +146,7 @@ pub async fn load_image(
     let mut media_type = target.media_type;
     let mut body = read(&target.digest, target.size).await?;
     if matches!(media_type.as_str(), OCI_INDEX | DOCKER_INDEX) {
-        let index: Index = parse(&body)?;
+        let index: Index = parse(body)?;
         verify_document(
             index.schema_version,
             index.media_type.as_deref(),
@@ -173,7 +173,7 @@ pub async fn load_image(
             "unsupported image manifest descriptor type",
         ));
     }
-    let manifest: Manifest = parse(&body)?;
+    let manifest: Manifest = parse(body)?;
     verify_document(
         manifest.schema_version,
         manifest.media_type.as_deref(),
@@ -185,8 +185,7 @@ pub async fn load_image(
             "unsupported image configuration descriptor type",
         ));
     }
-    let body = read(&config.digest, config.size).await?;
-    let decoded: Config = parse(&body)?;
+    let decoded: Config = parse(read(&config.digest, config.size).await?)?;
     let snapshot_parent = unpacked_overlayfs_parent(client, namespace, &config.digest, timeout)
         .await
         .map_err(ImageConfigError::Snapshot)?;
@@ -197,8 +196,8 @@ pub async fn load_image(
     })
 }
 
-fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, ImageConfigError> {
-    serde_json::from_slice(bytes).map_err(|_| ImageConfigError::Invalid("invalid OCI image JSON"))
+fn parse<T: DeserializeOwned>(bytes: Vec<u8>) -> Result<T, ImageConfigError> {
+    serde_json::from_slice(&bytes).map_err(|_| ImageConfigError::Invalid("invalid OCI image JSON"))
 }
 
 fn verify_document(
