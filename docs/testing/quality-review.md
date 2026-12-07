@@ -432,3 +432,43 @@ headless esistente evita la costruzione dell’oggetto e le scritture.
 La revisione della patch DeepSeek ha mantenuto questa costruzione lazy.
 Sono passate 363 prove Kubernetes, incluse le fixture Java, e 17 prove
 catalogo (4 ignorate).
+
+La riesecuzione con lo script versionato su `eb45862` ha completato
+9.976 esecuzioni con 92 ignorate. Conta **43.330/47.947 righe di
+prodotto (90,37%)** e 68.116/74.383 nel riepilogo LLVM (91,57%).
+
+## Registro, shutdown e packaging
+
+Il test reale del catalogo Rust riproduceva un DELETE 204 su un
+record gestito con ID backend `U+00A0`. Compilato con il JDK locale,
+`RegisteredFunction.managedDeploymentTarget` Java identifica `U+00A0`
+come backend e `U+001C` come vuoto. Il predicato Java condiviso ora
+protegge il record in Rust. Il DELETE risponde 503 e conserva il
+file byte per byte. Lo stesso predicato sceglie il fallback dei
+messaggi di errore. Passano 13 prove del catalogo core e quattro
+prove sui marker di rimozione.
+
+La revisione di `Registry` ha eliminato copie intere dei record su
+update e remove. L’accounting conta i byte dell’esatta serializzazione
+JSON mentre il serializer scrive. Una fixture confronta il totale
+con i byte effettivi anche con escape e Unicode. DeepSeek ha suggerito
+di conservare tutti i marker, ma le chiamate di recupero pubblicano
+il record dopo la conferma del provider e devono togliere il marker
+precedente. La patch mantiene i reset già previsti e il marker di
+scaling su PATCH. Passano le 41 prove del provider Kubernetes e le
+10 di recupero containerd.
+
+In `server.rs` l’arresto condivide la finalizzazione. Il `select!`
+restituisce solo il listener ancora da attendere dopo un errore.
+Il risultato prioritario si conserva e gli altri owner vengono
+comunque attesi. DeepSeek ha verificato il confine del timeout e
+l’ordine dei join. Passano 21 prove del core e del lifecycle, sei
+prove P2P con la sua composizione e la prova offload composta. Il
+ramo di errore del listener è stato controllato nel sorgente.
+
+Il packager Linux Rust ignorava una dipendenza `not found` quando
+`ldd` usciva con codice 0. Un ELF sintetico ha riprodotto quel
+risultato. La fixture osservava un tentativo di import Docker. Il
+packager rifiuta ora la libreria irrisolta prima dell’import. Passano
+le tre prove negative con Docker simulato. Il percorso Java usa
+la propria immagine JVM e non richiama questo packager.

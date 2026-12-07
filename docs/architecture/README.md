@@ -11,8 +11,9 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 |---|---|---|
 | `protocol` | Wire DTOs and shared validation; no server, CLI or provider dependency | Value objects; extend the existing contract without changing SDKs |
 | `cli` | Client commands → protocol | Client configuration; no dependency on server implementation |
-| `xtask` | Build composition and artifact validation | Build descriptors; no runtime dependency on server |
+| `xtask` | Build composition and artifact validation | The build target lock protects artifacts for a checkout and module set. Publication reserves its destination independently. The server has no runtime dependency on the builder |
 | `api`, `state` | HTTP mapping and application composition → orchestration | `AppState` wires shared handles; it must not become a second authority |
+| `server` | Own HTTP listeners and connection tasks → application and module lifecycles | One shutdown sequence closes admission, drains listeners, then joins the module and application owners. The signal deadline applies to listener drain. Offload can defer catalog closure until invocation ownership is drained and the epoch has been released |
 | `catalog_coordinator` | Serialize durable lifecycle mutations → catalog, registry and derived effects | One mutation serialization boundary. Cancellation of a caller does not cancel an accepted mutation. Expired published one-shot ownership stays fenced during recovery. The successor drains to zero and publishes before dispatch reopens |
 | `catalog` | Bounded durable storage and recovery | File snapshot; no API/provider/invocation orchestration |
 | `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs; capacity owns the shared admission-kind value, generation counters and leases; generation allocator owns identity |
