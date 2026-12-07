@@ -47,8 +47,8 @@ fn read_capped<R: Read>(
 
 /// Reads `data` as JSON, supporting the Java CLI's `@file` and `@-` forms.
 pub fn read_json_input(data: &str) -> Result<serde_json::Value, CliError> {
-    let bytes = if let Some(reference) = data.strip_prefix('@') {
-        if reference == "-" {
+    let result = if let Some(reference) = data.strip_prefix('@') {
+        let bytes = if reference == "-" {
             read_stdin_capped(
                 MAX_INPUT_BYTES,
                 "Failed to read input: @-".to_string(),
@@ -61,11 +61,12 @@ pub fn read_json_input(data: &str) -> Result<serde_json::Value, CliError> {
                 format!("Failed to read input: {data}"),
                 input_cap_message(),
             )?
-        }
+        };
+        serde_json::from_slice(&bytes)
     } else {
-        data.as_bytes().to_vec()
+        serde_json::from_str(data)
     };
-    serde_json::from_slice(&bytes).map_err(|_| CliError::Runtime("Invalid JSON input".to_string()))
+    result.map_err(|_| CliError::Runtime("Invalid JSON input".to_string()))
 }
 
 fn input_cap_message() -> String {
