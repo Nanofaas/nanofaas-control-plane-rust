@@ -76,19 +76,6 @@ impl Forecasting {
             .unwrap_or_else(|error| error.into_inner()) = selected;
     }
 
-    #[allow(dead_code, reason = "The offload module is not wired yet")]
-    pub(crate) fn forecast(
-        &self,
-        local_node: &str,
-        node: &str,
-        generation: &FunctionGeneration,
-        start: i128,
-        end: i128,
-    ) -> Option<crate::forecast_observations::ForecastEstimate> {
-        self.window(local_node, node, start, end)
-            .forecast(generation)
-    }
-
     pub(crate) fn window<'a>(
         &'a self,
         local_node: &'a str,
@@ -362,7 +349,8 @@ mod tests {
             .unwrap();
         let query = || {
             forecast
-                .forecast("edge", "edge", &generation, observed_end, forecast_end)
+                .window("edge", "edge", observed_end, forecast_end)
+                .forecast(&generation)
                 .unwrap()
         };
         let switch = |provider| {

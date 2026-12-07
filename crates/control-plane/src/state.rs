@@ -879,24 +879,6 @@ impl AppState {
         }
     }
 
-    #[cfg(feature = "forecasting")]
-    #[allow(dead_code, reason = "The offload module is not wired yet")]
-    pub(crate) fn forecast(
-        &self,
-        node: &str,
-        generation: &FunctionGeneration,
-        start: i128,
-        end: i128,
-    ) -> Option<crate::forecast_observations::ForecastEstimate> {
-        self.inner.forecast.as_ref()?.forecast(
-            &self.inner.config.forecasting.node_id,
-            node,
-            generation,
-            start,
-            end,
-        )
-    }
-
     #[cfg(test)]
     pub(crate) fn forecast_sample(
         &self,
