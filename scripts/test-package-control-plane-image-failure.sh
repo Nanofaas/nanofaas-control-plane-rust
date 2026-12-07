@@ -76,12 +76,14 @@ grep -q 'already exists' "$work/existing.err"
 
 # GNU ldd can return success while reporting an unresolved required library.
 # Give the script a socket pathname and trap any attempt to invoke Docker.
-python3 -I - "$work/local.sock" <<'PY_SOCKET'
+python3 -I - "$work" <<'PY_SOCKET'
+import os
 import socket
 import sys
 
+os.chdir(sys.argv[1])
 with socket.socket(socket.AF_UNIX) as server:
-    server.bind(sys.argv[1])
+    server.bind("local.sock")
 PY_SOCKET
 mkdir "$work/bin"
 cat > "$work/bin/ldd" <<'MOCK_LDD'
