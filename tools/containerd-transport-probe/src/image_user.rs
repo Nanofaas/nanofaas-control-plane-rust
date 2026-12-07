@@ -238,24 +238,24 @@ pub fn resolve_image_user(
     let Some(user) = user.filter(|user| !user.is_empty()) else {
         return Ok(ImageUser::default());
     };
-    let (selector, group_selector) = match user.split_once(':') {
+    let (user_selector, group_selector) = match user.split_once(':') {
         Some((user, group)) => (user, Some(group)),
         None => (user, None),
     };
-    let uid = numeric_selector(selector)?;
-    let explicit_gid = group_selector.map(numeric_selector).transpose()?;
+    let requested_uid = numeric_selector(user_selector)?;
+    let requested_gid = group_selector.map(numeric_selector).transpose()?.flatten();
 
     let account = passwd.lines().find_map(|line| {
         let mut fields = line.split(':');
         let name = fields.next()?;
         let ids = fields.nth(1).zip(fields.next());
-        let matches = match uid {
+        let matches = match requested_uid {
             Some(uid) => ids.is_some_and(|(id, _)| read_id(id) == Some(uid)),
-            None => name == selector,
+            None => name == user_selector,
         };
         matches.then_some((name, ids))
     });
-    let (name, uid, primary_gid) = match (account, uid) {
+    let (name, uid, primary_gid) = match (account, requested_uid) {
         (Some((name, fields)), _) => {
             let (uid, gid) = fields
                 .and_then(|(uid, gid)| read_id(uid).zip(read_id(gid)))
@@ -273,12 +273,12 @@ pub fn resolve_image_user(
             Some((name, fields.nth(1)?, fields.next().unwrap_or_default()))
         })
     };
-    if let Some(selector) = group_selector {
-        let gid = match explicit_gid.flatten() {
+    if let Some(group_name) = group_selector {
+        let gid = match requested_gid {
             Some(gid) => gid,
             None => {
                 let (_, gid, _) = group_entries()
-                    .find(|(name, _, _)| *name == selector)
+                    .find(|(name, _, _)| *name == group_name)
                     .ok_or(ImageUserError::UnknownGroup)?;
                 read_id(gid).ok_or(ImageUserError::InvalidAccounts)?
             }
