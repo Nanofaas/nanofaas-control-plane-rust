@@ -13,7 +13,7 @@
 //! stored choices. Every failure status returns empty vectors; a deadline, size,
 //! validation or infeasibility failure never exposes a partial plan.
 //!
-//! Compiled only in tests until the offload module is wired.
+//! Built in one-shot compositions and in unit tests.
 
 use crate::java_text::java_is_blank;
 use std::collections::HashSet;
@@ -253,7 +253,7 @@ fn solve_inner<C: Fn() -> i64>(
 
     validate(problem)?;
 
-    let nf = problem.functions.len();
+    let function_count = problem.functions.len();
 
     if problem.model == Model::LsPrX {
         return fixed(problem, limits, started, work);
@@ -271,7 +271,7 @@ fn solve_inner<C: Fn() -> i64>(
 
     // `levels` is the only per-function allocation before the full admission
     // check below. It is bounded by the function-count check above.
-    let mut levels = reserve(nf)?;
+    let mut levels = reserve(function_count)?;
     let mut sum_levels = 0u128;
     for function in &problem.functions {
         work.check_deadline()?;
@@ -292,15 +292,15 @@ fn solve_inner<C: Fn() -> i64>(
     // The compressed budget and each level count are below 2^31. The
     // preliminary byte bound keeps the function count below i64::MAX / 320.
     let stride = budget as u128 + 1;
-    let functions = nf as u128;
+    let functions = function_count as u128;
     let states = stride * sum_levels;
     let bytes = stride * (16 + 4 * functions) + 48 * sum_levels + 512 + 320 * functions;
     if states > limits.max_state_level_product() as u128 || bytes > limits.max_bytes() as u128 {
         return Err(SolveStatus::SizeLimit);
     }
 
-    let mut curves = reserve(nf)?;
-    let mut memory = reserve(nf)?;
+    let mut curves = reserve(function_count)?;
+    let mut memory = reserve(function_count)?;
     for (index, function) in problem.functions.iter().enumerate() {
         curves.push(curve(function, levels[index] as usize, work)?);
         memory.push(function.memory_mib);
@@ -311,9 +311,9 @@ fn solve_inner<C: Fn() -> i64>(
         return Err(SolveStatus::Infeasible);
     };
 
-    let mut local = reserve(nf)?;
-    let mut offload = reserve(nf)?;
-    let mut rejected = reserve(nf)?;
+    let mut local = reserve(function_count)?;
+    let mut offload = reserve(function_count)?;
+    let mut rejected = reserve(function_count)?;
     for (index, curve_points) in curves.iter().enumerate() {
         let point = curve_points[optimum.choices[index] as usize];
         local.push(point.local);
@@ -345,20 +345,20 @@ fn fixed<C: Fn() -> i64>(
     started: i64,
     work: &mut Work<'_, C>,
 ) -> Result<LocalSolution, SolveStatus> {
-    let nf = problem.functions.len();
-    let nf_i64 = nf as i64;
+    let function_count = problem.functions.len();
+    let function_count_i64 = function_count as i64;
     let fixed_bytes = 128i64
-        .checked_mul(nf_i64)
+        .checked_mul(function_count_i64)
         .and_then(|value| value.checked_add(512))
         .ok_or(SolveStatus::SizeLimit)?;
-    if nf_i64 > limits.max_state_level_product() || fixed_bytes > limits.max_bytes() {
+    if function_count_i64 > limits.max_state_level_product() || fixed_bytes > limits.max_bytes() {
         return Err(SolveStatus::SizeLimit);
     }
 
-    let mut local = filled(nf, 0.0)?;
-    let mut offload = filled(nf, 0.0)?;
-    let mut rejected = filled(nf, 0.0)?;
-    let mut replicas = filled(nf, 0i32)?;
+    let mut local = filled(function_count, 0.0)?;
+    let mut offload = filled(function_count, 0.0)?;
+    let mut rejected = filled(function_count, 0.0)?;
+    let mut replicas = filled(function_count, 0i32)?;
     let mut remaining = problem.memory_capacity_mib;
     let mut objective = 0.0;
 
