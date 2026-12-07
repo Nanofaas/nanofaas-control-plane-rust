@@ -1549,6 +1549,24 @@ fn delete_404_is_an_idempotent_success() {
 }
 
 #[test]
+fn function_delete_rejects_dot_only_names_before_sending_a_request() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![FakeResponse::new(404), FakeResponse::new(404)]);
+    let endpoint = server.url();
+    for name in [".", ".."] {
+        let run = run_cli(
+            &["--endpoint", &endpoint, "fn", "delete", name],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains("cannot be '.' or '..'"));
+    }
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
 fn delete_server_error_is_a_runtime_error() {
     let home = TempDir::new();
     let server = FakeServer::start(vec![FakeResponse::json(

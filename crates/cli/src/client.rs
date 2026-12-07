@@ -506,6 +506,15 @@ impl ControlPlaneClient {
     /// path. The base path is preserved and only query/fragment are dropped,
     /// matching `URI.resolve` on a base normalized with a trailing slash.
     fn endpoint(&self, relative: &str) -> Result<Url, ClientError> {
+        // URL parsing removes these segments and can address a different resource.
+        if relative
+            .split('/')
+            .any(|segment| matches!(segment, "." | ".."))
+        {
+            return Err(ClientError::Runtime(
+                "A resource identifier cannot be '.' or '..'".to_string(),
+            ));
+        }
         let mut base = self.base.clone();
         base.set_query(None);
         base.set_fragment(None);
