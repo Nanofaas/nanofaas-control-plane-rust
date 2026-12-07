@@ -1045,6 +1045,9 @@ Il report usa il formato bundle locale. Per NanoLab resta aperta la
 
 Il plugin Gradle al commit `f57af720766723165dfeb5e99b11cdd62b18ddcd`
 accetta il control plane `build.mode: rust` nelle ricette v2.
+Il codice verificato è pubblicato nel plugin a
+[`a383ad7`](https://github.com/Nanofaas/nanofaas-gradle-plugin/commit/a383ad7703e2053389f78cb4b0f975f32657c946),
+con lo stesso albero del commit collaudato.
 `validateRecipe` delega la selezione a `xtask`, `assembleRecipe`
 include l’artefatto Rust e `publishRecipe` pubblica con il flusso
 registry del plugin. La distribuzione contiene il riferimento al
