@@ -2,143 +2,14 @@
 
 mod common;
 
-use common::process::isolated_command;
-use common::{request, try_request};
+use common::process::{
+    ServerProcess, assert_port_closed, free_addr_pair, persistent_args, volatile_args,
+    wait_until_ready,
+};
+use common::request;
 use serde_json::json;
-use std::net::SocketAddr;
-use std::process::{Child, Output, Stdio};
-use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
-use tokio::time::sleep;
-
-const BINARY: &str = env!("CARGO_BIN_EXE_nanofaas-control-plane");
-
-struct ServerProcess {
-    child: Option<Child>,
-}
-
-impl ServerProcess {
-    fn spawn(args: &[String], envs: &[(&str, &str)]) -> Self {
-        let mut command = isolated_command(BINARY);
-        command
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (key, value) in envs {
-            command.env(key, value);
-        }
-        Self {
-            child: Some(command.spawn().expect("spawn server process")),
-        }
-    }
-
-    fn pid(&self) -> u32 {
-        self.child.as_ref().expect("child is running").id()
-    }
-
-    fn sigterm(&self) {
-        let result = unsafe { libc::kill(self.pid() as libc::pid_t, libc::SIGTERM) };
-        assert_eq!(result, 0, "SIGTERM must be delivered");
-    }
-
-    async fn wait(&mut self, limit: Duration) -> Output {
-        let deadline = Instant::now() + limit;
-        loop {
-            let child = self.child.as_mut().expect("child is running");
-            match child.try_wait().expect("poll child") {
-                Some(_) => {
-                    let child = self.child.take().expect("child is running");
-                    return child.wait_with_output().expect("collect process output");
-                }
-                None if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let child = self.child.take().expect("child is running");
-                    let output = child.wait_with_output().expect("collect process output");
-                    panic!(
-                        "server process did not exit in time; stdout={}, stderr={}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
-                None => sleep(Duration::from_millis(25)).await,
-            }
-        }
-    }
-}
-
-impl Drop for ServerProcess {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-fn free_addr() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    let addr = listener.local_addr().expect("ephemeral address");
-    drop(listener);
-    addr
-}
-
-fn free_addr_pair() -> (SocketAddr, SocketAddr) {
-    loop {
-        let first = free_addr();
-        let second = free_addr();
-        if first != second {
-            return (first, second);
-        }
-    }
-}
-
-fn flag_args(api: SocketAddr, management: SocketAddr) -> Vec<String> {
-    vec![
-        "--experimental-in-memory".to_string(),
-        "--listen".to_string(),
-        api.to_string(),
-        "--management-listen".to_string(),
-        management.to_string(),
-    ]
-}
-
-async fn wait_until_ready(process: &mut ServerProcess, addr: SocketAddr) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(response) = try_request(addr, "GET", "/actuator/health", &[], &[]).await
-            && response.status == 200
-        {
-            return;
-        }
-        let child = process.child.as_mut().expect("child is running");
-        let exited = child.try_wait().expect("poll child during readiness");
-        if exited.is_some() || Instant::now() >= deadline {
-            if exited.is_none() {
-                let _ = child.kill();
-            }
-            let output = process
-                .child
-                .take()
-                .expect("child is running")
-                .wait_with_output()
-                .expect("collect failed startup output");
-            panic!(
-                "management endpoint {addr} did not become ready; status={}, stdout={}, stderr={}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-
-async fn assert_port_closed(addr: SocketAddr) {
-    assert!(
-        TcpStream::connect(addr).await.is_err(),
-        "port {addr} must not accept connections"
-    );
-}
+use std::process::Output;
+use std::time::Duration;
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
@@ -156,16 +27,9 @@ async fn persistent_mode_starts_without_the_experimental_flag() {
     ));
     let catalog_path = directory.join("functions.json");
     let (api, management) = free_addr_pair();
-    let args = vec![
-        "--listen".to_string(),
-        api.to_string(),
-        "--management-listen".to_string(),
-        management.to_string(),
-        "--catalog-path".to_string(),
-        catalog_path.to_string_lossy().into_owned(),
-    ];
+    let args = persistent_args(api, management, &catalog_path);
     let mut process = ServerProcess::spawn(&args, &[]);
-    wait_until_ready(&mut process, management).await;
+    wait_until_ready(management).await;
     process.sigterm();
     let output = process.wait(Duration::from_secs(5)).await;
     assert!(
@@ -184,7 +48,7 @@ async fn persistent_mode_starts_without_the_experimental_flag() {
 #[tokio::test]
 async fn catalog_path_without_a_value_is_rejected_before_binding() {
     let (api, management) = free_addr_pair();
-    let mut args = flag_args(api, management);
+    let mut args = volatile_args(api, management);
     args.push("--catalog-path".to_string());
     let mut process = ServerProcess::spawn(&args, &[]);
     let output = process.wait(Duration::from_secs(5)).await;
@@ -202,7 +66,7 @@ async fn catalog_path_without_a_value_is_rejected_before_binding() {
 #[tokio::test]
 async fn volatile_mode_rejects_an_explicit_catalog_path_before_binding() {
     let (api, management) = free_addr_pair();
-    let mut args = flag_args(api, management);
+    let mut args = volatile_args(api, management);
     args.extend([
         "--catalog-path".to_string(),
         "/tmp/nanofaas-m1-catalog.json".to_string(),
@@ -237,8 +101,8 @@ async fn help_exits_zero_without_binding() {
 #[tokio::test]
 async fn custom_ports_health_and_graceful_sigterm() {
     let (api, management) = free_addr_pair();
-    let mut process = ServerProcess::spawn(&flag_args(api, management), &[]);
-    wait_until_ready(&mut process, management).await;
+    let mut process = ServerProcess::spawn(&volatile_args(api, management), &[]);
+    wait_until_ready(management).await;
 
     for path in [
         "/actuator/health",
@@ -298,8 +162,8 @@ async fn volatile_catalog_restart() {
     }))
     .expect("registration JSON");
 
-    let mut first = ServerProcess::spawn(&flag_args(api, management), &[]);
-    wait_until_ready(&mut first, management).await;
+    let mut first = ServerProcess::spawn(&volatile_args(api, management), &[]);
+    wait_until_ready(management).await;
     let response = request(
         api,
         "POST",
@@ -321,8 +185,8 @@ async fn volatile_catalog_restart() {
         stderr(&first_output)
     );
 
-    let mut second = ServerProcess::spawn(&flag_args(api, management), &[]);
-    wait_until_ready(&mut second, management).await;
+    let mut second = ServerProcess::spawn(&volatile_args(api, management), &[]);
+    wait_until_ready(management).await;
     let list = request(api, "GET", "/v1/functions", &[], &[]).await;
     assert_eq!(list.status, 200);
     assert_eq!(
@@ -356,7 +220,7 @@ async fn review_unsupported_capacity_environment_is_rejected() {
     assert_ne!(api, management, "reserved ports must differ");
 
     let mut process = ServerProcess::spawn(
-        &flag_args(api, management),
+        &volatile_args(api, management),
         &[("NANOFAAS_EXECUTION_STORE_TTL", "1s")],
     );
     let output = process.wait(Duration::from_secs(2)).await;
