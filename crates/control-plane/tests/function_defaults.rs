@@ -9,6 +9,8 @@
 
 mod common;
 
+use common::process::isolated_command;
+
 use common::process::{
     ServerProcess, assert_port_closed, free_addr_pair, persistent_args, volatile_args,
     wait_until_ready,
@@ -18,15 +20,14 @@ use serde_json::{Value, json};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(10);
 
 fn dump(args: &[&str], environment: &[(&str, &str)]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
-        .env_clear()
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
         .envs(environment.iter().copied())
         .args(args)
         .arg("--dump-config")

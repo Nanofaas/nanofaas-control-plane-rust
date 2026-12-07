@@ -1,14 +1,15 @@
 //! Minimal real metrics and effective configuration needed by local footprint runs.
 mod common;
+
+use common::process::isolated_command;
 use common::{TestServer, request};
 use nanofaas_control_plane::Config;
 use serde_json::Value;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn configuration_command(args: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
-        .env_clear()
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

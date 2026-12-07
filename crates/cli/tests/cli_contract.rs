@@ -947,6 +947,16 @@ struct RunResult {
     stderr: String,
 }
 
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    // Coverage data belongs with the parent test's LLVM profiles.
+    if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", path);
+    }
+    command
+}
+
 fn run_cli(
     args: &[&str],
     envs: &[(&str, Option<&str>)],
@@ -963,8 +973,7 @@ fn run_cli_at(
     home: &Path,
     directory: Option<&Path>,
 ) -> RunResult {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_nanofaas"));
-    command.env_clear();
+    let mut command = isolated_command(env!("CARGO_BIN_EXE_nanofaas"));
     command.env("HOME", home);
     if let Some(directory) = directory {
         command.current_dir(directory);
@@ -3144,8 +3153,7 @@ fn real_registry_process_roundtrip() {
     let api_addr = reserve_loopback_port();
     let management_addr = reserve_loopback_port();
     let mut server = ServerProcess(
-        Command::new(binary)
-            .env_clear()
+        isolated_command(binary)
             .args([
                 "--experimental-in-memory",
                 "--listen",
@@ -3500,8 +3508,7 @@ fn real_invocation_and_status_roundtrip() {
     let api_addr = reserve_loopback_port();
     let management_addr = reserve_loopback_port();
     let mut server = ServerProcess(
-        Command::new(binary)
-            .env_clear()
+        isolated_command(binary)
             .args([
                 "--experimental-in-memory",
                 "--listen",

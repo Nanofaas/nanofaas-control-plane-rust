@@ -5,15 +5,16 @@
 //! Independent startup-input and real-process checks for M2 Task 5b3a.
 mod common;
 
+use common::process::isolated_command;
+
 use common::process::{ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
 use common::request;
 use serde_json::{Value, json};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn dump(args: &[&str], environment: &[(&str, &str)]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
-        .env_clear()
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
         .envs(environment.iter().copied())
         .args(args)
         .arg("--dump-config")

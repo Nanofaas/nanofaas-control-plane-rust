@@ -1,18 +1,19 @@
 //! The explicit Rust CLI bound controls API sockets, not outbound HTTP pools.
 mod common;
+
+use common::process::isolated_command;
 use common::process::{BINARY, ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
 use common::{request, try_request};
 use nanofaas_control_plane::Config;
 use serde_json::Value;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
 fn dump(args: &[&str]) -> Output {
-    Command::new(BINARY)
-        .env_clear()
+    isolated_command(BINARY)
         .args(args)
         .arg("--dump-config")
         .output()

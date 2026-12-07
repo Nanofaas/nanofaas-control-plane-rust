@@ -1713,9 +1713,8 @@ fn write_loopback_kubeconfig(catalog: &TempCatalog, addr: SocketAddr) -> PathBuf
 async fn run_management_cli(cli: &Path, api: SocketAddr, home: &Path, args: &[&str]) -> Vec<u8> {
     let output = tokio::time::timeout(
         WAIT,
-        tokio::process::Command::new(cli)
+        tokio::process::Command::from(common::process::isolated_command(cli))
             .kill_on_drop(true)
-            .env_clear()
             .env("HOME", home)
             .arg("--endpoint")
             .arg(format!("http://{api}"))

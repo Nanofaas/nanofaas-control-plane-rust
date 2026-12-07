@@ -2,10 +2,11 @@
 
 mod common;
 
+use common::process::isolated_command;
 use common::{request, try_request};
 use serde_json::json;
 use std::net::SocketAddr;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
@@ -18,12 +19,11 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn spawn(args: &[String], envs: &[(&str, &str)]) -> Self {
-        let mut command = Command::new(BINARY);
+        let mut command = isolated_command(BINARY);
         command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command.env_clear();
         for (key, value) in envs {
             command.env(key, value);
         }

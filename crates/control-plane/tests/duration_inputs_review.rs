@@ -2,15 +2,16 @@
 //! Independent process checks for M2 Task 5b3b duration inputs.
 mod common;
 
+use common::process::isolated_command;
+
 use common::process::{BINARY, ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
 use common::request;
 use serde_json::{Value, json};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn dump(args: &[&str], envs: &[(&str, &str)]) -> Output {
-    let mut child = Command::new(BINARY)
-        .env_clear()
+    let mut child = isolated_command(BINARY)
         .envs(envs.iter().copied())
         .args(args)
         .arg("--dump-config")

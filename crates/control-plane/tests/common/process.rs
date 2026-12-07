@@ -16,6 +16,16 @@ use tokio::time::sleep;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_nanofaas-control-plane");
 
+pub fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    // Keep application configuration isolated while collecting child coverage.
+    command.env_clear();
+    if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", path);
+    }
+    command
+}
+
 pub struct ServerProcess {
     child: Option<Child>,
 }
@@ -26,14 +36,11 @@ impl ServerProcess {
     }
 
     pub fn spawn_binary(binary: &std::path::Path, args: &[String], envs: &[(&str, &str)]) -> Self {
-        let mut command = Command::new(binary);
+        let mut command = isolated_command(binary);
         command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // A server test must only read the configuration explicitly supplied
-        // by that test, including keys added by future increments.
-        command.env_clear();
         for (key, value) in envs {
             command.env(key, value);
         }

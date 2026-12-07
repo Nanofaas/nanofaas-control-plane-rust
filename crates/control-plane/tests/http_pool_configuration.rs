@@ -6,6 +6,8 @@
 
 mod common;
 
+use common::process::isolated_command;
+
 #[path = "support/http_pool_fixture.rs"]
 mod http_pool_fixture;
 
@@ -13,14 +15,13 @@ use common::process::{BINARY, ServerProcess, free_addr_pair, volatile_args, wait
 use common::request;
 use http_pool_fixture::{Fixture, Mode};
 use serde_json::{Value, json};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::time::sleep;
 
 fn dump(args: &[&str], environment: &[(&str, &str)]) -> Output {
-    let mut child = Command::new(BINARY)
-        .env_clear()
+    let mut child = isolated_command(BINARY)
         .envs(environment.iter().copied())
         .args(args)
         .arg("--dump-config")
