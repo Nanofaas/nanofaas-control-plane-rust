@@ -550,28 +550,33 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     file = Some(PathBuf::from(take_value(args, &mut index, argument)?));
                     continue;
                 }
-                if let Some(value) = argument.strip_prefix("--file=") {
-                    file = Some(PathBuf::from(value));
-                } else if let Some(value) = argument.strip_prefix("-f=") {
+                if let Some(value) = argument
+                    .strip_prefix("--file=")
+                    .or_else(|| argument.strip_prefix("-f="))
+                {
                     file = Some(PathBuf::from(value));
                 } else if argument == "--replace" && matches!(state, State::FnApply | State::Deploy)
                 {
                     replace = true;
                 } else if matches!(state, State::FnApply | State::Deploy)
-                    && argument.starts_with("--replace=")
+                    && let Some(value) = argument.strip_prefix("--replace=")
                 {
-                    replace = argument["--replace=".len()..].parse().map_err(|_| {
+                    replace = value.parse().map_err(|_| {
                         CliError::Usage(format!("Invalid value for '--replace': '{argument}'"))
                     })?;
                 } else if matches!(state, State::Deploy) && argument == "--runtime" {
                     runtime = take_value(args, &mut index, argument)?;
                     continue;
-                } else if matches!(state, State::Deploy) && argument.starts_with("--runtime=") {
-                    runtime = argument["--runtime=".len()..].to_string();
+                } else if matches!(state, State::Deploy)
+                    && let Some(value) = argument.strip_prefix("--runtime=")
+                {
+                    runtime = value.to_string();
                 } else if matches!(state, State::Deploy) && argument == "--local-image" {
                     local_image = true;
-                } else if matches!(state, State::Deploy) && argument.starts_with("--local-image=") {
-                    local_image = argument["--local-image=".len()..].parse().map_err(|_| {
+                } else if matches!(state, State::Deploy)
+                    && let Some(value) = argument.strip_prefix("--local-image=")
+                {
+                    local_image = value.parse().map_err(|_| {
                         CliError::Usage(format!("Invalid value for '--local-image': '{argument}'"))
                     })?;
                 } else if argument.starts_with('-') {
@@ -581,12 +586,6 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 } else {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
-            }
-            State::FnList => {
-                if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                }
-                return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
             }
             State::FnGet | State::FnDelete | State::FnReplicasGet | State::RuntimeConfigGet => {
                 if argument.starts_with('-') {
@@ -645,9 +644,10 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     data = Some(take_value(args, &mut index, argument)?);
                     continue;
                 }
-                if let Some(value) = argument.strip_prefix("--data=") {
-                    data = Some(value.to_string());
-                } else if let Some(value) = argument.strip_prefix("-d=") {
+                if let Some(value) = argument
+                    .strip_prefix("--data=")
+                    .or_else(|| argument.strip_prefix("-d="))
+                {
                     data = Some(value.to_string());
                 } else if argument == "--timeout-ms" {
                     if matches!(state, State::Enqueue) {
@@ -729,7 +729,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
                 };
             }
-            State::ControlPlaneInfo | State::ControlPlaneContract => {
+            State::FnList | State::ControlPlaneInfo | State::ControlPlaneContract => {
                 if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 }
