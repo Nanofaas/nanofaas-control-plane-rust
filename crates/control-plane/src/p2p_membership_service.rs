@@ -875,15 +875,15 @@ impl Owner {
                 Some(MetadataOutcome::Reply(reply)) => {
                     return VecDeque::from([(sender, Message::Metadata(reply))]);
                 }
-                Some(MetadataOutcome::Admitted(record, source)) => {
-                    if self.publish(Arc::clone(&record)) {
-                        match source {
-                            Some(entry) => self.queue_gossip(entry, now),
-                            None => self.queue_local_gossip(record, now),
-                        }
+                Some(MetadataOutcome::Admitted(record, source))
+                    if self.publish(Arc::clone(&record)) =>
+                {
+                    match source {
+                        Some(entry) => self.queue_gossip(entry, now),
+                        None => self.queue_local_gossip(record, now),
                     }
                 }
-                None => {}
+                Some(MetadataOutcome::Admitted(..)) | None => {}
             }
         } else if let Ok(message) = detector::decode(frame) {
             let local = self.bootstrap.local_member();

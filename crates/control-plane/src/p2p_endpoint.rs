@@ -113,9 +113,7 @@ pub(crate) fn valid_invocation_uri(raw: &str) -> bool {
 }
 
 fn invocation_url(raw: &str) -> Option<Url> {
-    let Some((scheme, rest)) = raw.split_once("://") else {
-        return None;
-    };
+    let (scheme, rest) = raw.split_once("://")?;
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     // The URL parser normalizes some input that Java URI rejects. Keep
     // delimiter and escape checks on the original input before parsing.

@@ -47,11 +47,12 @@ impl GossipRounds {
     pub(crate) fn enqueue(&mut self, entry: Gossip, now: Instant, members: usize) {
         self.pending.retain(|_, pending| now < pending.expires);
         let id = &entry.record.member.id;
-        if !self.pending.contains_key(id) && self.pending.len() == self.capacity {
-            if let Some((oldest, _)) = self.pending.iter().min_by_key(|(_, event)| event.expires) {
-                let oldest = oldest.clone();
-                self.pending.remove(&oldest);
-            }
+        if !self.pending.contains_key(id)
+            && self.pending.len() == self.capacity
+            && let Some((oldest_id, _)) = self.pending.iter().min_by_key(|(_, event)| event.expires)
+        {
+            let oldest_id = oldest_id.clone();
+            self.pending.remove(&oldest_id);
         }
         let rounds = (usize::BITS - members.leading_zeros()) * REPEAT_MULTIPLIER;
         self.pending.insert(
