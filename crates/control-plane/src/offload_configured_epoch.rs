@@ -149,8 +149,6 @@ impl ConfiguredEpoch {
         if remaining > DAY_NANOS {
             return Err(StartError::Invalid);
         }
-        let deadline = i64::try_from(remaining.min(auction_budget.as_nanos() as i128))
-            .map_err(|_| StartError::Invalid)?;
         let ends_offset = ends_at
             .checked_sub(wall_now.as_nanosecond())
             .ok_or(StartError::Invalid)?;
@@ -159,6 +157,13 @@ impl ConfiguredEpoch {
                 u64::try_from(remaining).map_err(|_| StartError::Invalid)?,
             ))
             .ok_or(StartError::Invalid)?;
+        // The coordinator measures both limits from the original monotonic start.
+        let deadline = i64::try_from(
+            auction_budget
+                .min(starts_at_mono.duration_since(started))
+                .as_nanos(),
+        )
+        .map_err(|_| StartError::Invalid)?;
         let ends_at_mono = observed_at
             .checked_add(Duration::from_nanos(
                 u64::try_from(ends_offset).map_err(|_| StartError::Invalid)?,
@@ -684,6 +689,31 @@ mod tests {
         assert_eq!(window.origin, started);
         assert_eq!(window.starts_at, observed_at + Duration::from_secs(1));
         assert_eq!(window.ends_at, observed_at + Duration::from_secs(11));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn v1_auction_keeps_the_time_remaining_after_freezing_inputs() {
+        let snapshot = snapshot();
+        let (start, end) = snapshot.settings.logical_labels(0).unwrap();
+        let started = Instant::now();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        let observed_at = Instant::now();
+        let wall_now = jiff::Timestamp::from_nanosecond(start - 40_000_000).unwrap();
+
+        let configured = ConfiguredEpoch::begin_v1(
+            input_for("edge", (start, end)),
+            &snapshot,
+            0,
+            "edge-run".into(),
+            Arc::new(BTreeMap::new()),
+            started,
+            (wall_now, observed_at),
+        )
+        .unwrap();
+
+        assert_eq!(configured.coordinator.auction_deadline_nanos(), 140_000_000);
+        assert!(configured.coordinator.before_auction_deadline(139_999_999));
+        assert!(!configured.coordinator.before_auction_deadline(140_000_000));
     }
 
     #[tokio::test(start_paused = true)]
