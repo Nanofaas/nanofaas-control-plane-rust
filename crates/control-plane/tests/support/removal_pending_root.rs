@@ -136,13 +136,13 @@ fn restoration_rebuilds_public_metadata_and_charges_the_restored_record() {
         .entry
         .deployment_metadata
         .deployment_objects
-        .insert("service".into(), "longer-reconciled-service-name".into());
+        .insert("service".into(), "longer-\"reconciled\"-service-é\n".into());
     let expected = crate::registry::response_for(&detached.entry);
     let restored = registry.restore_detached(detached, None).unwrap();
     assert_ne!(restored, old_generation);
     assert_eq!(registry.get("pending-root"), Some(expected.clone()));
     assert_eq!(
         registry.stats().bytes,
-        crate::registry::retained_bytes(&expected)
+        serde_json::to_vec(&expected).unwrap().len() + crate::registry::ENTRY_OVERHEAD_BYTES
     );
 }

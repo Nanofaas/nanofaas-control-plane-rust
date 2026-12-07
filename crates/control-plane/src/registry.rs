@@ -10,6 +10,7 @@ use nanofaas_protocol::{
     ConcurrencyControlConfig, ExecutionMode, FunctionResponse, FunctionSpec, ScalingConfig,
 };
 use std::collections::BTreeMap;
+use std::io;
 use std::time::Duration;
 
 /// Accounting overhead for one retained registry entry.
@@ -19,9 +20,21 @@ use std::time::Duration;
 pub const ENTRY_OVERHEAD_BYTES: usize = 64;
 
 pub fn retained_bytes(response: &FunctionResponse) -> usize {
-    serde_json::to_vec(response)
-        .map(|bytes| bytes.len().saturating_add(ENTRY_OVERHEAD_BYTES))
-        .unwrap_or(usize::MAX)
+    let mut bytes = SerializedBytes(ENTRY_OVERHEAD_BYTES);
+    serde_json::to_writer(&mut bytes, response).map_or(usize::MAX, |_| bytes.0)
+}
+
+struct SerializedBytes(usize);
+
+impl io::Write for SerializedBytes {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(data.len());
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn retained_entry_bytes(entry: &CatalogEntry, response: &FunctionResponse) -> usize {
@@ -767,7 +780,10 @@ impl Registry {
         entry: CatalogEntry,
         max_registry_bytes: usize,
     ) -> Result<FunctionResponse, RegistryError> {
-        let existing = self.functions.get(name).ok_or(RegistryError::NotFound)?;
+        let existing = self
+            .functions
+            .get_mut(name)
+            .ok_or(RegistryError::NotFound)?;
         let response = response_for(&entry);
         let entry_bytes = retained_entry_bytes(&entry, &response);
         let total_bytes = self
@@ -778,30 +794,19 @@ impl Registry {
         if total_bytes > max_registry_bytes {
             return Err(RegistryError::ByteCapacity);
         }
-        let generation = existing.generation;
-        self.functions.insert(
-            name.to_string(),
-            RegisteredFunction {
-                entry,
-                response: response.clone(),
-                bytes: entry_bytes,
-                generation,
-                unavailable: None,
-                #[cfg(any(
-                    test,
-                    feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
-                ))]
-                pending_update: false,
-                #[cfg(any(
-                    test,
-                    feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider",
-                    feature = "containerd-backend"
-                ))]
-                pending_scale: None,
-            },
-        );
+        existing.entry = entry;
+        existing.response = response.clone();
+        existing.bytes = entry_bytes;
+        existing.unavailable = None;
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        {
+            existing.pending_update = false;
+        }
+        existing.pending_scale = None;
         self.bytes = total_bytes;
         Ok(response)
     }
@@ -1146,8 +1151,7 @@ impl Registry {
     ) -> Result<UpdateResult, RegistryError> {
         let existing = self
             .functions
-            .get(name)
-            .cloned()
+            .get_mut(name)
             .ok_or(RegistryError::NotFound)?;
         if let Some(unavailable) = &existing.unavailable {
             return Err(match unavailable {
@@ -1175,7 +1179,7 @@ impl Registry {
         };
         if entry == existing.entry {
             return Ok(UpdateResult {
-                response: existing.response,
+                response: existing.response.clone(),
                 changed: false,
             });
         }
@@ -1189,30 +1193,17 @@ impl Registry {
         if total_bytes > max_registry_bytes {
             return Err(RegistryError::ByteCapacity);
         }
-        let generation = existing.generation;
-        self.functions.insert(
-            name.to_string(),
-            RegisteredFunction {
-                entry,
-                response: response.clone(),
-                bytes: entry_bytes,
-                generation,
-                unavailable: None,
-                #[cfg(any(
-                    test,
-                    feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
-                ))]
-                pending_update: false,
-                #[cfg(any(
-                    test,
-                    feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider",
-                    feature = "containerd-backend"
-                ))]
-                pending_scale: existing.pending_scale,
-            },
-        );
+        existing.entry = entry;
+        existing.response = response.clone();
+        existing.bytes = entry_bytes;
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        {
+            existing.pending_update = false;
+        }
         self.bytes = total_bytes;
         Ok(UpdateResult {
             response,
@@ -1225,7 +1216,7 @@ impl Registry {
     /// A managed unavailable record is retained: its provider may still own
     /// resources that only the durable record can identify.
     pub(crate) fn remove(&mut self, name: &str) -> Result<Option<FunctionResponse>, RegistryError> {
-        let Some(existing) = self.functions.get(name).cloned() else {
+        let Some(existing) = self.functions.get(name) else {
             return Ok(None);
         };
         if let Some(unavailable) = &existing.unavailable {
@@ -1250,9 +1241,10 @@ impl Registry {
                 Unavailable::Application { managed: false, .. } => {}
             }
         }
-        self.functions.remove(name);
-        self.bytes = self.bytes.saturating_sub(existing.bytes);
-        Ok(Some(existing.response))
+        Ok(self.functions.remove(name).map(|removed| {
+            self.bytes = self.bytes.saturating_sub(removed.bytes);
+            removed.response
+        }))
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<FunctionResponse> {
