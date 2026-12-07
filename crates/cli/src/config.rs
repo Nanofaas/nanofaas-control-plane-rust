@@ -58,7 +58,7 @@ pub fn resolve_endpoint(global: &GlobalOptions) -> Result<Url, CliError> {
 }
 
 fn default_config_path() -> Result<PathBuf, CliError> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+    let home = std::env::home_dir().ok_or_else(|| {
         CliError::Runtime("Unable to determine home directory for default config".to_string())
     })?;
     Ok(home.join(".config").join("nanofaas").join("config.yaml"))
