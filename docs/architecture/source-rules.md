@@ -109,9 +109,9 @@ Every other diagnostic is surfaced with a total and per-kind count, and up to
 that those references are clean. The initial repository baseline was 3954
 `unknown-reference` diagnostics; the A1 bootstrap review reports 3969 (mostly
 `Self` and method/type paths), no fatal diagnostics, and no rule violations.
-Counts are observations, not a threshold. See the [v2 correction](../reviews/2026-12-04-architecture-reexport-guard.md). Selectors match 37 runtime modules, 7
-`kubernetes_*` modules, 1 catalog storage module and 1 HTTP-pool transport
-module; CLI, protocol and `xtask` sources are outside these component rules.
+Counts are observations, not a threshold. See the [v2 correction](../reviews/2026-12-04-architecture-reexport-guard.md).
+Use the report's per-rule source counts for the selected revision.
+CLI, protocol and `xtask` sources are outside these component rules.
 
 Known extraction limits:
 

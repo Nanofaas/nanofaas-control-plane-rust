@@ -1,18 +1,20 @@
 # Revisione del porting e copertura
 
-Baseline sorgente `cd12984`. La revisione copre i file tracciati a questa
-revisione, verificabili con `git ls-tree -r --name-only cd12984`. Ogni lotto
-registra i percorsi effettivamente letti, i rilievi e la verifica. Un file può
-essere confermato senza modifiche. I file aggiunti dal lavoro si rivedono al
-momento dell’integrazione.
+La revisione parte da `cd12984`. L’inventario legge tutti i file
+tracciati, inclusi quelli aggiunti, ed esegue controlli di sintassi
+e riferimenti per i formati descritti sotto. La revisione manuale
+approfondisce i percorsi di prodotto, i confini di ownership e le
+fixture a supporto dei cambiamenti. I lotti registrano i rilievi e
+le verifiche. La documentazione storica e gli oracoli sono compresi
+nell’inventario, con revisione manuale mirata ai contratti in esame.
 
-| Lotto | Confini della revisione | Stato |
-| --- | --- | --- |
-| Protocollo | `crates/protocol`, tipi wire e parser condivisi | Cinque file baseline revisionati, fix verificato |
-| CLI e distribuzione | `crates/cli`, `xtask`, ricette e comandi di packaging | CLI e composizione revisionate, resta il resto del packaging |
-| Core | Registro, catalogo, API, dispatch, retry, callback, pool, code e controllo carico | Scheduler, idempotenza e ingresso HTTP revisionati, altri percorsi in esame |
-| Moduli opzionali | Provider, P2P, forwarding, offload, forecasting e composizione | Revisionati endpoint, codec e framing P2P, header offload e parte del trasporto OCI |
-| Verifiche e documentazione | Test e fixture, script, tool, oracoli, documenti e file radice | Eseguiti controlli automatici e lotti mirati, revisione del contenuto in corso |
+| Lotto | Percorsi e invarianti sottoposti a revisione |
+| --- | --- |
+| Protocollo | Otto prove di crate, confronto delle durate con JDK 25 e tipi wire condivisi |
+| CLI e distribuzione | Sorgenti CLI, selezione moduli, proiezione delle ricette, provenienza e pubblicazione degli artefatti, errori del packager Linux |
+| Core | Registro, catalogo, ammissione HTTP, idempotenza, code, indici scheduler, riserve, trasporto e shutdown |
+| Moduli opzionali | Confini Docker, containerd e Kubernetes, refresh dei campioni P2P, lifecycle e interoperabilità del trasporto, forecast Oracle e one-shot V1 |
+| Verifiche e documentazione | Inventario, controlli architetturali con fixture, collaudi locali e controlli mirati degli script e degli oracoli |
 
 DeepSeek via Claude Code riceve incarichi circoscritti con effort `xhigh`.
 Codex legge sorgenti e patch, controlla ownership e lifecycle e verifica
@@ -712,3 +714,106 @@ supervisione ha verificato che `stop_owned` tratti `NotFound` anche
 dopo il segnale di escalation. Il timeout della configurazione è
 un limite per RPC. Il probe diagnostico legge i task in sequenza
 senza moltiplicare le richieste concorrenti.
+
+## Ultimo passaggio su provider, P2P e distribuzione
+
+Nel client Kubernetes il trasporto nativo resta di proprietà del client
+condiviso. Il mutex asincrono serializza i refresh e la generazione
+consente ai chiamanti concorrenti di riusare l’header pubblicato. Il
+controllo del timeout per tentativo comprende il refresh; i watch
+conservano lo streaming e la segnalazione del relist è circoscritta
+alla registrazione EndpointSlice. L’executor consegna lo stdout al
+parser e affida la terminazione e il reap al proprietario del
+processo figlio, preservando gli esiti exec concordati con Java.
+La revisione ha usato i test di refresh, retry, watch, exec e lifecycle
+del provider. Il riesame supplementare di DeepSeek su questo lotto è
+scaduto senza risposta. Le modifiche precedenti di DeepSeek al percorso
+exec e retry erano già state esaminate e provate separatamente.
+
+Nel P2P il task di membership è l’unico autore di appartenenza e
+partecipazione. Il trasporto possiede l’ascolto e limita la coda dei
+frame; il proprietario dei campioni assegna un’epoca a ogni raccolta.
+Una raccolta conclusa dopo un cambio di stato può pubblicare solo
+se l’epoca è ancora quella corrente. Questo controllo è distinto
+dalla validazione dei frame e dalla scadenza delle richieste pendenti.
+
+In distribuzione `xtask` possiede selezione, artefatti Cargo e
+provenienza. Il packager Linux verifica la copia privata del binario
+prima di parlare con Docker e pubblica il proprio output completo
+con una rinomina senza sovrascrittura. La fixture rifiuta un hash
+errato e una libreria irrisolta, conserva una destinazione preesistente
+e verifica che Docker non sia invocato in quei casi.
+
+Sul codice `70b4fa4` passano 2.501 grafi normal/build, 11 prove del
+controllo dei grafi, dieci regole sorgente con 20 prove dell’analizzatore,
+Clippy stretto sui target normali, sei ricette, il preset `java-default`
+e 75 test Python. Il core esclude le dipendenze Kubernetes. Le regole
+sorgente hanno zero diagnostiche fatali; l’analizzatore segnala 8.799
+riferimenti irrisolti. I limiti per macro, codice generato e
+`cfg(test)` sono nelle [regole sorgente](../architecture/source-rules.md).
+
+L’inventario rigenerato a `70b4fa4` legge 1.475 file, verifica la
+sintassi di 37 file TOML o lock, 209 JSON o JSONL, 31 shell e
+114 Python e calcola un SHA-256 per ciascun file. Il precedente
+controllo Rust distingueva le due fixture volutamente non valide.
+
+## Accettazione della matrice Linux
+
+Sorgenti verificati a `70b4fa4bc0837d1e3ef16c330e6d237d27f7e133`.
+Il comando `sh scripts/measure_rust_coverage.sh target/coverage`
+ha concluso con 9.999 esecuzioni riuscite, zero fallite e 92
+ignorate in 103 risultati di suite. Due prove hanno usato containerd
+2.2.2 locale con crun e CNI. La prova del control plane con l’SDK
+Rust originale è durata 95,98 s. La prova nativa separata del
+trasporto ha impiegato 0,52 s. Il confronto Git con il riferimento
+Java conferma che la directory `sdks` è invariata.
+
+LCOV deduplicato conta **43.352/47.928 righe di prodotto
+(90,45%)**. Il totale LLVM include le righe dei test strumentati
+e conta **68.231/74.469 (91,62%)**. Il 90% è un obiettivo
+aggregato delle righe di prodotto per le composizioni Linux descritte
+nella procedura. I valori per componente esplicitano la distribuzione
+della copertura.
+
+| Componente | Righe coperte | Copertura |
+| --- | ---: | ---: |
+| Control plane | 39.355/43.370 | 90,74% |
+| Protocollo | 168/179 | 93,85% |
+| CLI | 1.912/2.163 | 88,40% |
+| Trasporto containerd | 1.104/1.295 | 85,25% |
+| Distribuzione `xtask` | 813/921 | 88,27% |
+
+Clippy stretto sui target normali è passato. I 17 avvisi del
+profilo stretto con `--all-targets` rimangono descritti nel
+[debito architetturale](../architecture/debt.md). La misura di
+complessità resta consultiva e segnala i limiti del suo parser.
+
+## Misura locale del core release
+
+Build pulita Linux x86_64 di `70b4fa4`, preset `core` e profilo
+`release`. L’eseguibile pesa **7.583.000 byte**, con SHA-256
+`833bc4fbcecc57d6ea06594a70b6923e8def33e17169ba58e17417d1f8583d86`.
+Il manifest conferma zero moduli richiesti ed effettivi.
+
+Su loopback, dopo le compilazioni, lo smoke test ha completato
+1.000 richieste su 1.000 offerte a 100 invocazioni/s, concorrenza 16,
+input e output JSON da 1 KiB e upstream con 5 ms di ritardo.
+Il picco RSS del solo control plane, misurato con `VmHWM`, è
+**6.496.256 byte** e il p95 lato driver è **6,62 ms**. Un campione
+precedente, durante le compilazioni, ha inviato e completato
+998 invocazioni ed è stato classificato inconcludente per il
+ritmo offerto. Il campione accettato è breve, con catalogo
+volatile e metriche soak su host di sviluppo. Le misure di
+catalogo persistente sono riportate nel lotto dedicato.
+
+Da un checkout pulito della revisione misurata:
+
+```sh
+cargo run -p xtask --locked --offline -- build \
+  --preset core --profile release --output target/review-core
+env -i "PATH=$PATH" "HOME=$HOME" LC_ALL=C python3 scripts/measure_local.py \
+  --binary target/review-core/nanofaas-control-plane \
+  --manifest target/review-core/artifact-manifest.json \
+  --output target/review-core-smoke --smoke --idle-seconds 5 \
+  --load-seconds 10 --rate 100 --concurrency 16 --cycles 0
+```
