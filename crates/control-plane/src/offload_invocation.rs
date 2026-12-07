@@ -325,35 +325,7 @@ impl TerminalForward {
             "x-nanofaas-offload-assignment",
             HeaderValue::from_str(assignment).ok()?,
         );
-        for name in ["traceparent", "tracestate"] {
-            if let Some(value) = caller.get(name) {
-                headers.insert(name, value.clone());
-            }
-        }
-        for name in crate::invocation::filtered_caller_headers(caller).into_keys() {
-            if name.starts_with("proxy-")
-                || matches!(
-                    name.as_str(),
-                    "x-nanofaas-terminal-execution-id"
-                        | "content-type"
-                        | "content-encoding"
-                        | "accept"
-                        | "accept-encoding"
-                        | "expect"
-                        | "user-agent"
-                        | "te"
-                        | "trailer"
-                        | "upgrade"
-                )
-            {
-                continue;
-            }
-            if let Ok(name) = axum::http::HeaderName::try_from(name)
-                && let Some(value) = caller.get(&name)
-            {
-                headers.entry(name).or_insert(value.clone());
-            }
-        }
+        crate::offload_http::copy_forwarded_caller_headers(caller, &mut headers);
         Some(Self {
             fence,
             endpoint: endpoint.into(),

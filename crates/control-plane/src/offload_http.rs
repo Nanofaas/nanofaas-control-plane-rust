@@ -47,36 +47,42 @@ impl OrdinaryCloudForward {
             "x-nanofaas-offload-hop",
             axum::http::HeaderValue::from_static("1"),
         );
-        for header in ["traceparent", "tracestate"] {
-            if let Some(value) = caller.get(header) {
-                headers.insert(header, value.clone());
-            }
-        }
-        for (header, value) in crate::invocation::application_request_headers(caller) {
-            if header.as_str().starts_with("proxy-")
-                || matches!(
-                    header.as_str(),
-                    "x-nanofaas-terminal-execution-id"
-                        | "content-type"
-                        | "content-encoding"
-                        | "accept"
-                        | "accept-encoding"
-                        | "expect"
-                        | "user-agent"
-                        | "te"
-                        | "trailer"
-                        | "upgrade"
-                )
-            {
-                continue;
-            }
-            headers.insert(header.clone(), value.clone());
-        }
+        copy_forwarded_caller_headers(caller, &mut headers);
         Self {
             endpoint: endpoint.into(),
             target: target.target,
             headers,
         }
+    }
+}
+
+/// Copies the first eligible value with its original HTTP bytes.
+/// Each forwarding path sets its own internal headers before this copy.
+pub(crate) fn copy_forwarded_caller_headers(caller: &HeaderMap, headers: &mut HeaderMap) {
+    for header in ["traceparent", "tracestate"] {
+        if let Some(value) = caller.get(header) {
+            headers.insert(header, value.clone());
+        }
+    }
+    for (header, value) in crate::invocation::application_request_headers(caller) {
+        if header.as_str().starts_with("proxy-")
+            || matches!(
+                header.as_str(),
+                "x-nanofaas-terminal-execution-id"
+                    | "content-type"
+                    | "content-encoding"
+                    | "accept"
+                    | "accept-encoding"
+                    | "expect"
+                    | "user-agent"
+                    | "te"
+                    | "trailer"
+                    | "upgrade"
+            )
+        {
+            continue;
+        }
+        headers.entry(header.clone()).or_insert(value.clone());
     }
 }
 
@@ -272,6 +278,32 @@ mod tests {
     use super::*;
     use crate::config::OrdinaryOffloadConfig;
     use nanofaas_protocol::OffloadPolicy;
+
+    #[test]
+    fn forwarding_preserves_first_values_and_excludes_transport_headers() {
+        use axum::http::HeaderValue;
+
+        let mut caller = HeaderMap::new();
+        caller.append("x-test", HeaderValue::from_bytes(b"caf\xe9").unwrap());
+        caller.append("x-test", HeaderValue::from_static("later"));
+        for (name, value) in [
+            ("traceparent", "parent"),
+            ("connection", "x-skip"),
+            ("x-skip", "connection option"),
+            ("proxy-authorization", "transport"),
+            ("x-nanofaas-offload-hop", "caller hop"),
+            ("accept", "transport preference"),
+        ] {
+            caller.insert(name, HeaderValue::from_static(value));
+        }
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert("x-nanofaas-offload-hop", HeaderValue::from_static("1"));
+        copy_forwarded_caller_headers(&caller, &mut forwarded);
+        assert_eq!(forwarded.len(), 3);
+        assert_eq!(forwarded["x-test"].as_bytes(), b"caf\xe9");
+        assert_eq!(forwarded["traceparent"], "parent");
+        assert_eq!(forwarded["x-nanofaas-offload-hop"], "1");
+    }
 
     #[test]
     fn global_target_is_fallback_for_pressure_and_eager_policy() {
