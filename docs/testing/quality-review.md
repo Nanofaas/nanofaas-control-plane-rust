@@ -586,3 +586,17 @@ cp tools/probes/compare_managed_pool.rs "$bench/compare.rs"
 rustc --edition 2024 -O "$bench/compare.rs" -o "$bench/compare"
 "$bench/compare"
 ```
+
+## Checkpoint Linux `49d79b8`
+
+La matrice di `scripts/measure_rust_coverage.sh` ha registrato 9.991
+esecuzioni riuscite e 92 ignorate in 103 risultati di suite. Sono passate
+entrambe le prove con containerd 2.2.2 e crun 1.8.1. La prova del control
+plane con CNI e SDK Rust originale ha impiegato 104,82 s e quella del
+trasporto separato 0,43 s.
+
+Il conteggio per righe LCOV attribuisce al prodotto **43.336/47.932
+(90,41%)**. I report LLVM dei due workspace contano complessivamente
+**68.166/74.413 (91,61%)**, includendo percorsi di test compilati. Il
+checkpoint è il commit pubblicato `49d79b8cd4f8574fb709621db7930f98f74bef3b`.
+I cambiamenti successivi richiedono la propria misura.
