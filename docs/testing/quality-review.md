@@ -508,3 +508,41 @@ Nel lotto one-shot sono stati esaminati `offload_auction_exchange.rs`,
 FIFO, crediti e scadenze hanno owner distinti. Restano le strutture
 limitate già usate per i roster e le ricevute. La revisione manuale
 degli altri moduli e degli oracoli continua.
+
+## Memoria delle mutazioni del catalogo
+
+La patch DeepSeek modifica la rappresentazione interna del registro.
+Una copia candidata mantiene gli stessi `Arc` per i record invariati.
+Il test confronta le identità prima e dopo un PATCH identico e poi
+verifica che un PATCH effettivo sostituisca il solo record interessato.
+La revisione ha evitato copie anche quando generation, scala confermata
+o marker di aggiornamento sono già al valore richiesto. Il coordinatore
+mantiene le regole esistenti di commit, recovery e pubblicazione.
+
+Sul core release Linux sono state caricate 400 funzioni, ciascuna con
+un valore di ambiente da 15.000 byte. Il catalogo iniziale è di
+6.068.433 byte. Per ogni avvio si eseguono 24 PATCH persistenti,
+verificando risposta e catalogo scritto. Tre prove alternate per
+binario misurano il massimo RSS del kernel e la latenza su loopback.
+
+| Core release | Eseguibile | Picco RSS mediano | PATCH mediano |
+| --- | ---: | ---: | ---: |
+| `6beaf04` | 7.597.608 byte | 55,13 MiB | 117,22 ms |
+| Candidato con condivisione dei record | 7.580.728 byte | 36,24 MiB | 117,02 ms |
+
+Il picco RSS mediano scende del 34,3% in questo carico sintetico.
+La prova misura mutazioni seriali persistenti del core su questo host.
+Il comando usa due binari release compilati con le stesse impostazioni.
+
+```sh
+python3 scripts/measure_catalog_mutations.py /path/to/baseline/nanofaas-control-plane /path/to/candidate/nanofaas-control-plane
+```
+
+Passano il test di isolamento, 17 prove core di catalogo e PATCH
+(3 ignorate), 41 del provider Kubernetes e 10 del recupero containerd.
+Passano anche Clippy stretto sui target normali e 75 test Python.
+Un passaggio JDK 25 ha analizzato la sintassi dei 173 file Java
+tracciati del port. I confronti comportamentali Java usano le fixture
+specifiche dei rispettivi lotti.
+
+La build candidata misurata proviene dal sorgente `8e829cf`.
