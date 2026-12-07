@@ -63,15 +63,20 @@ pub fn parse_nanos(text: &str) -> Option<i128> {
     let hours_as_seconds = hours.unwrap_or(0).checked_mul(3_600)?;
     let minutes_as_seconds = minutes.unwrap_or(0).checked_mul(60)?;
     let (seconds_value, nanos) = seconds.unwrap_or((0, 0));
-    let total_seconds = days_as_seconds
-        .checked_add(hours_as_seconds)?
+    // Checked component sums are evaluated from seconds toward days by Java.
+    let total_seconds = seconds_value
         .checked_add(minutes_as_seconds)?
-        .checked_add(seconds_value)?;
-    let mut total_nanos = i128::from(total_seconds) * 1_000_000_000 + i128::from(nanos);
-    if negate {
-        total_nanos = -total_nanos;
+        .checked_add(hours_as_seconds)?
+        .checked_add(days_as_seconds)?;
+    const NANOS_PER_SECOND: i128 = 1_000_000_000;
+    const MIN_NANOS: i128 = i64::MIN as i128 * NANOS_PER_SECOND;
+    let total_nanos = i128::from(total_seconds) * NANOS_PER_SECOND + i128::from(nanos);
+    // Fraction normalization can underflow the seconds field. Negating the
+    // minimum duration also overflows that field.
+    if total_nanos < MIN_NANOS || (negate && total_nanos == MIN_NANOS) {
+        return None;
     }
-    Some(total_nanos)
+    Some(if negate { -total_nanos } else { total_nanos })
 }
 
 fn parse_signed_integer(bytes: &[u8], start: usize) -> Option<(i64, usize)> {
