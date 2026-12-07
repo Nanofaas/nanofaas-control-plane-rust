@@ -255,14 +255,12 @@ impl CliContainerRuntime {
             if fields.next().is_some() {
                 return Err(CliError::InvalidSpec("ps output has extra fields".into()));
             }
-            let name = names
+            let (name, replica_index) = names
                 .split(',')
                 .map(str::trim)
-                .find(|name| replica_index(saved_prefix, name).is_some())
+                .find_map(|name| replica_index(saved_prefix, name).map(|index| (name, index)))
                 .ok_or_else(|| CliError::InvalidContainerName(names.to_string()))?;
             validate_operand("name", name)?;
-            let replica_index = replica_index(saved_prefix, name)
-                .ok_or_else(|| CliError::InvalidContainerName(name.to_string()))?;
             // Podman 4.3's ps State formatter uses an uptime only for running containers.
             let running =
                 state == "running" || (state.starts_with("Up ") && state.ends_with(" ago"));
@@ -321,13 +319,9 @@ impl CliContainerRuntime {
             }
             let text = std::str::from_utf8(&output.stdout)
                 .map_err(|_| CliError::InvalidSpec("port output is not UTF-8".into()))?;
-            if text.trim().is_empty() {
-                if attempt + 1 < PORT_PROBE_ATTEMPTS {
-                    continue;
-                }
-                return Ok(None);
+            if !text.trim().is_empty() {
+                return parse_published_port(text, bind_ip);
             }
-            return parse_published_port(text, bind_ip);
         }
         Ok(None)
     }
