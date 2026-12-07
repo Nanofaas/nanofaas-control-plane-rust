@@ -641,3 +641,40 @@ le sei prove di processo nella composizione P2P dedicata, Clippy stretto
 del workspace sui target normali e 75 test Python. Le dieci regole
 sorgente passano nel perimetro documentato. Il grafo Cargo normal/build
 del core esclude le dipendenze Kubernetes.
+
+## Checkpoint Linux `ed16d6a`
+
+La matrice completa ha contato **43.356/47.936 righe di prodotto
+(90,45%)** e **68.241/74.477 righe LLVM (91,63%)**. Sono riuscite
+9.999 esecuzioni, con 92 ignorate in 103 risultati di suite. Le due
+prove native containerd hanno richiesto 96,50 s per il control plane
+e 0,79 s per il trasporto. La prova Kubernetes sul catalogo del
+candidato ha passato 17 casi, con quattro ignorati. I 18 casi mirati
+sul pool passano anche con il provider containerd compilato.
+
+## Pool HTTP e documenti OCI
+
+Il pool HTTP ha un solo ramo di ammissione alla coda. Dentro lo stesso
+lock, i socket scaduti conservano la precedenza e la presenza di una
+scansione o di waiter precedenti esclude l’ammissione diretta. Passano
+58 test di libreria con uno ignorato e 17 prove di processo di
+trasporto e lifecycle.
+
+Il decoder containerd consuma ciascun buffer OCI e restituisce
+indice, manifest e configurazione come valori posseduti. Il buffer
+di un documento è rilasciato prima della richiesta successiva. Il
+provider limita ciascun documento a 1 MiB. Questo vincolo descrive
+la durata dei buffer applicativi e non misura il picco RSS. Passano
+39 prove del workspace di trasporto, con due prove native ignorate
+nella suite ordinaria, e Clippy stretto su tutti i suoi target.
+Il collaudo con containerd locale passa per manifest diretto e
+indice multiarch e verifica lo snapshot overlayfs.
+
+Nell’inventario aggiornato sono stati letti 1.475 file tracciati su
+`40f92ce`, con 710 link Markdown relativi e 87 inclusioni letterali
+Rust risolte. Passano 209 file JSON e JSONL, 114 sorgenti Python,
+31 script shell e 37 file TOML o lock. Le dieci regole sorgente e
+le fixture di architettura passano. Le metriche consultive di
+complessità identificano un limite del parser su quattro file validi
+che usano `cfg`. Il report registra 59 nodi di errore e omette la
+classifica per l’analisi incompleta.
