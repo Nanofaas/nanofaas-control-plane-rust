@@ -32,6 +32,18 @@ measure containerd-deployment-provider
 measure autoscaler,k8s-deployment-provider,sync-queue --test catalog_restart
 measure p2p-discovery --test p2p_membership_process
 
+if [ -n "${NANOFAAS_COVERAGE_NATIVE_CONTAINERD:-}" ]; then
+    (
+        cargo llvm-cov show-env --sh > "$output/native-coverage.env"
+        . "$output/native-coverage.env"
+        export CARGO_TARGET_DIR="$output/cargo/llvm-cov-target"
+        export LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/containerd-native-%p-%m.profraw"
+        export NANOFAAS_NATIVE_CONTROL_PLANE=1 NANOFAAS_NATIVE_RESTART=1
+        sh tools/containerd-transport-probe/tests/native-delegated.sh \
+            "$NANOFAAS_COVERAGE_NATIVE_CONTAINERD"
+    )
+fi
+
 cargo llvm-cov report --workspace --locked --offline --include-build-script \
     --json --output-path "$output/workspace.json"
 
