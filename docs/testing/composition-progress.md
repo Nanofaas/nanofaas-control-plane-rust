@@ -1,11 +1,12 @@
 # Rust composition, build identity and OpenAPI — Task 4
 
 Date: 2026-12-01. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
-Status: **Task 4 accepted; M1 measurement pending**. The exact module selector, build driver, artifact
-manifest, static OpenAPI subset and the optional `build-metadata` module are
-implemented and tested. Only `build-metadata` has a Rust implementation; the
-other twelve pinned modules are architecturally selectable but not buildable.
-Task 4 is not a claim that the module matrix or M6 packaging is complete.
+This first section records Task 4 on 2026-12-01. At acceptance, the
+selector, build driver, artifact manifest, OpenAPI subset and `build-metadata`
+were implemented. The other pinned modules were selectable but could not yet
+be built. Later measurements appear below, including the
+[`java-default` release](#release-core-e-java-default). For the module inventory
+of your checkout, run `cargo run -p xtask --locked -- modules list`.
 
 ## Files
 
@@ -37,7 +38,7 @@ cargo run -p xtask -- build --modules <comma,list> --profile release|dev --outpu
 
 `--preset` and `--modules` are mutually exclusive. Unknown options, unknown
 modules, duplicate modules and invalid combinations exit non-zero. `validate`
-distinguishes architectural validity from current buildability:
+distinguishes architectural validity from buildability. At Task 4 acceptance:
 
 - `core` is valid and buildable (empty selection).
 - `java-default` is architecturally valid (eight modules) but not buildable;

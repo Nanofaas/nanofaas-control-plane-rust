@@ -38,6 +38,7 @@ Dopo l’integrazione del trasporto HTTP, la [misura breve del core `53ab66a`](d
 - [Milestone e criteri di accettazione](docs/ROADMAP.md)
 - [Confini architetturali e supervisione incrementale](docs/architecture/README.md)
 - [Verifica degli strumenti e limiti delle scansioni](docs/architecture/tool-evaluation.md)
+- [Revisione del porting e misure di copertura](docs/testing/quality-review.md)
 - [Piano della prima milestone](docs/superpowers/plans/2026-12-01-local-feasibility.md)
 - [Revisione del contributo DeepSeek](docs/reviews/2026-12-01-deepseek.md)
 
