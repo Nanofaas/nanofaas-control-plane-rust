@@ -318,3 +318,41 @@ byte originali Latin-1, header di tracing, esclusioni di trasporto
 e proprietà degli header interni. Passano le 4 prove locali eager e
 pressure con un artefatto composto, 78 prove mirate offload e la suite
 di processo one-shot.
+
+## Provider Kubernetes e pool HTTP
+
+Il checkpoint `4402aac` raggiunge **67.786/74.353 righe (91,17%)**.
+Il workspace conta 64.929/71.227 righe, incluso il passaggio nativo
+containerd. Il trasporto, su file disgiunti, conta 2.857/3.126 righe.
+La matrice, la prova nativa e il trasporto contano 9.942 esecuzioni
+riuscite e 92 ignorate. Lo stesso test può comparire in più build.
+
+La suite workspace non strumentata aveva contato una richiesta
+asincrona di watch nel totale del PATCH del catalogo. Le due fixture
+ora tengono aperto il watch e ne attendono l’avvio prima di misurare
+tutte le richieste successive. L’asserzione sul precommit resta
+integrale. Sono passate 20 prove di lifecycle gestito.
+
+In `kubernetes_exec.rs` Fabric8 e il vecchio Rust si fermavano al
+primo file omonimo del `PATH`, anche con permessi 0644. L’oracolo
+locale con i JAR verificati conferma il fallback inline nel caso
+con il file non eseguibile e la credenziale exec quando il candidato eseguibile
+è il primo. Rust continua a cercare se un candidato bare non può
+partire. Restano gli argomenti letterali, la precedenza del `PATH`
+del processo padre, i messaggi redatti e il fallback se non si avvia
+alcun candidato. Passano 47 prove del percorso exec, 37 della
+facciata Kubernetes e 9 di Retry-After. [Issue Java #351](https://github.com/Nanofaas/nanofaas/issues/351).
+
+In `http_pool.rs` i riferimenti e le connessioni condividono la
+normalizzazione D14 del destinatario. I riferimenti evitano di
+assemblare il target HTTP e la credenziale. `extract_if` trasferisce
+la proprietà senza copiare le chiavi. Le destinazioni vengono chiuse
+dopo il rilascio dei lock. DeepSeek ha confermato il vincolo di
+drenare l’iteratore sotto lock. Passano 58 prove mirate e 25 di
+integrazione su configurazione, lifecycle e trasporto.
+
+Rivisti anche `body_buffer.rs`, `caffeine_expiry.rs`, `cpu_quantity.rs`,
+`flow_units.rs`, `holt.rs`, `java_text.rs`, `openapi.rs` e
+`scaling_observation.rs`. I limiti locali, la proprietà delle
+osservazioni e le conversioni già coperte dagli oracoli non hanno
+richiesto modifiche in questo lotto.
