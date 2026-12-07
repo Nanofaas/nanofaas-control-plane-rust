@@ -93,6 +93,18 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(report["concurrencySkipped"], 0)
         self.assertIn("Offered request rate was not sustained", report["inconclusiveReasons"])
 
+    def test_invalid_port_is_rejected_before_starting_the_driver(self):
+        with self.assertRaisesRegex(ValueError, "Port"):
+            measure.run_load("http://127.0.0.1:invalid/invoke", b"{}", 1,
+                             duration=0.1, rate=10, concurrency=1)
+
+    def test_connection_creation_failure_is_counted(self):
+        report = measure.run_load("http://bad host.invalid/invoke", b"{}", 1,
+                                  duration=0.1, rate=10, concurrency=1)
+        self.assertEqual(report["attempted"], 1)
+        self.assertEqual(report["errors"], 1)
+        self.assertEqual(report["outstanding"], 0)
+
     def test_transport_failures_are_reported_separately(self):
         # Reserve a port without listening, so no unrelated listener can take it.
         with socket.socket() as reserved:

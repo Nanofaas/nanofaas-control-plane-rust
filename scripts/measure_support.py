@@ -79,8 +79,10 @@ def run_load(url, body, expected_output, *, duration, rate, concurrency, timeout
     if offered == 0:
         raise ValueError('Workload schedules no requests')
     endpoint = urlsplit(url)
-    if endpoint.scheme not in ('http', 'https') or not endpoint.hostname:
+    host = endpoint.hostname
+    if endpoint.scheme not in ('http', 'https') or not host:
         raise ValueError('Workload requires an HTTP(S) URL')
+    port = endpoint.port
     connection_type = http.client.HTTPSConnection if endpoint.scheme == 'https' else http.client.HTTPConnection
     path = endpoint.path or '/'
     if endpoint.query:
@@ -93,8 +95,9 @@ def run_load(url, body, expected_output, *, duration, rate, concurrency, timeout
 
     def invoke():
         began = time.monotonic()
-        connection = connection_type(endpoint.hostname, endpoint.port, timeout=timeout)
+        connection = None
         try:
+            connection = connection_type(host, port, timeout=timeout)
             connection.request('POST', path, body=body, headers={'Content-Type': 'application/json'})
             with lock:
                 counters['sent'] += 1
@@ -116,7 +119,8 @@ def run_load(url, body, expected_output, *, duration, rate, concurrency, timeout
             with lock:
                 counters['errors'] += 1
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
             with lock:
                 latencies.append(time.monotonic() - began)
             slots.release()
