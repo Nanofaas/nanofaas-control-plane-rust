@@ -75,7 +75,8 @@ pub(crate) enum Unavailable {
         not(any(
             test,
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
         )),
         expect(
             dead_code,
