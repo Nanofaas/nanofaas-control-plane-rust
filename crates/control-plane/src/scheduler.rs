@@ -44,6 +44,14 @@ impl TicketId {
             attempt,
         })
     }
+
+    /// Compares the execution IDs as UTF-16 code units, as Java does.
+    pub(crate) fn compare_for_scheduling(&self, other: &Self) -> Ordering {
+        self.execution_id
+            .encode_utf16()
+            .cmp(other.execution_id.encode_utf16())
+            .then_with(|| self.attempt.cmp(&other.attempt))
+    }
 }
 
 /// A schedulable unit held by an index: identity, ordering and timing only.
@@ -103,8 +111,7 @@ impl Ord for SchedulingTicket {
     fn cmp(&self, other: &Self) -> Ordering {
         self.sequence
             .cmp(&other.sequence)
-            .then_with(|| java_string_cmp(&self.id.execution_id, &other.id.execution_id))
-            .then_with(|| self.id.attempt.cmp(&other.id.attempt))
+            .then_with(|| self.id.compare_for_scheduling(&other.id))
     }
 }
 
@@ -113,16 +120,13 @@ pub(crate) enum IndexError {
     DuplicateTicketId,
 }
 
-/// Passive, gate-confined ordering structure. `select` is a pure scan and `defer` /
-/// `advance_scan_window` are order-preserving no-ops for both built-in indexes.
+/// Passive, gate-confined ordering structure. `select` is a pure scan.
 pub(crate) trait SchedulingIndex {
     fn add(&mut self, ticket: SchedulingTicket) -> Result<(), IndexError>;
     fn remove(&mut self, id: &TicketId);
     fn select<F>(&self, now: Instant, runnable: F) -> Option<SchedulingTicket>
     where
         F: FnMut(&FunctionGeneration) -> bool;
-    fn defer(&mut self, _id: &TicketId) {}
-    fn advance_scan_window(&mut self) {}
     fn size(&self) -> usize;
     fn clear(&mut self);
 }
@@ -325,9 +329,4 @@ impl SchedulingIndex for SharedQueueIndex {
         self.owner_by_ticket.clear();
         self.heads.clear();
     }
-}
-
-/// Java `String.compareTo` compares UTF-16 code units, not Rust's UTF-8 byte order.
-fn java_string_cmp(left: &str, right: &str) -> Ordering {
-    left.encode_utf16().cmp(right.encode_utf16())
 }

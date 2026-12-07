@@ -7,7 +7,7 @@
 //! single-worker control, never a `JoinHandle`.
 //!
 //! Private hot switching rebuilds a closed-enum candidate under the gate,
-//! commits `(strategy, index, epoch)` atomically, and fences provisional claims.
+//! commits `(index, epoch)` atomically, and fences provisional claims.
 //! Public runtime-config HTTP belongs to its separate module. The two index
 //! policies are closed constructor choices, not an extensible strategy registry.
 //!
@@ -289,6 +289,20 @@ enum IndexChoice {
 }
 
 impl IndexChoice {
+    fn new(strategy: StrategyKind) -> Self {
+        match strategy {
+            StrategyKind::PerFunction => Self::PerFunction(PerFunctionIndex::new()),
+            StrategyKind::SharedQueue => Self::SharedQueue(SharedQueueIndex::new()),
+        }
+    }
+
+    fn strategy(&self) -> StrategyKind {
+        match self {
+            Self::PerFunction(_) => StrategyKind::PerFunction,
+            Self::SharedQueue(_) => StrategyKind::SharedQueue,
+        }
+    }
+
     fn add(&mut self, ticket: SchedulingTicket) -> Result<(), IndexError> {
         match self {
             Self::PerFunction(index) => index.add(ticket),
@@ -313,20 +327,6 @@ impl IndexChoice {
         }
     }
 
-    fn defer(&mut self, id: &TicketId) {
-        match self {
-            Self::PerFunction(index) => index.defer(id),
-            Self::SharedQueue(index) => index.defer(id),
-        }
-    }
-
-    fn advance_scan_window(&mut self) {
-        match self {
-            Self::PerFunction(index) => index.advance_scan_window(),
-            Self::SharedQueue(index) => index.advance_scan_window(),
-        }
-    }
-
     fn size(&self) -> usize {
         match self {
             Self::PerFunction(index) => index.size(),
@@ -338,7 +338,6 @@ impl IndexChoice {
 /// The active policy, its index and the epoch that dates provisional claims. Replaced
 /// wholesale under the gate at a switch's commit point.
 struct ActiveScheduler {
-    strategy: StrategyKind,
     index: IndexChoice,
     epoch: u64,
 }
@@ -371,8 +370,7 @@ impl Ord for DeadlineKey {
         self.deadline
             .cmp(&other.deadline)
             .then_with(|| self.sequence.cmp(&other.sequence))
-            .then_with(|| java_string_cmp(&self.id.execution_id, &other.id.execution_id))
-            .then_with(|| self.id.attempt.cmp(&other.id.attempt))
+            .then_with(|| self.id.compare_for_scheduling(&other.id))
     }
 }
 
@@ -404,16 +402,11 @@ impl Ord for DelayedKey {
         self.not_before
             .cmp(&other.not_before)
             .then_with(|| self.sequence.cmp(&other.sequence))
-            .then_with(|| java_string_cmp(&self.id.execution_id, &other.id.execution_id))
-            .then_with(|| self.id.attempt.cmp(&other.id.attempt))
+            .then_with(|| self.id.compare_for_scheduling(&other.id))
     }
 }
 
 /// Java `String.compareTo` compares UTF-16 code units, not Rust's UTF-8 byte order.
-fn java_string_cmp(left: &str, right: &str) -> Ordering {
-    left.encode_utf16().cmp(right.encode_utf16())
-}
-
 struct Claim {
     ticket: SchedulingTicket,
     epoch: u64,
@@ -482,16 +475,11 @@ where
         now: Arc<dyn Fn() -> Instant + Send + Sync>,
         profile: MetricsProfile,
     ) -> Self {
-        let index = match strategy {
-            StrategyKind::PerFunction => IndexChoice::PerFunction(PerFunctionIndex::new()),
-            StrategyKind::SharedQueue => IndexChoice::SharedQueue(SharedQueueIndex::new()),
-        };
         Self {
             gate: Mutex::new(EngineState {
                 store: PendingWorkStore::new(max_pending),
                 active: ActiveScheduler {
-                    strategy,
-                    index,
+                    index: IndexChoice::new(strategy),
                     epoch: 0,
                 },
                 deadlines: BTreeSet::new(),
@@ -637,7 +625,7 @@ where
         let mut wake = false;
         {
             let mut state = self.lock();
-            if state.active.strategy == target {
+            if state.active.index.strategy() == target {
                 outcome = SwitchOutcome::Noop;
             } else {
                 match self.prepare_switch(&mut state, target) {
@@ -646,7 +634,6 @@ where
                         let previous = std::mem::replace(
                             &mut state.active,
                             ActiveScheduler {
-                                strategy: target,
                                 index: candidate,
                                 epoch,
                             },
@@ -739,7 +726,7 @@ where
     }
 
     pub(crate) fn active_strategy(&self) -> StrategyKind {
-        self.lock().active.strategy
+        self.lock().active.index.strategy()
     }
 
     pub(crate) fn active_epoch(&self) -> u64 {
@@ -768,10 +755,7 @@ where
             return Err(SwitchError::TemporaryCap);
         }
         let pending = state.store.snapshot_pending();
-        let mut candidate = match target {
-            StrategyKind::PerFunction => IndexChoice::PerFunction(PerFunctionIndex::new()),
-            StrategyKind::SharedQueue => IndexChoice::SharedQueue(SharedQueueIndex::new()),
-        };
+        let mut candidate = IndexChoice::new(target);
         let deadline = (self.now)() + Duration::from_millis(SWITCH_BUDGET_MS);
         for (rebuilt, entry) in pending.into_iter().enumerate() {
             if rebuilt == MAX_SWITCH_REBUILD_TICKETS {
@@ -1311,8 +1295,6 @@ impl<T> EngineState<T> {
         } else if ticket.not_before > now {
             self.active.index.remove(&ticket.id);
             let _ = self.index_eligible(ticket, now);
-        } else {
-            self.active.index.defer(&ticket.id);
         }
     }
 
@@ -1396,10 +1378,7 @@ impl<T> EngineState<T> {
                 !self.blocked.contains(generation) && capacity.can_dispatch(generation)
             });
         }
-        let Some(ticket) = ticket else {
-            self.active.index.advance_scan_window();
-            return None;
-        };
+        let ticket = ticket?;
         if ticket
             .queue_deadline
             .is_some_and(|deadline| deadline <= now)

@@ -79,20 +79,6 @@ impl AnyIndex {
         }
     }
 
-    fn defer(&mut self, id: &TicketId) {
-        match self {
-            Self::PerFunction(index) => index.defer(id),
-            Self::Shared(index) => index.defer(id),
-        }
-    }
-
-    fn advance_scan_window(&mut self) {
-        match self {
-            Self::PerFunction(index) => index.advance_scan_window(),
-            Self::Shared(index) => index.advance_scan_window(),
-        }
-    }
-
     fn size(&self) -> usize {
         match self {
             Self::PerFunction(index) => index.size(),
@@ -156,8 +142,7 @@ fn oracle_cases(index: &mut AnyIndex, strategy: &str, base: Instant, out: &mut V
     index.add(ticket("a1", "a", 1, 1, 0, base)).unwrap();
     index.add(ticket("b1", "b", 2, 2, 0, base)).unwrap();
     let first = selected_id(index, base);
-    index.defer(&ticket_id("a1"));
-    index.advance_scan_window();
+    // The Rust index leaves selection untouched between scans. Preserve the Java fixture label.
     let second = selected_id(index, base);
     emit(
         out,
@@ -550,7 +535,7 @@ fn duplicate_add_is_rejected_before_mutation() {
 }
 
 #[test]
-fn select_is_pure_and_defer_and_advance_are_noops() {
+fn select_leaves_the_head_in_place_until_removal() {
     let base = Instant::now();
     for mut index in [AnyIndex::per_function(), AnyIndex::shared()] {
         index.add(ticket("a1", "a", 1, 1, 0, base)).unwrap();
@@ -559,9 +544,6 @@ fn select_is_pure_and_defer_and_advance_are_noops() {
         let second = index.select(base, |_| true).unwrap();
         assert_eq!(first.id, second.id);
         assert_eq!(index.size(), 2);
-        index.defer(&first.id);
-        index.advance_scan_window();
-        assert_eq!(index.select(base, |_| true).unwrap().id, first.id);
         index.remove(&first.id);
         assert_eq!(index.select(base, |_| true).unwrap().id.execution_id, "a2");
     }
