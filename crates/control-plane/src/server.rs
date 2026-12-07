@@ -77,67 +77,42 @@ pub async fn serve_with_shutdown(
     tokio::pin!(management);
 
     let drain = Duration::from_millis(state.config().shutdown_drain_ms);
-    let served = tokio::select! {
-        outcome = async {
-            let mut api_done = false;
-            let mut management_done = false;
-            let result = tokio::select! {
-                result = &mut api => {
-                    api_done = true;
-                    result
-                }
-                result = &mut management => {
-                    management_done = true;
-                    result
-                }
-            };
-            (result, api_done, management_done)
-        } => {
-            let (result, api_done, management_done) = outcome;
-            state.begin_shutdown_with_catalog(!preserve_catalog);
-            // The other listener may still be serving admitted requests. Stop
-            // it before awaiting physical ownership so no new execution can
-            // hold the drain open. A listener that already returned is never
-            // polled again.
-            let _ = shutdown_tx.send(true);
-            if !api_done {
-                let _ = (&mut api).await;
-            }
-            if !management_done {
-                let _ = (&mut management).await;
-            }
-            #[cfg(offload_one_shot)]
-            let offload_result = finish_offload(&state, offload.take()).await;
-            #[cfg(not(offload_one_shot))]
-            let offload_result = Ok(());
-            let catalog = join_catalog(&state).await;
-            let ownership = state.join_shutdown().await.map_err(io::Error::other);
-            result.and(offload_result).and(catalog).and(ownership)
-        },
-        _ = shutdown => {
-            // Close the pool and stop the retention sweep, then stop accepting
-            // and abort connection tasks. The deadline bounds only listener
-            // shutdown; physical ownership and accepted catalog writes have
-            // their own joins below.
-            state.begin_shutdown_with_catalog(!preserve_catalog);
-            let _ = shutdown_tx.send(true);
+    let completed = tokio::select! {
+        result = &mut api => Some((result, &mut management)),
+        result = &mut management => Some((result, &mut api)),
+        _ = shutdown => None,
+    };
+    state.begin_shutdown_with_catalog(!preserve_catalog);
+    let _ = shutdown_tx.send(true);
+    let listener_result = match completed {
+        Some((result, remaining)) => {
+            // Stop the other listener before awaiting physical ownership.
+            let _ = remaining.await;
+            result
+        }
+        None => {
+            // The deadline applies only to the listeners on a shutdown signal.
             let _ = tokio::time::timeout(drain, async {
                 let _ = tokio::join!(&mut api, &mut management);
             })
             .await;
-            // Accepted catalog mutations are owned tasks. Shutdown joins them
-            // without a transport-drain deadline: abandoning an acknowledged
-            // write would leave disk and memory divergent. Physical ownership
-            // is still joined even if the catalog join reports a failure.
-            #[cfg(offload_one_shot)]
-            let offload_result = finish_offload(&state, offload.take()).await;
-            #[cfg(not(offload_one_shot))]
-            let offload_result = Ok(());
-            let catalog = join_catalog(&state).await;
-            let ownership = state.join_shutdown().await.map_err(io::Error::other);
-            offload_result.and(catalog).and(ownership)
+            Ok(())
         }
     };
+    #[cfg(offload_one_shot)]
+    let offload_result = finish_offload(&state, offload.take()).await;
+    #[cfg(not(offload_one_shot))]
+    let offload_result = Ok(());
+    // Accepted catalog mutations and physical ownership retain their own joins.
+    let catalog = state
+        .join_catalog_mutations()
+        .await
+        .map_err(io::Error::other);
+    let ownership = state.join_shutdown().await.map_err(io::Error::other);
+    let served = listener_result
+        .and(offload_result)
+        .and(catalog)
+        .and(ownership);
     #[cfg(feature = "p2p-membership-preview")]
     if let Some(p2p) = p2p {
         return served.and(p2p.close().await);
@@ -162,13 +137,6 @@ async fn finish_offload(
     let released = runtime.close().await;
     state.close_catalog();
     invocations.and(released)
-}
-
-async fn join_catalog(state: &AppState) -> io::Result<()> {
-    state
-        .join_catalog_mutations()
-        .await
-        .map_err(io::Error::other)
 }
 
 async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
