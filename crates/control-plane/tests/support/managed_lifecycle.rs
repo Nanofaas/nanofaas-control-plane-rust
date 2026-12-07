@@ -639,7 +639,12 @@ fn deployment_patches(fixture: &Fixture) -> usize {
 #[tokio::test]
 async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
     let fixture = Fixture::start().await;
-    set_initial_view(&fixture, vec![], vec![], None);
+    set_initial_view(
+        &fixture,
+        vec![],
+        vec![],
+        Some(Arc::new(AtomicUsize::new(0))),
+    );
     let initial = spec(Some(1), Some(30_000));
     provision_replies(&fixture, &initial);
     // A changed timeout changes the derived pod environment, so update_spec
@@ -670,6 +675,8 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
         .await
         .unwrap();
     state.register_function(resolved).await.unwrap();
+    // Settle the background watch before measuring I/O caused by PATCH.
+    wait_for_watch(&fixture, 1).await;
 
     // An identical healthy PATCH is answered locally without provider I/O.
     let before = fixture.requests().len();
@@ -750,6 +757,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
 
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
     std::fs::remove_file(&path).ok();
     fixture.shutdown().await;
 }
@@ -757,7 +765,12 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
 #[tokio::test]
 async fn managed_patch_precommit_failure_does_not_touch_provider() {
     let fixture = Fixture::start().await;
-    set_initial_view(&fixture, vec![], vec![], None);
+    set_initial_view(
+        &fixture,
+        vec![],
+        vec![],
+        Some(Arc::new(AtomicUsize::new(0))),
+    );
     let initial = spec(Some(1), Some(30_000));
     provision_replies(&fixture, &initial);
     fixture.set_method_reply(
@@ -780,6 +793,8 @@ async fn managed_patch_precommit_failure_does_not_touch_provider() {
         .await
         .unwrap();
     state.register_function(resolved).await.unwrap();
+    // Settle the background watch before measuring I/O caused by PATCH.
+    wait_for_watch(&fixture, 1).await;
     let before = fixture.requests().len();
 
     state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterFileSync);
@@ -825,6 +840,7 @@ async fn managed_patch_precommit_failure_does_not_touch_provider() {
 
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
     std::fs::remove_file(&path).ok();
     fixture.shutdown().await;
 }
